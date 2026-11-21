@@ -23,6 +23,7 @@ sealed interface ReferenceTargetShape {
     }
     data object PlayerName : ReferenceTargetShape
     data object UUIDText : ReferenceTargetShape
+    data object UUIDValue : ReferenceTargetShape
     data object BoundExecutor : ReferenceTargetShape
 }
 
@@ -41,7 +42,8 @@ data class ReferenceDescriptor(
     val kind: ReferenceKind,
     val fields: CompilerValue.Record,
     val targetShape: ReferenceTargetShape? = null,
-    val pathShape: List<ReferencePathShape> = emptyList()
+    val pathShape: List<ReferencePathShape> = emptyList(),
+    val complete: Boolean = false,
 )
 
 /** Evidence follows a reference through erasure, runtime copies and flow merges. */

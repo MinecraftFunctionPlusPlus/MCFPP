@@ -1,5 +1,6 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.type.MCFPPBaseType
@@ -7,7 +8,7 @@ import top.mcfpp.type.MCFPPBaseType
 /**
  * Plan native provider trees after scalar optimization and inlining have finished.
  * Keep SSA definitions for flow/type analysis; lowering omits the selected materializations
- * and expands those definitions at their sole use. Reads still produce immutable snapshots.
+ * and expands those definitions at their sole use.
  * Native nested providers propagate non-finite intermediates until the enclosing evaluation.
  */
 internal class NumberProviderFusion : FunctionPass {
@@ -17,9 +18,11 @@ internal class NumberProviderFusion : FunctionPass {
         if (!FloatProviders.enabled) return ir
         val float = MCFPPBaseType.Float.typeId
         val arithmetic = setOf("+", "-", "*", "/", "%")
-        val comparisons = setOf("==", "!=", "<", "<=", ">", ">=")
-        // Include uses outside the candidate block and in terminators. A shared result
-        // remains materialized, even when both uses belong to the same consumer.
+        val consumers = arithmetic + setOf("==", "!=", "<", "<=", ">", ">=")
+        val optimizeCopies = context.config.enabled(PassIds.COPIES) && !Project.config.debugInfo
+        fun fixedFloat(location: Location): Boolean = location.frameOffset == 0 &&
+            location.place.path.isEmpty() && ir.declarations[location.place.root]?.declaredType == float
+        // Count consuming instructions, including uses outside the current block.
         val uses = ir.blocks.flatMap { block ->
             block.instructions.flatMap { it.references() } + when (val exit = block.terminator) {
                 is Terminator.Return -> exit.value?.resultReferences().orEmpty()
@@ -28,26 +31,43 @@ internal class NumberProviderFusion : FunctionPass {
             }
         }.groupingBy { it }.eachCount()
         val fused = linkedSetOf<Int>()
+        val directReadUses = mutableMapOf<Int, Int>()
         for (block in ir.blocks) {
-            val available = mutableMapOf<Int, Instruction.Binary>()
+            val available = mutableSetOf<Int>()
+            val reads = mutableSetOf<Int>()
+            fun fuse(value: ValueRef?) {
+                val result = (value as? ValueRef.Result)?.instruction ?: return
+                if (uses[result] == 1 && result in available) fused.add(result)
+            }
             for (instruction in block.instructions) when (instruction) {
                 is Instruction.Binary -> {
                     if (instruction.left.type == float && instruction.right.type == float &&
-                        instruction.operation in arithmetic + comparisons) {
-                        for (operand in listOf(instruction.left, instruction.right)) {
-                            val result = (operand as? ValueRef.Result)?.instruction ?: continue
-                            if (uses[result] == 1 && instruction.left != instruction.right && result in available)
-                                fused.add(result)
+                        instruction.operation in consumers) {
+                        if (instruction.left != instruction.right) {
+                            fuse(instruction.left)
+                            fuse(instruction.right)
                         }
+                        for (result in instruction.references()) if (result in reads)
+                            directReadUses.merge(result, 1, Int::plus)
                         if (instruction.type == float && instruction.operation in arithmetic)
-                            available[instruction.result] = instruction
+                            available.add(instruction.result)
                     }
                 }
-                is Instruction.Declare, is Instruction.Read, is Instruction.Promote -> Unit
+                is Instruction.Read -> if (optimizeCopies && instruction.type == float && fixedFloat(instruction.location))
+                    reads.add(instruction.result) else Unit
+                is Instruction.Declare, is Instruction.Promote -> Unit
                 // Preserve calls, writes, address captures and opaque commands as boundaries.
-                else -> available.clear()
+                else -> {
+                    if (optimizeCopies && instruction is Instruction.Write && fixedFloat(instruction.location))
+                        fuse(instruction.value)
+                    available.clear()
+                    reads.clear()
+                }
             }
+            if (optimizeCopies) fuse((block.terminator as? Terminator.Return)?.value)
         }
-        return ir.copy(fusedFloatResults = fused)
+        return ir.copy(fusedFloatResults = fused, borrowedFloatReads = directReadUses.filter { (result, count) ->
+            uses[result] == count
+        }.keys)
     }
 }

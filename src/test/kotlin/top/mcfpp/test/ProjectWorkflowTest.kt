@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import com.alibaba.fastjson2.JSON
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.project.*
 import java.io.PrintWriter
@@ -25,8 +26,12 @@ class ProjectWorkflowTest {
         val build = run(root, "build")
         assertEquals(0, build.first, build.second)
         assertTrue(Files.exists(root.resolve("build/bin.mclib")))
-        val name = ProjectDefinition.load(root.resolve("mcfpp.toml")).values["name"]
-        assertTrue(Files.exists(root.resolve("build/$name/pack.mcmeta")))
+        val definition = ProjectDefinition.load(root.resolve("mcfpp.toml"))
+        assertEquals("26.3", definition.values["version"])
+        val name = definition.values["name"]
+        val pack = JSON.parseObject(Files.readString(root.resolve("build/$name/pack.mcmeta"))).getJSONObject("pack")
+        assertEquals(listOf(121, 0), pack.getJSONArray("min_format").toList())
+        assertEquals(listOf(121, 0), pack.getJSONArray("max_format").toList())
         val lock = Files.readAllBytes(root.resolve("mcfpp.lock"))
         root.resolve(".mcfpp").toFile().deleteRecursively()
         val restored = run(root, "build", "--locked", "--offline")

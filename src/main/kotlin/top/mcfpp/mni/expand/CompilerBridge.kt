@@ -12,6 +12,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionParam
 import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import java.util.Collections
@@ -43,11 +44,11 @@ internal class CompilerBridge(val bindings: CompilerSourceBindings) {
                 // production backend proves once before opening the one outer journal.
                 bindings.requireCurrent()
                 val roots = proofRoots()
-                return CompilerStateJournal.checkpoint(roots).prepare { emitter.generate() }
+                return CompilerStateJournal.checkpoint(roots).prepare { emitter.generate(foldClosedResult = true) }
             }
             override fun generation(): (() -> Unit)? = {
                 proofRoots()
-                emitter.generate()
+                emitter.generate(foldClosedResult = true)
             }
         }
     }
@@ -286,12 +287,18 @@ internal class CompilerPlanEmitter(
         }
     }
 
-    fun generate() {
+    fun generate(foldClosedResult: Boolean = false) {
         check(!generated) { "A lowering plan may be emitted only once" }
         generated = true
-        values.analyze()
         if (TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
             fail("The selected command target does not support lowering plan control flow")
+        if (foldClosedResult && OptimizationPipeline.canEvaluateConstantCalls()) {
+            ClosedScalarPlan.evaluate(plan, ::type)?.let { value ->
+                result = StorageAccess.literal(type(requireNotNull(plan.resultType)), value)
+                return
+            }
+        }
+        values.analyze()
         val target = subject
         val namespaces = GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values
         val namespaceName = blockNames.values.first().substringBefore(':')

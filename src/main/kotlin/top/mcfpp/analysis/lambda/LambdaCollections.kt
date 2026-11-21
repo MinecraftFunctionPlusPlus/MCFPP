@@ -4,11 +4,14 @@ import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.DeclarationBinding
+import top.mcfpp.analysis.Effect
+import top.mcfpp.analysis.EffectAnalysis
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.core.lang.UnknownVar
+import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -18,6 +21,7 @@ import top.mcfpp.util.TempPool
 
 /** Shared signature binding and ordinary function lowering for standard value operations. */
 internal object LambdaCollections {
+    internal val callbackParameters = setOf("callback", "predicate", "fallback", "action")
     data class Call(val name: String, val arguments: List<ParserRuleContext>, val readonly: Boolean)
     data class Parameter(val name: String, val type: MCFPPType)
     data class Plan(val result: MCFPPType, val parameters: List<Parameter>, val body: String,
@@ -29,6 +33,24 @@ internal object LambdaCollections {
     private val bounds = setOf("coerceIn", "coerceAtLeast", "coerceAtMost")
     private val maps = setOf("getOrElse", "getOrPut", "values", "entries")
     private val names = lists + scopes + bounds + maps + setOf("toIntOrElse", "get", "set")
+    private val privateListTraversal = Regex("list_(?:filter|map|fold)_[0-9]+-call-.*")
+
+    /** The generated traversal only changes its frame when the callback has no external writes. */
+    fun frameLocalEffect(target: Function, arguments: Map<String, Var<*>>): Effect? {
+        if (!target.isCollectionHelper || !target.actualCallBody || !privateListTraversal.matches(target.identifier) ||
+            top.mcfpp.Project.config.resourceOverrides.any { it.endsWith(".mcfunction") }) return null
+        val input = arguments["source"]?.type
+        if (input !is MCFPPListType && input !is MCFPPImmutableListType) return null
+        val callback = arguments["callback"] as? FunctionValue ?: return null
+        if ((callback.type as MCFPPFunctionType).contexts.isNotEmpty()) return null
+        val candidates = callback.knownTargets()
+        if (candidates.isEmpty() || candidates.any { candidate ->
+                candidate.backendValid != true || candidate.typedIR == null ||
+                    EffectAnalysis.previewCall(candidate) != Effect.Pure
+            }) return null
+        return Effect.ReadsRuntime
+    }
+
     private fun ruleValue(type: MCFPPType): MCFPPType? {
         val template = (type as? MCFPPDataTemplateType)?.template as? top.mcfpp.model.compound.CompiledGenericDataTemplate ?: return null
         if (template.originTemplate.identifier != "GameRule" || template.originTemplate.namespace != "mcfpp.minecraft") return null
@@ -211,9 +233,11 @@ internal object LambdaCollections {
         if (name == "tryFirst") callback(1, "action", listOf(element), void)
         val predicate = if (call.arguments.isEmpty()) "true" else "callback(entry)"
         val mapped = if (indexed) "callback(index, entry)" else "callback(entry)"
+        val initializeIndex = if (indexed) "var index = 0; " else ""
+        val advanceIndex = if (indexed) " index += 1;" else ""
         return when (name) {
             "map", "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
-                "var output: CollectionResult = []; var index = 0; for (entry : source) { output.${if (name == "flatMap") "addAll" else "add"}($mapped); index += 1; } return output;")
+                "var output: CollectionResult = []; ${initializeIndex}for (entry : source) { output.${if (name == "flatMap") "addAll" else "add"}($mapped);$advanceIndex } return output;")
             "filter", "filterNot" -> result(list, "var output: CollectionResult = []; for (entry : source) { if (${if (name == "filterNot") "!" else ""}callback(entry)) { output.add(entry); } } return output;")
             "fold" -> result(initial!!, "var accumulator: CollectionResult = initial; for (entry : source) { accumulator = callback(accumulator, entry); } return accumulator;")
             "any", "none", "all" -> result(bool, "for (entry : source) { if (${if (name == "all") "!callback(entry)" else predicate}) { return ${name == "any"}; } } return ${name != "any"};")
@@ -223,7 +247,7 @@ internal object LambdaCollections {
             "sumOf" -> result(out, "var output: CollectionResult = ${if (out == int) "0" else "0.0"}; for (entry : source) { output += callback(entry); } return output;")
             "takeWhile" -> result(list, "var output: CollectionResult = []; for (entry : source) { if (!callback(entry)) { return output; } output.add(entry); } return output;")
             "dropWhile" -> result(list, "var output: CollectionResult = []; var dropping = true; for (entry : source) { if (dropping) { dropping = callback(entry); } if (!dropping) { output.add(entry); } } return output;")
-            else -> result(if (name == "onEach") type else void, "var index = 0; for (entry : source) { $mapped; index += 1; } ${if (name == "onEach") "return source;" else ""}")
+            else -> result(if (name == "onEach") type else void, "${initializeIndex}for (entry : source) { $mapped;$advanceIndex } ${if (name == "onEach") "return source;" else ""}")
         }
     }
 
@@ -260,6 +284,7 @@ internal object LambdaCollections {
             if (parser.numberOfSyntaxErrors != 0) throw DeclarationBinding.Failure("Cannot lower standard '${call.name}'")
             val target = Function(TempPool.getFunctionIdentify("list_${call.name}"), Function.currFunction.namespace, syntax)
             target.isDerivedImplementation = true; target.returnType = plan.helperResult
+            target.isCollectionHelper = true
             target.scope.putType("CollectionResult", plan.result, true)
             ruleValue(type)?.let { target.scope.putType("CollectionValue", it, true) }
             (type as? MCFPPTypeWithGeneric)?.generic?.singleOrNull()?.let { target.scope.putType("CollectionValue", it, true) }

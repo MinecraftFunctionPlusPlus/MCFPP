@@ -1,5 +1,6 @@
 package top.mcfpp.project
 
+import top.mcfpp.ProjectConfig
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -14,7 +15,7 @@ object ProjectTemplates {
         val namespace = name.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").ifEmpty { "example" }
         val files = linkedMapOf(
             "mcfpp.toml" to toml(linkedMapOf("schema" to 1, "name" to name, "namespace" to namespace,
-                "version" to "1.21.8", "description" to "A new MCFPP datapack",
+                "version" to ProjectConfig.DEFAULT_VERSION, "description" to "A new MCFPP datapack",
                 "sourcePath" to "src/main/mcfpp", "targetPath" to "build", "dataPath" to "src/main/resources/data",
                 "assetsPath" to "src/main/resources/assets",
                 "toolchain" to mapOf("version" to ProjectDefinition.TOOLCHAIN), "mni" to mapOf("enabled" to mni))),

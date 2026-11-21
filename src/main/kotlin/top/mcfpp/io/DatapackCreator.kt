@@ -10,7 +10,9 @@ import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.compound.ObjectCompoundData
 import top.mcfpp.model.function.ExtensionFunction
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.FunctionTag
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.StringHelper.toSnakeCase
 import top.mcfpp.util.Utils
@@ -68,17 +70,19 @@ object DatapackCreator {
             PackAssembly.validate(stage.resolve(Project.config.name).resolve("data"), assets)
             PackAssembly.publish(output, stage, listOf(Project.config.name, Project.config.name + "-resources"))
             top.mcfpp.debug.DebugMetadata.write(output)
+            top.mcfpp.debug.RenderMetadata.write(output)
         } finally { PackAssembly.delete(stage) }
     }
 
     private fun generateDatapack(path: String) {
         LogProcessor.debug("Creating datapack...")
+        val data = Paths.get(path, Project.config.name, "data")
         //生成
         val datapackMcMetaJson = packMcMetaJson(Project.config.version, Project.config.description)
         //创建文件夹
         try {
             val emitted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-            Files.createDirectories(Paths.get("$path/${Project.config.name}/data"))
+            Files.createDirectories(data)
             //创建pack.mcmeta
             Files.write(Paths.get("$path/${Project.config.name}/pack.mcmeta"), datapackMcMetaJson.toByteArray())
             //写入函数文件
@@ -98,16 +102,34 @@ object DatapackCreator {
             }
             //写入标签json文件
             for (tag in GlobalScope.functionTags.values) {
-                val tagPath = Paths.get(path, Project.config.name, "data", tag.namespace, "tags", "function", "${tag.identifier}.json")
+                val tagPath = data.resolve("${tag.namespace}/tags/function/${tag.identifier}.json")
                 LogProcessor.debug("Writing File: $tagPath")
                 Files.createDirectories(tagPath.parent)
-                Files.write(tagPath, tag.tagJSON.toByteArray())
+                Files.writeString(tagPath, renderTag(tag, data))
             }
         } catch (e: IOException) {
             throw e
         }
-        PackAssembly.mergeData(Paths.get(path, Project.config.name, "data"))
-        DatapackLinker.link(Paths.get(path, Project.config.name, "data"))
+        PackAssembly.mergeData(data)
+        DatapackLinker.link(data)
+    }
+
+    private fun renderTag(tag: FunctionTag, data: Path): String {
+        val config = Project.config
+        if (config.debugInfo || !config.optimization.enabled(PassIds.COMMANDS)) return tag.tagJSON
+        val generated = when (tag) {
+            FunctionTag.TICK -> Project.projectTick
+            FunctionTag.LOAD -> Project.projectInit
+            else -> return tag.tagJSON
+        }
+        val id = generated.namespaceID
+        val relative = "${id.namespace}/function/${id.identifier}.mcfunction"
+        val file = data.resolve(relative)
+        if (relative in config.resourceOverrides || !Files.isRegularFile(file)) return tag.tagJSON
+        if (Files.readString(file).lineSequence().map(String::trimStart).any { it.isNotBlank() && !it.startsWith('#') })
+            return tag.tagJSON
+        // Omit only the generated hook. Authored and imported tag entries are merged later.
+        return tag.render(tag.functions.filterNot { it === generated })
     }
 
     private fun genFunction(currPath: Path, f: Function, emitted: MutableSet<Function>){

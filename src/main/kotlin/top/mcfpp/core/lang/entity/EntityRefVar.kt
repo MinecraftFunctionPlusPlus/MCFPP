@@ -1,6 +1,8 @@
 package top.mcfpp.core.lang.entity
 
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.backend.UUIDOrigin
+import top.mcfpp.command.Command
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.nbt.MCString
 import top.mcfpp.core.lang.ref.*
@@ -25,10 +27,13 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
 
     override fun entityTargetOrNull(): EntityTarget {
         (StorageAccess.constantEncoding(this) as? StringTag)?.let { return EntityTarget.UUIDText(MCString(it)) }
-        val text = MCString()
-        Function.addCommand(top.mcfpp.command.Commands.dataSetFrom(StorageAccess.ensure(text).path, StorageAccess.ensure(this).path))
-        StorageAccess.publishNbt(text)
-        return EntityTarget.UUIDText(text)
+        return EntityTarget.UUIDText(UUIDOrigin.text(StorageAccess.ensure(this).path))
+    }
+
+    internal fun access(operation: (Command) -> Command): Command {
+        val known = StorageAccess.constantEncoding(this) as? StringTag
+        if (known != null) return operation(Command(known.value))
+        return UUIDOrigin.access(StorageAccess.ensure(this).path, operation)
     }
 
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {

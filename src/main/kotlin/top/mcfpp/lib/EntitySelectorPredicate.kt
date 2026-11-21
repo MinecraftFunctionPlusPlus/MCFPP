@@ -142,7 +142,7 @@ class TagPredicate(val tag: MCString, reverse: Boolean): CanReverseEntitySelecto
     override val v: Var<*> = tag
     override fun valueString(): String = (tag as MCString).value.value
     override fun toCommandPart(): Command = if (tag is MCString && top.mcfpp.analysis.StorageAccess.snapshot(tag) != null) super.toCommandPart()
-        else Command("tag=${if (reverse) "!" else ""}").selectorStringGuard(tag, true).buildMacro(tag, false)
+        else Command("tag=${if (reverse) "!" else ""}").buildMacro(tag, false)
 }
 
 class TeamPredicate(val team: MCString, reverse: Boolean): CanReverseEntitySelectorPredicate(reverse) {
@@ -150,7 +150,7 @@ class TeamPredicate(val team: MCString, reverse: Boolean): CanReverseEntitySelec
     override val v: Var<*> = team
     override fun valueString(): String = (team as MCString).value.value
     override fun toCommandPart(): Command = if (team is MCString && top.mcfpp.analysis.StorageAccess.snapshot(team) != null) super.toCommandPart()
-        else Command("team=${if (reverse) "!" else ""}").selectorStringGuard(team, true).buildMacro(team, false)
+        else Command("team=${if (reverse) "!" else ""}").buildMacro(team, false)
 }
 
 class NamePredicate(val name: MCString, reverse: Boolean): CanReverseEntitySelectorPredicate(reverse) {
@@ -159,7 +159,7 @@ class NamePredicate(val name: MCString, reverse: Boolean): CanReverseEntitySelec
     override fun valueString(): String = "\"" + (name as MCString).value.value
         .replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     override fun toCommandPart(): Command = if (name is MCString && top.mcfpp.analysis.StorageAccess.snapshot(name) != null) super.toCommandPart()
-        else Command("name=${if (reverse) "!" else ""}\"").selectorStringGuard(name, false).buildMacro(name, false).build("\"", false)
+        else Command("name=${if (reverse) "!" else ""}\"").buildMacro(name, false).build("\"", false)
 }
 class TypePredicate(val type: DataTemplateObject, reverse: Boolean): CanReverseEntitySelectorPredicate(reverse) {
     override val identifier: String = "type"

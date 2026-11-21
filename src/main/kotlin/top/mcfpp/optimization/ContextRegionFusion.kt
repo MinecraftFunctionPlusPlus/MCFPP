@@ -22,16 +22,20 @@ internal sealed interface ContextIR {
 }
 
 /** Shared conservative frame observations for ordinary calls and generated macro bodies. */
-internal class MinecraftFrameObservations(functions: Map<String, List<MinecraftInstruction>>) {
-    val macroLines = Project.macroFunction.mapValues { (_, body) -> body.lines() }
+internal class MinecraftFrameObservations(
+    functions: Map<String, List<MinecraftInstruction>>,
+    macros: Map<String, String> = Project.macroFunction,
+) {
+    val macroLines = macros.mapValues { (_, body) -> body.lines() }
     val bodies = macroLines.mapKeys { "mcfpp:dynamic/${it.key}" }.mapValues { (_, lines) ->
         lines.map { MinecraftLowering.lower(it.trimStart().removePrefix("$")) }
     } + functions
     private val calls = bodies.mapValues { (_, body) -> body.flatMap(ContextRegionFusion::calls) }
 
-    fun observers(storage: String, ignore: (MinecraftInstruction) -> Boolean): Set<String> {
+    fun observers(storage: String, dynamicStorage: Boolean = false, ignore: (MinecraftInstruction) -> Boolean): Set<String> {
         val observed = bodies.filterValues { body -> body.any {
-            !ignore(it) && (storage in it.render() || "predicate" in MinecraftLowering.tokens(it.render()))
+            val text = it.render()
+            !ignore(it) && (storage in text || dynamicStorage && "$(" in text || "predicate" in MinecraftLowering.tokens(text))
         } }.keys.toMutableSet()
         do {
             val changed = calls.filter { (id, targets) -> id !in observed && targets.any { it !in bodies || it in observed } }
@@ -56,7 +60,7 @@ internal object ContextRegionFusion {
         val program = observations.bodies
         // A saved slot contains lexical frame depths. Keep every ancestor frame on a path
         // that can read one, including reads hidden in ordinary functions and macros.
-        val contextObserved = observations.observers("mcfpp:context", ::contextFrame)
+        val contextObserved = observations.observers("mcfpp:context", ignore = ::contextFrame)
         val systemObserved = observations.observers("stack_frame") { it is MinecraftInstruction.Frame }
         val frames = Project.config.optimization.enabled(PassIds.FRAMES)
         val planned = program.mapValues { (id, body) ->

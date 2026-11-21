@@ -1,6 +1,6 @@
 package top.mcfpp.lib
 
-/** The same bounded ASCII contract is used before compilation and at macro consumption. */
+/** Compile-time target formats. Runtime text is supplied by the developer. */
 internal object EntityTargetText {
     const val PLAYER_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
     const val HEX_CHARACTERS = "0123456789abcdefABCDEF"

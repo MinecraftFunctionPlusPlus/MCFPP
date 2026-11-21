@@ -32,27 +32,31 @@ fun compile(config: ProjectConfig){
     Project.compileStage = Project.CompileStage.PRE_INIT
     Project.stageProcessor[0].forEach { it() }
     Project.init() //初始化
-    if(!Project.checkConfig()) return   //检查配置文件
-    Project.readProject() //读取引用的库的索引
-    CompilationPipeline.compileSources(CompilationPipeline.ErrorPolicy.CONTINUE)
-    if (Project.errorCount > 0) {
-        Project.ctx.clear()
-        return
-    }
-    if(!Project.config.noMcLib) Project.genIndex() //生成索引
-    Project.ctx.clear()
-    if(!Project.config.noDatapack){
-        Project.compileStage = Project.CompileStage.GEN_DATAPACK
-        try{
-            DatapackCreator.createDatapack(Project.config.targetPath!!.absolutePathString()) //生成数据包
-        }catch (e: Exception){
-            LogProcessor.error("Cannot create datapack in path: ${Project.config.targetPath}", e)
+    try {
+        if(!Project.checkConfig()) return   //检查配置文件
+        Project.readProject() //读取引用的库的索引
+        CompilationPipeline.compileSources(CompilationPipeline.ErrorPolicy.CONTINUE)
+        if (Project.errorCount > 0) {
+            return
         }
-        Project.stageProcessor[Project.compileStage.ordinal].forEach { it() }
-    }
+        if(!Project.config.noMcLib) Project.genIndex() //生成索引
+        Project.ctx.clear()
+        if(!Project.config.noDatapack){
+            Project.compileStage = Project.CompileStage.GEN_DATAPACK
+            try{
+                DatapackCreator.createDatapack(Project.config.targetPath!!.absolutePathString()) //生成数据包
+            }catch (e: Exception){
+                LogProcessor.error("Cannot create datapack in path: ${Project.config.targetPath}", e)
+            }
+            Project.stageProcessor[Project.compileStage.ordinal].forEach { it() }
+        }
 
-    LogProcessor.info("Finished in " + (System.currentTimeMillis() - start) + "ms")
-    if(CompileSettings.printAll) GlobalScope.printAll()
+        LogProcessor.info("Finished in " + (System.currentTimeMillis() - start) + "ms")
+        if(CompileSettings.printAll) GlobalScope.printAll()
+    } finally {
+        Project.ctx.clear()
+        Project.closeLibraryHandles()
+    }
 }
 
 object MCFPP {

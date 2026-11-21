@@ -1,18 +1,24 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.Project
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.core.lang.bool.PresenceBool
 import top.mcfpp.core.lang.nbt.NBTBasedData
+import top.mcfpp.lib.IntPath
+import top.mcfpp.lib.MemberPath
+import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.Member
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.function.UnknownFunction
+import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.scope.FunctionScope
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -67,6 +73,25 @@ internal object OptionalExpressions {
             b.isSubOf(a) -> a
             else -> TypeCompositions.union(a, b)
         }
+    }
+
+    /** A missing storage source leaves the initialized default intact. */
+    fun copyOrDefault(left: Var<*>, type: MCFPPType, fallback: DeclarationBinding.Bound): Var<*>? {
+        if (Project.config.debugInfo || !Project.config.optimization.enabled(PassIds.COMMANDS) ||
+            left !is PropertyVar || left.isError || left.field.isError || left.type != type || fallback.type != type ||
+            !left.field.nullable || left.property.accessor !is SimpleAccessor) return null
+        val constant = fallback.constant ?: return null
+        val source = (StorageAccess.presence(left, true) as? PresenceBool)?.source ?: return null
+        if (source.view != null || source.data.layoutAt(source.place) !is StorageLayout.Nbt || source.path.source !is StorageSource ||
+            source.path.pathList.any { it !is MemberPath && it !is IntPath } || source.path.toCommandPart().isMacro ||
+            StorageWriteContracts.accessRejection(left.field, write = false) != null) return null
+        val tag = StorageAccess.constantEncoding(StorageAccess.literal(type, constant, types = fallback.descriptors)) ?: return null
+        val result = temporary(type)
+        val target = StorageAccess.ensure(result).path
+        source.data.materialize(source.place)
+        Function.addCommand(Commands.dataSetValue(target, tag))
+        Function.addCommand(Commands.dataSetFrom(target, source.path))
+        return StorageAccess.publishNbt(result)
     }
 
     private fun known(condition: Var<*>): Boolean? {

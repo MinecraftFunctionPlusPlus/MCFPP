@@ -70,6 +70,60 @@ class FloatIRTest {
         assertEquals(1, execute(main).read(main.scope.getVar("result") as MCInt))
     }
 
+    @Test fun nativeProvidersUseFloatLocalsAndWriteDirectlyToTheirDestination() = modes {
+        val main = compile("""
+            func polynomial(value: float): float {
+                value -= 0.5
+                if (value < 1.0) {
+                    return value * value + 0.25
+                }
+                return value + 2.0
+            }
+            func main(){
+                external value = 1.25
+                var lower = polynomial(value)
+                value = 2.0
+                var upper = polynomial(value)
+                /data modify storage fixture:float_contract lower set from storage mcfpp:system stack_frame[0].lower
+                /data modify storage fixture:float_contract upper set from storage mcfpp:system stack_frame[0].upper
+            }
+        """)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val commands = functions.values.flatten().filter { it !== main }.flatMap { it.commands.analyzeAll() }
+        val polynomial = functions.getValue("polynomial").single()
+        assertFalse(polynomial.commands.analyzeAll().any { ".\$ir set value {}" in it })
+        assertTrue(commands.any { ".value set compute default float" in it && ".value\"}" in it })
+        assertEquals(2, commands.count { ".return set compute default float" in it })
+        val machine = execute(main)
+        assertEquals(FloatTag(0.8125f), machine.readNbt("fixture:float_contract", "lower"))
+        assertEquals(FloatTag(3.5f), machine.readNbt("fixture:float_contract", "upper"))
+    }
+
+    @Test fun literalFloatLocalsUseStorageOnlyWhenObserved() = modes {
+        val main = compile("""
+            func evaluate(value: float): float {
+                const offset = 0.5
+                if (value < offset) { return value; }
+                return value + offset
+            }
+            func observe() {
+                const visible = 2.75
+                /data modify storage fixture:float_contract visible set from storage mcfpp:system stack_frame[0].visible
+            }
+            func main(){
+                external input = 1.25
+                var shifted = evaluate(input)
+                observe()
+                /data modify storage fixture:float_contract shifted set from storage mcfpp:system stack_frame[0].shifted
+            }
+        """)
+        val evaluate = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("evaluate").single()
+        assertEquals(!CompileSettings.foldIRConstants, evaluate.commands.analyzeAll().any { ".offset set value" in it })
+        val machine = execute(main)
+        assertEquals(FloatTag(1.75f), machine.readNbt("fixture:float_contract", "shifted"))
+        assertEquals(FloatTag(2.75f), machine.readNbt("fixture:float_contract", "visible"))
+    }
+
     @Test fun collectionsPromoteElementsAndKeepViewsAndDynamicIndices() = modes {
         val main = compile("""
             func main(){

@@ -15,9 +15,7 @@ class Enum(identifier: String, namespace: String) : CompoundData(identifier, nam
 
     val sbObject : SbObject = SbObject("${namespace}.${identifier}")
 
-    var members: HashMap<String, EnumMember> = HashMap()
-
-    private val values get() = members.map { it.value.value }
+    var members: HashMap<String, EnumMember> = LinkedHashMap()
 
     /**
      * 获取这个枚举对应的enumType
@@ -28,25 +26,30 @@ class Enum(identifier: String, namespace: String) : CompoundData(identifier, nam
         GlobalScope.scoreboards[namespaceID] = sbObject
     }
 
-    fun addMember(member: EnumMember){
-        if(values.contains(member.value)){
-            LogProcessor.error("Enum member value conflict: ${member.identifier}(${member.value})")
+    @JvmOverloads
+    fun addMember(member: EnumMember, reject: (String) -> Unit = { LogProcessor.error(it) }) {
+        if (member.identifier in members) {
+            reject("Duplicate enum member '$identifier.${member.identifier}'")
+            return
+        }
+        if (getMember(member.value) != null) {
+            reject("Enum member value conflict: ${member.identifier}(${member.value})")
+            return
+        }
+        val previous = members.values.firstOrNull { EnumBindings.equivalent(it.data, member.data) }
+        if (previous != null) {
+            reject("Enum members '$identifier.${previous.identifier}' and '$identifier.${member.identifier}' have equivalent NBT bindings")
+            return
         }
         members[member.identifier] = member
     }
 
     fun addMember(identifier: String){
-        members[identifier] = EnumMember(identifier, getNextMemberValue())
+        addMember(EnumMember(identifier, getNextMemberValue()))
     }
 
     fun getNextMemberValue(): Int{
-        val values = members.map { it.value.value }
-        if(values.isEmpty()) return 0
-        var i = values.last() + 1
-        while (values.contains(i)){
-            i++
-        }
-        return i
+        return (members.values.maxOfOrNull { it.value } ?: -1) + 1
     }
 
     fun getNBTCompoundTag(): CompoundTag{
@@ -66,7 +69,7 @@ class Enum(identifier: String, namespace: String) : CompoundData(identifier, nam
     }
 }
 
-data class EnumMember(var identifier: String, var value: Int, var data: Tag<*> = IntTag()){
+data class EnumMember(var identifier: String, var value: Int, var data: Tag<*> = StringTag(identifier)){
 
     fun dataAsString(): String?{
         return if (data is StringTag) (data as StringTag).value else null

@@ -113,6 +113,7 @@ object NativeDeclarations {
             null -> null
             ReferenceTargetShape.PlayerName -> LibraryReferenceTarget.PlayerName
             ReferenceTargetShape.UUIDText -> LibraryReferenceTarget.UUIDText
+            ReferenceTargetShape.UUIDValue -> LibraryReferenceTarget.UUIDValue
             ReferenceTargetShape.BoundExecutor -> unsupported("A bound executor/context helper is owned by its invocation")
             is ReferenceTargetShape.Selector -> LibraryReferenceTarget.Selector(selector(shape.kind), shape.filters.map {
                 ReferenceFilter(it.name, it.reverse, bindings.types.identity(it.type))
@@ -163,6 +164,7 @@ object NativeDeclarations {
         require(descriptors.map { it.typeId }.distinct().size == descriptors.size) { "Imported helper types collided in the compiler session" }
         val target = when (val shape = recipe.target) {
             null -> null; LibraryReferenceTarget.PlayerName -> ReferenceTargetShape.PlayerName; LibraryReferenceTarget.UUIDText -> ReferenceTargetShape.UUIDText
+            LibraryReferenceTarget.UUIDValue -> ReferenceTargetShape.UUIDValue
             is LibraryReferenceTarget.Selector -> ReferenceTargetShape.Selector(selector(shape.kind), shape.filters.map {
                 ReferenceTargetShape.Filter(it.name, it.reverse, types.type(it.type).typeId)
             })

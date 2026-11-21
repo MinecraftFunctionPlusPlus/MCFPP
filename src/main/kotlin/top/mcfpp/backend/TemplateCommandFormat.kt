@@ -107,13 +107,8 @@ internal object TemplateCommandFormat {
         val token = temporaryString()
         if (known != null) Function.addCommand(Commands.dataSetValue(token.nbtPath, StringTag(slotTokens.getValue(known.value.identifier))))
         else {
-            Function.addCommand(Commands.dataSetValue(token.nbtPath, StringTag("")))
-            val ordinal = MCInt()
-            Function.addCommand(Command("execute store result score ${ordinal.name} ${ordinal.sbObject} run data get")
-                .build(binding.path.memberIndex("type").memberIndex("ordinal").toCommandPart()))
-            for (member in type.enum.members.values) {
-                Function.addCommand(Command("execute if score ${ordinal.name} ${ordinal.sbObject} matches ${member.value} run")
-                    .build(Commands.dataSetValue(token.nbtPath, StringTag(slotTokens.getValue(member.identifier)))))
+            EnumLookup().project(type.enum, binding.path.memberIndex("type"), token.nbtPath) {
+                StringTag(slotTokens.getValue(it.identifier))
             }
         }
         StorageAccess.publishNbt(token)

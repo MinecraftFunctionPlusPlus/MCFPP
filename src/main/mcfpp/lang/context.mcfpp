@@ -15,4 +15,5 @@ data Rotation {
     var relativePitch: bool = false { get }
 }
 
+/// 用角度值创建执行旋转。两个 relative 参数决定是否在当前角度上加上该值。参数须在编译时已知。
 func rotation(yaw: float, pitch: float, relativeYaw: bool = false, relativePitch: bool = false): Rotation = top.mcfpp.mni.ContextData.rotation

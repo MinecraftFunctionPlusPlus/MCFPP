@@ -1,7 +1,9 @@
 package top.mcfpp.lib
 
 import com.alibaba.fastjson2.JSON
+import top.mcfpp.Project
 import top.mcfpp.command.Command
+import top.mcfpp.command.TargetCapabilities
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.nbt.tags.collection.IntArrayTag
@@ -124,7 +126,9 @@ class KeybindChatComponent(val key: String) : ChatComponent() {
 
 class NBTChatComponent(val nbt: NBTBasedData, val interpret: Boolean = false, val separator: ChatComponent? = null) : ChatComponent() {
     override fun toCommandPart(): Command {
-        val c = Command("{\"type\":\"nbt\",").build(nbt.nbtPath.toChatComponentPart(), false).build(",\"interpret\":$interpret", false)
+        val plain = !interpret && TargetCapabilities.forVersion(Project.config.version)?.packFormat != null
+        val c = Command("{\"type\":\"nbt\",").build(nbt.nbtPath.toChatComponentPart(), false)
+            .build(if (plain) ",\"plain\":true" else ",\"interpret\":$interpret", false)
         separator?.let { c.build(",\"separator\":", false).build(it.toCommandPart(), false) }
         if (styles.isNotEmpty()) c.build(",", false).build(styleToString(), false)
         return c.build("}", false)

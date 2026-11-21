@@ -108,6 +108,33 @@ private fun substituteBlocks(ir: TypedIR, replacement: (Instruction) -> ValueRef
     return ir.copy(blocks = blocks)
 }
 
+internal class ConstantScalarCalls : FunctionPass {
+    override val id = "constant-call-evaluation"
+
+    override fun run(ir: TypedIR, context: PassContext): TypedIR {
+        val instructions = ir.blocks.flatMap { it.instructions }
+        if (instructions.none { it is Instruction.Call } || instructions.any {
+                it is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(it.command) == Effect.Unknown
+            }) return ir
+
+        val observed = hashSetOf<SymbolId>()
+        val collect = object : IRTransform() {
+            override fun symbol(value: SymbolId) = value.also { observed.add(it) }
+        }
+        instructions.forEach { collect.instruction(if (it is Instruction.Call) it.copy(resultPlace = null) else it) }
+        ir.blocks.forEach { collect.terminator(it.terminator) }
+        val evaluator = ScalarCallEvaluator(context.module::get)
+        return substituteBlocks(ir) { instruction ->
+            val call = instruction as? Instruction.Call ?: return@substituteBlocks null
+            if (call.result == null || call.provisional || call.effect != Effect.Pure ||
+                call.resultPlace?.root in observed) return@substituteBlocks null
+            val type = call.returnType ?: return@substituteBlocks null
+            val inputs = call.arguments.map { (it as? ValueRef.Constant)?.value ?: return@substituteBlocks null }
+            evaluator.evaluate(call.declaration, inputs, type)?.let { ValueRef.Constant(type, it) }
+        }
+    }
+}
+
 internal class CopyPropagation : FunctionPass {
     override val id = PassIds.COPIES
     override fun run(ir: TypedIR, context: PassContext): TypedIR {

@@ -6,8 +6,11 @@ import top.mcfpp.model.compound.ObjectCompoundData
 import top.mcfpp.analysis.TypeUsage
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.StorageLayout
 
 import org.antlr.v4.runtime.RuleContext
+import org.antlr.v4.runtime.tree.ParseTree
+import org.antlr.v4.runtime.tree.TerminalNode
 import top.mcfpp.Project
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.annotations.InsertCommand
@@ -31,6 +34,7 @@ import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.model.scope.MCFPPFuncGetter
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPEnumType
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
@@ -109,6 +113,33 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             .build(Commands.function(function)))
         StorageAccess.publishScore(result, score)
         return score
+    }
+
+    private fun optimizeLoopControl() = !Project.config.debugInfo &&
+        Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.CONTROL) &&
+        top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun == true
+
+    private fun emitLoopIteration(body: NoStackFunction, optimize: Boolean) {
+        if (optimize) top.mcfpp.optimization.LoopReturns.fallthroughIteration(body)?.let { commands ->
+            val caller = Function.currFunction
+            commands.forEach { Function.addCommand(it) }
+            top.mcfpp.optimization.LoopReturns.absorb(caller, listOf(body))
+            return
+        }
+        val exits = if (optimize) top.mcfpp.optimization.LoopReturns.possible(body) else null
+        val signals = listOf(2, 0).filter { exits == null || it in exits }
+        if (signals.isEmpty()) Function.addCommand(Commands.function(body))
+        else {
+            val result = emitControlCall(body)
+            for (signal in signals)
+                Function.addCommand("execute if score ${result.player} ${result.objective} matches $signal run return $signal")
+        }
+    }
+
+    private fun emitLoopEntry(entry: NoStackFunction, region: NoStackFunction, optimize: Boolean) {
+        val exits = if (optimize) top.mcfpp.optimization.LoopReturns.possible(entry, region) else null
+        if (exits != null && 2 !in exits) Function.addCommand(Commands.function(entry))
+        else propagateLoopReturn(emitControlCall(entry))
     }
 
     private fun propagateLoopReturn(score: top.mcfpp.analysis.StorageLayout.Scoreboard) {
@@ -399,7 +430,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
     override fun visitStatementExpression(ctx: mcfppParser.StatementExpressionContext):Any? = withCompilationContext(ctx) {
         Function.addComment("expression: " + ctx.text)
         if(ctx.varWithSelector() != null){
-            val left: Var<*> = MCFPPExprVisitor().visitAssignableVarWithSelector(ctx.varWithSelector())
+            val left: Var<*> = MCFPPExprVisitor().visitAssignableVarWithSelector(ctx.varWithSelector(), writing = true)
             if (left.isError || left is top.mcfpp.core.lang.UnknownVar) return null
             if (left is top.mcfpp.analysis.OptionalExpression) {
                 if (ctx.expression().text == "null" && left.deletionAllowed == false) {
@@ -425,6 +456,8 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             }
             val address = top.mcfpp.core.lang.entity.EntityDataAddress.selected(left)
             val displayProperty = top.mcfpp.core.lang.entity.DisplayProperties.selected(left)
+            if (ctx.assignmentOperator().text == "=" && displayProperty != null &&
+                top.mcfpp.core.lang.entity.DisplayScalarExpression.assign(displayProperty, ctx.expression())) return
             val type = address?.valueType ?: (displayProperty?.type as? top.mcfpp.type.MCFPPReferenceType)?.valueType
                 ?: top.mcfpp.core.lang.entity.DisplayProperties.writeType(left.type) ?: left.type
             val assignment = ctx.assignmentOperator().text
@@ -779,10 +812,15 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
 
     private fun bindIterationVariable(declaration: mcfppParser.ForeachStatementContext, element: Var<*>, body: Function) {
         val name = declaration.Identifier().text
-        val variable = element.type.buildUnConcrete(name, body)
-        variable.bindDeclaration(name)
-        StorageAccess.ensure(variable)
-        StorageAccess.write(variable, element)
+        val reuseCapture = Function.currBaseFunction.isCollectionHelper && element.isTemp &&
+            element.type in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool) && !Project.config.debugInfo &&
+            Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COPIES)
+        val variable = if (reuseCapture) element.apply { isTemp = false }
+        else element.type.buildUnConcrete(name, body).apply {
+            bindDeclaration(name)
+            StorageAccess.ensure(this)
+            StorageAccess.write(this, element)
+        }
         body.scope.putVar(name, variable)
         top.mcfpp.analysis.StructuredBindings.publish(declaration, body, variable)
     }
@@ -797,7 +835,18 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
         val loop = LoopContext(visible, entry)
         val header = helper("loop_header", caller)
         val body = helper("loop_body", header)
-        val step = helper("loop_step", header)
+        val tailCalls = optimizeLoopControl()
+        // A pre-tested loop can check its condition, execute the body and advance in one function.
+        val step = if (tailCalls && !bodyFirst) header else helper("loop_step", header)
+        fun forwardLoopResult(target: Function) {
+            // The header and step each return either normal exit (0) or a propagated function return (2).
+            if (tailCalls) Function.addCommand(Command("return run").build(Commands.function(target)))
+            else {
+                val result = emitControlCall(target)
+                Function.addCommand("execute if score ${result.player} ${result.objective} matches 2 run return 2")
+                Function.addCommand("return 0")
+            }
+        }
         StorageAccess.restoreFlow(StorageAccess.widenLoop(entry))
         var known: Boolean? = null
         var naturalExit: Map<top.mcfpp.analysis.StoredData, top.mcfpp.analysis.FlowFacts>? = null
@@ -822,10 +871,8 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                     }
                     if (command != null) Function.addCommand(command.build("run return 0"))
                 }
-                val result = emitControlCall(step)
-                Function.addCommand("execute if score ${result.player} ${result.objective} matches 2 run return 2")
-            }
-            Function.addCommand("return 0")
+                if (step !== header) forwardLoopResult(step)
+            } else Function.addCommand("return 0")
         }
         if (!bodyFirst) compileHeader()
         if (known != false || bodyFirst) {
@@ -845,22 +892,17 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 else header.runInFunction { Function.addCommand("return 0") }
             }
             step.runInFunction {
-                val result = emitControlCall(body)
-                Function.addCommand("execute if score ${result.player} ${result.objective} matches 2 run return 2")
-                Function.addCommand("execute if score ${result.player} ${result.objective} matches 0 run return 0")
+                emitLoopIteration(body, tailCalls)
                 advance?.invoke()
-                val next = emitControlCall(header)
-                Function.addCommand("execute if score ${next.player} ${next.objective} matches 2 run return 2")
-                Function.addCommand("return 0")
+                forwardLoopResult(header)
             }
-        } else step.runInFunction { Function.addCommand("return 0") }
+        } else if (step !== header) step.runInFunction { Function.addCommand("return 0") }
         StorageAccess.restoreFlow(StorageAccess.finishLoop(entry,
             if (known == false) emptyList() else loop.backEdges,
             loop.breakExits,
             maySkip = !bodyFirst || known != true,
             naturalExits = listOfNotNull(naturalExit)))
-        val result = emitControlCall(if (bodyFirst) step else header)
-        propagateLoopReturn(result)
+        emitLoopEntry(if (bodyFirst) step else header, header, tailCalls)
     }
 
     override fun visitDoWhileStatement(ctx: mcfppParser.DoWhileStatementContext): Any? = withCompilationContext(ctx) {
@@ -894,7 +936,10 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             ?: top.mcfpp.analysis.Effect.Unknown
         top.mcfpp.analysis.EffectAnalysis.recordEffect(effect)
         if (effect == top.mcfpp.analysis.Effect.Unknown) {
-            top.mcfpp.analysis.StorageAccess.barrier(observed)
+            val scoreObjective = command.takeUnless { it.isMacro }?.toString()
+                ?.let(top.mcfpp.analysis.EffectAnalysis::fixedScoreSetObjective)
+            if (scoreObjective == null) StorageAccess.barrier(observed)
+            else StorageAccess.barrierAfterScoreSet(observed, scoreObjective)
         }
         return null
     }
@@ -984,7 +1029,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 })
             return null
         }
-        val captured = StorageAccess.capture(iterable)
+        val captured = if (canConsumeCollectionSource(ctx.expression(), iterable)) iterable else StorageAccess.capture(iterable)
         if (captured.isError) return null
         StorageAccess.closedIterationElements(captured)?.let { elements ->
             val caller = Function.currFunction
@@ -993,6 +1038,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             val entry = StorageAccess.flowSnapshot(visible)
             val exits = arrayListOf<Map<top.mcfpp.analysis.StoredData, top.mcfpp.analysis.FlowFacts>>()
             val sequence = helper("foreach_sequence", caller)
+            val optimize = optimizeLoopControl()
             var incoming = listOf(entry)
             for (element in elements) {
                 if (incoming.isEmpty()) break
@@ -1009,20 +1055,15 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 } finally { loops.removeLast() }
                 exits.addAll(loop.breakExits)
                 incoming = loop.backEdges
-                sequence.runInFunction {
-                    val result = emitControlCall(body)
-                    Function.addCommand("execute if score ${result.player} ${result.objective} matches 2 run return 2")
-                    Function.addCommand("execute if score ${result.player} ${result.objective} matches 0 run return 0")
-                }
+                sequence.runInFunction { emitLoopIteration(body, optimize) }
             }
             exits.addAll(incoming)
             StorageAccess.restoreFlow(if (exits.isEmpty()) StorageAccess.exitFlow(entry) else StorageAccess.joinFlow(exits))
             sequence.runInFunction { Function.addCommand("return 0") }
-            propagateLoopReturn(emitControlCall(sequence))
+            emitLoopEntry(sequence, sequence, optimize)
             return null
         }
-        // capture() owns a fresh SymbolId, Place and payload; consuming this private
-        // work list cannot mutate the source list or a callback's captured environment.
+        // Both an incoming value parameter and a fresh capture own their list payload.
         compileLoop(ctx.block(), { StorageAccess.iterationHasElement(captured) }, false,
             captured = listOf(captured), iteration = ctx to {
                 StorageAccess.capture(StorageAccess.iterationHead(captured))
@@ -1030,6 +1071,23 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 StorageAccess.consumeIterationHead(captured)
             })
         return null
+    }
+
+    private fun canConsumeCollectionSource(expression: mcfppParser.ExpressionContext, value: Var<*>): Boolean {
+        val helper = Function.currBaseFunction
+        if (!helper.isCollectionHelper || expression.text != "source" || Project.config.debugInfo ||
+            !Project.config.optimization.enabled(PassIds.COPIES) || helper.normalParams.none { it.identifier == "source" }) return false
+        val input = value.storageBinding ?: return false
+        val parameter = helper.scope.getVar("source")?.storageBinding ?: return false
+        if (input.data !== parameter.data || input.place != input.data.root || input.data.layoutAt(input.place) !is StorageLayout.Nbt) return false
+        val address = input.path.toCommandPart()
+        if (address.isMacro || address.toString() != "storage mcfpp:system stack_frame[0].source") return false
+        fun sourceReferences(node: ParseTree): Int = when (node) {
+            is TerminalNode -> if (node.symbol.type == mcfppParser.Identifier && node.text == "source") 1 else 0
+            else -> (0 until node.childCount).sumOf { sourceReferences(node.getChild(it)) }
+        }
+        // The generated helper may consume the input only when this traversal is its sole use.
+        return helper.ast?.let(::sourceReferences) == 1
     }
 
     //region template

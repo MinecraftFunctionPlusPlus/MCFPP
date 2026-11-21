@@ -22,6 +22,71 @@ import kotlin.test.Test
 
 /** Actual standard-library declarations -> source compiler -> exported Minecraft commands. */
 class ReferenceSourceTest {
+    @Test fun enumReferencesDecodeNativeTagsAndWriteDeclaredRepresentations() = fixture("""
+        enum Wire { named, one=1b, pair={v:[2b,3b]}, large=9007199254740993L }
+        func readWire(){
+            nbtStorageRef<Wire>("test:wire", "input").tryRead { value ->
+                nbtStorageRef<Wire>("test:wire", "output").set(value)
+                nbtStorageRef<string>("test:wire", "name").set(value.identifier)
+                /say decoded
+            }
+        }
+        func main(){
+            /data modify storage test:wire input set value 1
+            readWire()
+            /data modify storage test:wire byteResult set from storage test:wire output
+            /data modify storage test:wire byteName set from storage test:wire name
+            /data modify storage test:wire input set value {v:[2L,3L]}
+            readWire()
+            /data modify storage test:wire pairResult set from storage test:wire output
+            /data modify storage test:wire input set value {v:[3,2]}
+            readWire()
+            /data modify storage test:wire input set value {v:[2,3],extra:0}
+            readWire()
+            /data modify storage test:wire input set value 9007199254740992.0d
+            readWire()
+            /data modify storage test:wire input set value "named"
+            readWire()
+            /data remove storage test:wire input
+            readWire()
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        assertEquals(listOf("decoded", "decoded", "decoded"), machine.messages)
+        assertEquals(top.mcfpp.nbt.tags.primitive.ByteTag(1), machine.readStorage("test:wire", "byteResult"))
+        assertEquals("one", machine.readStorage("test:wire", "byteName").value)
+        assertEquals(top.mcfpp.nbt.tags.Tag.toNBT("{v:[2b,3b]}"), machine.readStorage("test:wire", "pairResult"))
+        assertEquals("named", machine.readStorage("test:wire", "output").value)
+    }
+
+    @Test fun scalarEnumReadsMatchTheFixedStoragePathAndRejectDifferentValues() = fixture("""
+        enum Mode { waiting, running=5b, large=9007199254740993L }
+        func checkMode() {
+            nbtStorageRef<Mode>("test:mode", "current.stage").tryRead { mode ->
+                nbtStorageRef<Mode>("test:mode", "output").set(mode)
+                /say decoded
+            }
+        }
+        func main() {
+            /data modify storage test:mode current set value {stage:5L}
+            checkMode()
+            /data modify storage test:mode current.stage set value "5"
+            checkMode()
+            /data modify storage test:mode current.stage set value 5.000000000000001d
+            checkMode()
+            /data modify storage test:mode current.stage set value 9007199254740992d
+            checkMode()
+            /data remove storage test:mode current.stage
+            checkMode()
+        }
+    """.trimIndent()) { main, functions ->
+        val commands = functions.values.flatten()
+        assertTrue(commands.any { it.startsWith("execute if data storage test:mode {\"current\":{\"stage\":5L}} run ") })
+        val machine = execute(main, functions)
+        assertEquals(listOf("decoded"), machine.messages)
+        assertEquals(top.mcfpp.nbt.tags.primitive.ByteTag(5), machine.readStorage("test:mode", "output"))
+    }
+
     @Test fun explicitFactoriesReferenceCopiesAndAddressAssignmentUseTheSameBackend() = fixture("""
         func main() {
             /data modify storage test:data first set value 0
@@ -107,6 +172,69 @@ class ReferenceSourceTest {
         assertEquals(9, (machine.readEntity("Alice", "Fields.\"a.b\\\"c\\\\d\"").value as Number).toInt())
         assertEquals(13, machine.score("Alice", "points"))
         assertEquals(5, machine.score("Bob", "points"))
+    }
+
+    @Test fun knownScoreAddressesSurviveCallsAndMissingScoresSkipTheCallback() = fixture("""
+        func increment(ref: ScoreRef) {
+            ref.tryRead { points ->
+                ref.set(points + 1)
+                /say found-score
+            }
+        }
+        func remember(ref: ScoreRef, amount: int): () -> void {
+            var local = ref
+            var write: () -> void = { local.set(amount); }
+            local = scoreRef("#other", "hp")
+            return write;
+        }
+        func observe(ref: ScoreRef) {
+            ref.tryRead { value ->
+                ref.set(value + 1)
+                /data modify storage test:data observed set from storage mcfpp:system stack_frame[0].value
+            }
+        }
+        func copyToVisibleScore(ref: ScoreRef) {
+            ref.tryRead { value ->
+                /execute store result score #copy hp run data get storage mcfpp:system stack_frame[0].value 1
+            }
+        }
+        func main() {
+            /scoreboard players set #fixed hp 0
+            /scoreboard players set #dynamic hp 0
+            /scoreboard players set #other hp 41
+            /scoreboard players set #observed hp 5
+            /scoreboard players set #copy hp 41
+            /data modify storage test:data holder set value "#dynamic"
+            const fixed = scoreRef("#fixed", "hp")
+            increment(fixed)
+            nbtStorageRef<string>("test:data", "holder").tryRead { holder ->
+                increment(scoreRef(holder, "hp"))
+            }
+            increment(scoreRef("#missing", "hp"))
+            observe(scoreRef("#observed", "hp"))
+            copyToVisibleScore(scoreRef("#missing", "hp"))
+            external amount = 7;
+            var write = remember(scoreRef("#remembered", "hp"), amount)
+            write()
+        }
+    """.trimIndent()) { main, functions ->
+        val commands = functions.values.flatten()
+        val fixedRead = functions.values.single { body -> body.any { it.endsWith("run scoreboard players get #fixed hp") } }
+        assertTrue(fixedRead.none { "\"environment\"" in it || ".environment.capture_" in it })
+        assertTrue(fixedRead.any { "store result score" in it && it.endsWith("run scoreboard players get #fixed hp") })
+        assertTrue(fixedRead.none { "run data remove storage" in it })
+        assertTrue(commands.any { "store result storage" in it && it.endsWith("run scoreboard players get #observed hp") })
+        assertTrue(commands.any { it.startsWith("scoreboard players operation #fixed hp = ") })
+        assertTrue(commands.any { "scoreboard players get \$(" in it && it.endsWith(" hp") })
+        val machine = execute(main, functions)
+        assertEquals(listOf("found-score", "found-score"), machine.messages)
+        assertEquals(1, machine.score("#fixed", "hp"))
+        assertEquals(1, machine.score("#dynamic", "hp"))
+        assertEquals(7, machine.score("#remembered", "hp"))
+        assertEquals(41, machine.score("#other", "hp"))
+        assertEquals(6, machine.score("#observed", "hp"))
+        assertEquals(5, machine.readStorage("test:data", "observed").value)
+        assertEquals(41, machine.score("#copy", "hp"))
     }
 
     @Test fun sourceRejectsInvalidExplicitAddressOperandsAndSetTypes() = fixture("""

@@ -10,16 +10,21 @@ import top.mcfpp.analysis.GenerationOptions
 import top.mcfpp.analysis.SpecializationArgument
 import top.mcfpp.analysis.SpecializationKey
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.StorageLayout
+import top.mcfpp.analysis.lambda.LambdaCollections
+import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.annotations.InsertCommand
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.antlr.MCFPPImVisitor
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParser.CurlBlockContext
 import top.mcfpp.command.*
+import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.Void
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.doc.Document
 import top.mcfpp.io.MCFPPFile
@@ -27,6 +32,7 @@ import top.mcfpp.io.info.DeclarationEnvironmentInfo
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.lib.NamespaceID
 import top.mcfpp.lib.NBTPath
+import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.*
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.CompoundData
@@ -80,7 +86,12 @@ open class Function : Member, FieldContainer, WithDocument {
     @Transient internal var callbackFrameType: top.mcfpp.core.lang.context.MCFPPExecutionContextType? = null
     @Transient internal var contextRegion: top.mcfpp.optimization.ContextRegionInfo? = null
     @Transient internal var contextGenerated: Boolean = false
+    @Transient internal var scoreReadCallback: top.mcfpp.optimization.ScoreReadCallback? = null
+    @Transient internal var nbtReadCallback: top.mcfpp.optimization.NbtReadCallback? = null
     @Transient internal var nativeResultSlots: Set<String> = emptySet()
+
+    /** The synthetic collection body only reads the elements it binds for traversal. */
+    @Transient internal var isCollectionHelper: Boolean = false
 
     /** Compiler-generated callable implementation; not an independent source declaration. */
     @Transient
@@ -268,9 +279,10 @@ open class Function : Member, FieldContainer, WithDocument {
         }
         val scalars = listOf(
             save(this::declarationFile), save(this::declarationEnvironment), save(this::structuredSignatureBindings),
-            save(this::sourceDeclarationContext), save(this::isDerivedImplementation),
+            save(this::sourceDeclarationContext), save(this::isDerivedImplementation), save(this::isCollectionHelper),
             save(this::contextParametersPrepared), save(this::boundContextArguments), save(this::callbackContextArguments), save(this::callbackFrameType),
-            save(this::contextRegion), save(this::contextGenerated), save(this::nativeResultSlots),
+            save(this::contextRegion), save(this::contextGenerated), save(this::scoreReadCallback),
+            save(this::nbtReadCallback), save(this::nativeResultSlots),
             save(this::returnType), save(this::returnVar), save(this::commands),
             save(this::identifier), save(this::namespace), save(this::normalParams), save(this::scope),
             save(this::isReturned), save(this::isEnded), save(this::isAbstract), save(this::isEntityMember), save(this::receiverless), save(this::hasReturnStatement),
@@ -506,6 +518,7 @@ open class Function : Member, FieldContainer, WithDocument {
         this.declaredContextParameters.addAll(function.contextParams.map { FunctionParam(it.type, it.identifier, this) })
         this.document = function.document.copy()
         this.isDerivedImplementation = function.isDerivedImplementation
+        this.isCollectionHelper = function.isCollectionHelper
         this.boundReadonlyNames = function.boundReadonlyNames
     }
 
@@ -876,7 +889,21 @@ open class Function : Member, FieldContainer, WithDocument {
         return invokeReady(completed, caller)
     }
 
-    private fun invokeReady(completed: LinkedHashMap<String, Var<*>>, incomingCaller: CanSelectMember?): Var<*>{
+    /** Deliver a boolean to fixed storage while the callee's return location is live. */
+    internal fun tryInvokeBooleanInto(arguments: List<Var<*>>, destination: NBTPath): Boolean {
+        if (javaClass != Function::class.java || returnType != MCFPPBaseType.Bool ||
+            arguments.size != normalParams.size || destination.source !is StorageSource ||
+            destination.source.toString() == "mcfpp:system") return false
+        val result = invokeReady(mapNormalArgs(arguments), null, destination)
+        if (result !== Void && !result.isError) StorageAccess.encodeTo(destination, result)
+        return true
+    }
+
+    private fun invokeReady(
+        completed: LinkedHashMap<String, Var<*>>,
+        incomingCaller: CanSelectMember?,
+        returnDestination: NBTPath? = null,
+    ): Var<*> {
         val invocationErrors = Project.errorCount
         val caller = if (receiverless) null else incomingCaller
         if (isAbstract) {
@@ -925,24 +952,31 @@ open class Function : Member, FieldContainer, WithDocument {
             LogProcessor.error("Function '$identifier' requires a compiler-only erased payload for specialization; a runtime payload has no such layout")
             return UnknownVar("return").apply { type = returnType; isError = true }
         }
-        // Imported and forward-declared runtime bodies are lowered once, without
-        // specializing ordinary constant arguments. Recursive calls reuse that body.
+        // Imported and forward-declared bodies are lowered once before selecting a call path.
         if (hasBody && !bodyCompiled && !bodyBeingCompiled)
             compileBody(this)
-        val returnedKnowledge = top.mcfpp.analysis.PrimitiveCompiler.returnKnowledge(this, completed)
-        val callEffect = top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
+        val callEffect = LambdaCollections.frameLocalEffect(this, completed)
+            ?: top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
         val protectedValues = listOfNotNull(caller as? Var<*>) +
             top.mcfpp.analysis.StorageAccess.callGlobals() +
                 top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
         if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues))
             return UnknownVar("return").apply { type = returnType; isError = true }
+        if (javaClass == Function::class.java && caller == null && callEffect == top.mcfpp.analysis.Effect.Pure)
+            top.mcfpp.analysis.PrimitiveCompiler.constantCall(this, completed)?.let { return it }
+        if (caller == null || caller is DataTemplateObject)
+            top.mcfpp.optimization.ClosedCallEvaluator.fold(this, completed, caller)?.let { return it }
+        val returnedKnowledge = top.mcfpp.analysis.PrimitiveCompiler.returnKnowledge(this, completed)
         top.mcfpp.analysis.EffectAnalysis.recordEffect(callEffect)
         val observed = if (callEffect != top.mcfpp.analysis.Effect.Pure && callEffect != top.mcfpp.analysis.Effect.ReadsRuntime)
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope) + top.mcfpp.analysis.StorageAccess.callGlobals() else emptyList()
         top.mcfpp.analysis.StorageAccess.flush(observed)
         val result = when(caller){
             is DataTemplateObject -> invoke(normalParams.map { completed.getValue(it.identifier) }, caller)
-            is MCFPPType, null -> invoke(normalParams.map { completed.getValue(it.identifier) })
+            is MCFPPType, null -> {
+                val arguments = normalParams.map { completed.getValue(it.identifier) }
+                if (returnDestination == null) invoke(arguments) else invokeRuntime(arguments, returnDestination)
+            }
             is Var<*> -> invoke(normalParams.map { completed.getValue(it.identifier) }, caller)
             else -> returnVar
         }
@@ -961,8 +995,10 @@ open class Function : Member, FieldContainer, WithDocument {
         return result
     }
 
-    protected open fun invoke(normalArgs: List<Var<*>>): Var<*> {
-        if (optimizedScalar) return invokeScalar(normalArgs)
+    protected open fun invoke(normalArgs: List<Var<*>>): Var<*> = invokeRuntime(normalArgs)
+
+    private fun invokeRuntime(normalArgs: List<Var<*>>, returnDestination: NBTPath? = null): Var<*> {
+        if (optimizedScalar) return invokeScalar(normalArgs, returnDestination)
         val capturedArgs = captureArguments(normalArgs)
         val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(this)
         val preserveCaller = staticFrame == null || !Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.SAVES)
@@ -975,16 +1011,16 @@ open class Function : Member, FieldContainer, WithDocument {
         argPass(capturedArgs)
         //函数调用的命令
         addCommand("function $namespaceID")
-        val returned = captureRuntimeReturn()
+        val returned = captureRuntimeReturn(returnDestination)
         //调用完毕，将子函数的栈销毁
         if (staticFrame == null) addCommand(Commands.stackOut())
         //取出栈内的值
         if (preserveCaller) fieldRestore()
-        return if (returnType == MCFPPPrivateType.Void) returned else top.mcfpp.analysis.StorageAccess.read(returned)
+        return if (returned === Void || returnType == MCFPPPrivateType.Void) returned else StorageAccess.read(returned)
     }
 
     /** Arguments are captured before any parameter register is overwritten. */
-    private fun invokeScalar(arguments: List<Var<*>>): Var<*> {
+    private fun invokeScalar(arguments: List<Var<*>>, returnDestination: NBTPath? = null): Var<*> {
         val captured = captureArguments(arguments)
         captured.forEachIndexed { index, argument ->
             val parameter = scope.getVar(normalParams[index].identifier)!!
@@ -1004,13 +1040,19 @@ open class Function : Member, FieldContainer, WithDocument {
         addCommand("function $namespaceID")
         if (returnType == MCFPPPrivateType.Void) return returnVar.clone()
         val objective = if (returnType == MCFPPBaseType.Int) "mcfpp_default" else "mcfpp_boolean"
+        val returned = top.mcfpp.optimization.OptimizationPipeline.scoreName(this, "\$return")
+        if (returnDestination != null) {
+            addCommand(Command("execute store result").build(returnDestination.toCommandPart())
+                .build("byte 1 run scoreboard players get $returned $objective"))
+            return Void
+        }
         val result = returnType.buildUnConcrete(TempPool.getVarIdentify(), currFunction)
         val target = when (result) {
             is MCInt -> top.mcfpp.analysis.StorageLayout.Scoreboard(result.name, result.sbObject.toString())
             is ScoreBool -> top.mcfpp.analysis.StorageLayout.Scoreboard(result.name, result.boolObject.toString())
             else -> error("Scalar call requires a scalar return")
         }
-        addCommand("scoreboard players operation ${target.player} ${target.objective} = ${top.mcfpp.optimization.OptimizationPipeline.scoreName(this, "\$return")} $objective")
+        addCommand("scoreboard players operation ${target.player} ${target.objective} = $returned $objective")
         return when (result) {
             is MCInt -> top.mcfpp.analysis.StorageAccess.publishScore(result, target)
             is ScoreBool -> top.mcfpp.analysis.StorageAccess.publishBoolean(result, target)
@@ -1034,8 +1076,10 @@ open class Function : Member, FieldContainer, WithDocument {
                 top.mcfpp.analysis.StorageAccess.callerValue(receiver))
             argPass(arguments)
             val target = top.mcfpp.analysis.StorageAccess.callerValue(receiver) as top.mcfpp.core.lang.entity.EntityRefVar
-            addCommands(Command("execute as").build(target.toEntityTargetCommand())
-                .build("run function $namespaceID").buildMacroFunction())
+            addCommands(target.access {
+                if (it.toString() == "@s") Command("function $namespaceID")
+                else Command("execute as").build(it).build("run function $namespaceID")
+            }.buildMacroFunction())
             val returned = captureRuntimeReturn()
             addCommand(Commands.stackOut())
             fieldRestore()
@@ -1321,8 +1365,8 @@ open class Function : Member, FieldContainer, WithDocument {
             val incoming = arguments.getValue(parameter.identifier)
             val value = if (parameter.type is MCFPPFunctionType) {
                 val closed = top.mcfpp.analysis.StorageAccess.snapshot(incoming)
-                val callable = incoming as? top.mcfpp.core.lang.FunctionValue
-                if (callable?.knownTargets().isNullOrEmpty()) {
+                val callable = incoming as? FunctionValue
+                if (callable == null || callable.knownTargets().isEmpty()) {
                     LogProcessor.error("Callback '${parameter.identifier}' requires finite compiler-known callable targets")
                     return null
                 }
@@ -1334,9 +1378,13 @@ open class Function : Member, FieldContainer, WithDocument {
                 } else top.mcfpp.analysis.StorageAccess.initializeLiteral(parameter.buildVar(),
                     (closed as? top.mcfpp.analysis.CompilerValue.Typed)?.payload ?: closed,
                     top.mcfpp.analysis.StorageAccess.boundTypes(incoming)).also { value ->
+                    val binding = StorageAccess.ensure(value)
                     val declaration = value.symbol!!.copy(mutable = true, isLiteral = false)
                     value.symbol = declaration
-                    value.storageBinding!!.data.declarations[value.storageBinding!!.place] = declaration
+                    binding.data.declarations[binding.place] = declaration
+                    if (body.isCollectionHelper && parameter.identifier in LambdaCollections.callbackParameters &&
+                        LambdaLowering.targetWithoutEnvironment(callable) != null)
+                        binding.data.retainCompilerValue()
                 }
             } else if (parameter.type.hasRuntimeRepresentation && top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(incoming))
                 parameter.buildVar().also { value ->
@@ -1445,7 +1493,7 @@ open class Function : Member, FieldContainer, WithDocument {
         return if (returnType == MCFPPPrivateType.Void) returned else top.mcfpp.analysis.StorageAccess.read(returned)
     }
 
-    private fun captureRuntimeReturn(): Var<*> {
+    private fun captureRuntimeReturn(destination: NBTPath? = null): Var<*> {
         if (returnType == top.mcfpp.type.MCFPPPrivateType.Void) return returnVar.clone()
         top.mcfpp.core.lang.context.ContextBorrowing.escapeDiagnostic(returnVar, "a function return")?.let {
             LogProcessor.error(it)
@@ -1465,6 +1513,12 @@ open class Function : Member, FieldContainer, WithDocument {
             returnType, returnVar, TempPool.getVarIdentify(), sourceFrameOffset = 0, targetFrame = 1)
             ?.let { top.mcfpp.analysis.StorageAccess.rebasePayload(it, -1) }
             ?: UnknownVar("return").apply { type = returnType; isError = true }
+        val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(this)
+        val source = (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex("return")
+        if (destination != null) {
+            addCommand(Commands.dataSetFrom(destination, source))
+            return Void
+        }
         val result = returnType.buildUnConcrete(TempPool.getVarIdentify(), currFunction).apply { isTemp = true }
         result.nbtPath = NBTPath.stack.intIndex(0).memberIndex(result.identifier)
         result.bindDeclaration()
@@ -1472,9 +1526,8 @@ open class Function : Member, FieldContainer, WithDocument {
         // Own the entire returned payload (including any nested closure environments) in
         // the caller before invoke removes the callee frame. This is a value copy, not a
         // pointer into the factory's parameters/locals or its reusable return slot.
-        val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(this)
         addCommand(Commands.dataSetFrom(if (staticFrame == null) top.mcfpp.analysis.StorageAccess.inFrame(binding, 1).path else binding.path,
-            (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex("return")))
+            source))
         top.mcfpp.analysis.StorageAccess.publishNbt(result)
         returnVar.storageBinding?.takeIf { initialized }?.let {
             top.mcfpp.analysis.StorageAccess.copyRuntimeEvidence(it, binding)
@@ -1519,11 +1572,13 @@ open class Function : Member, FieldContainer, WithDocument {
                             "type" to CompilerValue.TypeValue(filter.type))) })))
                     top.mcfpp.core.lang.ref.ReferenceTargetShape.PlayerName -> CompilerValue.Text("player_name")
                     top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDText -> CompilerValue.Text("uuid_text")
+                    top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDValue -> CompilerValue.Text("uuid_value")
                     top.mcfpp.core.lang.ref.ReferenceTargetShape.BoundExecutor -> CompilerValue.Text("bound_executor")
                     null -> CompilerValue.NullValue
                 }
                 CompilerValue.Record(mapOf("kind" to CompilerValue.Text(descriptor.kind.key),
                     "fields" to descriptor.fields, "shape" to shape,
+                    "complete" to CompilerValue.Bool(descriptor.complete),
                     "pathShape" to CompilerValue.Sequence(descriptor.pathShape.map { part -> when (part) {
                         is top.mcfpp.core.lang.ref.ReferencePathShape.Field -> CompilerValue.Record(mapOf("field" to CompilerValue.Text(part.name)))
                         top.mcfpp.core.lang.ref.ReferencePathShape.Index -> CompilerValue.Record(mapOf("index" to CompilerValue.Bool(true)))
@@ -1635,12 +1690,15 @@ open class Function : Member, FieldContainer, WithDocument {
     @InsertCommand
     open fun argPass(normalArgs: List<Var<*>>){
         for (i in this.normalParams.indices) {
-            if (actualCallBody && scope.getVar(this.normalParams[i].identifier)?.let { !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(it) } == true) continue
+            val p = scope.getVar(this.normalParams[i].identifier)!!
+            val binding = p.storageBinding
+            if (actualCallBody && (!StorageAccess.hasRuntimeRepresentation(p) ||
+                isCollectionHelper && p is FunctionValue && binding != null &&
+                binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly)) continue
             val argument = normalArgs.getOrNull(i) ?: this.normalParams[i].defaultVar!!
             val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(this)
             val incoming = if (staticFrame == null) top.mcfpp.analysis.StorageAccess.callerValue(argument) else argument
             //参数传递和子函数的参数进栈
-            val p = scope.getVar(this.normalParams[i].identifier)!!
             if (typedIR != null && (p.type === MCFPPBaseType.Int && p is MCInt ||
                     p.type === MCFPPBaseType.Bool && p is ScoreBool)) {
                 // IR bodies read their fixed parameter registers, as IR callers do.

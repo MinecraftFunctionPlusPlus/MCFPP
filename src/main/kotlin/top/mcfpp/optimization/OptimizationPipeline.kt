@@ -2,8 +2,11 @@ package top.mcfpp.optimization
 
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
+import top.mcfpp.backend.SchedulerRuntime
 import top.mcfpp.command.Command
 import top.mcfpp.command.Comment
+import top.mcfpp.command.FloatProviders
+import top.mcfpp.command.TargetCapabilities
 import top.mcfpp.io.FunctionInventory
 import top.mcfpp.io.IrTextDump
 import top.mcfpp.lib.NBTPath
@@ -17,14 +20,22 @@ import java.util.IdentityHashMap
 internal object OptimizationPipeline {
     private val scalars get() = setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)
 
+    /** Resource overrides may replace a generated branch helper as well as a declared function. */
+    fun canEvaluateConstantCalls(config: OptimizationConfig = Project.config.optimization): Boolean =
+        !Project.config.debugInfo && top.mcfpp.CompileSettings.foldIRConstants &&
+            config.enabled(PassIds.CONSTANTS) && config.enabled(PassIds.INLINE, 2) &&
+            Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }
+
     fun conventions(graph: Map<SymbolId, TypedIR>, functions: Collection<Function>) {
         val config = Project.config.optimization
         if (!config.enabled(PassIds.FRAMES)) return
         val analysis = ProgramAnalysis(graph)
-        val scalar = graph.filter { (id, ir) -> id !in analysis.recursive && analysis.effects[id]?.unknown == false &&
+        val scalar = graph.filter { (id, ir) -> analysis.effects[id]?.unknown == false &&
+            (id !in analysis.recursive || !Project.config.debugInfo && ir.externalRoots.isEmpty()) &&
             ir.declarations.values.all { it.declaredType in scalars } && ir.blocks.all { block -> block.instructions.all {
                 it is Instruction.Declare || it is Instruction.Read || it is Instruction.Write || it is Instruction.Binary ||
-                    it is Instruction.Call || it is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(it.command) != Effect.Unknown
+                    it is Instruction.Call && (it.returnType in scalars || it.returnType == MCFPPPrivateType.Void.typeId) ||
+                    it is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(it.command) != Effect.Unknown
             } } }.keys.toMutableSet()
         do {
             val changed = scalar.removeAll { id -> analysis.calls[id].orEmpty().any { it !in scalar } }
@@ -42,11 +53,22 @@ internal object OptimizationPipeline {
         NBTPath(StorageSource("mcfpp:frames")).memberIndex(StorageAccess.quotedKey(it))
     }
 
-    /** Compact score-holder tokens isolate overloads and hygienically cloned declarations. */
-    fun scoreName(function: Function, name: String, symbol: SymbolId? = null): String = if (function.optimizedRegisters) {
-        val owner = java.lang.Long.toHexString(function.declarationId.value)
-        if (name == "\$return") "r_$owner" else "v_${owner}_${java.lang.Long.toHexString(requireNotNull(symbol).value)}"
-    } else function.prefix + name
+    private val scoreNameUnsafe = Regex("[^\\p{L}\\p{Nd}_]")
+    private val inlineName = Regex("""^\${'$'}inline_[0-9]+_""")
+
+    private fun scoreLabel(name: String, limit: Int): String =
+        name.replace(scoreNameUnsafe, "_").take(limit).dropLastWhile(Char::isHighSurrogate).ifEmpty { "_" }
+
+    /** Keep the source label visible and reserve room for the full owner and declaration IDs. */
+    fun scoreName(function: Function, name: String, symbol: Symbol? = null): String {
+        if (!function.optimizedRegisters) return function.prefix + name
+        val owner = function.declarationId.value.toULong().toString(36)
+        val suffix = if (symbol == null) owner else "$owner.${symbol.id.value.toULong().toString(36)}"
+        val label = (symbol?.name?.replaceFirst(inlineName, "") ?: name).removePrefix("$")
+        val available = 40 - suffix.length - 2
+        val scope = scoreLabel(function.identifier, minOf(16, available / 2))
+        return "$scope.${scoreLabel(label, available - scope.length)}.$suffix"
+    }
 
     /** One prepared module owns these summaries; scalar passes only replace their local IR. */
     class Module(graph: Map<SymbolId, TypedIR>) {
@@ -80,7 +102,9 @@ internal object OptimizationPipeline {
             result = pass.run(result, context)
             if (result != before) context.analyses.invalidate(pass.invalidates)
             context.trace(pass.id, before, result)
-            result = manager.simplify(result, context)
+            val refinements = if (canEvaluateConstantCalls(config))
+                PassManager(scalarPasses(observable) + ConstantScalarCalls()) else manager
+            result = refinements.simplify(result, context)
         }
         // Provider selection must see the final use counts and cannot precede inlining.
         result = PassManager(listOf(NumberProviderFusion())).run(result, context)
@@ -89,8 +113,7 @@ internal object OptimizationPipeline {
         return result
     }
 
-    /** Last common boundary, including legacy bodies, generated wrappers and macro functions. */
-    fun finish(cleanup: Boolean = true) {
+    fun emitPendingBodies() {
         while (true) {
             val functions = FunctionInventory.all()
             val pending = functions.filter { it.pendingBackend != null }
@@ -111,15 +134,27 @@ internal object OptimizationPipeline {
                 if (function.declarationId !in invalid) generate()
             }
         }
+    }
+
+    /** Last common boundary, including legacy bodies, generated wrappers and macro functions. */
+    fun finish(cleanup: Boolean = true) {
+        emitPendingBodies()
         // Local declarations are discovered first. One runtime target owns one command body.
         val functions = FunctionInventory.all().distinctBy { it.namespaceID.toString() }
         val config = Project.config.optimization
         val contextOptimization = !Project.config.debugInfo && config.enabled(PassIds.CONTEXTS)
         // Run before the first publication boundary as well as final cleanup: library
         // resources must contain the same optimized region graph as the consumer pack.
-        val lowered = functions.associate { function -> function.namespaceID.toString() to
+        val original = functions.associate { function -> function.namespaceID.toString() to
             function.commands.map { MinecraftLowering.lower(it.analyze()) }
         }
+        val lowered = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.DEAD)) {
+            val descriptors = functions.mapNotNull { function ->
+                val indices = function.commands.indices.filter { function.commands[it] is ReferenceDescriptorAssignment }.toSet()
+                if (indices.isEmpty()) null else function.namespaceID.toString() to indices
+            }.toMap()
+            DeadReferenceDescriptors.run(original, Project.macroFunction, descriptors)
+        } else original
         val deadResults = !Project.config.debugInfo && config.enabled(PassIds.DEAD) && functions.any { it.nativeResultSlots.isNotEmpty() }
         val independentCalls = if (deadResults) MinecraftFrameObservations(lowered).frameIndependentCalls() else emptySet()
         val inputs = functions.associate { function ->
@@ -127,7 +162,13 @@ internal object OptimizationPipeline {
             id to if (deadResults) DeadCommandResults.run(lowered.getValue(id), function.nativeResultSlots, independentCalls) else lowered.getValue(id)
         }
         val fusion = if (contextOptimization) ContextRegionFusion.run(functions, inputs) else ContextFusionResult(inputs, Project.macroFunction.toMap())
-        val regions = fusion.functions
+        val regions = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS)) {
+            val nativeProviders = FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)
+            val copies = TemporaryCopies.module(fusion.functions, fusion.macros.values, scalarReturns(functions),
+                nativeProviders = nativeProviders,
+                staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap())
+            ScoreReadCallbacks.forward(functions, copies, fusion.macros.values)
+        } else fusion.functions
         if (contextOptimization) Project.macroFunction.putAll(fusion.macros)
         if (Project.config.irOutputPath != null) functions.forEach { function ->
             val id = function.namespaceID.toString()
@@ -138,24 +179,69 @@ internal object OptimizationPipeline {
             }
         }
         if (contextOptimization) ContextRegionFusion.prune(functions, regions)
+        val loopBodies = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.CONTROL))
+            LoopReturns.inlineTerminalBranches(functions, regions, fusion.macros.values) else regions
+        val forwarded = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS))
+            TemporaryCopies.afterLoopInlining(loopBodies, regions, fusion.macros) else loopBodies
+        val scheduler = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.FRAMES) &&
+            Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }) SchedulerRuntime.nativeTickBody() else null
+        val framePlanned = if (scheduler != null) SchedulerFrameElision.run(forwarded, scheduler) else forwarded
+        // Both SNBT command text and direct NBT text interpretation arrived with heterogeneous lists.
+        val nativeTextComponents = TargetCapabilities.forVersion(Project.config.version)?.heterogeneousLists == true
+        val textCalls = if (cleanup && config.enabled(PassIds.COMMANDS) && canEvaluateConstantCalls(config) && nativeTextComponents) {
+            val builders = functions.filter { it.returnType == MCFPPBaseType.JsonText && it.backendValid != false }
+                .mapTo(hashSetOf()) { it.namespaceID.toString() }
+            LiteralTextCalls(forwarded, builders)
+        } else null
         val retained = Collections.newSetFromMap(IdentityHashMap<Function, Boolean>()).apply {
             addAll(FunctionInventory.all())
         }
         for (function in functions) {
             if (function !in retained) continue
-            val input = regions.getValue(function.namespaceID.toString())
-            val planned = if (cleanup && Project.config.optimization.enabled(PassIds.FRAMES)) MinecraftFramePlanning.run(input) else input
-            val output = if (cleanup && Project.config.optimization.enabled(PassIds.COMMANDS)) MinecraftCleanup.run(planned) else planned
+            val body = framePlanned.getValue(function.namespaceID.toString())
+            val input = textCalls?.run(body) ?: body
+            val planned = if (cleanup && config.enabled(PassIds.FRAMES)) MinecraftFramePlanning.run(input,
+                removeLocalWrites = !Project.config.debugInfo && config.enabled(PassIds.DEAD),
+                inlineStoredText = nativeTextComponents && config.enabled(PassIds.COMMANDS) && config.enabled(PassIds.CONSTANTS) &&
+                    top.mcfpp.CompileSettings.foldIRConstants) else input
+            val output = if (cleanup && config.enabled(PassIds.COMMANDS)) {
+                val cleaned = MinecraftCleanup.run(planned)
+                if (Project.config.debugInfo) cleaned else FrameLiterals.run(cleaned)
+            } else planned
             function.minecraftIR = output
             if (Project.config.debugInfo) continue
-            // Retain Comment instances so comment-level filtering still happens at publication.
-            val comments = function.commands.filterIsInstance<Comment>().associateBy { it.toString() }
+            // Preserve comment levels and the provenance of surviving literal assignments for the linker.
+            val annotatedCommands = function.commands.filter { it is Comment || it is ScoreLiteralAssignment || it is ReferenceDescriptorAssignment }
+                .associateBy { it.toString() }
             function.commands.clear()
-            output.forEach { function.commands.add(comments[it.render()] ?: Command(it.render())) }
+            output.forEach { function.commands.add(annotatedCommands[it.render()] ?: Command(it.render())) }
         }
         Project.macroFunction.replaceAll { _, body ->
             val ir = body.lines().map(MinecraftLowering::lower)
             (if (cleanup && Project.config.optimization.enabled(PassIds.COMMANDS)) MinecraftCleanup.run(ir) else ir).joinToString("\n") { it.render() }
+        }
+    }
+
+    private fun scalarReturns(functions: List<Function>): Map<String, MinecraftLocation.Score> = buildMap {
+        for (function in functions) {
+            if (!function.optimizedScalar || !function.bodyCompiled || function.backendValid != true) continue
+            val objective = when (function.returnType) {
+                MCFPPBaseType.Int -> "mcfpp_default"
+                MCFPPBaseType.Bool -> "mcfpp_boolean"
+                else -> continue
+            }
+            val binding = function.returnVar.storageBinding ?: continue
+            if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED) continue
+            put(function.namespaceID.toString(), MinecraftLocation.Score(scoreName(function, "\$return"), objective))
+        }
+    }
+
+    private fun staticFloatFrames(functions: List<Function>): Map<String, MinecraftLocation.Nbt> = buildMap {
+        for (function in functions) {
+            if (function.returnType != MCFPPBaseType.Float || function.backendValid != true) continue
+            val frame = staticFrame(function) ?: continue
+            val storage = (frame.source as StorageSource).storage
+            put(function.namespaceID.toString(), MinecraftLocation.Nbt("storage", storage, frame.pathToCommandPart().toString()))
         }
     }
 }

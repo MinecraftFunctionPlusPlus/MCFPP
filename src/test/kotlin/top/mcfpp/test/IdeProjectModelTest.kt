@@ -3,6 +3,7 @@ package top.mcfpp.test
 import com.alibaba.fastjson2.JSON
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.project.ProjectTemplates
+import top.mcfpp.project.toml
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
@@ -13,7 +14,8 @@ class IdeProjectModelTest {
     @Test fun exportsStandaloneJsonAndReusesLockedOfflineState() {
         val root = Files.createTempDirectory("mcfpp-ide-model-")
         try {
-            ProjectTemplates.create(root, false)
+            val definition = ProjectTemplates.create(root, false)
+            Files.writeString(definition.file, toml(definition.values - "version"))
             fun export(vararg flags: String): Pair<Int, String> {
                 val output = StringWriter()
                 val errors = StringWriter()
@@ -23,6 +25,7 @@ class IdeProjectModelTest {
             }
             val model = JSON.parseObject(export().second)
             assertEquals(1, model.getIntValue("schema"))
+            assertEquals("26.3", model.getString("minecraftVersion"))
             assertEquals(root.toString(), model.getString("root"))
             assertEquals(root.resolve("src/main/mcfpp").toString(), model.getString("sourcePath"))
             assertFalse(model.getBooleanValue("mniEnabled"))

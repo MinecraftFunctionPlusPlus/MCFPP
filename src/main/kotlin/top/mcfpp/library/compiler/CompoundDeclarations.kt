@@ -9,6 +9,7 @@ import top.mcfpp.core.lang.MCNumber
 import top.mcfpp.core.lang.OnScoreboard
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
+import top.mcfpp.library.api.LibraryImportException
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.*
 import top.mcfpp.model.Member
@@ -476,7 +477,11 @@ object CompoundDeclarations {
             is OperatorDeclaration -> bindings.reference(declaration.implementation) as Function
             is EnumDeclaration -> (shell.value as CompilerEnum).also { enumeration ->
                 enumeration.annotations.addAll(common.annotations.map(bindings::annotation))
-                declaration.members.forEach { enumeration.addMember(bindings.shell(it).value as EnumMember) }
+                for (entry in declaration.members) {
+                    enumeration.addMember(bindings.shell(entry).value as EnumMember) { message ->
+                        throw LibraryImportException("LIB_DECL_CONFLICT", "$message. Recompile the library with unique enum bindings.")
+                    }
+                }
             }
             is EnumMemberDeclaration -> {
                 require(declaration.ordinal in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Enum ordinal exceeds the current compiler's integer domain" }

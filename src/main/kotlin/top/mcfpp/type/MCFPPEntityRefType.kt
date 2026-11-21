@@ -5,7 +5,7 @@ import top.mcfpp.core.lang.entity.EntityRefVar
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.nbt.tags.primitive.StringTag
 
-/** A persistent entity identity. The stored value is UUID text, independent of a template instance. */
+/** A persistent entity identity encoded as UUID text or four UUID words, independent of a template instance. */
 class MCFPPEntityRefType(val templateArgument: MCFPPType) : MCFPPType(arrayListOf(MCFPPBaseType.Object)), MCFPPTypeWithGeneric {
     val templateType: MCFPPDataTemplateType get() = templateArgument as MCFPPDataTemplateType
     override val generic: List<MCFPPType> get() = listOf(templateArgument)

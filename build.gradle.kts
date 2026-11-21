@@ -36,6 +36,14 @@ repositories {
     maven("https://nexus.mcfpp.top/repository/maven-releases/")
 }
 
+configurations.implementation {
+    // Gradle's built-in antlr plugin adds the full ANTLR tool (including 25MB ICU4J) to implementation;
+    // keep only antlr4-runtime on the runtime classpath.
+    exclude(group = "org.antlr", module = "antlr4")
+}
+
+val log4jVersion = "2.25.3"
+
 dependencies {
     add(apiDocumentation.implementationConfigurationName, kotlin("compiler-embeddable"))
     add(apiDocumentation.implementationConfigurationName, "com.alibaba.fastjson2:fastjson2:2.0.28")
@@ -48,26 +56,26 @@ dependencies {
     runtimeOnly("moe.afox.mcfpm:mcfpp-adapter:$mcfpmVersion")
     runtimeOnly("moe.afox.mcfpm:repository-maven:$mcfpmVersion")
     implementation("org.tomlj:tomlj:1.1.1")
-    implementation("com.fasterxml.jackson.core:jackson-core:2.20.2")
     // Kotlin
     implementation(kotlin("reflect"))
     implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
     testImplementation(kotlin("test"))
     testImplementation(kotlin("script-runtime"))
+    testImplementation("com.esotericsoftware:kryo:5.6.2")
 
     // Apache
-    implementation("org.apache.groovy:groovy-all:4.0.11")
-    implementation("org.apache.logging.log4j:log4j-api:2.20.0")
-    implementation("org.apache.logging.log4j:log4j-core:2.25.3")
-    implementation("org.apache.logging.log4j:log4j-slf4j-impl:2.20.0")
+    implementation("org.apache.logging.log4j:log4j-api:$log4jVersion")
+    implementation("org.apache.logging.log4j:log4j-core:$log4jVersion")
+    implementation("org.apache.logging.log4j:log4j-slf4j-impl:$log4jVersion")
     implementation("org.apache.commons:commons-lang3:3.18.0")
 
-    // Google
+    // Required at runtime by top.mcfpp:nbt:1.0 (whose published POM omits transitive deps);
+    // Shadow minimize trims unused classes from the distribution JAR.
     implementation("com.google.guava:guava:33.4.5-jre")
+    implementation("it.unimi.dsi:fastutil:8.5.12")
 
     // Mojang
     implementation("com.mojang:brigadier:1.3.10")
-    implementation("com.mojang:datafixerupper:8.0.16")
 
     // CommonMark
     implementation("org.commonmark:commonmark:0.24.0")
@@ -77,13 +85,12 @@ dependencies {
     implementation("fr.brouillard.oss:commonmark-ext-notifications:1.1.0")
 
     // Others
-    implementation("org.openjdk.nashorn:nashorn-core:15.4")
     implementation("info.debatty:java-string-similarity:2.0.0")
     implementation("com.alibaba.fastjson2:fastjson2:2.0.28")
-    implementation("com.esotericsoftware:kryo:5.6.2")
     implementation("top.mcfpp:nbt:1.0")
     implementation("info.picocli:picocli:4.7.7")
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.debug:0.22.0")
+    implementation("org.antlr:antlr4-runtime:4.13.1")
     antlr("org.antlr:antlr4:4.13.1")
 }
 
@@ -100,6 +107,19 @@ tasks.register<JavaExec>("exportKotlinApiDocs") {
     inputs.file(sourceRoot.file("top/mcfpp/command/Command.kt"))
     outputs.file(destination)
     args(sourceRoot.asFile.absolutePath, destination.get().asFile.absolutePath, "$GROUP:mni-api@$VERSION")
+}
+
+tasks.register<JavaExec>("exportStdlibProviderDocs") {
+    group = "documentation"
+    description = "Index KDoc on Kotlin providers used by the standard library."
+    dependsOn(apiDocumentation.classesTaskName)
+    classpath = apiDocumentation.runtimeClasspath
+    mainClass.set("top.mcfpp.tools.KotlinApiDocsKt")
+    val sourceRoot = layout.projectDirectory.dir("src/main/kotlin")
+    val destination = layout.buildDirectory.file("docs/stdlib-providers.json")
+    inputs.dir(sourceRoot.dir("top/mcfpp/mni"))
+    outputs.file(destination)
+    args(sourceRoot.asFile.absolutePath, destination.get().asFile.absolutePath, "$GROUP:stdlib@$VERSION", "--providers")
 }
 
 tasks.register<JavaExec>("analyzeKotlinApiSnippets") {
@@ -126,6 +146,18 @@ tasks.register<JavaExec>("exportMcfppApiDocs") {
     inputs.dir(sourceRoot)
     outputs.file(destination)
     args(sourceRoot.asFile.absolutePath, destination.get().asFile.absolutePath, "$GROUP:stdlib@$VERSION")
+}
+
+tasks.register<JavaExec>("exportStdlibApiDocs") {
+    group = "documentation"
+    description = "Compile the standard library from source and export its API inventory."
+    dependsOn(tasks.compileKotlin, tasks.compileJava)
+    classpath = files(sourceSets.main.get().output.classesDirs, "src/main/resources") + configurations.runtimeClasspath.get()
+    mainClass.set("top.mcfpp.doc.StdlibApiDocs")
+    val destination = layout.buildDirectory.file("docs/stdlib-api.json")
+    args(projectDir.absolutePath, destination.get().asFile.absolutePath, VERSION,
+        providers.gradleProperty("stdlibDocTarget").getOrElse("26.3"))
+    maxHeapSize = "3g"
 }
 
 tasks.shadowJar {
@@ -263,6 +295,56 @@ tasks.register<Jar>("mniExamplesJar") {
     from(layout.buildDirectory.dir("classes/kotlin/test")) { include("example/**") }
 }
 
+val editorMetadataDir = layout.buildDirectory.dir("generated/editor-metadata")
+val exportEditorValueMembers by tasks.registering(JavaExec::class) {
+    group = "build"
+    description = "Export builtin value-member @MNIFunction signatures for lightweight editor tooling."
+    dependsOn(tasks.compileKotlin, tasks.compileJava)
+    classpath = files(sourceSets.main.get().output.classesDirs) + configurations.runtimeClasspath.get()
+    mainClass.set("top.mcfpp.doc.EditorValueMembersExporter")
+    val destination = editorMetadataDir.map { it.file("editor/value-members.json") }
+    outputs.file(destination)
+    doFirst {
+        args = listOf(destination.get().asFile.absolutePath)
+    }
+}
+
+val editorRuntimeJar by tasks.registering(Jar::class) {
+    group = "build"
+    description = "Lightweight compiler syntax, library-model, and editor metadata JAR for LSP and IDE plugins."
+    dependsOn(tasks.compileKotlin, tasks.compileJava, exportEditorValueMembers)
+    archiveClassifier.set("editor")
+    from(sourceSets.main.get().output.classesDirs) {
+        include(
+            "top/mcfpp/antlr/**",
+            "top/mcfpp/library/format/**",
+            "top/mcfpp/library/model/**",
+            "top/mcfpp/library/syntax/**",
+            "top/mcfpp/backend/NbtEncoding*.class",
+            "top/mcfpp/model/compound/EnumBindings*.class",
+        )
+    }
+    from(editorMetadataDir)
+    from("src/main/resources") {
+        include("testing/assertions.mcfpp")
+    }
+    from({
+        configurations.runtimeClasspath.get().filter { it.name.startsWith("nbt-") }.map { zipTree(it) }
+    }) {
+        exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/MANIFEST.MF")
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+val stdlibIndexJar by tasks.registering(Jar::class) {
+    group = "build"
+    description = "Standalone standard-library bin.mclib archive for language server distributions."
+    archiveClassifier.set("stdlib-index")
+    from("src/main/resources") {
+        include("datapack/bin.mclib", "datapack/targets/*/bin.mclib")
+    }
+}
+
 val sourcesJar by tasks.registering(Jar::class) {
     archiveClassifier.set("sources")
     from("src/main/java")
@@ -320,7 +402,7 @@ val releaseShadowJar by tasks.registering(ShadowJar::class) {
             module.group == "org.apache.logging.log4j" || module.group == "moe.afox.mcfpm" ||
                 module.group == "org.jetbrains.kotlin" &&
                     (module.name == "kotlin-reflect" || module.name.startsWith("kotlin-stdlib")) ||
-                module.group == "top.mcfpp" && module.name == "nbt" || module.group == "org.openjdk.nashorn"
+                module.group == "top.mcfpp" && module.name == "nbt"
         }.map { it.file }
     })
     toMinimize.setFrom(project.configurations.runtimeClasspath.get() - apiJars)

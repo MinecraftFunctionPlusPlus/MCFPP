@@ -1,8 +1,18 @@
 package top.mcfpp.io
 
 import top.mcfpp.Project
+import top.mcfpp.command.FloatProviders
 import top.mcfpp.model.Native
+import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.FoldAccumulatorScores
+import top.mcfpp.optimization.LinkedFramePlanning
+import top.mcfpp.optimization.PassIds
+import top.mcfpp.optimization.ScalarCallbackInlining
+import top.mcfpp.optimization.ScoreLiteralAssignment
+import top.mcfpp.optimization.ScoreLiteralPooling
+import top.mcfpp.optimization.StaticFloatArguments
+import top.mcfpp.type.MCFPPBaseType
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Comparator
@@ -104,6 +114,8 @@ internal object DatapackLinker {
             if (function.commands.isNotEmpty()) resources[path] = function.cmdStr.toByteArray()
             if (function.namespace in GlobalScope.localNamespaces) roots[path] = "project function"
         }
+        for ((name, body) in Project.macroFunction)
+            resources["mcfpp/function/dynamic/$name.mcfunction"] = body.toByteArray()
         for (tag in GlobalScope.functionTags.values) {
             val path = "${tag.namespace}/tags/function/${tag.identifier}.json"
             resources[path] = merge(resources, mapOf(path to tag.tagJSON.toByteArray())).getValue(path)
@@ -125,17 +137,76 @@ internal object DatapackLinker {
             path in userResources || path in PackEntrypoints.resources() || path.substringBefore('/') in GlobalScope.localNamespaces || "/tags/" in path
         }.associateWith { if (it in userResources) "project resource" else "project function or event tag" }
         val plan = resolve(resources, roots)
-        generated.keys.filter { it !in plan.retained }.forEach { Files.delete(data.resolve(it)) }
-        plan.retained.keys.forEach { path ->
+        val overrides = userResources + Project.config.resourceOverrides
+        val pooled = if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES)) {
+            val load = Project.projectLoad.namespaceID.toString()
+            val loadPath = "${load.substringBefore(':')}/function/${load.substringAfter(':')}.mcfunction"
+            val assignments = FunctionInventory.all().mapNotNull { function ->
+                val id = function.namespaceID
+                val path = "${id.namespace}/function/${id.identifier}.mcfunction"
+                if (path !in plan.retained || path !in generated || path in overrides) return@mapNotNull null
+                val literals = function.commands.filterIsInstance<ScoreLiteralAssignment>().mapTo(hashSetOf()) { it.toString() }
+                if (literals.isEmpty()) null else path to literals
+            }.toMap()
+            if (loadPath !in generated || loadPath in overrides || assignments.isEmpty()) emptyMap()
+            else ScoreLiteralPooling.replacements(plan.retained.keys.associateWith(resources::getValue), assignments, load)
+        } else emptyMap()
+        val inlined = if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.INLINE, 2)) {
+            val callbacks = linkedMapOf<String, String>()
+            val loops = linkedSetOf<String>()
+            for (function in FunctionInventory.all()) {
+                val target = function.namespaceID.toString()
+                val path = ScalarCallbackInlining.functionPath(target)
+                if (path !in generated || path !in plan.retained || path in overrides || function.namespace !in GlobalScope.localNamespaces) continue
+                if (function.optimizedScalar && function.isDerivedImplementation) callbacks[target] = path
+                if (function is NoStackFunction && function.identifier.startsWith("loop_header_")) loops.add(path)
+            }
+            ScalarCallbackInlining.run(plan.retained.keys.associateWith { pooled[it] ?: resources.getValue(it) }, callbacks, loops)
+        } else ScalarCallbackInlining.Result()
+        val retained = plan.retained - inlined.omitted
+        val folded = if (inlined.replacements.isNotEmpty() && Project.config.optimization.enabled(PassIds.COPIES)) {
+            val wrappers = FunctionInventory.all().asSequence().filter { function ->
+                function.isCollectionHelper && function.actualCallBody && function.identifier.startsWith("list_fold_") &&
+                    function.returnType == MCFPPBaseType.Int
+            }.map { ScalarCallbackInlining.functionPath(it.namespaceID.toString()) }
+                .filter { it in generated && it in retained && it !in overrides }.toSet()
+            val linked = retained.keys.associateWith { inlined.replacements[it] ?: pooled[it] ?: resources.getValue(it) }
+            FoldAccumulatorScores.replacements(linked, wrappers, inlined.replacements.keys)
+        } else emptyMap()
+        val arguments = if (!Project.config.debugInfo && FloatProviders.enabled &&
+            Project.config.optimization.enabled(PassIds.COPIES) && Project.config.optimization.enabled(PassIds.PROVIDERS)) {
+            val callbacks = hashSetOf<String>()
+            val floatParameters = hashMapOf<String, Set<String>>()
+            for (function in FunctionInventory.all()) {
+                val id = function.namespaceID.toString()
+                val path = ScalarCallbackInlining.functionPath(id)
+                if (path !in retained || path !in generated || path in overrides || function.namespace !in GlobalScope.localNamespaces) continue
+                if (function.isDerivedImplementation && function.identifier.startsWith("lambda_")) callbacks.add(id)
+                if (function.optimizedStaticFrame != null) {
+                    val fields = function.normalParams.filter { it.type == MCFPPBaseType.Float }.mapTo(hashSetOf()) { it.identifier }
+                    if (fields.isNotEmpty()) floatParameters[id] = fields
+                }
+            }
+            StaticFloatArguments.replacements(retained.keys.associateWith {
+                folded[it] ?: inlined.replacements[it] ?: pooled[it] ?: resources.getValue(it)
+            }, callbacks, floatParameters)
+        } else emptyMap()
+        fun linked(path: String) = arguments[path] ?: folded[path] ?: inlined.replacements[path] ?: pooled[path] ?: resources.getValue(path)
+        val frames = if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COMMANDS)) {
+            val config = Project.config.optimization
+            LinkedFramePlanning.replacements(retained.keys.associateWith(::linked), generated.keys.intersect(retained.keys) - overrides,
+                FunctionInventory.all().toList(), config)
+        } else emptyMap()
+        generated.keys.filter { it !in retained }.forEach { Files.delete(data.resolve(it)) }
+        retained.keys.forEach { path ->
             val output = data.resolve(path).normalize()
             require(output.startsWith(data.normalize())) { "Invalid datapack resource path: $path" }
             Files.createDirectories(output.parent)
-            Files.write(output, resources.getValue(path))
+            Files.write(output, frames[path] ?: linked(path))
         }
         Files.walk(data).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { directory ->
             if (directory != data && Files.isDirectory(directory)) Files.list(directory).use { if (!it.findAny().isPresent) Files.delete(directory) }
         } }
-        IrTextDump.link(plan)
-        return plan
+        return Plan(retained, plan.omitted + inlined.omitted).also(IrTextDump::link)
     }
 }

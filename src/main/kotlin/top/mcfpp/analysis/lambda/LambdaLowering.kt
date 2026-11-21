@@ -13,6 +13,9 @@ import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.Void
+import top.mcfpp.core.lang.bool.BaseBool
+import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
@@ -128,7 +131,12 @@ internal object LambdaLowering {
             val local = if (binding != null && binding !is top.mcfpp.analysis.StructuredNameBinding.Functions)
                 top.mcfpp.analysis.StructuredBindings.variable(requireNotNull(boundSite), Function.currFunction) as? FunctionValue
                 else if (binding == null && !name.contains(':')) Function.currFunction.scope.getVar(name) as? FunctionValue else null
-            val callable = local?.let { StorageAccess.capture(it) as? FunctionValue ?: return fail("Cannot read callable '$name'") }
+            val fixedTarget = local?.let(::targetWithoutEnvironment)
+            val callable = local?.let {
+                val loaded = if (fixedTarget == null) StorageAccess.capture(it) else StorageAccess.read(it)
+                if (loaded.isError) return loaded
+                loaded as? FunctionValue ?: return fail("Cannot read callable '$name'")
+            }
             val readonly = syntax?.readOnlyArgs()?.expressionList()?.expression().orEmpty().map {
                 MCFPPReadonlyExprVisitor().visit(it) ?: return fail("Readonly argument is not concrete")
             }
@@ -192,7 +200,9 @@ internal object LambdaLowering {
                 args += captured
                 cache += captured
             }
-            if (callable != null) return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) { invoke(callable, args) }
+            if (callable != null) return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) {
+                invoke(callable, args, destination = null, fixedTarget = fixedTarget)
+            }
             val selected = ParameterMatcher.selectDeclaredTypes(declarations,
                 if (boundCandidates != null) declarations.firstOrNull()?.identifier ?: name else name, supplied, args.map { it.type })
             val target = when (selected) {
@@ -225,36 +235,43 @@ internal object LambdaLowering {
         }
     }
 
-    fun invoke(value: FunctionValue, arguments: List<Var<*>>): Var<*> {
+    fun invoke(value: FunctionValue, arguments: List<Var<*>>): Var<*> = invoke(value, arguments, null)
+
+    internal fun targetWithoutEnvironment(value: FunctionValue): Function? {
+        if (top.mcfpp.Project.config.debugInfo ||
+            !top.mcfpp.Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.SAVES) ||
+            value.candidates().size != 1) return null
+        val signature = value.type as MCFPPFunctionType
+        return value.knownTarget()?.takeIf { it.normalParams.size == signature.parameters.size }
+    }
+
+    internal fun invokeBooleanInto(value: FunctionValue, arguments: List<Var<*>>, destination: NBTPath) {
+        val result = invoke(value, arguments, destination)
+        if (result is BaseBool) StorageAccess.encodeTo(destination, result)
+    }
+
+    private fun invoke(value: FunctionValue, arguments: List<Var<*>>, destination: NBTPath?, fixedTarget: Function? = null): Var<*> {
         val signature = value.type as MCFPPFunctionType
         if (arguments.size != signature.parameters.size || arguments.indices.any {
                 TypeRelations.resolveImplicitConversion(arguments[it].type, signature.parameters[it]) == null })
             return fail("Arguments do not match function value '${signature.typeName}'")
+        if (fixedTarget != null) return invokeKnown(value, arguments, fixedTarget, destination)
         val targets = value.knownTargets()
         if (targets.isEmpty()) return fail("Function value '${value.identifier}' requires finite compiler-known callable targets; " +
             "arbitrary string addresses and loading persistent callable data are not supported")
         if (targets.size > 1) return LambdaDispatch.invoke(value, arguments, targets)
         val target = targets.single()
-        if (StorageAccess.snapshot(value) == null) {
-            StorageAccess.materialize(value)
-            val path = StorageAccess.ensure(value).path.memberIndex("target")
-            val probe = top.mcfpp.lib.NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
-            val different = top.mcfpp.core.lang.MCInt()
-            Function.addCommand("execute unless data ${path.toCommandPart()} run return fail")
-            Function.addCommand(top.mcfpp.command.Commands.dataSetFrom(probe, path))
-            Function.addCommand(top.mcfpp.command.Command("execute store success score ${different.name} ${different.sbObject} run")
-                .build(top.mcfpp.command.Commands.dataSetValue(probe,
-                    top.mcfpp.nbt.tags.primitive.StringTag(target.namespaceID.toString()))))
-            Function.addCommand("execute if score ${different.name} ${different.sbObject} matches 1 run return fail")
-        }
-        return invokeKnown(value, arguments, target)
+        return invokeKnown(value, arguments, target, destination)
     }
 
-    internal fun invokeKnown(value: FunctionValue, arguments: List<Var<*>>, target: Function): Var<*> {
+    internal fun invokeKnown(
+        value: FunctionValue, arguments: List<Var<*>>, target: Function, destination: NBTPath? = null,
+    ): Var<*> {
         val signature = value.type as MCFPPFunctionType
         Function.currFunction.recordCall(target)
         val actualArguments = if (target.normalParams.size == signature.parameters.size + 1)
             arguments + value.environment() else arguments
+        if (destination != null && target.tryInvokeBooleanInto(actualArguments, destination)) return Void
         val returned = target.invoke(actualArguments, null)
         return if (signature.result == MCFPPPrivateType.Void || returned.isError) returned else returned.implicitCast(signature.result)
     }

@@ -25,15 +25,15 @@ class FunctionTag(namespace: String?, var identifier: String): Serializable {
         get() = "$namespace:$identifier"
 
     val tagJSON: String
-        get() {
-            val json = JSONObject()
-            val values = JSONArray()
-            for (f in functions) {
-                values.add(f.namespaceID.toString())
-            }
-            json["values"] = values
-            return json.toString(JSONWriter.Feature.PrettyFormat)
-        }
+        get() = render(functions)
+
+    internal fun render(entries: Iterable<Function>): String {
+        val json = JSONObject()
+        val values = JSONArray()
+        for (function in entries) values.add(function.namespaceID.toString())
+        json["values"] = values
+        return json.toString(JSONWriter.Feature.PrettyFormat)
+    }
 
     init {
         if(namespace == null){

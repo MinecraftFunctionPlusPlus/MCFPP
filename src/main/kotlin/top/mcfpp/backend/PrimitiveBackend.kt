@@ -10,6 +10,7 @@ import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.command.ScoreComparison
 import top.mcfpp.core.lang.MCFloat
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
@@ -21,6 +22,9 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.optimization.PassIds
+import top.mcfpp.optimization.RuntimeValues
+import top.mcfpp.optimization.ScoreLiteralAssignment
 import top.mcfpp.optimization.references
 import top.mcfpp.optimization.resultReferences
 import top.mcfpp.type.*
@@ -41,14 +45,17 @@ internal class PrimitiveBackend(
 ) {
     private var blockId = 0
     private val commands = mutableListOf<String>()
+    private var scratchReferenced = false
     val materializedPlaces = hashSetOf<Place>()
     private data class Score(val name: String, val objective: String) { override fun toString() = "$name $objective" }
+    private data class ScoreArgument(val source: Score, val delta: Int? = null)
     private val results = mutableMapOf<Int, Score>()
     private val nbtResults = mutableMapOf<Int, NBTPath>()
     private val fusedFloats = ir.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Binary>()
         .filter { it.result in ir.fusedFloatResults }.associateBy { it.result }
     private val viewResults = mutableMapOf<Int, ValueRef.TypedView>()
     private val constants = mutableMapOf<Pair<TypeId, CompilerValue>, Score>()
+    private val literalAssignments = hashSetOf<String>()
     private val symbols = bindings.symbols.values.associateBy { it.id } + ir.declarations
     private val storageNames = ir.declarations.mapValues { it.value.name } + bindings.symbols.entries.associate { it.value.id to it.key }
     private val types = bindings.types + ir.boundTypes
@@ -58,12 +65,20 @@ internal class PrimitiveBackend(
     private val scorePlaces = hashSetOf<Place>()
     private val liveAtCalls = top.mcfpp.optimization.ResultLiveness.atCalls(ir, facts.entries.keys)
     private val livePlacesAtCalls = top.mcfpp.optimization.StorageLiveness.atCalls(ir)
+    private val unmaterializedFloats = if (!Project.config.debugInfo && FloatProviders.enabled &&
+        Project.config.optimization.enabled(PassIds.DEAD)) top.mcfpp.optimization.StorageLiveness.unobservedFloatConstants(ir)
+    else emptySet()
     private var callNumber = 0
     private val program = top.mcfpp.optimization.ProgramAnalysis(graph)
     private val optimizeSaves = Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.SAVES)
     private val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(function)
     private val backendRuntime = ir.runtimeValues
-    private val optimizeCopies = Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COPIES)
+    private val optimizeCopies = Project.config.optimization.enabled(PassIds.COPIES)
+    private val fuseBranchComparisons = !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COMMANDS) &&
+        top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun == true
+    private val comparisons = setOf("<", "<=", ">", ">=", "==", "!=")
+    private val destructiveArithmetic = setOf("+", "-", "*", "/", "%", "&&")
+    private val commutativeArithmetic = setOf("+", "*", "&&")
     private val resultUses = ir.blocks.flatMap { block ->
         block.instructions.flatMap { it.references() } + when (val exit = block.terminator) {
             is Terminator.Return -> exit.value?.resultReferences().orEmpty()
@@ -82,6 +97,26 @@ internal class PrimitiveBackend(
                 exit.value == ValueRef.Result(instruction.type, instruction.result)) put(instruction.result, returnScore(function))
         }
     }
+    private val reusableParameterScores: Map<Int, Score> = if (optimizeCopies && !Project.config.debugInfo &&
+        function.optimizedScalar && function.isDerivedImplementation) {
+        val liveAfter = top.mcfpp.optimization.StorageLiveness.afterArithmetic(ir)
+        buildMap {
+            for (block in ir.blocks) for ((index, instruction) in block.instructions.withIndex()) {
+                if (instruction !is Instruction.Binary || instruction.operation !in destructiveArithmetic ||
+                    instruction.result in scoreDestinations || resultUses[instruction.result] != 1) continue
+                val read = block.instructions.getOrNull(index - 1) as? Instruction.Read ?: continue
+                if (instruction.left != ValueRef.Result(read.type, read.result) || instruction.type != read.type ||
+                    resultUses[read.result] != 1 || read.place.root !in ir.parameters || read.place.root in ir.externalRoots ||
+                    symbols[read.place.root]?.forceRuntime != false || !RuntimeValues.scalarRoot(read.location, symbols)) continue
+                if (liveAfter.getValue(block.id to index).any { it.overlaps(read.place) }) continue
+                // The result borrows the parameter until the next consumer, before that slot can be written again.
+                val next = nextExecutable(block, index) ?: continue
+                val source = place(read.place)
+                if (next is Instruction.Binary && scoreDestinations[next.result] == source) continue
+                if (instruction.result in next.references()) put(instruction.result, source)
+            }
+        }
+    } else emptyMap()
     private fun frame(offset: Int = 0) = staticFrame ?: NBTPath.stack.intIndex(offset)
     private fun calleeFrame(target: Function) = top.mcfpp.optimization.OptimizationPipeline.staticFrame(target) ?: NBTPath.stack.intIndex(0)
     private fun returnScore(target: Function) = Score(top.mcfpp.optimization.OptimizationPipeline.scoreName(target, "\$return"), objective(target.returnType.typeId))
@@ -94,9 +129,44 @@ internal class PrimitiveBackend(
         return null
     }
 
-    private fun mayReuseRead(instruction: Instruction.Read, block: BasicBlock, position: Int): Boolean {
-        if (!optimizeCopies || resultUses[instruction.result] != 1 ||
-            !top.mcfpp.optimization.RuntimeValues.scalarRoot(instruction.location, symbols)) return false
+    private fun branchComparison(block: BasicBlock): Instruction.Binary? {
+        if (!fuseBranchComparisons) return null
+        val exit = block.terminator as? Terminator.Branch ?: return null
+        val binary = block.instructions.lastOrNull { it !is Instruction.Declare } as? Instruction.Binary ?: return null
+        if (binary.operation !in comparisons || exit.condition != ValueRef.Result(bool, binary.result) ||
+            resultUses[binary.result] != 1 || !runtime(exit.condition)) return null
+        val type = binary.left.type
+        return binary.takeIf { type == binary.right.type && (type == int || type == bool || type == float && FloatProviders.enabled) }
+    }
+
+    private fun scoreComparison(instruction: Instruction.Binary): String {
+        val left = instruction.left
+        val right = instruction.right
+        val operation = instruction.operation
+        if (optimizeCopies && left.type == int && right.type == int) {
+            val literalRight = ((right as? ValueRef.Constant)?.value as? CompilerValue.Integral)?.value?.toInt()
+            val literalLeft = ((left as? ValueRef.Constant)?.value as? CompilerValue.Integral)?.value?.toInt()
+            if (literalRight != null) ScoreComparison.againstLiteral(operation, literalRight) { score(left).toString() }?.let { return it }
+            if (literalLeft != null) ScoreComparison.againstLiteral(operation, literalLeft, literalOnLeft = true) {
+                score(right).toString()
+            }?.let { return it }
+        }
+        return ScoreComparison.between(score(left).toString(), score(right).toString(), operation)
+    }
+
+    private fun mayReuseRead(instruction: Instruction.Read, block: BasicBlock, position: Int, comparison: Instruction.Binary?): Boolean {
+        if (!optimizeCopies || !RuntimeValues.scalarRoot(instruction.location, symbols)) return false
+        val uses = resultUses[instruction.result] ?: return false
+        if (uses > 1) return mayReuseRepeatedRead(instruction, block, position, uses)
+        if (comparison != null && instruction.result in comparison.references()) {
+            // Consecutive scalar reads do not change either operand before the branch.
+            for (index in position + 1..block.instructions.lastIndex) {
+                val next = block.instructions[index]
+                if (next === comparison) return true
+                if (next is Instruction.Declare) continue
+                if (next !is Instruction.Read || !RuntimeValues.scalarRoot(next.location, symbols)) break
+            }
+        }
         val reference = ValueRef.Result(instruction.type, instruction.result)
         return when (val next = nextExecutable(block, position)) {
             is Instruction.Binary -> instruction.result in next.references() &&
@@ -108,28 +178,66 @@ internal class PrimitiveBackend(
         }
     }
 
-    private fun immediateArithmetic(instruction: Instruction.Binary): Boolean {
-        if (!optimizeCopies || instruction.type != int || instruction.operation !in setOf("+", "-")) return false
+    private fun mayReuseRepeatedRead(read: Instruction.Read, block: BasicBlock, position: Int, uses: Int): Boolean {
+        val declaration = symbols.getValue(read.place.root)
+        if (Project.config.debugInfo || read.place !in initialized || declaration.forceRuntime ||
+            declaration.id in ir.externalRoots) return false
+        val source = place(read.place)
+        var remaining = uses
+        for (index in position + 1..block.instructions.lastIndex) {
+            val next = block.instructions[index]
+            when (next) {
+                is Instruction.Declare -> if (next.symbol.id == declaration.id) return false
+                is Instruction.Read -> if (!RuntimeValues.scalarRoot(next.location, symbols)) return false
+                is Instruction.Write -> if (!RuntimeValues.scalarRoot(next.location, symbols) || place(next.place) == source) return false
+                is Instruction.Binary -> {
+                    if (next.left.type !in setOf(int, bool) || next.right.type !in setOf(int, bool)) return false
+                    // A binary can write directly to a local before the corresponding IR Write.
+                    if (scoreDestinations[next.result] == source || reusableParameterScores[next.result] == source) return false
+                }
+                is Instruction.Call -> {
+                    // Scalar reentry preserves live result registers, including a borrowed local score.
+                    if (next.effect != Effect.Pure || !callTarget(next).optimizedScalar ||
+                        next.resultPlace?.overlaps(read.place) == true) return false
+                }
+                else -> return false
+            }
+            if (read.result in next.references() && --remaining == 0) return true
+        }
+        return false
+    }
+
+    private fun immediateScoreArgument(instruction: Instruction.Binary): ScoreArgument? {
+        if (!optimizeCopies || instruction.type != int || instruction.operation !in setOf("+", "-")) return null
         var operand = instruction.left
         var value = ((instruction.right as? ValueRef.Constant)?.value as? CompilerValue.Integral)?.value?.toInt()
         if (value == null && instruction.operation == "+") {
             value = ((instruction.left as? ValueRef.Constant)?.value as? CompilerValue.Integral)?.value?.toInt()
             operand = instruction.right
         }
-        if (value == null || value == Int.MIN_VALUE) return false
-        val source = score(operand)
-        val destination = scoreDestinations[instruction.result] ?: temporary(int)
-        results[instruction.result] = destination
-        if (destination != source) commands += "scoreboard players operation $destination = $source"
+        if (value == null || value == Int.MIN_VALUE) return null
         val delta = if (instruction.operation == "-") -value else value
-        commands += "scoreboard players ${if (delta < 0) "remove" else "add"} $destination ${kotlin.math.abs(delta)}"
-        return true
+        return ScoreArgument(score(operand), delta)
+    }
+
+    private fun assignScore(destination: Score, source: Score, delta: Int?) {
+        if (destination != source) commands += "scoreboard players operation $destination = $source"
+        if (delta != null) commands += "scoreboard players ${if (delta < 0) "remove" else "add"} $destination ${kotlin.math.abs(delta)}"
+    }
+
+    private fun canPassImmediateArgument(instruction: Instruction.Binary, block: BasicBlock, position: Int): Boolean {
+        if (Project.config.debugInfo || resultUses[instruction.result] != 1) return false
+        val call = nextExecutable(block, position) as? Instruction.Call ?: return false
+        return ValueRef.Result(int, instruction.result) in call.arguments &&
+            call.arguments.count { instruction.result in it.resultReferences() } == 1 && callTarget(call).optimizedScalar
     }
     private fun objective(type: TypeId) = if (type == int) "mcfpp_default" else "mcfpp_boolean"
+    private fun arithmeticDestination(instruction: Instruction.Binary): Score =
+        scoreDestinations[instruction.result] ?: reusableParameterScores[instruction.result] ?: temporary(instruction.type)
     private fun temporary(type: TypeId) = Score(TempPool.getVarIdentify(), objective(type))
     private fun place(place: Place): Score {
         val symbol = symbols.getValue(place.root)
-        return Score(top.mcfpp.optimization.OptimizationPipeline.scoreName(function, storageNames.getValue(place.root), place.root), objective(symbol.declaredType))
+        return Score(top.mcfpp.optimization.OptimizationPipeline.scoreName(function, storageNames.getValue(place.root), symbol), objective(symbol.declaredType))
     }
     fun address(place: Place): NBTPath = address(Location(place))
     fun address(location: Location): NBTPath {
@@ -167,7 +275,11 @@ internal class PrimitiveBackend(
         val score = place(place)
         StorageLayout.Scoreboard(score.name, score.objective)
     } else StorageLayout.Nbt(address(place).source.toString(), address(place).pathToCommandPart().toString())
-    private fun internal(name: String, frame: Int = 0) = frame(frame).memberIndex("\$ir").memberIndex(name)
+    private fun scratch(frame: Int = 0) = frame(frame).memberIndex("\$ir")
+    private fun internal(name: String, frame: Int = 0): NBTPath {
+        scratchReferenced = true
+        return scratch(frame).memberIndex(name)
+    }
     private fun legacyComponents(value: MCFloat) = LegacyFloatComparison.Components(
         "${value.sign.name} ${value.sign.sbObject}", "${value.int0.name} ${value.int0.sbObject}",
         "${value.int1.name} ${value.int1.sbObject}", "${value.exp.name} ${value.exp.sbObject}")
@@ -198,8 +310,11 @@ internal class PrimitiveBackend(
     }
     private fun computeFloat(result: Int, provider: String) {
         val destination = internal("float_$result")
-        emit(Command("data modify").build(destination.toCommandPart()).build("set compute default float $provider"))
+        computeFloat(destination, provider)
         nbtResults[result] = destination
+    }
+    private fun computeFloat(destination: NBTPath, provider: String) {
+        emit(Command("data modify").build(destination.toCommandPart()).build("set compute default float $provider"))
     }
     private fun convert(instruction: Instruction.Convert) {
         val value = instruction.value
@@ -207,7 +322,7 @@ internal class PrimitiveBackend(
         val result = ValueRef.Result(instruction.type, instruction.result)
         when {
             instruction.type == MCFPPNBTType.NBT.typeId || instruction.type == value.type -> encode(destination, value)
-            !runtime(result) -> emit(Commands.dataSetValue(destination, StorageAccess.snapshotTag(constant(result)!!, instruction.type)!!))
+            !runtime(result) -> emit(Commands.dataSetValue(destination, StorageAccess.snapshotTag(constant(result)!!, instruction.type, types)!!))
             value.type == MCFPPNBTType.Long.typeId && instruction.type == MCFPPNBTType.Double.typeId -> {
                 val input = internal("convert_input_${instruction.result}")
                 encode(input, value)
@@ -267,14 +382,19 @@ internal class PrimitiveBackend(
     }
     private fun emit(command: Command) {
         // Every dynamic address parameter belongs to this frame's IR slots.
-        commands += command.buildMacroFunction(frame().memberIndex("\$ir")).analyze()
+        if (command.isMacro) scratchReferenced = true
+        commands += command.buildMacroFunction(scratch()).analyze()
     }
     private fun encode(destination: NBTPath, value: ValueRef) {
         val existing = (value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
         if (existing != null) { emit(Commands.dataSetFrom(destination, existing)); return }
+        if (value is ValueRef.Result && value.instruction in fusedFloats && runtime(value)) {
+            computeFloat(destination, floatProvider(value))
+            return
+        }
         val known = constant(value)
         if (known != null && (value !is ValueRef.Result || value.instruction !in backendRuntime)) {
-            val tag = StorageAccess.snapshotTag(known, value.type) ?: error("Unsupported constant encoding")
+            val tag = StorageAccess.snapshotTag(known, value.type, types) ?: error("Unsupported constant encoding")
             emit(Commands.dataSetValue(destination, tag))
         } else {
             val tag = if (value.type == bool) "byte" else "int"
@@ -377,7 +497,11 @@ internal class PrimitiveBackend(
         }
         val known = constant(value) ?: error("Unmaterialized result $value")
         return constants.getOrPut(value.type to known) {
-            temporary(value.type).also { commands += "scoreboard players set $it ${number(known)}" }
+            temporary(value.type).also {
+                val assignment = "scoreboard players set $it ${number(known)}"
+                commands += assignment
+                if (value.type == int) literalAssignments.add(assignment)
+            }
         }
     }
 
@@ -387,45 +511,117 @@ internal class PrimitiveBackend(
         return Score(layout.player, layout.objective)
     }
 
-    private fun call(instruction: Instruction.Call, position: Int) {
+    private fun preservedRegisters(position: Int): Map<Score, Place?> = buildMap {
+        val livePlaces = livePlacesAtCalls[blockId to position].orEmpty()
+        for (location in storagePlaces) if (location in initialized && location in scorePlaces &&
+            (!optimizeSaves || livePlaces.any { it.overlaps(location) })) put(place(location), location)
+        val liveResults = liveAtCalls[blockId to position].orEmpty()
+        for ((id, score) in results) if (id in liveResults && score !in this) put(score, null)
+    }
+
+    private fun storeRegisters(saved: Map<Score, NBTPath>) {
+        for ((score, location) in saved)
+            commands += "execute store result ${location.toCommandPart()} int 1 run scoreboard players get $score"
+    }
+
+    private fun restoreRegisters(saved: Map<Score, NBTPath>) {
+        for ((score, location) in saved)
+            commands += "execute store result score $score run data get ${location.toCommandPart()} 1"
+    }
+
+    private fun mayUseReturnRegister(
+        instruction: Instruction.Call, block: BasicBlock, position: Int, returned: Score,
+    ): Boolean {
+        val result = instruction.result ?: return false
+        if (!optimizeCopies || Project.config.debugInfo || resultUses[result] != 1) return false
+        val reference = ValueRef.Result(instruction.returnType!!, result)
+        return when (val consumer = nextExecutable(block, position)) {
+            is Instruction.Binary -> {
+                val destination = scoreDestinations[consumer.result] ?: reusableParameterScores[consumer.result]
+                consumer.operation in destructiveArithmetic && (consumer.left == reference || consumer.right == reference &&
+                    (destination != returned || consumer.operation in commutativeArithmetic))
+            }
+            null -> function.optimizedScalar && (block.terminator as? Terminator.Return)?.value == reference
+            else -> false
+        }
+    }
+
+    private fun callScalar(
+        instruction: Instruction.Call, target: Function, block: BasicBlock, position: Int,
+        immediateArgument: Pair<Int, ScoreArgument>?,
+    ) {
+        val arguments = instruction.arguments.map { value ->
+            immediateArgument?.takeIf { value is ValueRef.Result && value.instruction == it.first }?.second
+                ?: ScoreArgument(score(value))
+        }
+        val saved = if (program.reaches(instruction.declaration, function.declarationId))
+            preservedRegisters(position).keys.withIndex().associate { (index, score) ->
+                score to NBTPath.stack.intIndex(0).memberIndex("spill_$index")
+            } else emptyMap()
+        if (saved.isNotEmpty()) {
+            // Reentry can overwrite this invocation's registers. Keep the spill in its own stack frame.
+            emit(Commands.stackIn())
+            storeRegisters(saved)
+        }
+        val parameters = target.normalParams.map { physical(target.scope.getVar(it.identifier)!!)!! }
+        val transfers = parameters.zip(arguments).filter { (destination, argument) ->
+            destination != argument.source || argument.delta != null
+        }
+        val written = hashSetOf<Score>()
+        val snapshots = hashMapOf<Score, Score>()
+        for ((destination, argument) in transfers) {
+            val source = argument.source
+            if (source in written) snapshots.getOrPut(source) {
+                Score(TempPool.getVarIdentify(), source.objective).also {
+                    commands += "scoreboard players operation $it = $source"
+                }
+            }
+            written.add(destination)
+        }
+        for ((destination, argument) in transfers)
+            assignScore(destination, snapshots[argument.source] ?: argument.source, argument.delta)
+        commands += "function ${target.namespaceID}"
+        val resultPlace = instruction.resultPlace?.takeIf {
+            !optimizeCopies || Project.config.debugInfo || it in storagePlaces
+        }
+        instruction.result?.let { result ->
+            val returned = returnScore(target)
+            val destination = if (resultPlace == null && returned !in saved && mayUseReturnRegister(instruction, block, position, returned))
+                returned else temporary(instruction.returnType!!)
+            if (destination != returned) commands += "scoreboard players operation $destination = $returned"
+            results[result] = destination
+        }
+        if (saved.isNotEmpty()) {
+            restoreRegisters(saved)
+            emit(Commands.stackOut())
+        }
+        if (resultPlace != null && instruction.result != null) {
+            commands += "scoreboard players operation ${place(resultPlace)} = ${results.getValue(instruction.result)}"
+            scorePlaces.add(resultPlace); initialized.add(resultPlace); materializedPlaces.add(resultPlace)
+        }
+    }
+
+    private fun callTarget(instruction: Instruction.Call) = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
+
+    private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?) {
         check(!instruction.provisional) { "An unresolved call cannot reach command generation" }
-        val target = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
+        val target = callTarget(instruction)
         if (target.typedIR == null && target.hasBody && !target.bodyCompiled && !target.bodyBeingCompiled)
             target.compileBody()
         function.recordCall(target)
         if (target.optimizedScalar) {
-            val arguments = instruction.arguments.map(::score)
-            target.normalParams.forEachIndexed { index, parameter ->
-                val destination = physical(target.scope.getVar(parameter.identifier)!!)!!
-                commands += "scoreboard players operation $destination = ${arguments[index]}"
-            }
-            commands += "function ${target.namespaceID}"
-            instruction.result?.let { result ->
-                val destination = temporary(instruction.returnType!!)
-                commands += "scoreboard players operation $destination = ${returnScore(target)}"
-                results[result] = destination
-                instruction.resultPlace?.let { place ->
-                    commands += "scoreboard players operation ${place(place)} = $destination"
-                    scorePlaces.add(place); initialized.add(place); materializedPlaces.add(place)
-                }
-            }
+            callScalar(instruction, target, block, position, immediateArgument)
             return
         }
         val id = callNumber++
         // Read snapshots and earlier argument results already live in the current frame.
         instruction.arguments.forEachIndexed { index, value -> encode(internal("arg_${id}_$index"), value) }
-        val saved = linkedMapOf<Score, NBTPath>()
         val clobbered = !optimizeSaves || program.effects[instruction.declaration]?.unknown != false ||
             program.reaches(instruction.declaration, function.declarationId)
-        val livePlaces = livePlacesAtCalls[blockId to position].orEmpty()
-        for (location in storagePlaces) if (clobbered && location in initialized && location in scorePlaces &&
-            (!optimizeSaves || livePlaces.any { it.overlaps(location) }))
-            saved[place(location)] = path(location)
-        val live = liveAtCalls[blockId to position].orEmpty()
-        for (value in (if (clobbered) results.filterKeys { it in live }.values else emptyList()).distinct())
-            saved.putIfAbsent(value, internal("spill_${id}_${saved.size}"))
-        for ((value, location) in saved)
-            commands += "execute store result ${location.toCommandPart()} int 1 run scoreboard players get $value"
+        val saved = if (clobbered) preservedRegisters(position).entries.withIndex().associate { (index, entry) ->
+            entry.key to (entry.value?.let(::path) ?: internal("spill_${id}_$index"))
+        } else emptyMap()
+        storeRegisters(saved)
         val staticTarget = top.mcfpp.optimization.OptimizationPipeline.staticFrame(target)
         if (staticTarget == null) emit(Commands.stackIn())
         else emit(Commands.dataSetValue(staticTarget, top.mcfpp.nbt.tags.CompoundTag()))
@@ -445,8 +641,7 @@ internal class PrimitiveBackend(
             emit(Commands.dataSetFrom(destination, calleeFrame(target).memberIndex("return")))
         }
         if (staticTarget == null) emit(Commands.stackOut())
-        for ((value, location) in saved)
-            commands += "execute store result score $value run data get ${location.toCommandPart()} 1"
+        restoreRegisters(saved)
         instruction.result?.let { result ->
             val location = internal("result_$id")
             if (nbt(instruction.returnType!!)) nbtResults[result] = location
@@ -509,6 +704,7 @@ internal class PrimitiveBackend(
             if (instruction is Instruction.Call && instruction.effect is Effect.Writes) storagePlaces.addAll(instruction.effect.places)
         }
         for (block in reachable) for (instruction in block.instructions.filterIsInstance<Instruction.Write>()) {
+            if (instruction.place.root in unmaterializedFloats) continue
             if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty() ||
                 instruction.place in storagePlaces || runtime(instruction.value) || symbols.getValue(instruction.place.root).forceRuntime) {
                 materializedPlaces.add(instruction.place)
@@ -546,9 +742,15 @@ internal class PrimitiveBackend(
         val hasControlFlow = ir.blocks.size > 1
         val supportsReturn = top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.functionReturnRun == true
         val exits = mutableListOf<Function.FrameExit>()
+        var scratchInitialization: Int? = null
+        scratchReferenced = false
         for (block in reachable) {
             blockId = block.id
             commands.clear()
+            literalAssignments.clear()
+            val comparison = branchComparison(block)
+            var branchClause: String? = null
+            var immediateArgument: Pair<Int, ScoreArgument>? = null
             val debugCommands = linkedMapOf<Int, top.mcfpp.debug.DebugPoint?>()
             if (block.id == 0 && hasControlFlow && !supportsReturn) commands.add("execute unless data storage mcfpp:system ir_branch_stack run data modify storage mcfpp:system ir_branch_stack set value []")
             results.clear()
@@ -561,8 +763,10 @@ internal class PrimitiveBackend(
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
-                it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } }))
-                emit(Commands.dataSetValue(frame().memberIndex("\$ir"), top.mcfpp.nbt.tags.CompoundTag()))
+                it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } })) {
+                scratchInitialization = function.commands.size + commands.size
+                emit(Commands.dataSetValue(scratch(), top.mcfpp.nbt.tags.CompoundTag()))
+            }
             for ((position, instruction) in block.instructions.withIndex()) {
                 if (Project.config.debugInfo) debugCommands[commands.size] = debugPoint(bindings.debugSites[block.id to position], block.id, position)
                 when (instruction) {
@@ -573,16 +777,17 @@ internal class PrimitiveBackend(
                     scorePlaces.removeAll { it.root == root.root }
                 }
                 is Instruction.Read -> if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
-                    val snapshot = internal("read_${instruction.result}")
-                    emit(Commands.dataSetFrom(snapshot, address(instruction.location)))
-                    nbtResults[instruction.result] = snapshot
+                    val source = address(instruction.location)
+                    nbtResults[instruction.result] = if (instruction.result in ir.borrowedFloatReads) source
+                    else internal("read_${instruction.result}").also { emit(Commands.dataSetFrom(it, source)) }
                 } else if (runtime(ValueRef.Result(instruction.type, instruction.result))) {
                     val source = place(instruction.place)
-                    val snapshot = if (mayReuseRead(instruction, block, position)) source else temporary(instruction.type)
+                    val snapshot = if (mayReuseRead(instruction, block, position, comparison)) source else temporary(instruction.type)
                     if (snapshot != source) commands += "scoreboard players operation $snapshot = $source"
                     results[instruction.result] = snapshot
                 }
                 is Instruction.Write -> {
+                    if (instruction.place.root in unmaterializedFloats) continue
                     if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
                         materializedPlaces.add(instruction.place)
                         encode(address(instruction.location), instruction.value)
@@ -604,6 +809,12 @@ internal class PrimitiveBackend(
                 is Instruction.Binary -> {
                     if (instruction.result in ir.fusedFloatResults) continue
                     if (!runtime(ValueRef.Result(instruction.type, instruction.result))) continue
+                    if (instruction === comparison) {
+                        branchClause = if (instruction.left.type == float)
+                            FloatProviders.comparisonClause(floatProvider(instruction.left), floatProvider(instruction.right), instruction.operation)
+                        else scoreComparison(instruction)
+                        continue
+                    }
                     if (instruction.left.type == float && instruction.right.type == float) {
                         if (FloatProviders.enabled) {
                             val left = floatProvider(instruction.left)
@@ -631,28 +842,43 @@ internal class PrimitiveBackend(
                         }
                         continue
                     }
-                    if (immediateArithmetic(instruction)) continue
+                    val immediate = immediateScoreArgument(instruction)
+                    if (immediate != null) {
+                        if (canPassImmediateArgument(instruction, block, position)) immediateArgument = instruction.result to immediate
+                        else {
+                            val destination = arithmeticDestination(instruction)
+                            results[instruction.result] = destination
+                            assignScore(destination, immediate.source, immediate.delta)
+                        }
+                        continue
+                    }
+                    val condition = if (instruction.operation in comparisons) scoreComparison(instruction) else null
+                    if (condition != null) {
+                        val result = scoreDestinations[instruction.result] ?: temporary(instruction.type)
+                        results[instruction.result] = result
+                        commands += "scoreboard players set $result 0"
+                        commands += "execute $condition run scoreboard players set $result 1"
+                        continue
+                    }
                     val left = score(instruction.left)
                     val right = score(instruction.right)
-                    val result = scoreDestinations[instruction.result] ?: temporary(instruction.type)
+                    val result = arithmeticDestination(instruction)
                     results[instruction.result] = result
                     when (instruction.operation) {
-                        "+", "-", "*", "&&" -> {
-                            if (!optimizeCopies || result != left) commands += "scoreboard players operation $result = $left"
+                        in destructiveArithmetic -> {
+                            val swap = optimizeCopies && result == right && instruction.operation in commutativeArithmetic
+                            val initial = if (swap) right else left
+                            val operand = if (swap) left else right
+                            if (!optimizeCopies || result != initial) commands += "scoreboard players operation $result = $initial"
                             val operation = if (instruction.operation == "&&") "*" else instruction.operation
-                            commands += "scoreboard players operation $result $operation= $right"
+                            commands += "scoreboard players operation $result $operation= $operand"
                         }
                         "||" -> {
                             commands += "scoreboard players set $result 0"
                             commands += "execute if score $left matches 1 run scoreboard players set $result 1"
                             commands += "execute if score $right matches 1 run scoreboard players set $result 1"
                         }
-                        else -> {
-                            commands += "scoreboard players set $result 0"
-                            val operation = if (instruction.operation in setOf("==", "!=")) "=" else instruction.operation
-                            val condition = if (instruction.operation == "!=") "unless" else "if"
-                            commands += "execute $condition score $left $operation $right run scoreboard players set $result 1"
-                        }
+                        else -> error("Unsupported score operation ${instruction.operation}")
                     }
                 }
                 is Instruction.Promote -> {
@@ -744,7 +970,7 @@ internal class PrimitiveBackend(
                 is Instruction.Construct -> {
                     val destination = path(instruction.place)
                     val literal = constant(ValueRef.Result(instruction.type, instruction.result))?.takeUnless { instruction.result in backendRuntime }
-                        ?.let { StorageAccess.snapshotTag(it, instruction.type) }
+                        ?.let { StorageAccess.snapshotTag(it, instruction.type, types) }
                     if (literal != null) emit(Commands.dataSetValue(destination, literal))
                     else if (instruction.sequence) {
                         val empty = if (TypeRelations.arrayElementType(instruction.type) != null)
@@ -774,7 +1000,10 @@ internal class PrimitiveBackend(
                         score(ValueRef.Result(instruction.value.type, instruction.result))
                     }
                 }
-                is Instruction.Call -> call(instruction, position)
+                is Instruction.Call -> {
+                    call(instruction, block, position, immediateArgument)
+                    immediateArgument = null
+                }
                 else -> error("Unsupported primitive instruction")
             }
             }
@@ -801,7 +1030,8 @@ internal class PrimitiveBackend(
                         commands += "data remove storage mcfpp:system ir_branch_stack[0]"
                     }
                     else {
-                        commands += "execute if score ${score(terminator.condition)} matches 1 run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
+                        val clause = branchClause ?: "if score ${score(terminator.condition)} matches 1"
+                        commands += "execute $clause run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
                         jump(terminator.whenFalse)
                     }
                 }
@@ -832,7 +1062,7 @@ internal class PrimitiveBackend(
             }
             val destination = destinations.getValue(block.id)
             destination.runInFunction { commands.forEachIndexed { index, text ->
-                val command = Command(text)
+                val command = if (text in literalAssignments) ScoreLiteralAssignment(text) else Command(text)
                 if (Project.config.debugInfo) {
                     command.debugPointCaptured = true
                     command.debugPoint = debugCommands.entries.lastOrNull { it.key <= index }?.value
@@ -840,7 +1070,17 @@ internal class PrimitiveBackend(
                 Function.addCommand(command)
             } }
         }
-        function.frameExits.addAll(exits)
+        // Use the generated addresses across every block, including macro arguments. A raw
+        // observer may address the scratch compound even when the typed body does not use it.
+        val unusedInitialization = scratchInitialization?.takeIf {
+            !scratchReferenced && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.DEAD) &&
+                program.effects[function.declarationId]?.unknown == false
+        }
+        if (unusedInitialization != null) function.commands.removeAt(unusedInitialization)
+        function.frameExits.addAll(exits.map { exit ->
+            if (unusedInitialization != null && exit.function === function) exit.copy(commandIndex = exit.commandIndex - 1)
+            else exit
+        })
     }
 
     private fun debugPoint(site: PrimitiveDebugSite?, block: Int, position: Int): top.mcfpp.debug.DebugPoint? {

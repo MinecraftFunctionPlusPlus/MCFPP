@@ -66,7 +66,7 @@ class LibraryCompilerSession private constructor(
         var loadedLibraries = 0
         var loadedModules = 0
         try {
-            CompilerHostSettings.applyDefaults(options?.level ?: LogLevel.DEBUG)
+            CompilerHostSettings.applyDefaults(options?.level ?: LogLevel.INFO)
             Project.errorCount = 0
             Project.warningCount = 0
             val compilerOptions = options ?: CompilerOptions().also { it.file = input.configuration.toFile() }

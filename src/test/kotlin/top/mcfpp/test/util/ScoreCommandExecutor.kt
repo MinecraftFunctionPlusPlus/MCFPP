@@ -19,6 +19,16 @@ import top.mcfpp.nbt.tags.primitive.LongTag
 import top.mcfpp.nbt.tags.primitive.FloatTag
 import top.mcfpp.nbt.tags.primitive.DoubleTag
 
+internal fun matchStoragePattern(snbt: String, read: (String) -> Tag<*>): Boolean {
+    val pattern = top.mcfpp.backend.NbtEncoding.parse(snbt) as CompoundTag
+    fun match(value: CompoundTag, prefix: String): Boolean = value.value.all { (key, expected) ->
+        val member = if (key.matches(Regex("[A-Za-z0-9_+-]+"))) key else top.mcfpp.analysis.StorageAccess.quotedKey(key)
+        val path = prefix + member
+        if (expected is CompoundTag) match(expected, "$path.") else read(path) == expected
+    }
+    return match(pattern, "")
+}
+
 /** Strict executor for the scoreboard and control-flow command subset covered by these tests. */
 class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<String>> = emptyMap(), targetVersion: String = "26.3",
                            initialScores: Map<String, Int> = emptyMap(), commandBudget: Int = 10000) {
@@ -137,6 +147,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         val (root, key) = address(source, path)
         return getNbt(root, key, "$source $path")
     }
+    private fun insertionList(source: String, path: String): ListTag {
+        val existing = try { readNbt(source, path) } catch (_: IllegalStateException) { null }
+        return (existing ?: ListTag().also { writeNbt(source, path, it) }) as ListTag
+    }
+
     private fun getNbt(root: Map<String, Tag<*>>, key: String, description: String = key): Tag<*> {
         root[key]?.let { return it }
         val parts = segments(key)
@@ -230,6 +245,12 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         }
         return when (p.getString("type")) {
             "minecraft:score" -> values.getValue("${p.getJSONObject("target").getString("name")} ${p.getString("score")}")
+            "minecraft:storage" -> (runCatching { readNbt(p.getString("storage"), p.getString("path")) }.getOrNull()?.value as? Number)
+                ?.toInt() ?: p["fallback"]?.let(::integerProvider) ?: 0
+            "minecraft:add" -> checked(p.getJSONArray("inputs").sumOf { integerProvider(it).toLong() })
+            "minecraft:sub" -> Math.subtractExact(input("left"), input("right"))
+            "minecraft:conditional" -> if (providerCondition(p.getJSONObject("condition"))) input("on_true")
+                else p["on_false"]?.let(::integerProvider) ?: 0
             "minecraft:from_float" -> {
                 val f = provider(p["input"]!!)
                 if (!f.isFinite() || f.toDouble() < Int.MIN_VALUE || f.toDouble() >= 2147483648.0) throw ArithmeticException("float outside int range")
@@ -295,17 +316,21 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         val copyNbt = Regex("data modify storage (\\S+) ($nbtPath) set from storage (\\S+) ($nbtPath)")
         val sliceString = Regex("data modify storage (\\S+) ($nbtPath) set string storage (\\S+) ($nbtPath) (-?\\d+) (-?\\d+)")
         val computeFloat = Regex("data modify storage (\\S+) ($nbtPath) set compute default float (.*)")
+        val setComputedInt = Regex("data modify storage (\\S+) ($nbtPath) set compute default integer (.*)")
         val computeInt = Regex("execute store result score (\\S+ \\S+) run compute default integer (.*)")
+        val insertComputedInt = Regex("data modify storage (\\S+) ($nbtPath) (append|prepend) compute default integer (.*)")
         val floatCheck = Regex("execute store success score (\\S+ \\S+) (if|unless) predicate (.*)")
+        val conditionalPredicate = Regex("execute (if|unless) predicate (\\{.*\\}) run (.*)")
         val mergeNbtValue = Regex("data modify storage (\\S+) ($nbtPath) merge value (.*)")
         val mergeNbtFrom = Regex("data modify storage (\\S+) ($nbtPath) merge from storage (\\S+) ($nbtPath)")
         val clearCompound = Regex("data modify storage mcfpp:system stack_frame\\[(\\d+)]\\.(\\S+) set value \\{\\}")
         val storedScoreConditions = Regex("execute store success score (\\S+ \\S+) ((?:if|unless) score .*)")
+        val storedNbtConditions = Regex("execute store success storage (\\S+) ($nbtPath) byte 1 ((?:if|unless) score .*)")
         val scoreCondition = Regex("(if|unless) score (\\S+ \\S+) (?:(=|<|>|<=|>=) (\\S+ \\S+)|matches (-?\\d+|(?:-?\\d+)?\\.\\.(?:-?\\d+)?))(?: ((?:if|unless) score .*))?")
         val storedFunctionResult = Regex("execute store result score (\\S+ \\S+) run function (\\S+)")
         val conditionalStoredFunctionResult = Regex("execute ((?:if|unless) score .*) store result score (\\S+ \\S+) run function (\\S+)")
         val insertNbt = Regex("data modify storage (\\S+) ($nbtPath) (append|prepend|insert -?\\d+) from storage (\\S+) ($nbtPath)")
-        val appendNbtValue = Regex("data modify storage (\\S+) ($nbtPath) append value (.*)")
+        val insertNbtValue = Regex("data modify storage (\\S+) ($nbtPath) (append|prepend) value (.*)")
         val compareNbt = Regex("execute store success score (\\S+ \\S+) run data modify storage (\\S+) ($nbtPath) set from storage (\\S+) ($nbtPath)")
         val compareNbtValue = Regex("execute store success score (\\S+ \\S+) run data modify storage (\\S+) ($nbtPath) set value (.*)", RegexOption.DOT_MATCHES_ALL)
         val removeNbt = Regex("data remove storage (\\S+) ($nbtPath)")
@@ -384,6 +409,10 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 "Command execution did not terminate: target=$targetVersion steps=$steps frameDepth=$stackDepth\n" +
                     recentCommands.joinToString("\n")
             }
+            storedNbtConditions.matchEntire(command)?.let {
+                writeNbt(it.groupValues[1], it.groupValues[2], ByteTag(if (testScoreConditions(it.groupValues[3])) 1 else 0))
+                return@command false
+            }
             Regex("scoreboard objectives add (\\S+) (\\S+)(?: (.+))?").matchEntire(command)?.let {
                 check(objectives.add(it.groupValues[1])) { "Objective already exists: ${it.groupValues[1]}" }
                 return@command false
@@ -409,7 +438,14 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 identity = next
                 try { return@command execute(it.groupValues[2]) } finally { identity = previous }
             }
-            if (command == "data modify storage mcfpp:system stack_frame prepend value {}") { stackOperations++; stackDepth++; frames.add(0, mutableMapOf()); return@command false }
+            val pushFrame = "data modify storage mcfpp:system stack_frame prepend value "
+            if (command.startsWith(pushFrame)) {
+                val payload = Tag.toNBT(command.removePrefix(pushFrame)) as CompoundTag
+                stackOperations++
+                stackDepth++
+                frames.add(0, payload.value.toMutableMap())
+                return@command false
+            }
             if (command == "data remove storage mcfpp:system stack_frame[0]") {
                 stackOperations++
                 stackDepth--; check(stackDepth >= 0)
@@ -427,6 +463,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             guardStore.matchEntire(command)?.let { branchGuards[0] = values.getValue(scoreKey(it.groupValues[1])); return@command false }
             guardTest.matchEntire(command)?.let {
                 if ((branchGuards[0] == 1) == (it.groupValues[1] == "if")) return@command execute(it.groupValues[2])
+                return@command false
+            }
+            conditionalPredicate.matchEntire(command)?.let {
+                val predicate = JSON.parseObject(it.groupValues[2], JSONReader.Feature.AllowUnQuotedFieldNames)
+                if (providerCondition(predicate) == (it.groupValues[1] == "if")) return@command execute(it.groupValues[3])
                 return@command false
             }
             if (Regex("return -?\\d+").matches(command)) {
@@ -539,6 +580,25 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                     catch (_: ArithmeticException) { failedComputations.add(command); 0 }
                 return@command false
             }
+            setComputedInt.matchEntire(command)?.let {
+                val expression = JSON.parse(it.groupValues[3], JSONReader.Feature.AllowUnQuotedFieldNames)
+                try {
+                    writeNbt(it.groupValues[1], it.groupValues[2], IntTag(integerProvider(expression)))
+                } catch (_: ArithmeticException) {
+                    failedComputations.add(command)
+                }
+                return@command false
+            }
+            insertComputedInt.matchEntire(command)?.let {
+                val expression = JSON.parse(it.groupValues[4], JSONReader.Feature.AllowUnQuotedFieldNames)
+                val result = try { integerProvider(expression) } catch (_: ArithmeticException) {
+                    failedComputations.add(command)
+                    return@command false
+                }
+                val list = insertionList(it.groupValues[1], it.groupValues[2])
+                list.value.add(if (it.groupValues[3] == "append") list.size else 0, IntTag(result))
+                return@command false
+            }
             floatCheck.matchEntire(command)?.let {
                 val predicate = JSON.parseObject(it.groupValues[3], JSONReader.Feature.AllowUnQuotedFieldNames)
                 check(predicate.getString("type") == "minecraft:float_value_check")
@@ -577,16 +637,17 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 values[scoreKey(it.groupValues[1])] = if (old != value) 1 else 0
                 return@command false
             }
-            appendNbtValue.matchEntire(command)?.let {
-                val list = readNbt(it.groupValues[1], it.groupValues[2]) as ListTag
-                list.value.add(Tag.toNBT(it.groupValues[3]))
+            insertNbtValue.matchEntire(command)?.let {
+                val list = insertionList(it.groupValues[1], it.groupValues[2])
+                val value = Tag.toNBT(it.groupValues[4])
+                list.value.add(if (it.groupValues[3] == "append") list.size else 0, value)
                 return@command false
             }
             insertNbt.matchEntire(command)?.let {
                 val path = it.groupValues[5]
                 val value = readNbt(it.groupValues[4], path.removeSuffix("[]"))
                 val elements = if (path.endsWith("[]")) (value as ListTag).value.map { tag -> tag.copy() } else listOf(value.copy())
-                val list = readNbt(it.groupValues[1], it.groupValues[2]) as ListTag
+                val list = insertionList(it.groupValues[1], it.groupValues[2])
                 val position = when (it.groupValues[3]) {
                     "append" -> list.size
                     "prepend" -> 0
@@ -604,8 +665,12 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 val predicateAt = path.indexOf('{')
                 val actualPath = if (predicateAt < 0) path else path.substring(0, predicateAt)
                 val present = try {
-                    val value = readNbt(it.groupValues[2], actualPath)
-                    predicateAt < 0 || matches(value, Tag.toNBT(path.substring(predicateAt)) as CompoundTag)
+                    val storage = it.groupValues[2]
+                    if (predicateAt == 0) matchStoragePattern(path) { leaf -> readNbt(storage, leaf) }
+                    else {
+                        val value = readNbt(storage, actualPath)
+                        predicateAt < 0 || matches(value, Tag.toNBT(path.substring(predicateAt)) as CompoundTag)
+                    }
                 } catch (_: IllegalStateException) { false } catch (_: IndexOutOfBoundsException) { false }
                 if (present == (it.groupValues[1] == "if")) return@command execute(
                     if (it.groupValues[5].isNotEmpty()) "execute ${it.groupValues[5]}" else it.groupValues[4])
@@ -689,9 +754,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             }
             if (command.startsWith("say ")) { messages.add(command.removePrefix("say ")); return@command false }
             if (command.startsWith("tellraw @a ")) {
-                val diagnostic = JSON.parseObject(command.removePrefix("tellraw @a "))
-                check(diagnostic.getString("type") == "text")
-                messages.add(diagnostic.getString("text"))
+                messages.add(literalCommandText(command.removePrefix("tellraw @a ")))
                 return@command false
             }
             if (command.startsWith("say ")) {

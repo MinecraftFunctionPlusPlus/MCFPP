@@ -1,0 +1,55 @@
+package top.mcfpp.test
+
+import top.mcfpp.CompilerFlags
+import top.mcfpp.project.*
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.*
+import kotlin.test.Test
+
+class CompilationCacheTest {
+    private fun project(action: (ProjectDefinition, Path) -> Unit) {
+        val root = Files.createTempDirectory("mcfpp-cache-")
+        try { action(ProjectTemplates.create(root, false), root) } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun reuseRequiresUnchangedInputsAndCompleteUnmodifiedOutputs() = project { project, root ->
+        val source = Files.createDirectories(root.resolve("src/main/mcfpp")).resolve("input.mcfpp")
+        Files.writeString(source, "first")
+        val output = Files.createDirectories(project.output).resolve("pack.mcmeta")
+        Files.writeString(output, "valid")
+        val cache = assertNotNull(CompilationCache.create(project, "build", CompilerFlags(), "compiler-a"))
+        val input = assertNotNull(cache.inputFingerprint())
+        cache.store(input, listOf(project.output))
+        assertTrue(cache.matches(input, listOf(project.output)))
+        Files.writeString(source, "other") // Same size, and no timestamp dependency.
+        assertFalse(cache.matches(cache.inputFingerprint(), listOf(project.output)))
+        Files.writeString(source, "first")
+        Files.writeString(output, "broken")
+        assertFalse(cache.matches(input, listOf(project.output)))
+        Files.delete(output)
+        assertFalse(cache.matches(input, listOf(project.output)))
+    }
+
+    @Test fun resourcesCompilerAndOptionsAreInputs() = project { project, root ->
+        val output = Files.createDirectories(project.output)
+        Files.writeString(output.resolve("pack.mcmeta"), "pack")
+        val cache = assertNotNull(CompilationCache.create(project, "tests", CompilerFlags(), "compiler-a"))
+        val input = assertNotNull(cache.inputFingerprint())
+        cache.store(input, listOf(output))
+        val resource = Files.createDirectories(root.resolve("src/main/resources/data")).resolve("resource.json")
+        Files.writeString(resource, "{}")
+        assertFalse(cache.matches(cache.inputFingerprint(), listOf(output)))
+        Files.delete(resource)
+        val compiler = assertNotNull(CompilationCache.create(project, "tests", CompilerFlags(), "compiler-b"))
+        assertFalse(compiler.matches(compiler.inputFingerprint(), listOf(output)))
+        val flags = assertNotNull(CompilationCache.create(project, "tests", CompilerFlags().also { it.debugInfo = true }, "compiler-a"))
+        assertFalse(flags.matches(flags.inputFingerprint(), listOf(output)))
+    }
+
+    @Test fun undeclaredNativeAndLibraryInputsDisableReuse() = project { project, _ ->
+        assertNull(CompilationCache.create(project.copy(values = project.values + ("mni" to mapOf("enabled" to true))), "build", CompilerFlags()))
+        assertNull(CompilationCache.create(project.copy(packages = PackageDeclarations(mapOf("example:library" to "1.0.0"))), "build", CompilerFlags()))
+        assertNull(CompilationCache.create(project.copy(values = project.values + ("includes" to listOf("external"))), "build", CompilerFlags()))
+    }
+}

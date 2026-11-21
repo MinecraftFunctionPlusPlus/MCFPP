@@ -25,7 +25,7 @@ import java.util.IdentityHashMap
 
 object LogProcessor {
 
-    var level: LogLevel = LogLevel.DEBUG
+    var level: LogLevel = LogLevel.INFO
 
     var logger: Logger = LogManager.getLogger("mcfpp")
 

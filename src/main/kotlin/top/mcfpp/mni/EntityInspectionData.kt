@@ -36,10 +36,12 @@ object EntityInspectionData {
         StorageAccess.publishBoolean(result, StorageLayout.Scoreboard(result.name, result.boolObject.toString()))
         context.publishResult(result)
     }
+    /** 目标匹配到至少一个实体时返回 true。 */
     @JvmStatic
     @MNIFunction(caller = "entity", returnType = "bool")
     fun exists(context: NativeCallContext) = query(context, false)
 
+    /** 检查目标是否属于给定实体种类或模板。目标须至多匹配一个实体。 */
     @JvmStatic
     @MNIFunction(caller = "entity", readOnlyParams = ["type"], returnType = "bool")
     fun checkType(context: NativeCallContext) = query(context, true)
@@ -60,7 +62,7 @@ object EntityInspectionData {
         top.mcfpp.model.function.Function.addCommand("scoreboard players set ${result.name} ${result.boolObject} 0")
         val kinds = if (template != null) top.mcfpp.core.lang.entity.EntityTemplates.kinds(template)
             else (requested as? MCFPPEntityType)?.entityKinds
-        if (template != null && template.namespace != "mcfpp.minecraft.entity") {
+        if (template != null && top.mcfpp.core.lang.entity.EntityTemplates.usesNominalTag(template)) {
             val tag = top.mcfpp.core.lang.entity.EntityTemplates.typeTag(template)
             top.mcfpp.model.function.Function.addCommands(Command("execute as").build(entity.toEntityTargetCommand())
                 .build("if entity @s[tag=$tag] run scoreboard players set ${result.name} ${result.boolObject} 1").buildMacroFunction())

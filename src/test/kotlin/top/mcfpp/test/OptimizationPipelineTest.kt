@@ -4,6 +4,7 @@ import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.CompileSettings
 import top.mcfpp.core.lang.MCInt
+import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.io.FunctionInventory
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -95,10 +96,97 @@ class OptimizationPipelineTest {
                         return value + sum(value - 1)
                     }
                     func add(a: int, b: int): int { return a + b; }
-                    func main(){ external result = add(sum(3), sum(4)); }
+                    func main(){
+                        external first = 3; external second = 4;
+                        external result = add(sum(first), sum(second));
+                    }
                 """, level)
                 assertEquals(16, machine.read(main.scope.getVar("result") as MCInt))
+                val sum = FunctionInventory.all().single { it.identifier == "sum" }
+                assertEquals(level > 0, sum.optimizedScalar)
+                if (level > 0) {
+                    val source = (sum.scope.getVar("value") as MCInt).name
+                    val result = OptimizationPipeline.scoreName(sum, "${'$'}return")
+                    val commands = FunctionInventory.all().flatMap { it.commands.analyzeAll() }
+                    assertContains(commands, "scoreboard players operation $result mcfpp_default += $source mcfpp_default")
+                    assertContains(commands, "scoreboard players remove $source mcfpp_default 1")
+                }
             }
+        } finally { Project.config = previous }
+    }
+
+    @Test fun recursiveSubtractionKeepsTheOperandsInSourceOrder() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func difference(value: int): int {
+                    if (value <= 0) { return 5; }
+                    return value - difference(value - 1);
+                }
+                func main() { external depth = 4; external result = difference(depth); }
+            """, 2)
+            assertEquals(7, machine.read(main.scope.getVar("result") as MCInt))
+        } finally { Project.config = previous }
+    }
+
+    @Test fun immediateScalarArgumentsReadRegistersBeforeAnyParameterChanges() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func previousDepth(depth: int, previous: int): int {
+                    if (depth <= 0) { return previous; }
+                    return previousDepth(depth - 1, depth);
+                }
+                func passRight(first: int, second: int): int {
+                    if (first <= 0) { return second; }
+                    return passRight(0, first + 7);
+                }
+                func main() {
+                    external depth = 3;
+                    external previous = previousDepth(depth, 42);
+                    external shifted = passRight(depth, 42);
+                }
+            """, 2)
+            assertEquals(1, machine.read(main.scope.getVar("previous") as MCInt))
+            assertEquals(10, machine.read(main.scope.getVar("shifted") as MCInt))
+        } finally { Project.config = previous }
+    }
+
+    @Test fun mutualScalarRecursionPreservesLiveParametersAndResults() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func left(depth: int, first: int, second: int): int {
+                    if (depth <= 0) { return first * 100 + second; }
+                    var before = first * 10 + second;
+                    return before + right(depth - 1, second, first) + first;
+                }
+                func right(depth: int, first: int, second: int): int {
+                    if (depth <= 0) { return first * 100 + second; }
+                    var before = first * 10 + second;
+                    return before + left(depth - 1, second, first) + second;
+                }
+                func main() { external depth = 4; external result = left(depth, 2, 7); }
+            """, 2)
+            assertEquals(413, machine.read(main.scope.getVar("result") as MCInt))
+            val recursive = FunctionInventory.all().filter { it.identifier in setOf("left", "right") }
+            assertEquals(2, recursive.count { it.optimizedScalar })
+            assertTrue(machine.stackOperations > 0)
+        } finally { Project.config = previous }
+    }
+
+    @Test fun scalarRecursionWithoutLiveRegistersNeedsNoSpillFrame() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func swap(depth: int, first: int, second: int): int {
+                    if (depth <= 0) { return first * 100 + second; }
+                    return swap(depth - 1, second, first);
+                }
+                func main() { external depth = 3; external result = swap(depth, 2, 7); }
+            """, 2)
+            assertEquals(702, machine.read(main.scope.getVar("result") as MCInt))
+            assertEquals(0, machine.stackOperations)
         } finally { Project.config = previous }
     }
 
@@ -112,6 +200,72 @@ class OptimizationPipelineTest {
             assertEquals(7, machine.read(main.scope.getVar("result") as MCInt))
             assertEquals(0, machine.stackOperations)
             assertTrue(main.commands.any { it.toString().contains("function default.test:add") })
+        } finally { Project.config = previous }
+    }
+
+    @Test fun closedScalarCallsFoldLoopsAndRecursionWithRuntimeArithmetic() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func total(limit: int): int {
+                    var sum = 0;
+                    for (value : 1 .. limit) { sum += value; }
+                    return sum;
+                }
+                func factorial(value: int): int {
+                    if (value <= 1) { return 1; }
+                    return value * factorial(value - 1);
+                }
+                func quotient(a: int, b: int): int { return a / b; }
+                func report(value: int): int {
+                    /say observed
+                    return value;
+                }
+                func main() {
+                    external result = report(total(5) + factorial(5) + quotient(-7, 3));
+                }
+            """, 2)
+            assertEquals(132, machine.read(main.scope.getVar("result") as MCInt))
+            assertEquals(listOf("observed"), machine.messages)
+            assertFalse(main.commands.any { ":total_int" in it.toString() || ":factorial_int" in it.toString() })
+        } finally { Project.config = previous }
+    }
+
+    @Test fun knownCallsFallBackForLongRunningOrOverriddenBodies() {
+        val previous = Project.config
+        try {
+            for ((input, overrides) in listOf(1000000 to emptyList(), 5 to listOf("default.test/function/count_int.mcfunction"))) {
+                Project.config = ProjectConfig(optimization = OptimizationConfig(2), resourceOverrides = overrides)
+                MCFPPStringTest.readFromString("""
+                    func count(limit: int): int {
+                        if (limit < 0) { return count(0); }
+                        var value = 0;
+                        while (value < limit) { value += 1; }
+                        return value;
+                    }
+                    func main() { external result = count($input); }
+                """.trimIndent(), version = "26.3")
+                assertEquals(0, Project.errorCount)
+                val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+                assertTrue(main.commands.any { "function default.test:count_int" in it.toString() }, main.commands.toString())
+            }
+        } finally { Project.config = previous }
+    }
+
+    @Test fun constantEvaluationKeepsFloatCallsWithNonFiniteIntermediates() {
+        val previous = Project.config
+        try {
+            Project.config = ProjectConfig(optimization = OptimizationConfig(2))
+            MCFPPStringTest.readFromString("""
+                func calculate(value: float): float {
+                    if (value < 0.0) { return calculate(1.0); }
+                    return (value / 0.0) + 1.0;
+                }
+                func main() { external result = calculate(1.0); }
+            """.trimIndent(), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+            assertTrue(main.commands.any { "function default.test:calculate_float" in it.toString() }, main.commands.toString())
         } finally { Project.config = previous }
     }
 
@@ -139,6 +293,137 @@ class OptimizationPipelineTest {
         assertEquals(emptyList(), MinecraftFramePlanning.run(listOf(MinecraftInstruction.Frame(true), MinecraftInstruction.Frame(false))))
         val observesFrame = listOf(MinecraftInstruction.Frame(true), MinecraftLowering.lower("data get storage mcfpp:system stack_frame[0].x"), MinecraftInstruction.Frame(false))
         assertEquals(observesFrame, MinecraftFramePlanning.run(observesFrame))
+    }
+
+    @Test fun literalOutputDiscardsUnreadFrameButNbtTextKeepsIt() {
+        val literal = """tellraw @a [{text:"2.5",color:"gold"},{text:"f",color:"red"}]"""
+        val dynamic = """tellraw @a {text:"",extra:[{nbt:"stack_frame[0].value",storage:"mcfpp:system"}]}"""
+        fun frame(command: String) = listOf(
+            "data modify storage mcfpp:system stack_frame prepend value {}",
+            "data modify storage mcfpp:system stack_frame[0].value set value 2.5f",
+            command,
+            "data remove storage mcfpp:system stack_frame[0]",
+        ).map(MinecraftLowering::lower)
+
+        assertEquals(listOf(MinecraftLowering.lower(literal)), MinecraftFramePlanning.run(frame(literal), true))
+        assertEquals(frame(literal), MinecraftFramePlanning.run(frame(literal)))
+        assertEquals(frame(dynamic), MinecraftFramePlanning.run(frame(dynamic), true))
+    }
+
+    @Test fun frameDiscardsStoredTextOnlyWhenEveryReadCanBeRewritten() {
+        val label = """[{type:"text",text:"ready",color:"gold",bold:1b,hover_event:{action:"show_text",value:"hint"}}]"""
+        val output = """tellraw @a {"type":"nbt","storage":"mcfpp:system","nbt":"stack_frame[0].label","interpret":true}"""
+        val condition = "execute if score #points example matches 25 run say ready"
+        fun plan(value: String, read: String = output): List<MinecraftInstruction> = listOf(
+            "data modify storage mcfpp:system stack_frame prepend value {}",
+            "data modify storage mcfpp:system stack_frame[0].label set value $value",
+            read,
+            condition,
+            "data remove storage mcfpp:system stack_frame[0]",
+        ).map(MinecraftLowering::lower)
+
+        val content = plan(label)
+        assertEquals(
+            listOf("tellraw @a $label", condition).map(MinecraftLowering::lower),
+            MinecraftFramePlanning.run(content, removeLocalWrites = true, inlineStoredText = true),
+        )
+        assertEquals(content, MinecraftFramePlanning.run(content, removeLocalWrites = true))
+        val observesStorage = plan(label, "execute if data storage mcfpp:system {stack_frame:[]} run say empty")
+        assertEquals(observesStorage, MinecraftFramePlanning.run(observesStorage, true, true))
+        val nested = plan("""[{text:"",extra:[{type:"nbt",nbt:"stack_frame[0].label",storage:"mcfpp:system"}]}]""")
+        assertEquals(nested, MinecraftFramePlanning.run(nested, true, true))
+    }
+
+    @Test fun foldsKnownTemplateReadsAndKeepsGettersAndMutationsAtRuntime() {
+        MCFPPStringTest.readFromString("""
+            data Sample {
+                var amount: int
+                var watched: int {
+                    get {
+                        /scoreboard players add visits mcfpp_default 1
+                        return field + 1;
+                    };
+                    set { field = value; }
+                }
+                func scaled(scale: int): int { return this.amount * scale; }
+                func readWatched(): int { return this.watched; }
+                func increment(): int { this.amount += 1; return this.amount; }
+            }
+            func reward(input: Sample): int { return input.scaled(2); }
+            func main() {
+                var item: Sample = {amount:15,watched:7};
+                print(reward(item));
+                print(item.scaled(3));
+                print(item.readWatched());
+                print(item.increment());
+                print(item.scaled(4));
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val commands = main.commands.analyzeAll()
+        assertContains(commands, "tellraw @a \"30\"")
+        assertContains(commands, "tellraw @a \"45\"")
+        assertFalse(commands.any { it.startsWith("function default.test:reward_") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("function default.test:sample/read_watched") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("function default.test:sample/increment") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("function default.test:sample/scaled") }, commands.toString())
+    }
+
+    @Test fun foldsClosedFactoriesAndOptionalFieldsWhileKeepingEffectfulFactories() {
+        MCFPPStringTest.readFromString("""
+            data Named { var name: string }
+            data Sample: Named {
+                var amount: int?
+                new(name: string, amount: int) { return {name, amount}; }
+                new(name: string) {
+                    /scoreboard players add visits mcfpp_default 1
+                    return {name};
+                }
+            }
+            func label(input: {name: string}): string { return input.name; }
+            func amountOrDefault(input: Sample): int { return input.amount ?: 7; }
+            func main() {
+                var item = Sample.new("kept", 0);
+                var missing: Sample = {name:"missing"};
+                print(label(item));
+                print(amountOrDefault(item));
+                print(amountOrDefault(missing));
+                print(amountOrDefault(Sample.new("runtime")));
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val commands = main.commands.analyzeAll()
+        for (text in listOf("kept", "0", "7"))
+            assertContains(commands, "tellraw @a \"$text\"")
+        assertFalse(commands.any { it.startsWith("function default.test:label_") }, commands.toString())
+        assertFalse(commands.any { it == "function default.test:sample/new_string_int" }, commands.toString())
+        assertTrue(commands.any { it == "function default.test:sample/new_string" }, commands.toString())
+        assertEquals(1, commands.count { it.startsWith("function default.test:amount_or_default_") }, commands.toString())
+    }
+
+    @Test fun unrelatedScoreboardWritesKeepKnownInterpolationValues() {
+        MCFPPStringTest.readFromString("""
+            func main() {
+                var points = 25;
+                /scoreboard objectives add showcase dummy
+                /scoreboard players set #points showcase ${'$'}{points}
+                /scoreboard players set #again showcase ${'$'}{points}
+                print(points);
+            }
+            func updated() {
+                var points = 25;
+                /data modify storage mcfpp:system stack_frame[0].points set value 26
+                /scoreboard players set #points showcase ${'$'}{points}
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        assertEquals(listOf("scoreboard objectives add showcase dummy", "scoreboard players set #points showcase 25",
+            "scoreboard players set #again showcase 25", "tellraw @a \"25\""),
+            functions.getValue("main").single().commands.analyzeAll().filterNot { it.startsWith('#') })
+        assertTrue(functions.getValue("updated").single().commands.analyzeAll().any { "function mcfpp:dynamic/" in it })
     }
 
     @Test fun disablingConstantPropagationKeepsInliningAndRuntimeArithmetic() {
@@ -329,6 +614,34 @@ class OptimizationPipelineTest {
         } finally { Project.config = previous }
     }
 
+    @Test fun comparisonsUsedOnlyForBranchingBecomeDirectScoreConditions() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func main() {
+                    external 一 = 2
+                    external upperBound = 4
+                    external result = 0
+                    if (一 <= upperBound) { result += 1; }
+                    if (upperBound <= 一) { result += 10; }
+                    if (一 != upperBound) { result += 2; }
+                    external saved = 一 == upperBound
+                    if (saved) { result += 100; }
+                }
+            """, 1)
+            val lower = (main.scope.getVar("一") as MCInt).name
+            val upper = (main.scope.getVar("upperBound") as MCInt).name
+            assertTrue(lower.startsWith("main.一."))
+            assertTrue(upper.startsWith("main.upperBound."))
+            val commands = FunctionInventory.all().flatMap { it.commands.analyzeAll() }
+            assertTrue(commands.any { it.startsWith("execute if score $lower mcfpp_default <= $upper mcfpp_default run return run function ") })
+            assertTrue(commands.any { it.startsWith("execute unless score $lower mcfpp_default = $upper mcfpp_default run return run function ") })
+            val saved = main.scope.getVar("saved") as ScoreBool
+            assertEquals(0, machine.read(saved))
+            assertEquals(3, machine.read(main.scope.getVar("result") as MCInt))
+        } finally { Project.config = previous }
+    }
+
     @Test fun inPlaceIntegerOffsetsNeedOnlyOneArithmeticCommand() {
         val previous = Project.config
         try {
@@ -339,6 +652,30 @@ class OptimizationPipelineTest {
                 assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))
                 if (level > 0) assertEquals(2, machine.executedCommands)
             }
+        } finally { Project.config = previous }
+    }
+
+    @Test fun integerConditionsUseScoreRangesForLiteralsOnEitherSide() {
+        val previous = Project.config
+        try {
+            val (main, machine) = compile("""
+                func main() {
+                    external value = 4
+                    external result = 0
+                    if (value < 5) { result += 1; }
+                    if (3 < value) { result += 2; }
+                    if (4 != value) { result += 10; }
+                    if (value <= 2147483647) { result += 4; }
+                    if (value > 2147483647) { result += 10; }
+                }
+            """, 1)
+            val holder = (main.scope.getVar("value") as MCInt).name
+            val commands = FunctionInventory.all().flatMap { it.commands.analyzeAll() }
+            for (match in listOf("if|..4", "if|4..", "unless|4", "if|..2147483647")) {
+                val (test, range) = match.split('|')
+                assertTrue(commands.any { it.startsWith("execute $test score $holder mcfpp_default matches $range run ") })
+            }
+            assertEquals(7, machine.read(main.scope.getVar("result") as MCInt))
         } finally { Project.config = previous }
     }
 

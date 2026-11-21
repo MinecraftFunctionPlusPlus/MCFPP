@@ -40,7 +40,7 @@ func main() {
         loopTotal = loopTotal + each();
     }
 
-    var contextValue = 11;
+    external contextValue = 11;
     var probe: () -> void = {
         var captured = contextValue;
         /data modify storage lambda:results contextCapture set from storage mcfpp:system stack_frame[0].captured

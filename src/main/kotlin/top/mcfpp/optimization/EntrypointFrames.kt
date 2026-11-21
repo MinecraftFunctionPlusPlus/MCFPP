@@ -1,6 +1,7 @@
 package top.mcfpp.optimization
 
 import org.apache.logging.log4j.Logger
+import top.mcfpp.backend.SchedulerRuntime
 import top.mcfpp.command.Commands
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
@@ -16,6 +17,7 @@ internal object EntrypointFrames {
             function.commands.add(0, Commands.dataSetValue(staticFrame, CompoundTag()))
             return
         }
+        if (SchedulerRuntime.moveFrameToActiveTick(function)) return
 
         if (function.frameExits.isEmpty()) {
             function.commands.add(Commands.stackOut())
@@ -29,6 +31,6 @@ internal object EntrypointFrames {
         }
         // 先处理退出位置，再在入口插入入栈命令，避免移动记录的退出索引。
         function.commands.add(0, Commands.stackIn())
-        LogProcessor.rawDebug(logger, "Find entrance function: {} {}", function.tags, function.identifier)
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Find entrance function: {} {}", function.tags, function.identifier)
     }
 }

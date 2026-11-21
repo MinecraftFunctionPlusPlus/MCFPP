@@ -75,9 +75,17 @@ class MniBuild(private val log: PrintWriter) {
         private fun jdkHome(): Path {
             val candidates = listOfNotNull(System.getenv("MCFPP_JAVA_HOME"), System.getenv("JDK25_HOME"), System.getenv("JAVA_HOME"), System.getProperty("java.home"))
             return candidates.map(Path::of).firstOrNull { home ->
-                Files.isRegularFile(home.resolve("bin/${executable("javac")}")) &&
-                    Files.isRegularFile(home.resolve("release")) && Regex("JAVA_VERSION=\"25[.\"]").containsMatchIn(Files.readString(home.resolve("release")))
-            } ?: error("MNI requires JDK 25. Set MCFPP_JAVA_HOME or JAVA_HOME to a JDK 25 installation.")
+                isSupportedJdk(home, minMajor = 25)
+            } ?: error("MNI requires JDK 25 or newer. Set MCFPP_JAVA_HOME or JAVA_HOME to a JDK 25+ installation.")
+        }
+
+        internal fun isSupportedJdk(home: Path, minMajor: Int = 25): Boolean {
+            if (!Files.isRegularFile(home.resolve("bin/${executable("javac")}")) || !Files.isRegularFile(home.resolve("release"))) {
+                return false
+            }
+            val match = Regex("JAVA_VERSION=\"(\\d+)").find(Files.readString(home.resolve("release"))) ?: return false
+            val major = match.groupValues[1].toIntOrNull() ?: return false
+            return major >= minMajor
         }
 
         private fun gradleHome(offline: Boolean, log: PrintWriter): Path {

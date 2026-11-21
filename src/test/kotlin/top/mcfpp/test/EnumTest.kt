@@ -5,8 +5,9 @@ import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.obj.EnumVar
-import top.mcfpp.lib.NBTPath
-import top.mcfpp.lib.StorageSource
+import top.mcfpp.core.lang.MCInt
+import top.mcfpp.core.lang.bool.ScoreBool
+import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -35,6 +36,8 @@ class EnumTest {
         assertEquals(0, Project.errorCount)
         val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
         val selected = assertIs<EnumVar>(main.scope.getVar("qwq"))
+        assertEquals(StringTag("C"), selected.enum.members.getValue("C").data)
+        assertEquals(StringTag("D"), selected.enum.members.getValue("D").data)
         assertEquals(CompilerValue.Typed(selected.type.typeId, CompilerValue.Record(mapOf(
             "ordinal" to CompilerValue.Integral(0), "data" to CompilerValue.Nbt("1")
         ))), StorageAccess.snapshot(selected))
@@ -65,16 +68,95 @@ class EnumTest {
         assertEquals(expected, StorageAccess.snapshot(selected))
         assertEquals(IntTag(3), StorageAccess.constantEncoding(copy.asNBTVar()))
 
-        val incoming = EnumVar(type.enum, "incoming").apply {
-            nbtPath = NBTPath(StorageSource("fixture:enum")).memberIndex("value")
+        assertEquals(0, Project.errorCount)
+    }
+
+    @Test
+    fun runtimeMembersAndComparisonsSurviveCopiesAndCalls() {
+        MCFPPStringTest.readFromString("""
+            enum Choice { zebra, apple, middle=6, last=7 }
+            func pick(): Choice { return last }
+            func echo(choice: Choice): Choice { return choice }
+            func main(){
+                external selected: Choice = pick()
+                var copy = selected
+                selected = middle
+                external ordinal = copy.value
+                external label = copy.identifier
+                external payload = copy.data
+                external different = selected != copy
+                external same = copy == last
+                var choices: list<Choice> = [middle, echo(last)]
+                external stored = choices[1].value
+                /data modify storage fixture:enum label set from storage mcfpp:system stack_frame[0].label
+                /data modify storage fixture:enum payload set from storage mcfpp:system stack_frame[0].payload
+            }
+        """.trimIndent(), version = "1.21.8")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(), functions.values.flatten().associate {
+            it.namespaceID.toString() to it.commands.analyzeAll()
+        })
+        assertEquals(3, machine.read(assertIs<MCInt>(main.scope.getVar("ordinal"))))
+        assertEquals(3, machine.read(assertIs<MCInt>(main.scope.getVar("stored"))))
+        assertEquals(StringTag("last"), machine.readNbt("fixture:enum", "label"))
+        assertEquals(IntTag(7), machine.readNbt("fixture:enum", "payload"))
+        assertEquals(1, machine.read(assertIs<ScoreBool>(main.scope.getVar("different"))))
+        assertEquals(1, machine.read(assertIs<ScoreBool>(main.scope.getVar("same"))))
+    }
+
+    @Test
+    fun duplicateMemberPreservesFirstDeclaration() {
+        MCFPPStringTest.readFromString("enum Choice { first=1, first=2, last }\nfunc main(){}")
+        assertEquals(1, Project.errorCount)
+        val members = assertNotNull(GlobalScope.getEnum(null, "Choice")).members
+        assertEquals(IntTag(1), members.getValue("first").data)
+        assertEquals(1, members.getValue("last").value)
+    }
+
+    @Test
+    fun duplicateBindingsRespectNumericValuesCompoundKeysAndListOrder() {
+        val diagnostics = top.mcfpp.util.LogProcessor.beginDiagnosticCapture().use { capture ->
+            MCFPPStringTest.readFromString("""
+                enum Choice {
+                    defaultName, explicitName="defaultName",
+                    byteOne=1b, doubleOne=1.0d,
+                    first={x:[1b,2b],y:"x"}, same={y:"x",x:[1L,2L]}, reversed={x:[2,1],y:"x"},
+                    large=9007199254740993L, rounded=9007199254740992.0d
+                }
+                func main(){}
+            """.trimIndent())
+            capture.seal().diagnostics.map { it.message }
         }
-        Function.addCommand("data modify storage fixture:enum value set value 7")
-        StorageAccess.publishNbt(incoming)
-        assertNull(StorageAccess.snapshot(incoming))
-        val data = incoming.asNBTVar()
-        assertEquals(IntTag(7), ScoreCommandExecutor(main.commands.analyzeAll()).readNbt("fixture:enum", "value"))
-        assertEquals(incoming.nbtPath.toCommandPart().toString(), data.nbtPath.toCommandPart().toString())
-        assertTrue(incoming.asIntVar().isError)
-        assertEquals(1, Project.errorCount, "Unknown data does not prove an ordinal")
+        assertEquals(3, Project.errorCount, diagnostics.joinToString("\n"))
+        for ((first, second) in listOf("defaultName" to "explicitName", "byteOne" to "doubleOne", "first" to "same"))
+            assertTrue(diagnostics.any { "Choice.$first'" in it && "Choice.$second'" in it })
+        assertEquals(setOf("defaultName", "byteOne", "first", "reversed", "large", "rounded"),
+            assertNotNull(GlobalScope.getEnum(null, "Choice")).members.keys)
+    }
+
+    @Test
+    fun memberPropertiesRejectAssignment() {
+        MCFPPStringTest.readFromString("""
+            enum Mode { low, high }
+            func main(){
+                external mode: Mode = low
+                mode.value = 1
+                mode.identifier = "high"
+                mode.data = 1b
+            }
+        """.trimIndent())
+        assertEquals(3, Project.errorCount)
+    }
+
+    @Test
+    fun rejectComparisonAcrossEnums() {
+        MCFPPStringTest.readFromString("""
+            enum First { A }
+            enum Second { A }
+            func main(){ var invalid = First.A == Second.A }
+        """.trimIndent())
+        assertTrue(Project.errorCount > 0)
     }
 }

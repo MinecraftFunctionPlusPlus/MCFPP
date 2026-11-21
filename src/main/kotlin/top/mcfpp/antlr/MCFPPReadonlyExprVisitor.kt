@@ -1,13 +1,11 @@
 package top.mcfpp.antlr
 
 import top.mcfpp.Project.withCompilationContext
-import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.IScopeWithType
-import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.type.MCFPPEnumType
 import top.mcfpp.type.MCFPPType
 
@@ -23,10 +21,7 @@ class MCFPPReadonlyExprVisitor(
         val scope = lookupTypeScope ?: caller.scope
         val members = enumType?.let { type ->
             type.enum.members.mapValues { (_, member) ->
-                DeclarationBinding.Bound(type, CompilerValue.Typed(type.typeId, CompilerValue.Record(mapOf(
-                    "ordinal" to CompilerValue.Integral(member.value.toLong()),
-                    "data" to CompilerValue.Nbt(Tag.toSNBT(member.data))
-                ))))
+                DeclarationBinding.Bound(type, type.snapshot(member))
             }
         }.orEmpty()
         val bound = try {

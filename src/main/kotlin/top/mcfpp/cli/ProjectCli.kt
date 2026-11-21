@@ -91,6 +91,8 @@ object ProjectCli {
     @Command(description = ["Prepare dependencies and compile the datapack."], mixinStandardHelpOptions = true)
     private class Build(val root: Root) : Callable<Int> {
         @Mixin var flags = CompilerFlags()
+        @Option(names = ["--reuse-build"], negatable = true, description = ["Reuse unchanged local source compilation outputs."])
+        var reuseBuild = false
         override fun call(): Int = root.withProject { project ->
             val fileFlags = CompilerFlags()
             val fileArgs = (project.values["args"] as? List<*>)?.filterIsInstance<String>().orEmpty()
@@ -99,6 +101,15 @@ object ProjectCli {
             val progress = if (level != null && level >= LogLevel.WARN) PrintWriter(java.io.Writer.nullWriter()) else root.err
             ProjectPackages(progress).prepare(project, root.offline, root.locked, mode = "build").use { prepared ->
                 prepared.commit()
+                val output = when {
+                    (flags.renderInfo ?: fileFlags.renderInfo) == true -> project.output.resolve("preview")
+                    (flags.debugInfo ?: fileFlags.debugInfo) == true -> project.output.resolve("debug")
+                    else -> project.output
+                }
+                val cache = if (reuseBuild) CompilationCache.create(project, "build", flags) else null
+                val input = cache?.inputFingerprint()
+                val cached = cache?.matches(input, listOf(output)) == true
+                if (!cached) cache?.invalidate()
                 URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), LibraryCompilerApi::class.java.classLoader).use { loader ->
                     val options = CompilerOptions().also {
                         it.file = project.file.toFile()
@@ -106,13 +117,14 @@ object ProjectCli {
                         it.maxWhileInline = flags.maxWhileInline; it.printAll = flags.printAll; it.level = flags.level
                         it.dumpIR = flags.dumpIR
                         it.debugInfo = flags.debugInfo
+                    it.renderInfo = flags.renderInfo
                         it.optimizationLevel = flags.optimizationLevel; it.disabledPasses = flags.disabledPasses
                         it.macroMaxDepth = flags.macroMaxDepth; it.macroMaxNodes = flags.macroMaxNodes; it.dumpMacroExpansion = flags.dumpMacroExpansion
                     }
-                    val exit = McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err)
+                    val exit = if (cached) 0 else McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err)
                     if (exit == 0) {
-                        val output = if ((flags.debugInfo ?: fileFlags.debugInfo) == true) project.output.resolve("debug") else project.output
-                        root.out.println("Built $output")
+                        if (!cached) cache?.store(input, listOf(output))
+                        root.out.println(if (cached) "Build is up-to-date: $output" else "Built $output")
                         val name = project.values["name"] as? String ?: project.root.fileName.toString()
                         root.out.println("Data pack: ${output.resolve(name)}")
                         val resourcePack = output.resolve(name + "-resources")
@@ -193,6 +205,8 @@ object ProjectCli {
     private class TestSources(val root: Root) : Callable<Int> {
         @Option(names = ["--debug-info"], description = ["Compile source tests with debugger metadata."])
         var debugInfo = false
+        @Option(names = ["--render-info"], description = ["Compile optimized source tests with render entry metadata."])
+        var renderInfo = false
         @Option(names = ["--dsb-jar"], description = ["Datapack Sandbox CLI JAR (default: DSB_JAR)."])
         var jar: Path? = System.getenv("DSB_JAR")?.takeIf { it.isNotBlank() }?.let(Path::of)
         @Option(names = ["--dsb-java"], description = ["Java executable for DSB (default: DSB_JAVA or the current JDK)."])
@@ -204,13 +218,15 @@ object ProjectCli {
         var list = false
         @Option(names = ["--teamcity"], description = ["Emit IDE test service messages."])
         var teamcity = false
+        @Option(names = ["--reuse-build"], negatable = true, description = ["Reuse unchanged local source test compilation; execute tests in fresh worlds."])
+        var reuseBuild = false
         override fun call(): Int = root.withProject { project ->
             val mode = if (list || filter != null) "build" else "test"
             ProjectPackages(root.err).prepare(project, root.offline, root.locked, mode = mode).use { prepared ->
                 prepared.commit()
                 if (project.mniEnabled && mode == "test") root.out.println("Java tests completed.")
                 top.mcfpp.testing.McfppTestRunner(root.out, root.err, teamcity).run(project, prepared,
-                    jar?.let { root.directory.resolve(it).normalize() }, java, filter, list, debugInfo)
+                    jar?.let { root.directory.resolve(it).normalize() }, java, filter, list, debugInfo, reuseBuild, renderInfo)
             }
         }
     }

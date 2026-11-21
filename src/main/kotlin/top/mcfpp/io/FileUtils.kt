@@ -1,6 +1,6 @@
 package top.mcfpp.io
 
-import org.apache.tools.zip.ZipFile
+import java.util.zip.ZipFile
 import top.mcfpp.util.LogProcessor
 import java.io.File
 import java.io.FileNotFoundException
@@ -124,24 +124,21 @@ object FileUtils {
     }
 
     fun ZipFile.extractTo(sourceDir: String, targetDir: String) {
-        val outputDir = File(targetDir)
-        if (!outputDir.exists()) {
-            outputDir.mkdirs()
-        }
+        val outputDir = File(targetDir).toPath().toAbsolutePath().normalize()
+        Files.createDirectories(outputDir)
 
-        entries.asSequence()
+        entries().asSequence()
             .filter { it.name.startsWith("$sourceDir/") }
             .forEach { entry ->
-                //LogProcessor.debug("Extracting $entry.name to $targetDir")
-                val outputFile = File(outputDir, entry.name.removePrefix("$sourceDir/"))
+                val relative = entry.name.removePrefix("$sourceDir/")
+                val outputPath = outputDir.resolve(relative).normalize()
+                require(outputPath.startsWith(outputDir)) { "Zip entry escapes target directory: ${entry.name}" }
                 if (entry.isDirectory) {
-                    outputFile.mkdirs()
+                    Files.createDirectories(outputPath)
                 } else {
-                    outputFile.parentFile?.mkdirs()
+                    outputPath.parent?.let { Files.createDirectories(it) }
                     getInputStream(entry).use { input ->
-                        outputFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
+                        Files.copy(input, outputPath, StandardCopyOption.REPLACE_EXISTING)
                     }
                 }
             }

@@ -91,6 +91,9 @@ internal class DeclarationBinding private constructor(
 
     fun expression(context: Parser.ExpressionContext): Bound = preparationGuard(context) { bind(context) }
 
+    /** Read-only type/constant facts for a consumer that can lower a scalar expression directly. */
+    internal fun subexpression(context: ParserRuleContext): Bound = preparationGuard(context) { bind(context) }
+
     /** Target-directed binding for initializers whose declared type is already known. */
     internal fun expression(context: Parser.ExpressionContext, expected: MCFPPType?): Bound =
         preparationGuard(context) { bind(context, expected) }
@@ -835,9 +838,7 @@ internal class DeclarationBinding private constructor(
                     val enumMember = try { variable(memberName, node) } catch (_: Failure) { null }
                     if (enumMember != null) suffix(enumMember, suffixNode)
                     else enumTarget.enum.members[memberName]?.let { member ->
-                        Bound(enumTarget, CompilerValue.Typed(enumTarget.typeId, CompilerValue.Record(mapOf(
-                            "ordinal" to CompilerValue.Integral(member.value.toLong()),
-                            "data" to CompilerValue.Nbt(top.mcfpp.backend.NbtEncoding.snbt(member.data))))))
+                        Bound(enumTarget, enumTarget.snapshot(member))
                     } ?: suffix(variable(memberName, node), suffixNode)
                 } else suffix(variable(suffixNode.Identifier().text, node), suffixNode)
             }
@@ -846,7 +847,11 @@ internal class DeclarationBinding private constructor(
         else -> {
             val children = (0 until node.childCount).map(node::getChild).filterIsInstance<ParserRuleContext>()
             if (children.isEmpty()) throw Failure("Cannot bind declaration expression '${node.text}'")
-            if (children.size == 1) bind(children.single(), expected) else binary(node, children.map(::bind))
+            if (children.size == 1) bind(children.single(), expected)
+            else if (node is Parser.EqualityExpressionContext && children.size == 2) {
+                val left = bind(children.first())
+                binary(node, listOf(left, bind(children.last(), left.type as? MCFPPEnumType)))
+            } else binary(node, children.map(::bind))
         }
     }
 
@@ -1079,16 +1084,14 @@ internal class DeclarationBinding private constructor(
             val name = instanceMember.Identifier().text
             val intrinsic = when (name) {
                 "value" -> {
-                    if (ordinal == null || ordinal.value !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
-                        throw Failure("Enum ordinal has no runtime producer in the data-only enum encoding")
-                    Bound(MCFPPBaseType.Int, CompilerValue.Typed(MCFPPBaseType.Int.typeId, ordinal), receiver.dependencies)
+                    Bound(MCFPPBaseType.Int, ordinal?.let { CompilerValue.Typed(MCFPPBaseType.Int.typeId, it) },
+                        receiver.dependencies)
                 }
                 "identifier" -> {
                     val member = ordinal?.value?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }
                         ?.let { instanceEnum.enum.getMember(it.toInt()) }
-                        ?: throw Failure("Enum identifier has no runtime producer")
-                    Bound(MCFPPBaseType.String, CompilerValue.Typed(MCFPPBaseType.String.typeId,
-                        CompilerValue.Text(member.identifier)), receiver.dependencies)
+                    Bound(MCFPPBaseType.String, member?.let { CompilerValue.Typed(MCFPPBaseType.String.typeId,
+                        CompilerValue.Text(it.identifier)) }, receiver.dependencies)
                 }
                 "data" -> Bound(MCFPPNBTType.NBT, record?.fields?.get("data")?.let {
                     CompilerValue.Typed(MCFPPNBTType.NBT.typeId, (it as? CompilerValue.Typed)?.payload ?: it)
@@ -1179,8 +1182,7 @@ internal class DeclarationBinding private constructor(
         }
         if (meta is MCFPPEnumType) {
             val member = meta.enum.members[name] ?: throw Failure("Unknown enum member '$name'")
-            return Bound(meta, CompilerValue.Typed(meta.typeId, CompilerValue.Record(mapOf(
-                "ordinal" to CompilerValue.Integral(member.value.toLong()), "data" to CompilerValue.Nbt(top.mcfpp.backend.NbtEncoding.snbt(member.data))))))
+            return Bound(meta, meta.snapshot(member))
         }
         val field = (owner?.scope ?: meta?.objectData?.scope ?: receiver.type.instanceData.scope).getVar(name)
         if (field != null) {
@@ -1469,7 +1471,9 @@ internal class DeclarationBinding private constructor(
             val operation = operators.getOrNull(index) ?: throw Failure("Cannot bind binary declaration expression '${node.text}'")
             val leftType = (result.type as? MCFPPLiteralType)?.primitive ?: result.type
             val rightType = (next.type as? MCFPPLiteralType)?.primitive ?: next.type
+            val enumEquality = leftType is MCFPPEnumType && leftType == rightType && operation in setOf("==", "!=")
             val type = when {
+                enumEquality -> MCFPPBaseType.Bool
                 operation == "|" && result.type == MCFPPConcreteType.Type && next.type == MCFPPConcreteType.Type -> MCFPPConcreteType.Type
                 operation in setOf("==", "!=", "<", ">", "<=", ">=") &&
                     leftType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) &&
@@ -1489,7 +1493,11 @@ internal class DeclarationBinding private constructor(
             val left = (result.constant as? CompilerValue.Typed)?.payload
             val right = (next.constant as? CompilerValue.Typed)?.payload
             val descriptors = (result.descriptors + next.descriptors).toMutableMap()
-            val constant = if (preparation != null && operation != "|") {
+            val constant = if (enumEquality) {
+                val a = (left as? CompilerValue.Record)?.fields?.get("ordinal") as? CompilerValue.Integral
+                val b = (right as? CompilerValue.Record)?.fields?.get("ordinal") as? CompilerValue.Integral
+                if (a == null || b == null) null else CompilerValue.Bool((a == b) == (operation == "=="))
+            } else if (preparation != null && operation != "|") {
                 top.mcfpp.mni.expand.SourceConstantFacts.compilerBinary(operation, type.typeId, result.constant, next.constant)
             } else if (left != null && right != null) {
                 if (operation == "|" && left is CompilerValue.TypeValue && right is CompilerValue.TypeValue) {
@@ -1692,27 +1700,19 @@ internal class DeclarationBinding private constructor(
             return Bound(type, expression.snapshot(type.typeId), entityFacts = selector.facts())
         }
         if (context.NULL() != null) return Bound(MCFPPPrivateType.Null, CompilerValue.Typed(MCFPPPrivateType.Null.typeId, CompilerValue.NullValue))
-        if (context.LineString() != null || context.multiLineStringLiteral() != null) {
-            val dependencies = linkedSetOf<String>()
-            val text = context.LineString()?.text?.let { (Tag.toNBT(it) as StringTag).value } ?: run {
-                val contents = context.multiLineStringLiteral().multiLineStringContent().map { part ->
-                    part.MultiLineStrText()?.text ?: part.MultiLineStringQuote()?.text ?: run {
-                        val bound = bind(part.multiLineStringExpression().expression())
-                        dependencies.addAll(bound.dependencies)
-                        when (val payload = (bound.constant as? CompilerValue.Typed)?.payload) {
-                            is CompilerValue.Text -> payload.value
-                            is CompilerValue.Integral -> payload.value.toString()
-                            is CompilerValue.Bool -> payload.value.toString()
-                            is CompilerValue.FloatBits -> Float.fromBits(payload.bits).toString()
-                            is CompilerValue.DoubleBits -> Double.fromBits(payload.bits).toString()
-                            else -> null
-                        }
-                    }
-                }
-                if (contents.any { it == null }) null else contents.joinToString("") +
-                    context.multiLineStringLiteral().TRIPLE_QUOTE_CLOSE().text.drop(3)
+        context.LineString()?.let {
+            val text = (Tag.toNBT(it.text) as StringTag).value
+            return Bound(MCFPPBaseType.String, CompilerValue.Typed(MCFPPBaseType.String.typeId, CompilerValue.Text(text)))
+        }
+        context.multiLineStringLiteral()?.let { literal ->
+            val parts = literal.multiLineStringContent()
+            val expressions = parts.mapNotNull { it.multiLineStringExpression()?.expression() }
+            if (expressions.isNotEmpty()) {
+                val dependencies = expressions.flatMapTo(linkedSetOf()) { bind(it).dependencies }
+                return Bound(MCFPPBaseType.JsonText, dependencies = dependencies)
             }
-            return Bound(MCFPPBaseType.String, text?.let { CompilerValue.Typed(MCFPPBaseType.String.typeId, CompilerValue.Text(it)) }, dependencies)
+            val text = parts.joinToString("") { it.text } + literal.TRIPLE_QUOTE_CLOSE()?.text?.drop(3).orEmpty()
+            return Bound(MCFPPBaseType.String, CompilerValue.Typed(MCFPPBaseType.String.typeId, CompilerValue.Text(text)))
         }
         return nbtLiteral(context.nbtValue(), expected)
     }

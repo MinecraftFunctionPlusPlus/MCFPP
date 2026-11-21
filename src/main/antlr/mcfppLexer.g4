@@ -4,6 +4,25 @@ import unicodeClass;
 
 @members {
 boolean afterNewline = true;
+boolean afterMemberDot = false;
+
+// Keep LineString usable as an SNBT string in existing literal consumers.
+private void normalizeEscapedInterpolation() {
+    String raw = getText();
+    if (!raw.contains("\\${")) return;
+    StringBuilder literal = new StringBuilder(raw.length());
+    for (int index = 0; index < raw.length(); index++) {
+        char current = raw.charAt(index);
+        if (current == '\\') {
+            char escaped = raw.charAt(++index);
+            if (escaped != '$') literal.append(current);
+            literal.append(escaped);
+        } else {
+            literal.append(current);
+        }
+    }
+    setText(literal.toString());
+}
 
 @Override
 public Token nextToken() {
@@ -24,6 +43,8 @@ public Token nextToken() {
     Token token = super.nextToken();
     if (token.getType() != NL && token.getType() != WS) {
         afterNewline = false;
+        if (token.getChannel() == DEFAULT_TOKEN_CHANNEL)
+            afterMemberDot = token.getType() == DOT || token.getType() == SAFE_DOT;
     }
     return token;
 }
@@ -132,7 +153,7 @@ IMPORT: 'import';
 INLINE:'inline';
 
 OBJECT:'object';
-DATA:'data';
+DATA:'data' {!afterMemberDot}?;
 FUNCTION:'func';
 ENUM:'enum';
 OPERATOR:'operator';
@@ -257,7 +278,8 @@ BooleanConstant
     ;
 
 LineString
-    : '"' ('\\' ["\\] | ~["\\\r\n])* '"'
+    : '"' ('\\' (["\\] | '${') | '$' {_input.LA(1) != '{'}? | ~["$\\\r\n])* '"'
+      {normalizeEscapedInterpolation();}
     | '\'' ('\\' ['\\] | ~['\\\r\n])* '\''
     ;
 
@@ -329,3 +351,15 @@ mode CommandBlock;
 CommandBlockEnd: '}' -> type(RCURL), popMode;
 CommandBlockNewline: ('\r'? '\n')+ {afterNewline = true;} -> type(NL);
 CommandBlockStatement: '/' {afterNewline = false;} -> skip, pushMode(DEFAULT_MODE);
+
+// Reuse interpolation content token kinds. Append open and close after the old vocabulary.
+mode DEFAULT_MODE;
+DOUBLE_QUOTE_OPEN: '"' -> pushMode(InterpolatedLineString);
+
+mode InterpolatedLineString;
+DOUBLE_QUOTE_CLOSE: '"' -> popMode;
+LineInterpolationStart: '${' -> type(MultiLineStrExprStart), pushMode(DEFAULT_MODE);
+LineInterpolationEscape: '\\' (["\\] | '${') {setText(getText().substring(1));} -> type(MultiLineStrText);
+LineInterpolationText: (~["$\\\r\n]+ | '$') -> type(MultiLineStrText);
+LineInterpolationNewline: '\r'? '\n' {afterNewline = true;} -> type(NL), popMode;
+InvalidLineInterpolationEscape: '\\';

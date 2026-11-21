@@ -2,6 +2,7 @@ package top.mcfpp.project
 
 import com.alibaba.fastjson2.JSON
 import top.mcfpp.MCFPP
+import top.mcfpp.ProjectConfig
 import top.mcfpp.api.library.LibraryCompilerApi
 import java.nio.file.Files
 
@@ -25,7 +26,7 @@ object IdeProjectModel {
             "schema" to 1, "compilerVersion" to MCFPP.VERSION, "toolchain" to ProjectDefinition.TOOLCHAIN,
             "root" to project.root.toString(), "name" to (project.values["name"] ?: project.root.fileName.toString()),
             "namespace" to (project.values["namespace"] ?: project.root.fileName.toString()),
-            "minecraftVersion" to (project.values["version"] ?: "1.21.8"),
+            "minecraftVersion" to (project.values["version"] ?: ProjectConfig.DEFAULT_VERSION),
             "sourcePath" to path("sourcePath", "src/main/mcfpp"),
             "dataPath" to path("dataPath", "src/main/resources/data"), "targetPath" to project.output.toString(),
             "assetsPath" to path("assetsPath", "src/main/resources/assets"),

@@ -16,6 +16,9 @@ import top.mcfpp.core.lang.context.ContextCallbackLowering
 import top.mcfpp.core.lang.entity.EntityReadCallbacks
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.ScoreReadCallback
+import top.mcfpp.optimization.NbtReadCallback
+import top.mcfpp.optimization.MinecraftLocation
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -72,12 +75,20 @@ internal object ReferenceReadCallbacks {
             val observed = StorageAccess.visibleValues(creator.scope)
             val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
             val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
+            val fixedScore = ReferenceValues.fixedScore(receiver)
             ReferenceAccess.readInto(receiver, value, success)
             val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
                 actualCallBody = true
                 returnType = MCFPPPrivateType.Void
                 bodyCompiled = true
                 declarationFile = creator.declarationFile
+                if (fixedScore != null) scoreReadCallback = ScoreReadCallback(target.namespaceID.toString(),
+                    StorageAccess.quotedKey(binding.parameters.single().name), value.identifier)
+                if (type !is MCFPPEnumType) ReferenceValues.fixedStorageMembers(receiver)?.let { (storage, fields) ->
+                    if (storage != "mcfpp:system") nbtReadCallback = NbtReadCallback(target.namespaceID.toString(),
+                        StorageAccess.quotedKey(binding.parameters.single().name), value.identifier,
+                        MinecraftLocation.Nbt("storage", storage, fields.joinToString(".", transform = StorageAccess::quotedKey)))
+                }
             }
             GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
             entry.runInFunction { LambdaLowering.invokeKnown(callable, listOf(value), target) }

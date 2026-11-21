@@ -2,5 +2,6 @@
 data MapEntry<T> {
     var key: string
     var value: T
+    /// 将字符串键和一个 T 类型的值组成一条 Map 记录。
     new(key: string, value: T) { return { key, value } }
 }

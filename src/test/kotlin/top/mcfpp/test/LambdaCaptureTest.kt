@@ -5,14 +5,62 @@ import com.alibaba.fastjson2.JSONWriter
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.FunctionValue
+import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
+import top.mcfpp.test.util.ScoreCommandExecutor
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.*
 import kotlin.test.Test
 
 class LambdaCaptureTest {
+    @Test
+    fun immutableScalarCaptureNeedsNoRuntimeEnvironment() {
+        MCFPPStringTest.readFromString("""
+            func main() {
+                const base = 6
+                var snapshot: () -> int = { base }
+                external result = snapshot()
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val callback = assertIs<FunctionValue>(main.scope.getVar("snapshot"))
+        assertTrue(assertNotNull(callback.knownTarget()).normalParams.isEmpty())
+        val commands = top.mcfpp.io.FunctionInventory.all().associate {
+            it.namespaceID.toString() to it.commands.analyzeAll()
+        }
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(), commands)
+        assertEquals(6, machine.read(main.scope.getVar("result") as MCInt))
+    }
+
+    @Test
+    fun knownMutableScalarIsFrozenWhenEachLambdaIsCreated() {
+        MCFPPStringTest.readFromString("""
+            func main() {
+                var base = 6
+                var first: () -> int = { base }
+                base = 9
+                var second: () -> int = { base }
+                base = 3
+                external result = first() * 10 + second()
+                /execute store result score proof mcfpp_default run data get storage mcfpp:system stack_frame[0].result 1
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        for (name in listOf("first", "second")) {
+            val callback = assertIs<FunctionValue>(main.scope.getVar(name))
+            val target = assertNotNull(callback.knownTarget())
+            assertTrue(target.normalParams.isEmpty())
+            assertTrue(target.optimizedScalar)
+        }
+        val commands = top.mcfpp.io.FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() }
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(), commands)
+        assertEquals(69, machine.values["proof mcfpp_default"])
+    }
+
     @Test
     fun creationSnapshotsNestedCapturesAndCallContextsExportForExecution() {
         MCFPPStringTest.readFromString(Files.readString(Path.of("examples/lambda/capture/main.mcfpp")), version = "26.3")

@@ -6,6 +6,7 @@ import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.backend.NativeEntityTargetOperations
 import top.mcfpp.backend.NativeStdCommandOperations
 import top.mcfpp.backend.UUIDOperations
+import top.mcfpp.backend.UUIDOrigin
 import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.entity.SelectorVar
 import top.mcfpp.lib.EntitySelector
@@ -48,7 +49,12 @@ object EntityValuesData {
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["UUID"], returnType = "EntityRef<T>")
     fun typedUUIDTarget(context: NativeCallContext) = context.withArguments { args ->
         val type = requested(args[0]) ?: return@withArguments
-        context.publishResult(typed(UUIDOperations.target(args[1]), type))
+        val uuid = args[1]
+        if (UUIDOrigin.enabled && type is MCFPPDataTemplateType && StorageAccess.constantEncoding(uuid) == null) {
+            val result = MCFPPEntityRefType(type).buildUnConcrete(top.mcfpp.util.TempPool.getVarIdentify())
+            StorageAccess.encodeTo(StorageAccess.ensure(result).path, uuid)
+            context.publishResult(StorageAccess.publishNbt(result))
+        } else context.publishResult(typed(UUIDOperations.target(uuid), type))
     }
 
     private fun typed(value: SelectorVar, type: MCFPPType): SelectorVar {

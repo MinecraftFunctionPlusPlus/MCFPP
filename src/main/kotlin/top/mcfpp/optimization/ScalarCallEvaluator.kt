@@ -1,0 +1,132 @@
+package top.mcfpp.optimization
+
+import top.mcfpp.analysis.*
+import top.mcfpp.command.FloatProviders
+import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.TypeId
+
+/** Interpret closed scalar calls using the same arithmetic as the primitive backend. */
+internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) {
+    private val int = MCFPPBaseType.Int.typeId
+    private val bool = MCFPPBaseType.Bool.typeId
+    private val float = MCFPPBaseType.Float.typeId
+    private val floats = FloatProviders.enabled
+    private val arithmetic = setOf("+", "-", "*", "/", "%")
+    private data class Body(val ir: TypedIR, val blocks: Map<Int, BasicBlock>)
+    private data class Call(val declaration: SymbolId, val arguments: List<CompilerValue>, val type: TypeId)
+    private val bodies = hashMapOf<SymbolId, Body?>()
+
+    fun evaluate(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId): CompilerValue? =
+        Evaluation().invoke(declaration, arguments, type)
+
+    private fun supported(type: TypeId) = type == int || type == bool || type == float && floats
+
+    private fun scalar(value: CompilerValue?, type: TypeId): CompilerValue? {
+        val payload = if (value is CompilerValue.Typed) value.payload else value
+        return when (type) {
+            int -> (payload as? CompilerValue.Integral)?.takeIf { it.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }
+            bool -> payload as? CompilerValue.Bool
+            float -> (payload as? CompilerValue.FloatBits)?.takeIf { floats && Float.fromBits(it.bits).isFinite() }
+            else -> null
+        }
+    }
+
+    private inner class Evaluation {
+        // Charge each visited block and instruction, including revisits and nested calls.
+        private var remaining = 4096
+        private val active = hashSetOf<Call>()
+        private val completed = hashMapOf<Call, CompilerValue>()
+
+        fun invoke(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId): CompilerValue? {
+            if (!supported(type) || remaining <= 0 || active.size >= 64) return null
+            val body = bodies.getOrPut(declaration) {
+                resolve(declaration)?.takeIf { it.externalRoots.isEmpty() }
+                    ?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
+            } ?: return null
+            val ir = body.ir
+            if (ir.parameters.size != arguments.size) return null
+            val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
+                val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
+                scalar(value, declared.declaredType) ?: return null
+            }
+            val call = Call(declaration, inputs, type)
+            completed[call]?.let { return it }
+            if (!active.add(call)) return null
+            return try {
+                execute(body, ir.parameters.zip(inputs).toMap().toMutableMap(), type)?.also { completed[call] = it }
+            } finally {
+                active.remove(call)
+            }
+        }
+
+        private fun execute(body: Body, locals: MutableMap<SymbolId, CompilerValue>, type: TypeId): CompilerValue? {
+            fun local(place: Place): Symbol? = if (place.path.isEmpty()) body.ir.declarations[place.root] else null
+            fun read(place: Place): CompilerValue? =
+                local(place)?.takeUnless { it.forceRuntime }?.let { locals[it.id] }
+            val results = hashMapOf<Int, CompilerValue>()
+            fun value(ref: ValueRef): CompilerValue? = scalar(when (ref) {
+                is ValueRef.Constant -> ref.value
+                is ValueRef.Read -> read(ref.place)
+                is ValueRef.Result -> results[ref.instruction]
+                is ValueRef.TypedView -> null
+            }, ref.type)
+
+            var next = body.ir.entry
+            while (--remaining >= 0) {
+                val block = body.blocks[next] ?: return null
+                results.clear()
+                for (instruction in block.instructions) {
+                    if (--remaining < 0) return null
+                    when (instruction) {
+                        is Instruction.Declare -> {
+                            if (instruction.symbol.forceRuntime) return null
+                            locals.remove(instruction.symbol.id)
+                        }
+                        is Instruction.Read -> {
+                            if (instruction.location != Location(instruction.place)) return null
+                            results[instruction.result] = scalar(read(instruction.place), instruction.type) ?: return null
+                        }
+                        is Instruction.Write -> {
+                            val symbol = local(instruction.place) ?: return null
+                            if (symbol.forceRuntime || instruction.location != Location(instruction.place)) return null
+                            locals[symbol.id] = scalar(value(instruction.value), symbol.declaredType) ?: return null
+                        }
+                        is Instruction.Binary -> {
+                            val left = value(instruction.left) ?: return null
+                            val right = value(instruction.right) ?: return null
+                            // A fused float provider can carry a non-finite intermediate to its final consumer.
+                            val result = if (left is CompilerValue.FloatBits && right is CompilerValue.FloatBits &&
+                                instruction.operation in arithmetic) {
+                                val result = FloatProviders.arithmeticResult(Float.fromBits(left.bits), Float.fromBits(right.bits), instruction.operation)
+                                CompilerValue.FloatBits(result.toRawBits())
+                            } else PrimitiveEvaluation.binary(instruction.operation, left, right)
+                            results[instruction.result] = scalar(result, instruction.type) ?: return null
+                        }
+                        is Instruction.Call -> {
+                            if (instruction.effect != Effect.Pure || instruction.provisional || instruction.result == null) return null
+                            val returnType = instruction.returnType ?: return null
+                            val arguments = instruction.arguments.map { value(it) ?: return null }
+                            val result = invoke(instruction.declaration, arguments, returnType) ?: return null
+                            results[instruction.result] = result
+                            instruction.resultPlace?.let {
+                                val symbol = local(it) ?: return null
+                                locals[symbol.id] = scalar(result, symbol.declaredType) ?: return null
+                            }
+                        }
+                        else -> return null
+                    }
+                }
+                next = when (val terminator = block.terminator) {
+                    is Terminator.Jump -> terminator.block
+                    is Terminator.Branch -> {
+                        val condition = (value(terminator.condition) as? CompilerValue.Bool)?.value ?: return null
+                        if (condition) terminator.whenTrue else terminator.whenFalse
+                    }
+                    is Terminator.Return -> return scalar(terminator.value?.let(::value), type)
+                    Terminator.Unreachable -> return null
+                }
+            }
+            return null
+        }
+    }
+}

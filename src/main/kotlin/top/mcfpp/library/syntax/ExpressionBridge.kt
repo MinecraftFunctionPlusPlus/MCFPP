@@ -370,14 +370,16 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
         return Dimension(DimensionMode.ABSOLUTE, value)
     }
 
-    private fun interpolated(site: Parser.MultiLineStringLiteralContext): Expression.InterpolatedString {
+    private fun interpolated(site: Parser.MultiLineStringLiteralContext): Expression {
         val parts = site.multiLineStringContent().map { content ->
             content.multiLineStringExpression()?.let { TextPart.Interpolation(capture(it.expression())) }
-                ?: TextPart.Text(content.MultiLineStrText()?.text ?: content.MultiLineStringQuote().text)
+                ?: TextPart.Text(content.text)
         }.toMutableList()
         // The closing token may absorb quote characters that belong to the actual string.
-        val quotes = site.TRIPLE_QUOTE_CLOSE().text.dropLast(3)
+        val quotes = site.TRIPLE_QUOTE_CLOSE()?.text?.dropLast(3).orEmpty()
         if (quotes.isNotEmpty()) parts += TextPart.Text(quotes)
+        if (parts.all { it is TextPart.Text })
+            return literal(site, ConstantValue.Text(parts.joinToString("") { (it as TextPart.Text).value }))
         return Expression.InterpolatedString(scope(site), parts.toList())
     }
 

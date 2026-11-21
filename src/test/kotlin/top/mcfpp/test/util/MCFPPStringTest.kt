@@ -1,6 +1,5 @@
 package top.mcfpp.test.util
 
-import com.ibm.icu.impl.data.ResourceReader
 import org.antlr.v4.runtime.CharStream
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -44,7 +43,7 @@ object MCFPPStringTest {
 
     fun readFromString(str: String, args: Array<String> = arrayOf(), targetPath: String? = null, version: String = "1.20",
                        afterFileCreated: ((MCFPPFile) -> Unit)? = null){
-        val source = ConfigurationSource(ResourceReader::class.java.classLoader.getResourceAsStream("log4j2.xml"))
+        val source = ConfigurationSource(Project::class.java.classLoader.getResourceAsStream("log4j2.xml"))
         Configurator.initialize(null,source)
         //编译参数：test-only adapter for the removed global parseArgs. The production CLI
         // owns file/positional arguments, so this helper maps only the legacy flags it uses.

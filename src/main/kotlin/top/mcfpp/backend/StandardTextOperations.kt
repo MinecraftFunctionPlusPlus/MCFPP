@@ -32,14 +32,15 @@ object StandardTextOperations {
     private fun literal(root: Tag<*>): JsonText = StorageAccess.literal(MCFPPBaseType.JsonText,
         CompilerValue.Nbt(NbtEncoding.snbt(if (root is ListTag) root else ListTag().apply { add(root) }))) as JsonText
     private fun leaf(value: String = "") = CompoundTag("type" to StringTag("text"), "text" to StringTag(value))
-    fun empty(): JsonText = literal(leaf())
+    fun plain(value: String): JsonText = literal(leaf(value))
+    fun empty(): JsonText = plain("")
     private fun emit(command: Command) = Function.addCommands(command.buildMacroFunction())
     private fun field(result: JsonText, name: String) = StorageAccess.ensure(result).path.intIndex(0).memberIndex(name)
     private fun payload(value: CompilerValue?): CompilerValue? = if (value is CompilerValue.Typed) payload(value.payload) else value
     private fun knownString(value: Var<*>) = (payload(StorageAccess.snapshot(value)) as? CompilerValue.Text)?.value
 
     fun json(tag: Tag<*>): String {
-        val flags = setOf("bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret")
+        val flags = setOf("bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret", "plain")
         fun value(tag: Tag<*>, key: String? = null): Any = when (tag) {
             is CompoundTag -> tag.value.mapValues { (name, child) -> value(child, name) }
             is ListTag -> tag.map { value(it) }
@@ -139,7 +140,7 @@ object StandardTextOperations {
 
     private val colors = setOf("black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
         "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white")
-    private fun validColor(value: String) = value in colors || value.matches(Regex("#[0-9a-fA-F]{6}"))
+    internal fun validColor(value: String) = value in colors || value.matches(Regex("#[0-9a-fA-F]{6}"))
 
     fun readStyle(source: JsonText, key: String): Var<*> {
         val fallback: Var<*> = when (key) {
@@ -259,15 +260,20 @@ object StandardTextOperations {
     fun concatenate(left: JsonText, right: JsonText): JsonText {
         val first = StorageAccess.constantEncoding(left) as? ListTag
         val second = StorageAccess.constantEncoding(right) as? ListTag
-        if (first != null && second != null) return literal(CompoundTag("type" to StringTag("text"), "text" to StringTag(""),
-            "extra" to ListTag().apply { first.forEach { add(copy(it)) }; second.forEach { add(copy(it)) } }))
-        val result = literal(CompoundTag("type" to StringTag("text"), "text" to StringTag(""), "extra" to ListTag()))
+        val extra = ListTag().apply {
+            first?.forEach { add(copy(it)) }
+            second?.forEach { add(copy(it)) }
+        }
+        val result = literal(CompoundTag("type" to StringTag("text"), "text" to StringTag(""), "extra" to extra))
+        if (first != null && second != null) return result
         StorageAccess.materialize(result)
-        for (part in listOf(left, right)) {
+        fun insert(part: JsonText, operation: String) {
             StorageAccess.materialize(part)
-            emit(Command("data modify").build(field(result, "extra").toCommandPart()).build("append from")
+            emit(Command("data modify").build(field(result, "extra").toCommandPart()).build("$operation from")
                 .build(StorageAccess.ensure(part).path.iteratorIndex().toCommandPart()))
         }
+        if (first == null) insert(left, if (second == null) "append" else "prepend")
+        if (second == null) insert(right, "append")
         StorageAccess.publishNbt(result)
         return result
     }

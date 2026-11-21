@@ -127,7 +127,9 @@ class KotlinApiDocs(private val factory: KtPsiFactory, private val packageId: St
 
 @OptIn(CompilerConfiguration.Internals::class, org.jetbrains.kotlin.K1Deprecation::class)
 fun main(args: Array<String>) {
-    require(args.size == 3) { "Usage: KotlinApiDocs <Kotlin-source-root> <output.json> <package-id>" }
+    require(args.size == 3 || (args.size == 4 && args[3] == "--providers")) {
+        "Usage: KotlinApiDocs <Kotlin-source-root> <output.json> <package-id> [--providers]"
+    }
     val root = Path.of(args[0]).toAbsolutePath().normalize()
     val destination = Path.of(args[1]).toAbsolutePath().normalize()
     val disposable = Disposer.newDisposable("Kotlin API documentation")
@@ -138,11 +140,14 @@ fun main(args: Array<String>) {
         }
         val environment = KotlinCoreEnvironment.createForProduction(disposable, configuration, EnvironmentConfigFiles.JVM_CONFIG_FILES)
         val exporter = KotlinApiDocs(KtPsiFactory(environment.project, false), args[2])
-        val directories = listOf(root.resolve("top/mcfpp/mni/api"), root.resolve("top/mcfpp/annotations"))
+        val providers = args.size == 4
+        val directories = if (providers) listOf(root.resolve("top/mcfpp/mni"))
+            else listOf(root.resolve("top/mcfpp/mni/api"), root.resolve("top/mcfpp/annotations"))
+        val extraFiles = if (providers) emptyList() else listOf(root.resolve("top/mcfpp/command/Command.kt"))
         val files = (directories.flatMap { directory ->
             require(directory.isDirectory()) { "Missing Kotlin API source directory: $directory" }
             directory.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() }.toList()
-        } + listOf(root.resolve("top/mcfpp/command/Command.kt"))).sortedBy { root.relativize(it).invariantSeparatorsPathString }
+        } + extraFiles).sortedBy { root.relativize(it).invariantSeparatorsPathString }
         val symbols = files.flatMap { exporter.collect(it.readText(), root.relativize(it).invariantSeparatorsPathString) }
         require(symbols.map { it["id"] }.distinct().size == symbols.size) { "Duplicate Kotlin declaration identity" }
         linkedMapOf("schemaVersion" to 1, "language" to "kotlin", "title" to "MCFPP Kotlin MNI API", "symbols" to symbols)

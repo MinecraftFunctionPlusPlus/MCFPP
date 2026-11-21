@@ -97,6 +97,21 @@ class PrimitiveIRTest {
             }
         } finally { top.mcfpp.CompileSettings.foldIRConstants = previous }
     }
+
+    @Test fun divisionAndRemainderByNonzeroIntegerLiteralsUseScoreOperations() {
+        val function = compile("""
+            external dividend = -7
+            var quotient = dividend / 3
+            var remainder = dividend % 3
+        """.trimIndent())
+        val commands = function.commands.analyzeAll()
+        assertTrue(commands.any { " /= " in it })
+        assertTrue(commands.any { " %= " in it })
+        val machine = execute(function)
+        assertEquals(-3, machine.read(function.scope.getVar("quotient") as MCInt))
+        assertEquals(2, machine.read(function.scope.getVar("remainder") as MCInt))
+    }
+
     private fun compile(body: String, version: String = "26.3"): Function {
         MCFPPStringTest.readFromString("func arithmetic(){\n$body\n}", version = version)
         assertEquals(0, Project.errorCount)

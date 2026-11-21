@@ -1,5 +1,15 @@
 package top.mcfpp.optimization
 
+import com.alibaba.fastjson2.JSON
+import top.mcfpp.analysis.EffectAnalysis
+import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.backend.StandardTextOperations
+import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.nbt.tags.Tag
+import top.mcfpp.nbt.tags.collection.ListTag
+import top.mcfpp.nbt.tags.primitive.ByteTag
+import top.mcfpp.nbt.tags.primitive.StringTag
+
 /** A backend location remains distinct from command syntax until rendering. */
 sealed interface MinecraftLocation {
     fun render(): String
@@ -132,34 +142,156 @@ object MinecraftCleanup {
         val output = mutableListOf<MinecraftInstruction>()
         for (i in input) {
             if (i is MinecraftInstruction.ScoreOperation && i.operation == "=" && i.source == i.target) continue
+            if (i == output.lastOrNull() && i is MinecraftInstruction.Execute && i.loadsStorageScore()) continue
             // Only adjacent unconditional sets are safe: conditional success/result is observable.
             if (i is MinecraftInstruction.ScoreSet && output.lastOrNull() is MinecraftInstruction.ScoreSet &&
                 (output.last() as MinecraftInstruction.ScoreSet).target == i.target) output.removeAt(output.lastIndex)
-            output.add(i)
+            output.add(TextCommandRendering.compact(i))
         }
         return output
     }
+
+}
+
+internal fun MinecraftInstruction.Execute.loadsStorageScore(): Boolean {
+    val source = body as? MinecraftInstruction.Data ?: return false
+    return clauses.size == 5 && clauses.take(3) == listOf("store", "result", "score") &&
+        clauses[3] != "*" && !clauses[3].startsWith('@') &&
+        source.operation == "get" && (source.target is MinecraftLocation.FrameSlot ||
+            (source.target as? MinecraftLocation.Nbt)?.kind == "storage")
 }
 
 /** Legacy entry scaffolding can also be removed when its body cannot observe a frame. */
 object MinecraftFramePlanning {
-    fun run(input: List<MinecraftInstruction>): List<MinecraftInstruction> {
-        val executable = input.withIndex().filter { it.value !is MinecraftInstruction.Comment }
-        if (executable.size < 2 || executable.first().value != MinecraftInstruction.Frame(true) ||
-            executable.last().value != MinecraftInstruction.Frame(false)) return input
-        fun independent(instruction: MinecraftInstruction): Boolean = when (instruction) {
-            is MinecraftInstruction.ScoreSet, is MinecraftInstruction.ScoreOperation -> true
-            is MinecraftInstruction.Execute -> instruction.clauses.none {
-                it in setOf("stack_frame", "function", "predicate") || it.startsWith("stack_frame[")
-            } && independent(instruction.body)
-            is MinecraftInstruction.Opaque -> instruction.text.startsWith("scoreboard objectives ") ||
-                instruction.text == "say" || instruction.text.startsWith("say ") ||
-                listOf("tp ", "teleport ", "summon ").any { instruction.text.startsWith(it) }
-            else -> false
+    private val localField = Regex("""\.[A-Za-z0-9_+-]+""")
+    private val flags = setOf("bold", "italic", "underlined", "strikethrough", "obfuscated")
+    private val identifier = Regex("""(?:[a-z0-9_.-]+:)?[a-z0-9_/.-]+""")
+    private val scoreRelations = setOf("<", "<=", "=", ">=", ">")
+
+    @JvmOverloads
+    fun run(
+        input: List<MinecraftInstruction>,
+        removeLocalWrites: Boolean = false,
+        inlineStoredText: Boolean = false,
+    ): List<MinecraftInstruction> {
+        val enter = input.indexOfFirst { it !is MinecraftInstruction.Comment }
+        val exit = input.indexOfLast { it !is MinecraftInstruction.Comment }
+        if (enter < 0 || exit <= enter || input[enter] != MinecraftInstruction.Frame(true) ||
+            input[exit] != MinecraftInstruction.Frame(false)) return input
+        val body = input.subList(enter + 1, exit)
+        val planned = if (removeLocalWrites && body.any { localAssignment(it) != null }) {
+            discardLocalWrites(body, inlineStoredText) ?: return input
+        } else {
+            if (!body.all(::independent)) return input
+            body
         }
-        if (!executable.drop(1).dropLast(1).all { independent(it.value) }) return input
-        val enter = executable.first().index
-        val exit = executable.last().index
-        return input.filterIndexed { index, _ -> index != enter && index != exit }
+        return input.take(enter) + planned + input.drop(exit + 1)
+    }
+
+    private fun independent(instruction: MinecraftInstruction): Boolean = when (instruction) {
+        is MinecraftInstruction.Comment, is MinecraftInstruction.ScoreSet, is MinecraftInstruction.ScoreOperation -> true
+        is MinecraftInstruction.Execute -> instruction.clauses.none {
+            it in setOf("stack_frame", "mcfpp:system", "function", "predicate") || it.startsWith("stack_frame[")
+        } && independent(instruction.body)
+        is MinecraftInstruction.Opaque -> literalOutput(instruction.text) || instruction.text.startsWith("scoreboard objectives ") ||
+            listOf("tp ", "teleport ", "summon ").any { instruction.text.startsWith(it) }
+        else -> false
+    }
+
+    private fun localAssignment(instruction: MinecraftInstruction): Pair<String, String>? {
+        val write = instruction as? MinecraftInstruction.Data ?: return null
+        val slot = write.target as? MinecraftLocation.FrameSlot ?: return null
+        if (slot.frame != 0 || !localField.matches(slot.path) || write.operation != "modify" ||
+            write.suffix.size != 3 || write.suffix.take(2) != listOf("set", "value")) return null
+        return "stack_frame[0]${slot.path}" to write.suffix.last()
+    }
+
+    private fun discardLocalWrites(body: List<MinecraftInstruction>, inlineStoredText: Boolean): List<MinecraftInstruction>? {
+        val locals = hashMapOf<String, String>()
+        return buildList {
+            for (instruction in body) {
+                val assignment = localAssignment(instruction)
+                if (assignment != null) locals[assignment.first] = assignment.second
+                else add(withoutLocalReads(instruction, locals, inlineStoredText) ?: return null)
+            }
+        }
+    }
+
+    private fun withoutLocalReads(
+        instruction: MinecraftInstruction, locals: Map<String, String>, inlineStoredText: Boolean,
+    ): MinecraftInstruction? = when (instruction) {
+        is MinecraftInstruction.Comment, is MinecraftInstruction.ScoreSet, is MinecraftInstruction.ScoreOperation -> instruction
+        is MinecraftInstruction.Execute -> {
+            val clauses = instruction.clauses
+            val comparison = clauses.getOrNull(4)
+            if (clauses.firstOrNull() in setOf("if", "unless") && clauses.getOrNull(1) == "score" &&
+                (comparison == "matches" && clauses.size == 6 || comparison in scoreRelations && clauses.size == 7)) {
+                withoutLocalReads(instruction.body, locals, inlineStoredText)?.let { instruction.copy(body = it) }
+            } else null
+        }
+        is MinecraftInstruction.Opaque -> when {
+            literalOutput(instruction.text) || EffectAnalysis.createsLiteralScoreObjective(instruction.text) -> instruction
+            inlineStoredText -> inlineText(instruction.text, locals)
+            else -> null
+        }
+        else -> null
+    }
+
+    private fun literalOutput(command: String): Boolean {
+        if (command == "say" || command.startsWith("say ")) return true
+        val parts = tellrawParts(command) ?: return false
+        return runCatching { literalText(NbtEncoding.parse(parts[2])) }.getOrDefault(false)
+    }
+
+    private fun inlineText(command: String, locals: Map<String, String>): MinecraftInstruction? {
+        val parts = tellrawParts(command) ?: return null
+        val wrapper = runCatching { JSON.parseObject(parts[2]) }.getOrNull() ?: return null
+        if (wrapper.keys != setOf("type", "nbt", "storage", "interpret") || wrapper["type"] != "nbt" ||
+            wrapper["storage"] != "mcfpp:system" || wrapper["interpret"] != true) return null
+        val value = locals[wrapper["nbt"] as? String] ?: return null
+        if (!runCatching { literalText(NbtEncoding.parse(value)) }.getOrDefault(false)) return null
+        return MinecraftInstruction.Opaque("tellraw ${parts[1]} $value")
+    }
+
+    private fun tellrawParts(command: String): List<String>? =
+        if (command.startsWith("tellraw ")) MinecraftLowering.tokens(command).takeIf { it.size == 3 } else null
+
+    private fun literalText(tag: Tag<*>, depth: Int = 0): Boolean {
+        if (depth > 16) return false
+        fun text(value: Tag<*>) = literalText(value, depth + 1)
+        fun list(value: Tag<*>) = value is ListTag && value.isNotEmpty() && value.all(::text)
+        if (tag is StringTag) return true
+        if (tag is ListTag) return list(tag)
+        if (tag !is CompoundTag) return false
+        val content = when {
+            tag["text"] is StringTag -> "text" to "text"
+            tag["keybind"] is StringTag -> "keybind" to "keybind"
+            tag["translate"] is StringTag -> "translate" to "translatable"
+            else -> return false
+        }
+        return tag.value.all { (key, value) ->
+            when (key) {
+                content.first -> true
+                "type" -> (value as? StringTag)?.value == content.second
+                "extra" -> list(value)
+                "with" -> content.first == "translate" && list(value)
+                "fallback" -> content.first == "translate" && value is StringTag
+                in flags -> value is ByteTag && value.value.toInt() in 0..1
+                "insertion" -> value is StringTag
+                "font" -> value is StringTag && identifier.matches(value.value)
+                "color" -> value is StringTag && StandardTextOperations.validColor(value.value)
+                "click_event" -> literalClick(value)
+                "hover_event" -> value is CompoundTag && value.value.keys == setOf("action", "value") &&
+                    (value["action"] as? StringTag)?.value == "show_text" && value["value"]?.let(::text) == true
+                else -> false
+            }
+        }
+    }
+
+    private fun literalClick(value: Tag<*>): Boolean {
+        if (value !is CompoundTag || value.value.keys != setOf("action", "command")) return false
+        val action = (value["action"] as? StringTag)?.value
+        val command = (value["command"] as? StringTag)?.value ?: return false
+        return action in setOf("suggest_command", "run_command") && command.none { it.code < 32 || it == '\u007f' || it == '\u00a7' }
     }
 }

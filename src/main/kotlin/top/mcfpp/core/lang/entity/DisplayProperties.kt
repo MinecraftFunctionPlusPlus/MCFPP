@@ -117,7 +117,7 @@ internal object DisplayProperties {
                 val address = ReferenceValues.create(MCFPPNBTRefType(MCFPPNBTType.NBT), ReferenceKind.NBT_ENTITY,
                     mapOf("path" to MCString(StringTag(propertyPath))), target)
                 val write = Commands.tempFunction("display_vector_write", Function.currFunction) {
-                    initializeTransform()
+                    initializeTransform(propertyPath)
                     Function.addCommand(Command("data modify entity @s").build(propertyPath).build("set from").build(path.toCommandPart()))
                 }.first
                 command(address) { entity -> Command("execute as").build(entity).build("run").build(write) }
@@ -138,6 +138,7 @@ internal object DisplayProperties {
         return all.firstOrNull { it.path == key }
     }
     fun recognizes(reference: Var<*>) = description(reference) != null
+    fun isFloat(reference: Var<*>) = description(reference)?.type?.invoke() == MCFPPBaseType.Float
     fun selected(value: Var<*>): Var<*>? = ((value as? PropertyVar)?.field ?: value).takeIf(::recognizes)
     fun readable(reference: Var<*>) {
         if (description(reference)?.writeOnly == true)
@@ -167,14 +168,14 @@ internal object DisplayProperties {
             logicalType == MCFPPBaseType.Float -> VanillaFloatEncoding.encode(source)
             field.key == "blockState" -> StorageAccess.dictionaryLiteral(MCFPPNBTType.NBT, mapOf(
                 "Name" to memberValue(source, "name"), "Properties" to memberValue(source, "properties")))
-            logicalType is MCFPPEnumType && source.type is MCFPPEnumType -> enumPayload(source)
+            logicalType is MCFPPEnumType && source is top.mcfpp.core.lang.obj.EnumVar -> source.asNBTVar()
             field.key == "textOpacity" -> top.mcfpp.backend.NumericConversions.convert(source, MCFPPNBTType.Byte)
             else -> source
         }
         if (value.isError) return value
         StorageAccess.materialize(value)
         val write = Commands.tempFunction("display_write", Function.currFunction) {
-            if (field.path.startsWith("transformation.")) initializeTransform()
+            if (field.path.startsWith("transformation.")) initializeTransform(field.path)
             Function.addCommand(Command("data modify entity @s").build(field.path).build("set from")
                 .build(StorageAccess.ensure(value).path.toCommandPart()))
         }.first
@@ -183,14 +184,15 @@ internal object DisplayProperties {
         return Void
     }
 
-    private fun enumPayload(value: Var<*>): Var<*> {
-        val known = StorageAccess.constantEncoding(value)
-        if (known != null) return top.mcfpp.core.lang.nbt.NBTBasedData(
-            if (known is CompoundTag) requireNotNull(known["data"]) else known)
-        StorageAccess.materialize(value)
-        val result = top.mcfpp.core.lang.nbt.NBTBasedData()
-        Function.addCommand(Commands.dataSetFrom(StorageAccess.ensure(result).path, StorageAccess.ensure(value).path.memberIndex("data")))
-        return StorageAccess.publishNbt(result)
+    fun setScaled(reference: Var<*>, input: MCInt, scale: Double) {
+        val field = requireNotNull(description(reference))
+        val score = StorageAccess.intRegister(input)
+        val write = Commands.tempFunction("display_write", Function.currFunction) {
+            if (field.path.startsWith("transformation.")) initializeTransform(field.path)
+            Function.addCommand("execute store result entity @s ${field.path} float $scale run scoreboard players get ${score.player} ${score.objective}")
+        }.first
+        command(reference) { target -> Command("execute as").build(target).build("run").build(write) }
+        EffectAnalysis.recordEffect(Effect.Unknown)
     }
 
     private fun memberValue(value: Var<*>, key: String): Var<*> {
@@ -212,15 +214,7 @@ internal object DisplayProperties {
                 .build("run").build(Commands.dataSetValue(raw, tag))) }
             when (val type = field.type()) {
                 MCFPPBaseType.Float -> VanillaFloatEncoding.decode(raw, path)
-                is MCFPPEnumType -> for (member in type.enum.members.values) {
-                    val match = NbtEncoding.snbt(CompoundTag("value" to member.data))
-                    // Compare scalar NBT without interpolating runtime text.
-                    val state = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
-                    Function.addCommand(Commands.dataSetValue(state, CompoundTag()))
-                    Function.addCommand(Commands.dataSetFrom(state.memberIndex("value"), raw))
-                    Function.addCommand(Command("execute if data").build(state.toCommandPart()).build(match)
-                        .build("run").build(Commands.dataSetValue(path, CompoundTag("ordinal" to member.value, "data" to member.data))))
-                }
+                is MCFPPEnumType -> top.mcfpp.backend.EnumLookup().decode(type.enum, raw, path)
                 else -> if (field.key == "blockState") {
                     Function.addCommand(Commands.dataSetValue(path, CompoundTag("properties" to CompoundTag())))
                     Function.addCommand(Commands.dataSetFrom(path.memberIndex("name"), raw.memberIndex("Name")))
@@ -255,12 +249,18 @@ internal object DisplayProperties {
     private fun command(reference: Var<*>, build: (Command) -> Command) {
         ReferenceAccess.emitKnown(reference, requireNotNull(ReferenceValues.descriptor(reference))) { target -> build(requireNotNull(target)) }
     }
-    private fun initializeTransform() {
-        val zero = "[0f,0f,0f]"
-        for ((path, value) in listOf("transformation" to "{}", "transformation.translation" to zero,
-            "transformation.scale" to "[1f,1f,1f]", "transformation.left_rotation" to "[0f,0f,0f,1f]",
-            "transformation.right_rotation" to "[0f,0f,0f,1f]"))
-            Function.addCommand("execute unless data entity @s $path run data modify entity @s $path set value $value")
+    private fun initializeTransform(path: String) {
+        if ('[' !in path) {
+            Function.addCommand("execute unless data entity @s transformation run data modify entity @s transformation set value {}")
+            return
+        }
+        val component = path.substringAfter("transformation.").substringBefore('[')
+        val identity = when (component) {
+            "translation" -> "[0f,0f,0f]"
+            "scale" -> "[1f,1f,1f]"
+            else -> "[0f,0f,0f,1f]"
+        }
+        Function.addCommand("execute unless data entity @s transformation.$component run data merge entity @s {transformation:{$component:$identity}}")
     }
     private fun fail(message: String): Var<*> { LogProcessor.error(message); return UnknownVar("display").apply { isError = true } }
 }

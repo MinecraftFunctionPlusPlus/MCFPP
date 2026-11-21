@@ -43,20 +43,19 @@ sealed interface EntityTarget {
 
     class PlayerName(val name: MCString) : EntityTarget {
         override val facts: EntityFacts get() = EntityFacts.PLAYER
-        override fun toCommandPart(): Command = textCommand(name, SelectorExpression.DirectKind.PLAYER_NAME)
+        override fun toCommandPart(): Command = textCommand(name)
     }
 
     class UUIDText(val uuid: MCString) : EntityTarget {
         override val facts: EntityFacts get() = EntityFacts.SINGLE
-        override fun toCommandPart(): Command = textCommand(uuid, SelectorExpression.DirectKind.UUID_TEXT)
+        override fun toCommandPart(): Command = textCommand(uuid)
     }
 
     companion object {
-        /** Dynamic strings retain their target-specific guard until the consumer is emitted. */
-        private fun textCommand(value: MCString, kind: SelectorExpression.DirectKind): Command = if (StorageAccess.snapshot(value) != null) {
+        private fun textCommand(value: MCString): Command = if (StorageAccess.snapshot(value) != null) {
             Command(value.value.value)
         } else {
-            Command().buildMacro(value, false).entityTargetStringGuard(value, kind)
+            Command().buildMacro(value, false)
         }
     }
 }

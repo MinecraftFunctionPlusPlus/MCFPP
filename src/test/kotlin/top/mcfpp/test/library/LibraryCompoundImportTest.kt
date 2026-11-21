@@ -76,7 +76,8 @@ class LibraryCompoundImportTest {
                         external secondValue=otherBox.z
                         external shared=Box.shared
                         external alias:Count=3
-                        var selected:Mode=second
+                        external selected:Mode=second
+                        /data modify storage fixture:enums selected set from storage mcfpp:system stack_frame[0].selected
                         external ordinal=selected.value
                     }
                 """.trimIndent()) {
@@ -100,6 +101,7 @@ class LibraryCompoundImportTest {
                 assertTrue(session.functions().filter { it.bodyHandle != null }.all { it.ast == null })
                 val main = functions("consumer").single { it.identifier == "main" }
                 val machine = execute(main, session)
+                assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readNbt("fixture:enums", "selected"))
                 mapOf("initialized" to 5, "method" to 7, "added" to 10, "otherOperand" to 7,
                     "property" to 9, "secondValue" to 9, "shared" to 9, "alias" to 3, "ordinal" to 1).forEach { (name, expected) ->
                     assertEquals(expected, machine.read(main.scope.getVar(name) as MCInt), name)
@@ -112,6 +114,25 @@ class LibraryCompoundImportTest {
             assertFalse(GlobalScope.libNamespaces.containsKey("published.compound"))
             assertFalse(GlobalScope.scoreboards.containsKey("published.compound:Mode"))
         } finally { Files.deleteIfExists(path); Files.deleteIfExists(directory) }
+    }
+
+    @Test fun importingLegacyDuplicateEnumBindingsNamesBothMembers() = isolated {
+        val path = Files.createTempFile("mcfpp-legacy-enum-", ".mclib")
+        try {
+            parse("namespace legacy.enums\nenum Mode { first, second }\nfunc main(){}")
+            val file = sourceFile("legacy.enums")
+            val enumeration = file.namespace.scope.getEnum("Mode")!!
+            enumeration.members.values.forEach { it.data = top.mcfpp.nbt.tags.primitive.IntTag(0) }
+            LibraryExport.write(OwnedLibrarySelection(identity, LibraryTarget("26.3"), emptyList(), listOf(file),
+                enums = listOf(enumeration)), path)
+            Project.init()
+            LibraryImportSession().use { session ->
+                val failure = assertFailsWith<LibraryImportException> { session.stage(path); session.bindAll() }
+                assertEquals("LIB_DECL_CONFLICT", failure.code)
+                val message = failure.message.orEmpty()
+                assertTrue("Mode.first" in message && "Mode.second" in message && "Recompile" in message, message)
+            }
+        } finally { Files.deleteIfExists(path) }
     }
 
     @Test fun stagedDependencyParentsBindToTheirShellAndConflictsPublishNothing() = isolated {

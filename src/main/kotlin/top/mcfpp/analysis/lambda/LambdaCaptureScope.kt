@@ -1,9 +1,16 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.*
+import top.mcfpp.core.lang.context.ContextBorrowing
+import top.mcfpp.core.lang.ref.ReferenceValues
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.FunctionScope
+import top.mcfpp.optimization.PassIds
+import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPEntityRefType
+import top.mcfpp.type.MCFPPLiteralType
 import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.util.TempPool
 
@@ -53,29 +60,46 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
     override fun getVar(key: String): Var<*>? {
         vars[key]?.let { it.stackIndex = 0; return it }
         aliases[key]?.let { restoreCaptureEvidence(it); it.stackIndex = 0; return it }
-        var scope: top.mcfpp.model.scope.IScope? = lexical
-        var outer: Var<*>? = null
-        while (scope is FunctionScope) {
-            outer = scope.vars[key]
-            if (outer != null) break
-            // Nested lambdas must first resolve a free name through the enclosing capture
-            // scope, so both environments preserve the same lexical SymbolId.
-            if (scope is LambdaCaptureScope) {
-                outer = scope.getVar(key)
-                if (outer != null) break
-            }
-            scope = scope.parent.firstOrNull()
-        }
-        val fileDeclaration = target.declarationFile?.field?.getVar(key)?.symbol?.id
-        if (outer == null || outer.isStatic || fileDeclaration != null && outer.symbol?.id == fileDeclaration) {
+        val outer = lexicalSource(key, bindEnclosing = true)
+        if (outer == null || !isLocalCapture(outer, key)) {
             val global = outer ?: super.getVar(key) ?: return null
             return global.clone().also { copy ->
                 copy.storageBinding = global.storageBinding?.copy(trustConstants = false)
                 copy.isStatic = true
             }
         }
-        val source = outer
-        return boundCapture(source, key)
+        return boundCapture(outer, key)
+    }
+
+    private fun lexicalSource(key: String, bindEnclosing: Boolean): Var<*>? {
+        var scope: top.mcfpp.model.scope.IScope? = lexical
+        while (scope is FunctionScope) {
+            scope.vars[key]?.let { return it }
+            // Nested lambdas must first resolve a free name through the enclosing capture
+            // scope, so both environments preserve the same lexical SymbolId.
+            if (scope is LambdaCaptureScope) {
+                if (!bindEnclosing) return scope.aliases[key]
+                scope.getVar(key)?.let { return it }
+            }
+            scope = scope.parent.firstOrNull()
+        }
+        return null
+    }
+
+    private fun isLocalCapture(source: Var<*>, key: String): Boolean {
+        val fileDeclaration = target.declarationFile?.field?.getVar(key)?.symbol?.id
+        return !source.isStatic && (fileDeclaration == null || source.symbol?.id != fileDeclaration)
+    }
+
+    /** The typed explorer can read a closed capture without allocating or changing an environment. */
+    internal fun closedScalar(key: String): ValueRef.Constant? {
+        val source = aliases[key] ?: lexicalSource(key, bindEnclosing = false) ?: return null
+        if (source.type !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float) ||
+            !isLocalCapture(source, key)) return null
+        val symbol = source.symbol ?: return null
+        var value = constantCapture(source, symbol) ?: return null
+        while (value is CompilerValue.Typed) value = value.payload
+        return ValueRef.Constant(source.type.typeId, value)
     }
 
     /** Resolve a persisted lexical D through its actual source, even after a namesake is declared. */
@@ -83,7 +107,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         source.bindDeclaration()
         val symbol = source.symbol!!
         aliases.values.firstOrNull { it.symbol?.id == symbol.id }?.let { restoreCaptureEvidence(it); return it }
-        if (controlledContext && top.mcfpp.core.lang.context.ContextBorrowing.provenance(source).isNotEmpty()) {
+        if (controlledContext && ContextBorrowing.provenance(source).isNotEmpty()) {
             val borrowed = StorageAccess.capturePayload(source.type, source, key)
                 ?: return source.clone().apply { isError = true }
             val declaration = borrowed.symbol?.copy(readonly = true, lambdaCaptureName = key)
@@ -92,8 +116,11 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
             aliases[key] = borrowed
             return borrowed
         }
-        sources.putIfAbsent(symbol.id, source)
-        val alias = if (EntityCaptures.dynamic(source)) {
+        val constant = constantCapture(source, symbol)?.let {
+            StorageAccess.restore(source.type, it, key, StorageAccess.boundTypes(source))
+        }
+        if (constant == null) sources.putIfAbsent(symbol.id, source)
+        val alias = constant ?: if (EntityCaptures.dynamic(source)) {
             EntityCaptures.alias(source, key, StorageAccess.ensure(environment()).field(captureKey(symbol.id)))
         } else if (!StorageAccess.hasRuntimeRepresentation(source)) {
             StorageAccess.snapshot(source)?.let { snapshot ->
@@ -119,6 +146,23 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         // declaration may shadow it, while normal duplicate-local checks still use vars.
         aliases[key] = alias
         return alias
+    }
+
+    /** A closed capture can be reconstructed in the callback's own frame. */
+    private fun constantCapture(source: Var<*>, symbol: Symbol): CompilerValue? {
+        if (symbol.forceRuntime || source.isError || source.isStatic || Project.config.debugInfo ||
+            !Project.config.optimization.enabled(PassIds.CONSTANTS) || ContextBorrowing.provenance(source).isNotEmpty()) return null
+        ReferenceValues.addressSnapshot(source)?.let { return it }
+        val type = source.type
+        val snapshot = StorageAccess.snapshot(source) ?: return null
+        val primitive = (type as? MCFPPLiteralType)?.primitive ?: type
+        val scalar = LambdaCaptureRules.contractFor(primitive) == LambdaCopyContract.SCALAR_SNAPSHOT
+        val fixedEntity = type is MCFPPEntityRefType &&
+            (snapshot as? CompilerValue.Typed)?.payload is CompilerValue.Text
+        // Each lambda owns the value at creation. Later writes to a mutable scalar
+        // cannot change that snapshot, and loop widening removes stale constants.
+        return snapshot.takeIf { scalar && (!symbol.mutable || top.mcfpp.CompileSettings.foldIRConstants) ||
+            fixedEntity && !symbol.mutable }
     }
 
     /** A branch can restore a snapshot taken before this immutable incoming capture was discovered. */
@@ -184,7 +228,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         for ((name, alias) in aliases) {
             val environment = incomingEnvironment?.let { body.scope.getVar(it.identifier) }
             val sourceBinding = alias.storageBinding
-            val rebound = if (environment != null && sourceBinding != null) {
+            val rebound = if (environment != null && sourceBinding != null && alias.symbol?.id in sources) {
                 val binding = StorageAccess.ensure(environment).field(captureKey(requireNotNull(alias.symbol).id))
                 StorageAccess.copyRuntimeEvidence(sourceBinding, binding)
                 binding.data.types[alias.type.typeId] = alias.type

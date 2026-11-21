@@ -21,11 +21,57 @@ import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 
 class DisplaySchedulerTest {
+    @Test fun schedulerFramesStayWhenTheCallbackCanObserveThem() = fixture("""
+        func main() {
+            tick { frame ->
+                /execute if data storage mcfpp:system stack_frame[1] run scoreboard players set seen fixture 1
+                return false
+            }
+        }
+    """.trimIndent(), "26.3") { functions ->
+        val tick = functions.getValue("default:__scheduleru2ftick")
+        assertEquals("data modify storage mcfpp:system stack_frame prepend value {}", tick.first())
+        assertEquals("data remove storage mcfpp:system stack_frame[0]", tick.last())
+        assertTrue(functions.values.flatten().any { it ==
+            "execute if data storage mcfpp:system stack_frame[1] run scoreboard players set seen fixture 1" })
+    }
+
+    @Test fun integerScalarWritesPreserveFractionsNegativeValuesAndSingleEvaluation() {
+        for (version in listOf("1.21.8", "26.3")) fixture("""
+            func next():int {
+                /scoreboard players add calls fixture 1
+                return -25
+            }
+            func update(frame: int) {
+                const display = entityByUUID<ItemDisplay>("0-0-0-0-1")
+                display.transform.y = (50 - frame) / 50.0
+                display.transform.scale.x = frame * 0.5
+                display.transform.scale.y = frame
+                display.transform.z = next() / 4.0
+            }
+            func main() {
+                /scoreboard objectives add fixture dummy
+                /scoreboard players set calls fixture 0
+                update(25)
+            }
+        """.trimIndent(), version) { functions ->
+            val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main"), functions,
+                entities = listOf(ContextEntity("display", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
+                    rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-1"))),
+                macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") })
+            assertEquals(FloatTag(0.5f), machine.readEntity("display", "transformation.translation[1]"))
+            assertEquals(FloatTag(-6.25f), machine.readEntity("display", "transformation.translation[2]"))
+            assertEquals(FloatTag(12.5f), machine.readEntity("display", "transformation.scale[0]"))
+            assertEquals(FloatTag(25f), machine.readEntity("display", "transformation.scale[1]"))
+            assertEquals(1, machine.values["calls fixture"])
+        }
+    }
+
     @Test fun nestedRegistrationsWaitUntilTheNextTickAndInvalidRuntimeDelaysAreSkipped() = fixture("""
         func register(delay: int) {
             loop(delay) { frame ->
                 /scoreboard players add repeated fixture 1
-                return false
+                return frame < 1
             }
             schedule(delay) {
                 /scoreboard players add delayed fixture 1
@@ -46,11 +92,23 @@ class DisplaySchedulerTest {
             }
         }
     """.trimIndent(), "26.3") { functions ->
+        val idleTick = functions.getValue("default:__tick").single()
+        assertTrue(idleTick.startsWith("execute if data storage default:scheduler queued[0] run function "))
+        val batch = functions.getValue("default:__scheduleru2fbatch")
+        assertEquals(1, batch.count { it == "data remove storage default:scheduler active[0]" })
+        assertTrue(functions.values.flatten().any { it.startsWith("data modify storage default:scheduler active[0].remaining set compute") })
+        assertFalse(batch.any { it.startsWith("data modify storage default:scheduler current set from") })
+        val idle = ContextCommandExecutor(listOf("function default:__tick"), functions)
+        assertEquals(listOf("function default:__tick", idleTick), idle.executed)
+
         val commands = listOf("scoreboard objectives add fixture dummy", "function default.test:main",
             "function default:__tick", "scoreboard players operation nested_first fixture = nested fixture",
+            "function default:__tick", "function default:__tick",
+            "scoreboard players operation before_second fixture = repeated fixture",
             "function default:__tick", "function default:__tick")
         val machine = ScoreCommandExecutor(commands, functions, commandBudget = 50_000)
-        assertEquals(1, machine.values["repeated fixture"])
+        assertEquals(1, machine.values["before_second fixture"])
+        assertEquals(2, machine.values["repeated fixture"])
         assertEquals(2, machine.values["delayed fixture"])
         assertEquals(0, machine.values["nested_first fixture"])
         assertEquals(1, machine.values["nested fixture"])
@@ -65,23 +123,41 @@ class DisplaySchedulerTest {
             var display = entityByUUID<ItemDisplay>(id)
             display.transform.y = 2.0
         }
+        func updateTextRef(input: string) {
+            var display = entityByUUID<ItemDisplay>(input)
+            display.transform.x = 3.0
+        }
         func main() {
             /data modify storage fixture:uuid parsed set value []
             update("0-0-0-0-1")
             update("ffffffff-ffff-ffff-ffff-ffffffffffff")
             update("12345678-abcd-ef01-2345-6789abcdef01")
+            update("0-0-0-0-9")
+            updateTextRef("0-0-0-0-1")
         }
     """.trimIndent(), "26.3") { functions ->
         val ids = listOf("0-0-0-0-1", "ffffffff-ffff-ffff-ffff-ffffffffffff", "12345678-abcd-ef01-2345-6789abcdef01")
-        val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
-            entities = ids.mapIndexed { index, id -> ContextEntity("display$index", "minecraft:item_display",
-                position = ContextPosition(0.0, 0.0, 0.0), rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString(id)) },
-            macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
-            commandBudget = 100_000)
-        for (index in ids.indices) {
-            assertEquals(top.mcfpp.util.MCUUID(java.util.UUID.fromString(ids[index])).uuidNBT,
-                machine.readStorage("fixture:uuid", "parsed[$index]"))
-            assertEquals(FloatTag(2f), machine.readEntity("display$index", "transformation.translation[1]"))
+        assertTrue(functions.values.flatten().any { it.contains(" on origin run ") })
+        assertTrue(functions.keys.none { ":uuid_text_" in it })
+        assertEquals(1, functions.values.flatten().count { "summon minecraft:item " in it })
+        assertTrue(functions.filterKeys { ":uuid_recover_" in it }.values.flatten().any {
+            it.startsWith("return run function mcfpp:dynamic/") && " with storage mcfpp:system stack_frame[" in it
+        })
+        val displays = ids.mapIndexed { index, id -> ContextEntity("display$index", "minecraft:item_display",
+            position = ContextPosition(0.0, 0.0, 0.0), rotation = ContextRotation(0.0, 0.0),
+            dimension = if (index == 1) "minecraft:the_nether" else "minecraft:overworld", uuid = java.util.UUID.fromString(id)) }
+        val macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") }
+        for (carrierChunkReady in listOf(true, false)) {
+            val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
+                entities = displays, macros = macros, commandBudget = 100_000,
+                chunkLoaded = { dimension, x, z -> carrierChunkReady || dimension != "minecraft:overworld" || x != 0 || z != 0 })
+            assertEquals(if (carrierChunkReady) 1 else 0, machine.executed.count { it.startsWith("summon minecraft:item ") })
+            for (index in ids.indices) {
+                assertEquals(top.mcfpp.util.MCUUID(java.util.UUID.fromString(ids[index])).uuidNBT,
+                    machine.readStorage("fixture:uuid", "parsed[$index]"))
+                assertEquals(FloatTag(2f), machine.readEntity("display$index", "transformation.translation[1]"))
+            }
+            assertEquals(FloatTag(3f), machine.readEntity("display0", "transformation.translation[0]"))
         }
     }
 
@@ -123,6 +199,9 @@ class DisplaySchedulerTest {
     @Test fun completeBounceSummonsTheDisplayUpdatesEachFrameAndStopsAtZero() {
         val source = Files.readString(Path.of("examples/display-animation/src/main.mcfpp"))
         for (version in listOf("1.21.8", "26.3")) fixture(source, version) { functions ->
+            if (version == "26.3") assertTrue(functions.getValue("default:__scheduleru2ftick").none {
+                "mcfpp:system stack_frame" in it
+            })
             val commands = mutableListOf("function default:load", "function default.test:main")
             repeat(51) { frame ->
                 commands += "function default:__tick"
@@ -170,6 +249,9 @@ class DisplaySchedulerTest {
             rotation.w = 0.0
             display.transform.leftRotation = rotation
             display.billboard = DisplayBillboard.center
+            display.billboard.tryRead { mode ->
+                nbtStorageRef<string>("fixture:display", "billboardName").set(mode.identifier)
+            }
             display.itemDisplayMode = ItemDisplayMode.gui
             var brightness = DisplayBrightness()
             brightness.block = 7
@@ -220,6 +302,7 @@ class DisplaySchedulerTest {
         assertEquals(FloatTag(1f), machine.readEntity("display1", "transformation.left_rotation[2]"))
         assertEquals(FloatTag(0f), machine.readEntity("display1", "transformation.left_rotation[3]"))
         assertEquals(StringTag("center"), machine.readEntity("display1", "billboard"))
+        assertEquals(StringTag("center"), machine.readStorage("fixture:display", "billboardName"))
         assertEquals(StringTag("gui"), machine.readEntity("display1", "item_display"))
         assertEquals(IntTag(15), machine.readEntity("display1", "brightness.sky"))
         assertEquals(StringTag("minecraft:diamond"), machine.readEntity("display1", "item.id"))
@@ -285,6 +368,36 @@ class DisplaySchedulerTest {
         assertEquals(listOf(0, 0, 1, 1, 2), (0..4).map { machine.values["loops_$it fixture"] })
         assertEquals(listOf(1, 1, 1, 11, 11), (0..4).map { machine.values["delays_$it fixture"] })
         assertEquals(0, machine.stackDepth)
+    }
+
+    @Test fun repeatingTasksRetainTheSelectedCallbackAndItsEnvironment() = fixture("""
+        func choose(first: bool, limit: int): (int) -> bool {
+            if (first) {
+                return { frame ->
+                    /scoreboard players add first fixture 1
+                    return frame < limit
+                }
+            }
+            return { frame ->
+                /scoreboard players add second fixture 1
+                return frame < limit
+            }
+        }
+        func main() {
+            import var first: bool
+            /scoreboard objectives add fixture dummy
+            /data modify storage mcfpp:system stack_frame[0].first set value 1b
+            tick(choose(first, 1))
+            /data modify storage mcfpp:system stack_frame[0].first set value 0b
+            tick(choose(first, 2))
+        }
+    """.trimIndent(), "26.3") { functions ->
+        val machine = ContextCommandExecutor(
+            listOf("function default:load", "function default.test:main") + List(4) { "function default:__tick" },
+            functions, commandBudget = 50_000,
+        )
+        assertEquals(2, machine.values["first fixture"])
+        assertEquals(3, machine.values["second fixture"])
     }
 
     private fun fixture(source: String, version: String, action: (Map<String, List<String>>) -> Unit) {

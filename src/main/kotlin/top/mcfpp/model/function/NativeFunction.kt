@@ -84,7 +84,7 @@ class NativeFunction : Function, Native {
         }
         val bindingErrors = Project.errorCount
         val list = argPass(readOnlyArgs, normalArgs, caller)
-        return invokePrepared(list, readOnlyArgs + normalArgs, caller, bindingErrors,
+        return invokePrepared(list, observedArguments(readOnlyArgs, normalArgs), caller, bindingErrors,
             receiverAlreadyAdapted = false)
     }
 
@@ -117,8 +117,20 @@ class NativeFunction : Function, Native {
         for (parameter in normalParams) list.add(completeArgument(parameter, normalArgs.getValue(parameter.identifier)))
         // A captured receiver is already a physical adapter over the caller's original
         // location. Reading it again would materialize a second location or command.
-        return invokePrepared(list, list, caller, errors,
+        return invokePrepared(list, observedArguments(list.take(readOnlyParams.size), list.drop(readOnlyParams.size)), caller, errors,
             receiverAlreadyAdapted = true)
+    }
+
+    private fun observedArguments(readonly: List<Var<*>>, normal: List<Var<*>>): List<Var<*>> {
+        if (Project.config.debugInfo || !Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.SAVES))
+            return readonly + normal
+        // A literal captured for a by-value argument has no address in the
+        // source program. The native provider receives its own copy after the flush.
+        return readonly + normal.filterNot { value ->
+            value.isTemp && value.symbol?.isLiteral == true &&
+                value.storageBinding?.let { it.place == it.data.root } == true &&
+                top.mcfpp.analysis.StorageAccess.snapshot(value) != null
+        }
     }
 
     private fun completeArgument(parameter: FunctionParam, value: Var<*>): Var<*> =

@@ -732,7 +732,7 @@ private fun frozen(value: Any?): Any? = when (value) {
     is ValueFacts -> listOf(frozen(value.type), frozen(value.value), frozen(value.state), frozen(value.readableLayout), frozen(value.reference))
     is top.mcfpp.core.lang.ref.ReferenceMetadata -> listOf("reference", value.descriptors.map(::frozen),
         value.borrows.map { frozen(it.identity) }, frozen(value.targetFacts))
-    is top.mcfpp.core.lang.ref.ReferenceDescriptor -> listOf(frozen(value.kind), frozen(value.fields), frozen(value.targetShape),
+    is top.mcfpp.core.lang.ref.ReferenceDescriptor -> listOf(frozen(value.kind), frozen(value.fields), frozen(value.targetShape), value.complete,
         value.pathShape.map { part -> when (part) {
             is top.mcfpp.core.lang.ref.ReferencePathShape.Field -> listOf("field", part.name)
             top.mcfpp.core.lang.ref.ReferencePathShape.Index -> listOf("index")
@@ -743,6 +743,7 @@ private fun frozen(value: Any?): Any? = when (value) {
     })
     top.mcfpp.core.lang.ref.ReferenceTargetShape.PlayerName -> "player-name-shape"
     top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDText -> "uuid-shape"
+    top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDValue -> "uuid-value-shape"
     top.mcfpp.core.lang.ref.ReferenceTargetShape.BoundExecutor -> "bound-executor-shape"
     is TypeKnowledge.Exact -> listOf("exact", frozen(value.type))
     is TypeKnowledge.Candidates -> listOf("candidates", value.types.map(::frozen))

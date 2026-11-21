@@ -1,14 +1,50 @@
 package top.mcfpp.backend
 
+import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.command.CommentLevel
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.MCFloat
+import top.mcfpp.io.DatapackLinker
 import top.mcfpp.lib.SbObject
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.FunctionTag
+import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.PassIds
 
 /** 根据实际链接到的命令生成运行时依赖的初始化代码，不持有工程或库会话。 */
 internal object RuntimeInitialization {
+    fun linkRuntimeCommands(config: ProjectConfig): String {
+        val ticks = FunctionTag.TICK.functions
+        val systemTick = Project.mcfppSystemTick
+        val index = ticks.indexOfFirst { it === systemTick }
+        if (index < 0 || config.debugInfo || !config.optimization.enabled(PassIds.COMMANDS) ||
+            "mcfpp/function/sys.tick.mcfunction" in config.resourceOverrides) return DatapackLinker.runtimeCommands()
+
+        // The automatic tick must not make its own GC objective appear necessary.
+        ticks.removeAt(index)
+        val linked = try { DatapackLinker.runtimeCommands() } finally { ticks.add(index, systemTick) }
+        if ("mcfpp_gc" in linked || SbObject.MCFPP_POINTER_COUNTER.name in linked)
+            return "$linked\n${systemTick.cmdStr}"
+
+        // Leave the legacy function ID available to packs that still schedule GC.
+        val scope = GlobalScope.stdNamespaces.getValue("mcfpp").scope
+        val recovery = Function("sys.stack_recovery", "mcfpp", null).apply {
+            bodyCompiled = true
+            commands.add("tellraw @a {\"text\":\"[MCFPP]Stack Leak\"}")
+            commands.add("data modify storage mcfpp:system stack_frame set value []")
+        }
+        val stackTick = Function("sys.stack_tick", "mcfpp", null).apply {
+            bodyCompiled = true
+            commands.add("execute if data storage mcfpp:system stack_frame[0] run function ${recovery.namespaceID}")
+            recordCall(recovery)
+        }
+        scope.addFunction(recovery, false)
+        scope.addFunction(stackTick, false)
+        ticks[index] = stackTick
+        return linked
+    }
+
     /**
      * 在调用方的 load 函数上下文中执行。依赖必须先于对象构造器初始化，
      * 因此调用方在这些命令之后追加已编译的初始化函数体。

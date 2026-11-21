@@ -10,6 +10,8 @@ import java.io.File
 open class CompilerFlags {
     @CommandLine.Option(names = ["--debug-info"], description = ["Build an unoptimized datapack with source debugger metadata under debug/."])
     var debugInfo: Boolean? = null
+    @CommandLine.Option(names = ["--render-info"], description = ["Build an optimized datapack with render entry metadata under preview/."])
+    var renderInfo: Boolean? = null
     @CommandLine.Option(names = ["-O", "--optimization-level"], description = ["Optimization level: 0, 1 or 2 (default: 2)."])
     var optimizationLevel: Int? = null
 
@@ -40,8 +42,8 @@ open class CompilerFlags {
         description = ["Write readable typed IR, lowered commands and linking decisions (default: build/ir). Relative directories use the build output root."])
     var dumpIR: String? = null
 
-    /** Log Level (default: DEBUG). */
-    @CommandLine.Option(names = ["-level"], description = ["Log level: \${COMPLETION-CANDIDATES} (default: DEBUG)."])
+    /** Log Level (default: INFO). */
+    @CommandLine.Option(names = ["-level"], description = ["Log level: \${COMPLETION-CANDIDATES} (default: INFO)."])
     var level: LogLevel? = null
 
     /** Maximum macro expansion depth (default: 64). */

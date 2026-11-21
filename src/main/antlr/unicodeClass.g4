@@ -2236,7 +2236,9 @@ UNICODE_CLASS_PI:
 	'\u2E20';
 
 UNICODE_CLASS_PO:
-	'\u0021'..'\u0023' |
+	// ASCII double quote has its own rules in the MCFPP lexer.
+	'\u0021' |
+	'\u0023' |
 	'\u0025'..'\u0027' |
 	'\u002A' |
 	'\u002C' |

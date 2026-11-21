@@ -689,6 +689,8 @@ internal object LambdaBinding {
             syntax.nbtValue().LineString() != null -> MCFPPBaseType.String
             else -> null
         }
+        syntax.multiLineStringLiteral()?.multiLineStringContent()?.any { it.multiLineStringExpression() != null } == true ->
+            MCFPPBaseType.JsonText
         syntax.LineString() != null || syntax.multiLineStringLiteral() != null -> MCFPPBaseType.String
         syntax.TargetSelector() != null -> top.mcfpp.type.MCFPPEntityType.NormalSelector
         syntax.NULL() != null -> MCFPPPrivateType.Null

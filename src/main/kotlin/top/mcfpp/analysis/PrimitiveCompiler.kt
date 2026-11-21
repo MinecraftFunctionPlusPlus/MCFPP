@@ -165,6 +165,12 @@ object PrimitiveCompiler {
             if (ir.blocks.any { it.id in reachable && it.terminator == Terminator.Return(null) }) return false
         }
         val effects = EffectAnalysis.analyze(graph)
+        // Legacy lowering materializes captured locals for commands that may observe their frame.
+        if (prepared.any { entry ->
+                val id = entry.function.declarationId
+                entry.lowering.readsClosedCapture && (effects[id] == Effect.Unknown ||
+                    graph.getValue(id).blocks.any { block -> block.instructions.any { it is Instruction.RawCommand } })
+            }) return false
         for (entry in prepared) {
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
@@ -179,7 +185,7 @@ object PrimitiveCompiler {
             adapter.symbol = symbol
             val binding = StorageAccess.ensure(adapter)
             val layout = StorageLayout.Scoreboard(
-                top.mcfpp.optimization.OptimizationPipeline.scoreName(entry.function, symbol.name, symbol.id),
+                top.mcfpp.optimization.OptimizationPipeline.scoreName(entry.function, symbol.name, symbol),
                 if (symbol.declaredType == int) "mcfpp_default" else "mcfpp_boolean")
             when (adapter) {
                 is MCInt -> adapter.name = layout.player
@@ -373,8 +379,8 @@ object PrimitiveCompiler {
             }
             adapter.symbol = symbol
             when (adapter) {
-                is MCInt -> adapter.name = top.mcfpp.optimization.OptimizationPipeline.scoreName(function, symbol.name, symbol.id)
-                is ScoreBool -> adapter.name = top.mcfpp.optimization.OptimizationPipeline.scoreName(function, symbol.name, symbol.id)
+                is MCInt -> adapter.name = top.mcfpp.optimization.OptimizationPipeline.scoreName(function, symbol.name, symbol)
+                is ScoreBool -> adapter.name = top.mcfpp.optimization.OptimizationPipeline.scoreName(function, symbol.name, symbol)
             }
             adapter.isConst = !symbol.mutable
             val binding = StorageBinding(data(place), place, backend.address(lowering.location(symbol)))
@@ -388,7 +394,7 @@ object PrimitiveCompiler {
         }
     }
 
-    /** Call-specific type knowledge; ordinary argument values never become constant function results. */
+    /** Call-specific type knowledge from semantic IR. */
     fun returnKnowledge(function: Function, arguments: Map<String, Var<*>>): TypeKnowledge {
         val types = function.normalParams.map { parameter ->
             val argument = arguments[parameter.identifier]
@@ -396,6 +402,22 @@ object PrimitiveCompiler {
         }
         val graph = functions().mapNotNull { f -> f.typedIR?.let { f.declarationId to it } }.toMap()
         return ReturnTypeAnalysis.knowledge(function.declarationId, graph, types)
+    }
+
+    internal fun constantCall(function: Function, arguments: Map<String, Var<*>>): Var<*>? {
+        if (!top.mcfpp.optimization.OptimizationPipeline.canEvaluateConstantCalls() || function.backendValid != true) return null
+        val body = function.typedIR ?: return null
+        val inputs = function.normalParams.map { parameter ->
+            val argument = arguments[parameter.identifier]?.takeUnless { it.isError || it.symbol?.forceRuntime == true } ?: return null
+            StorageAccess.snapshot(argument) ?: return null
+        }
+        val availableFunctions by lazy { functions().associateBy { it.declarationId } }
+        val evaluator = top.mcfpp.optimization.ScalarCallEvaluator { declaration ->
+            if (declaration == function.declarationId) body
+            else availableFunctions[declaration]?.takeIf { it.backendValid == true }?.typedIR
+        }
+        val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId) ?: return null
+        return StorageAccess.literal(function.returnType, result)
     }
 
     private class Lowering(val function: Function, private val declarationIds: MutableMap<Int, SymbolId>,
@@ -478,6 +500,8 @@ object PrimitiveCompiler {
             else -> node.children.orEmpty().filterIsInstance<ParserRuleContext>().singleOrNull()?.let(::literalToken)
         }
         private val provenConstants = mutableMapOf<Int, CompilerValue>()
+        var readsClosedCapture = false
+            private set
         private val provenResults = mutableMapOf<Int, TypeId>()
         private val views = mutableSetOf<Int>()
         val warnings = mutableListOf<String>()
@@ -661,14 +685,15 @@ object PrimitiveCompiler {
             val end = known(last)
             if (start != null && end != null && start > end) invalid("Left range bound must not exceed the right bound")
 
-            fun local(suffix: String, token: Int): Symbol {
-                val name = "\$for_${context.start.tokenIndex}_$suffix"
+            val loopVariable = context.Identifier().text
+            fun local(kind: String, label: String, token: Int): Symbol {
+                val key = "\$for_${context.start.tokenIndex}_$kind"
                 // Each synthetic declaration has a stable source token in every binding pass.
-                return Symbol(declarationIds.getOrPut(-token - 1, SymbolId::fresh), name, int, mutable = true).also { symbols[name] = it }
+                return Symbol(declarationIds.getOrPut(-token - 1, SymbolId::fresh), "\$$label", int, mutable = true).also { symbols[key] = it }
             }
-            val index = local("index", context.start.tokenIndex)
-            val limit = local("end", context.COLON().symbol.tokenIndex)
-            val item = local("value", context.Identifier().symbol.tokenIndex)
+            val index = local("index", "${loopVariable}_index", context.start.tokenIndex)
+            val limit = local("end", "${loopVariable}_end", context.COLON().symbol.tokenIndex)
+            val item = local("value", loopVariable, context.Identifier().symbol.tokenIndex)
             top.mcfpp.model.function.StructuredBodyContexts.declaration(context)?.let { semanticLocals[it] = item }
             write(index, first)
             write(limit, last)
@@ -683,14 +708,15 @@ object PrimitiveCompiler {
             current = body
             write(item, read(index))
             loops.addLast(step.id to exit.id)
-            try { scoped(context.block(), mapOf(context.Identifier().text to item)) } finally { loops.removeLast() }
+            try { scoped(context.block(), mapOf(loopVariable to item)) } finally { loops.removeLast() }
             jump(step)
             current = step
             // Stop before incrementing the inclusive upper bound, including Int.MAX_VALUE.
             terminate(Terminator.Branch(binary("<", read(index), read(limit)), increment.id, exit.id))
             current = increment
             write(index, binary("+", read(index), ValueRef.Constant(int, CompilerValue.Integral(1))))
-            jump(header)
+            // The step guard guarantees that the incremented index is within the range.
+            jump(body)
             current = exit
         }
         private var nextResult = 0
@@ -876,7 +902,17 @@ object PrimitiveCompiler {
             return ValueRef.Result(type, result)
         }
         private fun indexed(node: Parser.VarWithSuffixContext, writing: Boolean = false, readFinal: Boolean = true, initialValue: ValueRef? = null): ValueRef {
-            var value = initialValue ?: read(lookup(node.Identifier().text, node), node)
+            val name = node.Identifier().text
+            if (initialValue == null && !writing && node.identifierSuffix().isEmpty() && name !in visible &&
+                !StructuredBindings.isBound(node)) {
+                val capture = (function.scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)?.closedScalar(name)
+                if (capture != null) {
+                    register(capture.type)
+                    readsClosedCapture = true
+                    return capture
+                }
+            }
+            var value = initialValue ?: read(lookup(name, node), node)
             val declaration = (value as? ValueRef.Result)?.let { accessDeclarations[it.instruction] }
             for ((index, suffix) in node.identifierSuffix().withIndex()) {
                 val key = boundValue(expression(suffix.expression() ?: unsupported()))
@@ -1087,8 +1123,12 @@ object PrimitiveCompiler {
             var left = boundValue(sourceLeft)
             var right = boundValue(sourceRight)
             if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported()
-            if (operation !in setOf("+", "-", "*", "==", "!=", "<", ">", "<=", ">=", "&&", "||") &&
-                !(operation in setOf("/", "%") && (left.type == float || right.type == float))) unsupported()
+            if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported()
+            if (operation in setOf("/", "%") && left.type != float && right.type != float) {
+                // Zero and unknown divisors can fail at runtime. Keep their existing lowering.
+                val divisor = (right as? ValueRef.Constant)?.value as? CompilerValue.Integral
+                if (left.type != int || right.type != int || divisor == null || divisor.value == 0L) unsupported()
+            }
             val type = if (left.type == any || right.type == any) {
                 if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a concrete operation")
                 any
@@ -1239,6 +1279,7 @@ object PrimitiveCompiler {
                 } else invalid("Actual type of any is unknown; use 'as' before a member call")
             }
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) unsupported()
+            if (top.mcfpp.analysis.lambda.LambdaCollections.supports(container, name)) unsupported()
             val members = if (container is MCFPPDictType || container is MCFPPMapType) container.objectData else container.instanceData
             val frozen = StructuredBindings.memberFunctions(context.namespaceID(), container, function)
             if (frozen != null && frozen.isEmpty()) invalid("No author member candidate '$name'")

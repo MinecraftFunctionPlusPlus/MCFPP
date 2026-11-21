@@ -176,20 +176,26 @@ object ReferenceAccessHelpers {
             }
         }
         helper("_write") { reference, descriptor ->
-            val target = target(reference, descriptor)
-            Function.addCommands(ReferenceCommands.write(reference, recipe.kind, request.memberIndex("input"), target,
-                multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead, pathShape = recipe.pathShape).buildMacroFunction())
+            emit(reference, descriptor) { target ->
+                ReferenceCommands.write(reference, recipe.kind, request.memberIndex("input"), target,
+                    multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead, pathShape = recipe.pathShape)
+            }
         }
         if (recipe.singleRead) helper("_read") { reference, descriptor ->
-            val target = target(reference, descriptor)
             val success = Command("execute store success").build(request.memberIndex("success").toCommandPart()).build("byte 1 run")
-            Function.addCommands(ReferenceCommands.read(reference, recipe.kind, request.memberIndex("value"), success, target, recipe.pathShape).buildMacroFunction())
+            emit(reference, descriptor) { target ->
+                ReferenceCommands.read(reference, recipe.kind, request.memberIndex("value"), success.clone(), target, recipe.pathShape)
+            }
         }
     }
 
-    private fun target(reference: ReferenceVar, descriptor: ReferenceDescriptor): Command? = when (descriptor.targetShape) {
-        null -> null
-        ReferenceTargetShape.BoundExecutor -> ReferenceValues.field(reference, "resolvedTarget", MCFPPBaseType.String).toCommandPart()
-        else -> requireNotNull(ReferenceValues.entityTarget(reference, descriptor)).toCommandPart()
+    private fun emit(reference: ReferenceVar, descriptor: ReferenceDescriptor, operation: (Command?) -> Command) {
+        val command = when (descriptor.targetShape) {
+            null -> operation(null)
+            ReferenceTargetShape.BoundExecutor -> operation(ReferenceValues.field(reference, "resolvedTarget", MCFPPBaseType.String).toCommandPart())
+            ReferenceTargetShape.UUIDValue -> UUIDOrigin.access(ReferenceValues.uuidValuePath(reference), operation)
+            else -> operation(requireNotNull(ReferenceValues.entityTarget(reference, descriptor)).toCommandPart())
+        }
+        Function.addCommands(command.buildMacroFunction())
     }
 }

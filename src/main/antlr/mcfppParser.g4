@@ -838,6 +838,7 @@ nbtCompound: LCURL (NL* nbtKeyValuePair (NL* COMMA NL* nbtKeyValuePair)* )* NL* 
 
 multiLineStringLiteral
     : TRIPLE_QUOTE_OPEN multiLineStringContent* TRIPLE_QUOTE_CLOSE
+    | DOUBLE_QUOTE_OPEN multiLineStringContent* DOUBLE_QUOTE_CLOSE
     ;
 
 multiLineStringContent

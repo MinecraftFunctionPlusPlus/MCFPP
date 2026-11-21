@@ -54,10 +54,10 @@ class EntityCommandTargetTest {
         }
     """.trimIndent()) { main, output ->
         val commands = exportedFunctions(output).values.flatten()
-        assertTrue(commands.any { it.contains("run tag Alice add named") })
-        assertTrue(commands.any { it.contains("run ride Alice mount 0-0-0-0-1") })
-        assertTrue(commands.any { it.contains("run tag 0-0-0-0-1 list") })
-        assertTrue(commands.any { it.contains("run ride 0-0-0-0-1 dismount") })
+        for (operation in listOf("tag Alice add named", "ride Alice mount 0-0-0-0-1",
+            "tag 0-0-0-0-1 list", "ride 0-0-0-0-1 dismount")) {
+            assertTrue(commands.any { it == operation || it.endsWith(" run $operation") }, operation)
+        }
         assertTrue(commands.any { it == "tag @s add bound" || it.endsWith(" run tag @s add bound") })
         assertTrue(commands.any { it == "attribute @s fixture:test base get 1.0" || it.endsWith(" run attribute @s fixture:test base get 1.0") })
         assertTrue(main.commands.any { it.analyze().startsWith("execute as @e[tag=!mcfpp_context_anchor] run function ") })
@@ -109,7 +109,7 @@ class EntityCommandTargetTest {
     }
 
     @Test
-    fun currentAttributeAndXpResultsIncludeZeroMissingAndGuardedFailure() = withFixture("""
+    fun currentAttributeAndXpResultsIncludeZeroAndMissingTargets() = withFixture("""
         func observe(name: string) {
             var query = entityByName(name).queryXpPoints()
             if (query.success && query.result == 0) {
@@ -133,15 +133,13 @@ class EntityCommandTargetTest {
                 /say entity-missing
             }
             observe("Alice")
-            observe("")
+            observe("Nobody")
             observe("Missing")
         }
     """.trimIndent()) { main, output ->
         val machine = execute(main, exportedFunctions(output), entities())
-        val diagnostics = machine.messages.filter { it.startsWith("Invalid runtime entityByName target;") }
-        assertEquals(1, diagnostics.size)
         assertEquals(listOf("attribute-success", "attribute-missing", "entity-missing", "xp-zero-success", "xp-failure", "xp-failure"),
-            machine.messages - diagnostics.toSet())
+            machine.messages)
     }
 
     @Test

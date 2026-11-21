@@ -48,7 +48,7 @@ open class NBTBasedData : Var<NBTBasedData>, Indexable {
      */
     constructor(b: NBTBasedData) : super(b)
 
-    constructor(b: EnumVar): super(b)
+    constructor(b: EnumVar): this(b.asNBTVar())
 
     constructor(value: Tag<*>, identifier: String = TempPool.getVarIdentify()) : this(identifier) {
         top.mcfpp.analysis.StorageAccess.initializeLiteral(this,

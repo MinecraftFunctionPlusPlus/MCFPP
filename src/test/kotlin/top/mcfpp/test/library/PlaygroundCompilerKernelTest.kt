@@ -1,6 +1,5 @@
 package top.mcfpp.test.library
 
-import com.alibaba.fastjson2.JSON
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.mcfpp.api.library.LibraryCompilerApi
@@ -42,7 +41,7 @@ class PlaygroundCompilerKernelTest {
             val modified = files(successful(kernel, example.replace("values.add(30)", "values.add(30)\nvalues.add(40)")))
             val message = modified.getValue("data/playground/function/main.mcfunction").lineSequence()
                 .single { it.startsWith("tellraw @a ") }.removePrefix("tellraw @a ")
-            assertEquals("4", JSON.parseObject(message).getString("text"))
+            assertEquals("\"4\"", message)
             assertEquals(retained, kernel.retainedStateCounts())
             val broken = PlaygroundCompilerApi.compile(kernel, "func main( {")
             assertEquals(false, broken["success"])

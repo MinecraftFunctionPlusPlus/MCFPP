@@ -95,8 +95,6 @@ open class Command: Serializable {
      * @return
      */
     open fun analyze(): String{
-        if (commandParts.any { it is SelectorGuardPart })
-            throw CommandException("A dynamic selector string must pass consumer macro lowering")
         if(isMacro){
             throw CommandException("Try to analyze a macro command")
         }
@@ -251,21 +249,12 @@ open class Command: Serializable {
     }
     fun buildMacro(v: Var<*>) : Command = buildMacro(v,true)
 
-    /** Propagates only selector-string lexical validation to its real consumer. */
-    fun selectorStringGuard(value: Var<*>, word: Boolean): Command {
-        commandParts.add(SelectorGuardPart(value, word))
-        return this
-    }
+    /** Kept for MNI source compatibility. Runtime command text is supplied by the developer. */
+    @Suppress("UNUSED_PARAMETER")
+    fun selectorStringGuard(value: Var<*>, word: Boolean): Command = this
 
-    /** Direct-target validation travels with the operand through command composition and copies. */
-    fun entityTargetStringGuard(value: Var<*>, kind: top.mcfpp.lib.SelectorExpression.DirectKind): Command {
-        commandParts.add(SelectorGuardPart(value, true, kind))
-        return this
-    }
-
-    private fun prepareGuard(guard: SelectorGuardPart, source: NBTPath): Pair<Array<Command>, String> =
-        guard.targetKind?.let { top.mcfpp.backend.SelectorStringGuards.prepareEntityTarget(source, it, Function.currFunction) }
-            ?: top.mcfpp.backend.SelectorStringGuards.prepare(source, guard.word, Function.currFunction)
+    @Suppress("UNUSED_PARAMETER")
+    fun entityTargetStringGuard(value: Var<*>, kind: top.mcfpp.lib.SelectorExpression.DirectKind): Command = this
 
     /**
      * 将此命令以宏命令的方式调用。自动确定宏参数的路径。
@@ -290,13 +279,8 @@ open class Command: Serializable {
             Function.addCommand(Commands.dataSetValue(argumentPath, CompoundTag()))
             variables.forEach { StorageAccess.encodeTo(argumentPath.memberIndex(slots[it]!!), it) }
         }.toMutableList()
-        val conditions = commandParts.filterIsInstance<SelectorGuardPart>().map { guard ->
-            val prepared = prepareGuard(guard, argumentPath.memberIndex(slots.getValue(guard.value)))
-            re.addAll(prepared.first)
-            prepared.second
-        }
         val call = Command.build("function mcfpp:dynamic/$f with").build(argumentPath.toCommandPart())
-        re.add(if (conditions.isEmpty()) call else Command("execute ${conditions.joinToString(" ")} run").build(call))
+        re.add(call)
         return re.toTypedArray()
     }
 
@@ -310,16 +294,27 @@ open class Command: Serializable {
         if(!isMacro) return this
         val f = UUID.randomUUID().toString()
         Project.macroFunction[f] = "$$this"
-        val preparations = ArrayList<Command>()
-        val conditions = commandParts.filterIsInstance<SelectorGuardPart>().map { guard ->
-            val prepared = prepareGuard(guard, nbtPath.memberIndex(guard.value.identifier))
-            preparations.addAll(prepared.first)
-            prepared.second
+        return Command.build("function mcfpp:dynamic/$f with").build(nbtPath.toCommandPart())
+    }
+
+    /** The caller has already stored this operand. A fixed compound can supply it by name. */
+    internal fun buildMacroFunctionWithStoredField(operand: Var<*>, path: NBTPath): Command? {
+        if (!isMacro || path.source !is top.mcfpp.lib.StorageSource ||
+            commandParts.any { if (it is MacroPart) it.v !== operand else "$(" in it.toString() }) return null
+        val member = (path.pathList.lastOrNull() as? top.mcfpp.lib.MemberPath)?.value ?: return null
+        if (StorageAccess.snapshot(member) == null) return null
+        val key = member.value.value
+        if (!storedMacroKey.matches(key)) return null
+        val parent = path.parent() ?: return null
+        val parentPath = parent.pathToCommandPart()
+        if (parentPath.isMacro || !storedMacroParent.matches(parentPath.toString())) return null
+
+        val name = TempPool.getFunctionIdentify("macro")
+        val body = commandParts.joinToString("", prefix = "$") { part ->
+            if (part is MacroPart) "\$($key)" else part.toString()
         }
-        val call = Command.build("function mcfpp:dynamic/$f with").build(nbtPath.toCommandPart())
-        if (conditions.isEmpty()) return call
-        preparations.add(Command("execute ${conditions.joinToString(" ")} run").build(call))
-        return Command(preparations.joinToString("\n") { it.analyze() })
+        Project.macroFunction[name] = body
+        return Command("function mcfpp:dynamic/$name with").build(parent.toCommandPart())
     }
 
     fun buildAll(vararg parts: Any?): Command {
@@ -379,7 +374,6 @@ open class Command: Serializable {
                     val restore: () -> Unit = { part.v = value }
                     restore
                 }
-                is SelectorGuardPart -> ({ Unit })
                 else -> error("Command journal cannot capture part ${part.javaClass.name}")
             }
         }
@@ -398,7 +392,6 @@ open class Command: Serializable {
     internal fun journalValues(): List<Var<*>> = commandParts.mapNotNull {
         when (it) {
             is MacroPart -> it.v
-            is SelectorGuardPart -> it.value
             else -> null
         }
     }
@@ -409,6 +402,8 @@ open class Command: Serializable {
     }
 
     companion object{
+        private val storedMacroKey = Regex("[A-Za-z0-9_]+")
+        private val storedMacroParent = Regex("""[A-Za-z0-9_+-]+(?:\[-?\d+\])*(?:\.[A-Za-z0-9_+-]+(?:\[-?\d+\])*)*""")
 
         /**
          * 构建命令
@@ -450,11 +445,6 @@ open class Command: Serializable {
      * 表示一个命令片段，作为命令的一部分。一个命令对象中包含数个命令片段。
      */
     protected interface ICommandPart: Serializable
-
-    private data class SelectorGuardPart(val value: Var<*>, val word: Boolean,
-                                         val targetKind: top.mcfpp.lib.SelectorExpression.DirectKind? = null): ICommandPart {
-        override fun toString() = ""
-    }
 
     /**
      * 一个普通的命令片段，由一个固定的字符串构成

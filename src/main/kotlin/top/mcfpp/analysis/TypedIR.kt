@@ -7,8 +7,10 @@ data class TypedIR(val entry: Int, val blocks: List<BasicBlock>, val runtimeValu
                    val parameters: List<SymbolId> = emptyList(), val externalRoots: Set<SymbolId> = emptySet(),
                    val declarations: Map<SymbolId, Symbol> = emptyMap(),
                    val boundTypes: Map<TypeId, top.mcfpp.type.MCFPPType> = emptyMap(),
-                   /** Binary results evaluated inside their consumer's native float provider. */
-                   val fusedFloatResults: Set<Int> = emptySet())
+                   /** Binary results evaluated by their native float consumer. */
+                   val fusedFloatResults: Set<Int> = emptySet(),
+                   /** Float reads whose consumers can use the original storage location. */
+                   val borrowedFloatReads: Set<Int> = emptySet())
 data class BasicBlock(val id: Int, val instructions: List<Instruction>, val terminator: Terminator)
 
 sealed interface Instruction {

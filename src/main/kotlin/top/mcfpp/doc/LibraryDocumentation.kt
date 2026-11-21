@@ -64,7 +64,7 @@ internal class LibraryDocumentation(private val model: LibraryModel, private val
         is MacroType.Callback -> "(${value.parameters.joinToString(", ") { macroType(it.type) }}) -> ${macroType(value.result)}"
     }
 
-    fun symbols(): List<DocumentationSymbol> = model.declarations.declarations.mapIndexedNotNull { index, record ->
+    fun symbols(visit: (LibraryDeclaration, DocumentationSymbol) -> Unit = { _, _ -> }): List<DocumentationSymbol> = model.declarations.declarations.mapIndexedNotNull { index, record ->
         val id = DeclarationId(index + 1L)
         if (id in inheritedFields) return@mapIndexedNotNull null
         val common = record.common
@@ -128,5 +128,6 @@ internal class LibraryDocumentation(private val model: LibraryModel, private val
         val imports = model.declarations.environment(common.environment).imports.map { "${it.targetNamespace}:${it.member ?: "*"}" + (it.alias?.let { alias -> " as $alias" } ?: "") }
         DocumentationSymbol(DocumentationExport.symbolId(packageId, namespace, owner(record), name, kind, normal, readonly, receiver), packageId,
             namespace, name, kind, owner(record), signature, common.access.name.lowercase(), document.markdown, document.exportTags(), normal, readonly, result, receiver, null, imports, parents)
+            .also { visit(record, it) }
     }
 }

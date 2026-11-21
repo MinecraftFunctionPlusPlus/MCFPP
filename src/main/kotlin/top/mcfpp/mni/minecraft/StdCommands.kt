@@ -6,16 +6,22 @@ import top.mcfpp.mni.NativeCallContext
 
 /** Builds Minecraft commands for MCFPP standard-library functions. */
 object StdCommands {
+    /** 用通用伤害类型对目标造成指定伤害，返回命令结果。 */
     @JvmStatic @MNIFunction(identifier = "damageResult", normalParams = ["entity", "float"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun damageResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.genericDamage(context)
+    /** 对目标造成通用伤害，使用指定坐标作为伤害位置。 */
     @JvmStatic @MNIFunction(identifier = "damageAtResult", normalParams = ["entity", "float", "pos3"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun damageAtResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.genericDamage(context, "at")
+    /** 对目标造成通用伤害，把第三个参数指定为伤害实体。 */
     @JvmStatic @MNIFunction(identifier = "damageByResult", normalParams = ["entity", "float", "entity"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun damageByResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.genericDamage(context, "by")
+    /** 对目标造成通用伤害，分别指定直接造成伤害的实体和伤害来源。 */
     @JvmStatic @MNIFunction(identifier = "damageFromResult", normalParams = ["entity", "float", "entity", "entity"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun damageFromResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.genericDamage(context, "from")
+    /** 把源区域复制到目标位置。替换目标方块，使用 normal 重叠规则。 */
     @JvmStatic @MNIFunction(identifier = "cloneResult", normalParams = ["Area", "pos3"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun cloneResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.cloneDefault(context)
+    /** 给目标的手持物品添加一级附魔。 */
     @JvmStatic @MNIFunction(identifier = "enchantResult", normalParams = ["entity", "Enchant"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun enchantResultDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.enchantResult(context)
     /** 执行 damage 并返回结果；兼容已有省略返回值的入口。 */
@@ -45,8 +51,10 @@ object StdCommands {
     /** 执行 itemReplace，返回命令结果及成功状态。 */
     @JvmStatic @MNIFunction(identifier = "itemReplace", normalParams = ["entity", "Slot", "Item"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun itemReplaceEntityDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.itemReplaceEntity(context)
+    /** 把指定方块的一个物品栏槽位替换为一件物品。 */
     @JvmStatic @MNIFunction(identifier = "itemReplace", normalParams = ["pos3", "Slot", "Item"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun itemReplaceBlockDefault(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.itemReplaceBlock(context)
+    /** 把目标实体的一个物品栏槽位替换为指定数量的物品。 */
     @JvmStatic @MNIFunction(identifier = "itemReplace", normalParams = ["entity", "Slot", "Item", "int"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun itemReplaceEntity(context: NativeCallContext) = top.mcfpp.backend.StandardCommandOperations.itemReplaceEntity(context)
     /** 执行 itemReplace，返回命令结果及成功状态。 */
@@ -1253,10 +1261,12 @@ object StdCommands {
         NativeStdCommandOperations.summonWithNbt(context)
     }
 
+    /** 在保存的位置和维度生成指定实体，使用原版默认数据。 */
     @MNIFunction(identifier = "summon", normalParams = ["EntityType", "ContextPosition"], returnType = "mcfpp.minecraft.std:CommandResult")
     @JvmStatic
     fun summonAtContext(context: NativeCallContext) = NativeStdCommandOperations.summon(context)
 
+    /** 在保存的位置和维度生成指定实体，用 NBT 对象指定初始数据。 */
     @MNIFunction(identifier = "summon", normalParams = ["EntityType", "ContextPosition", "nbt"], returnType = "mcfpp.minecraft.std:CommandResult")
     @JvmStatic
     fun summonAtContextWithNbt(context: NativeCallContext) = NativeStdCommandOperations.summonWithNbt(context)

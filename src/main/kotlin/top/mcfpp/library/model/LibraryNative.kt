@@ -21,6 +21,7 @@ data class ReferenceFilter(val name: String, val reverse: Boolean, val type: Typ
 sealed interface LibraryReferenceTarget {
     data object PlayerName : LibraryReferenceTarget
     data object UUIDText : LibraryReferenceTarget
+    data object UUIDValue : LibraryReferenceTarget
     data class Selector(val kind: NativeSelectorKind, val filters: List<ReferenceFilter>) : LibraryReferenceTarget
 }
 sealed interface LibraryReferencePath {

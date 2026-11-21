@@ -1,7 +1,7 @@
 package top.mcfpp.util
 
 import com.alibaba.fastjson2.JSONObject
-import org.apache.tools.zip.ZipFile
+import java.util.zip.ZipFile
 import top.mcfpp.io.FileUtils.copyAllFiles
 import top.mcfpp.io.FileUtils.extractFolderFromInner
 import top.mcfpp.io.FileUtils.extractTo

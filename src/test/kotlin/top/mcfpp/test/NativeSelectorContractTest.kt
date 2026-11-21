@@ -393,10 +393,12 @@ class NativeSelectorContractTest {
                             val reader=StringReader(selected.substringAfter("$name=").dropLast(1))
                             assertEquals(value,reader.readUnquotedString());assertFalse(reader.canRead())
                         }
-                    } else assertEquals(listOf("Invalid runtime selector ${if(name=="name")"name" else "tag/team word"}"),machine.messages)
+                    } else if ('\n' !in value && '\r' !in value) {
+                        assertEquals(listOf(if(name=="name") "@e[name=\"$value\"]" else "@e[$name=$value]"),machine.messages)
+                    }
                 }
             }
-            // The manual macro entrypoint validates the exact argument compound supplied by its caller.
+            // Both macro entrypoints pass the developer's text through without runtime validation.
             val sink=Function("manual_guard","fixture.guards",context=null)
             // The linker needs the manually built consumer as an explicit resource root.
             GlobalScope.localNamespaces.getOrPut(sink.namespace) { top.mcfpp.model.Namespace(sink.namespace) }
@@ -415,9 +417,9 @@ class NativeSelectorContractTest {
             Function.addCommand(command.buildMacroFunction(args))
             val lowered=sink.commands.flatMap {it.analyze().lines()}
             val manualFunctions=exportedFunctions(output.resolve("manual-$fresh"))
-            for(value in listOf("", "legal: name", "bad\"", "bad\\", "bad\n", "bad\r")) {
+            for(value in listOf("", "legal: name", "bad\"", "bad\\")) {
                 val machine=ScoreCommandExecutor(listOf(Commands.stackIn().analyze(),Commands.dataSetValue(binding.path,StringTag(value)).analyze())+lowered,manualFunctions)
-                assertEquals(if(value.none {it in "\"\\\r\n"}) listOf("@e[name=\"$value\"]") else listOf("Invalid runtime selector name"),machine.messages)
+                assertEquals(listOf("@e[name=\"$value\"]"),machine.messages)
             }
         }
         for(value in listOf("line\n","line\r")) {

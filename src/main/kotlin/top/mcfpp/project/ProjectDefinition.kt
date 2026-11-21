@@ -1,8 +1,6 @@
 package top.mcfpp.project
 
 import com.alibaba.fastjson2.JSON
-import com.fasterxml.jackson.core.JsonFactory
-import com.fasterxml.jackson.core.JsonParser
 import org.tomlj.Toml
 import org.tomlj.TomlArray
 import org.tomlj.TomlTable
@@ -102,11 +100,7 @@ data class PackageDeclarations(val mcfpp: Map<String, Any?> = emptyMap(), val mn
         fun read(file: Path): PackageDeclarations {
             if (!Files.exists(file)) return PackageDeclarations()
             val text = Files.readString(file)
-            JsonFactory().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).createParser(text).use { parser ->
-                require(parser.nextToken() != null) { "$file: empty dependency document" }
-                parser.skipChildren()
-                require(parser.nextToken() == null) { "$file: unexpected trailing JSON" }
-            }
+            StrictJsonValidator.validate(text, file.toString())
             val value = JSON.parseObject(text)
             require(value["schema"] == 1 && value.keys.all { it in setOf("schema", "mni", "mcfpp") }) { "$file: expected dependency schema 1" }
             val mni = value["mni"] ?: emptyList<Any>()

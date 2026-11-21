@@ -184,8 +184,8 @@ object Project {
         private set
     private val libraryClassLoaders = arrayListOf<URLClassLoader>()
 
-    /** Close compiler-owned inputs; the host class loader and Mcfpm cache remain caller-owned. */
-    fun closeLibraryImports() {
+    /** Close compiler-owned library handles while preserving already-inspected module summaries if needed. */
+    fun closeLibraryHandles() {
         val failures = arrayListOf<Throwable>()
         libraryImportSession?.let { runCatching { it.close() }.exceptionOrNull()?.let(failures::add) }
         libraryImportSession = null
@@ -193,11 +193,35 @@ object Project {
         librarySourceProviders = emptyMap()
         libraryClassLoaders.asReversed().forEach { loader -> runCatching { loader.close() }.exceptionOrNull()?.let(failures::add) }
         libraryClassLoaders.clear()
-        modules.clear()
-        loadedLibraryCount = 0
         classLoader = Thread.currentThread().contextClassLoader
         if (failures.isNotEmpty()) throw IllegalStateException("Unable to close compiler library inputs", failures.first()).also {
             failures.drop(1).forEach(it::addSuppressed)
+        }
+    }
+
+    /** Close compiler-owned inputs; the host class loader and Mcfpm cache remain caller-owned. */
+    fun closeLibraryImports() {
+        try {
+            closeLibraryHandles()
+        } finally {
+            modules.clear()
+            loadedLibraryCount = 0
+        }
+    }
+
+    /** Clear all registered stage processor callbacks. */
+    fun clearStageProcessors() {
+        stageProcessor.forEach { it.clear() }
+    }
+
+    /** Register a stage processor callback for the duration of [block] and always remove it afterwards. */
+    inline fun <T> withStageProcessor(stage: CompileStage, noinline callback: () -> Unit, block: () -> T): T {
+        val list = stageProcessor[stage.ordinal]
+        list.add(callback)
+        return try {
+            block()
+        } finally {
+            list.remove(callback)
         }
     }
 
@@ -206,6 +230,8 @@ object Project {
         try {
             closeLibraryImports()
         } finally {
+            top.mcfpp.io.FunctionInventory.clearCallGraph()
+            top.mcfpp.io.PackEntrypoints.reset()
             ctx.clear(); trees.clear(); tokens.clear(); files.clear()
             constants.clear(); macroFunction.clear()
             templateDeclarations.reset()
@@ -419,7 +445,7 @@ object Project {
      */
     fun indexType(){
         compileStage = CompileStage.INDEX_TYPE
-        LogProcessor.rawDebug(logger, "Generate Type Index...")
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Generate Type Index...")
         resolveImportedTemplateParents()
         //解析文件
         for (file in files) {
@@ -429,8 +455,9 @@ object Project {
                 LogProcessor.rawError(logger, "Error while generate type index in file \"$file\"")
                 LogProcessor.recordProjectError()
                 LogProcessor.captureStackTrace(e)
+            } finally {
+                GlobalScope.importedLibNamespaces.clear()
             }
-            GlobalScope.importedLibNamespaces.clear()
         }
         pairTemplateCompanions()
         //运行命令
@@ -441,8 +468,9 @@ object Project {
                 LogProcessor.rawError(logger, "Error while generate run command in file \"$file\"")
                 LogProcessor.recordProjectError()
                 LogProcessor.captureStackTrace(e)
+            } finally {
+                GlobalScope.importedLibNamespaces.clear()
             }
-            GlobalScope.importedLibNamespaces.clear()
         }
         //解析所有泛型类的泛型参数类型
         stageProcessor[compileStage.ordinal].forEach { it() }
@@ -462,7 +490,7 @@ object Project {
      */
     fun resolveField() {
         compileStage = CompileStage.RESOLVE_FIELD
-        LogProcessor.rawDebug(logger, "Generate Function Index...")
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Generate Function Index...")
         //解析文件
         for (file in files) {
             try {
@@ -471,8 +499,9 @@ object Project {
                 LogProcessor.rawError(logger, "Error while generate function index in file \"$file\"")
                 LogProcessor.recordProjectError()
                 LogProcessor.captureStackTrace(e)
+            } finally {
+                GlobalScope.importedLibNamespaces.clear()
             }
-            GlobalScope.importedLibNamespaces.clear()
         }
         //继承解析
         GlobalScope.localNamespaces.values.flatMap { it.scope.template.values }.forEach {
@@ -483,7 +512,7 @@ object Project {
 
     fun runAnnotation(){
         compileStage = CompileStage.RUN_ANNOTATION
-        LogProcessor.rawDebug(logger, "Run Annotation...")
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Run Annotation...")
         //解析文件
         for (file in files) {
             try {
@@ -492,8 +521,9 @@ object Project {
                 LogProcessor.rawError(logger, "Error while run annotation in file \"$file\"")
                 LogProcessor.recordProjectError()
                 LogProcessor.captureStackTrace(e)
+            } finally {
+                GlobalScope.importedLibNamespaces.clear()
             }
-            GlobalScope.importedLibNamespaces.clear()
         }
         stageProcessor[compileStage.ordinal].forEach { it() }
     }
@@ -663,6 +693,8 @@ object Project {
                 LogProcessor.rawError(logger, "Error while compiling file \"$file\"")
                 LogProcessor.recordProjectError()
                 LogProcessor.captureStackTrace(e)
+            } finally {
+                GlobalScope.importedLibNamespaces.clear()
             }
         }
         top.mcfpp.io.PackEntrypoints.prepare()
@@ -682,12 +714,23 @@ object Project {
                 objectInitializerBodies[obj]?.invoke(emptyList(), null)
             }
         }
+        top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
+        // Frame exits still refer to command positions from body lowering.
+        var hasEntrance = false
+        for (namespace in GlobalScope.localNamespaces.values) {
+            namespace.scope.forEachFunction { function ->
+                if (function.parent.isEmpty() && function !is Native && !function.contextGenerated) {
+                    hasEntrance = true
+                    EntrypointFrames.prepare(function, logger)
+                }
+            }
+        }
         top.mcfpp.optimization.OptimizationPipeline.finish(cleanup = false)
-        val runtimeCommands = top.mcfpp.io.DatapackLinker.runtimeCommands()
+        val runtimeCommands = RuntimeInitialization.linkRuntimeCommands(config)
         val initializers = projectLoad.commands.toList()
         projectLoad.commands.clear()
-        LogProcessor.rawDebug(logger, "Optimizing...")
-        LogProcessor.rawDebug(logger, "Adding scoreboards declare in mcfpp:load function")
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Optimizing...")
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Adding scoreboards declare in mcfpp:load function")
 
         // 运行时依赖必须先于之前收集的对象初始化函数体执行。
         projectLoad.runInFunction {
@@ -695,16 +738,6 @@ object Project {
             projectLoad.commands.addAll(initializers)
         }
 
-        //寻找入口函数
-        var hasEntrance = false
-        for (namespace in GlobalScope.localNamespaces.values) {
-            namespace.scope.forEachFunction { function ->
-                if (function.parent.isEmpty() && function !is Native) {
-                    hasEntrance = true
-                    EntrypointFrames.prepare(function, logger)
-                }
-            }
-        }
         if (!hasEntrance && !CompileSettings.isLib) {
             LogProcessor.rawWarn(logger, "No valid entrance function in Project ${config.rootNamespace}")
             LogProcessor.recordProjectWarning()

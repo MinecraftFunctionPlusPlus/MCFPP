@@ -54,7 +54,7 @@ open class ProjectConfig(
     /**
      * 工程对应的mc版本
      */
-    var version: String = "1.21.8",
+    var version: String = DEFAULT_VERSION,
 
     /**
      * 工程的默认命名空间
@@ -155,7 +155,12 @@ open class ProjectConfig(
     var irOutputPath: Path? = null,
     var optimization: top.mcfpp.optimization.OptimizationConfig = top.mcfpp.optimization.OptimizationConfig(),
     var debugInfo: Boolean = false,
-)
+    var renderInfo: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_VERSION = "26.3"
+    }
+}
 
 /** Create a fresh budget for one compilation unit; counts are never shared between compilations. */
 internal fun ProjectConfig.newExpansionBudget(): ExpansionBudget = macroExpansion.newBudget()

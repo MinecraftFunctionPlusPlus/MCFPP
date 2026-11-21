@@ -43,7 +43,18 @@ internal object EntityTemplates {
         return "data.mcfpp.${StorageAccess.quotedKey(owner.namespaceID)}.${StorageAccess.quotedKey(field.identifier)}"
     }
 
-    fun typeTag(template: DataTemplate): String = "mcfpp.entity.${template.namespaceID}"
+    // Vanilla templates are identified by their entity types. User templates need a nominal tag.
+    fun usesNominalTag(template: DataTemplate): Boolean = template.isEntityTemplate && template.namespace != "mcfpp.minecraft.entity"
+
+    /** Keep the full nominal identity in Minecraft's unquoted tag alphabet. */
+    fun typeTag(template: DataTemplate): String = buildString {
+        append("mcfpp.entity.")
+        for (character in template.namespaceID) {
+            if (character in 'a'..'z' || character in 'A'..'Z' || character in '0'..'9' || character in "._-")
+                append(character)
+            else append('+').append(character.code.toString(16)).append('+')
+        }
+    }
 
     fun kinds(template: DataTemplate): Set<String>? = kind(template)?.let(::setOf)
         ?: if (template.identifier == "DisplayEntity" && template.namespace == "mcfpp.minecraft.entity")
@@ -176,7 +187,7 @@ internal object EntityTemplates {
             while (pending.isNotEmpty()) {
                 val current = pending.removeFirst()
                 if (!visited.add(current.inheritanceIdentity)) continue
-                if (current.isEntityTemplate) Function.addCommand("tag @s add ${typeTag(current)}")
+                if (usesNominalTag(current)) Function.addCommand("tag @s add ${typeTag(current)}")
                 pending.addAll(current.parent.filterIsInstance<DataTemplate>())
             }
             Function.addCommand(Command("data modify").build(uuidPath.toCommandPart()).build("set from entity @s UUID"))
@@ -187,9 +198,10 @@ internal object EntityTemplates {
             }
         Function.addCommands(command.buildMacroFunction())
         StorageAccess.publishNbt(uuid)
-        val target = UUIDOperations.target(uuid).entityTargetOrNull() as top.mcfpp.lib.EntityTarget.UUIDText
         val result = resultType.buildUnConcrete(TempPool.getVarIdentify())
-        StorageAccess.encodeTo(StorageAccess.ensure(result).path, target.uuid)
+        val value = if (top.mcfpp.backend.UUIDOrigin.enabled) uuid
+            else (UUIDOperations.target(uuid).entityTargetOrNull() as top.mcfpp.lib.EntityTarget.UUIDText).uuid
+        StorageAccess.encodeTo(StorageAccess.ensure(result).path, value)
         return StorageAccess.publishNbt(result)
     }
 

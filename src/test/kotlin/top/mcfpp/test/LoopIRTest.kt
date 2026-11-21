@@ -94,9 +94,103 @@ class LoopIRTest {
                 return 99
             }
             func first(): int { do { return 7; } while(true); }
-            func main(){ external result = recurse(4)*10 + first(); }
+            func main(){ external depth = 4; external result = recurse(depth)*10 + first(); }
         """)
         assertEquals(107, execute(main).read(main.scope.getVar("result") as MCInt))
+    }
+
+    @Test fun rangeBodySharesTheIndexScoreWhileOverwrittenOperandsKeepTheirSnapshot() {
+        val main = compile("""
+            func sumTo(limit: int): int {
+                var total = 0
+                for (value : 1 .. limit) { total += value }
+                return total
+            }
+            func preserve(value: int, next: int): int {
+                var saved = value
+                var first = saved + 1
+                value = next
+                return first + saved + value
+            }
+            func main() {
+                external sum = sumTo(5)
+                external preserved = preserve(7, 3)
+            }
+        """)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val body = functions.map { it.commands.analyzeAll() }.single { commands ->
+            commands.any { " += sumTo.value_index." in it }
+        }
+        assertTrue(body.any { it.startsWith("execute if score sumTo.value_index.") }, body.toString())
+        val machine = execute(main)
+        assertEquals(15, machine.read(main.scope.getVar("sum") as MCInt))
+        assertEquals(18, machine.read(main.scope.getVar("preserved") as MCInt))
+    }
+
+    @Test fun savesOnlyLoopSignalsThatCanReachTheCaller() {
+        MCFPPStringTest.readFromString("""
+            func skipSecond(values: list<int>): int {
+                var sum = 0
+                for (value : values) {
+                    if (value == 2) { continue; }
+                    sum += value
+                }
+                return sum
+            }
+            func stopWithCommand(values: list<int>): int {
+                var sum = 0
+                for (value : values) {
+                    /execute if score run mcfpp_default matches 1 run return 0
+                    sum += value
+                }
+                return sum
+            }
+            func returnSecond(values: list<int>): int {
+                for (value : values) {
+                    if (value == 2) { return value + 10; }
+                }
+                return 99
+            }
+            func main() {
+                external normal = skipSecond([1, 2, 3, 4])
+                /scoreboard players set run mcfpp_default 1
+                external stopped = stopWithCommand([1, 2, 3, 4])
+                external early = returnSecond([1, 2, 3, 4])
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val helpers = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val loops = helpers.filter { it.identifier.startsWith("loop_header_") }.map { it.commands.analyzeAll() }
+        val exitChecks = loops.map { body ->
+            body.filter { "matches 0 run return 0" in it || "matches 2 run return 2" in it }
+                .map { if ("matches 0" in it) 0 else 2 }
+        }
+        assertEquals(listOf(emptyList(), listOf(0), listOf(2)), exitChecks.sortedBy { it.firstOrNull() ?: -1 }, loops.toString())
+        assertTrue(loops.any { body -> body.any { it.startsWith("function default.test:loop_body_") } })
+        assertTrue(helpers.none { it.identifier.startsWith("loop_step_") })
+        val main = helpers.single { it.identifier == "main" }
+        val machine = execute(main)
+        assertEquals(8, machine.read(main.scope.getVar("normal") as MCInt))
+        assertEquals(0, machine.read(main.scope.getVar("stopped") as MCInt))
+        assertEquals(12, machine.read(main.scope.getVar("early") as MCInt))
+    }
+
+    @Test fun straightLineIterationsRunInTheLoopHeader() {
+        MCFPPStringTest.readFromString("""
+            func total(values: list<int>): int {
+                var sum = 0
+                for (value : values) { sum += value }
+                return sum
+            }
+            func main() { external result = total([1, 2, 3]) }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val header = functions.single { it.identifier.startsWith("loop_header_") }.commands.analyzeAll()
+        assertTrue(header.any { it.startsWith("data remove storage") && it.endsWith("[0]") }, header.toString())
+        assertTrue(functions.none { it.identifier.startsWith("loop_body_") })
+        val main = functions.single { it.identifier == "main" }
+        assertEquals(6, execute(main).read(main.scope.getVar("result") as MCInt))
     }
 
     @Test fun loopBackedgesAndInvalidRangeBoundsAreChecked() {

@@ -1,6 +1,5 @@
 package top.mcfpp.test
 
-import com.ibm.icu.impl.data.ResourceReader
 import org.antlr.v4.runtime.CharStreams
 import org.apache.logging.log4j.core.config.ConfigurationSource
 import org.apache.logging.log4j.core.config.Configurator
@@ -158,7 +157,7 @@ class MniNbtReferenceTest {
         val journal = CompilerStateJournal.checkpoint()
         try {
             val configuration = ConfigurationSource(
-                ResourceReader::class.java.classLoader.getResourceAsStream("log4j2.xml")
+                Project::class.java.classLoader.getResourceAsStream("log4j2.xml")
             )
             Configurator.initialize(null, configuration)
             Project.config = ProjectConfig(version = "26.3", rootNamespace = "default")

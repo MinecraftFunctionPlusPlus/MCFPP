@@ -10,7 +10,7 @@ import top.mcfpp.type.MCFPPType
 
 /** Read declaration syntax without executing a provider or binding the actual receiver. */
 internal object SourceEffects {
-    private data class Receiver(val type: MCFPPType, val place: Place?)
+    private data class Receiver(val type: MCFPPType, val place: Place?, val unknownPlace: Boolean = false)
 
     fun preview(function: Function, receiver: Var<*>?): Effect = Analyzer().function(function,
         receiver?.let { Receiver(it.type, StorageAccess.ensure(it).place) })
@@ -82,11 +82,13 @@ internal object SourceEffects {
                 return when {
                     method.isAnnotationPresent(top.mcfpp.mni.annotation.NoExternalWrites::class.java) ||
                         method.declaringClass.isAnnotationPresent(top.mcfpp.mni.annotation.NoExternalWrites::class.java) -> Effect.ReadsRuntime
+                    receiver?.unknownPlace == true -> Effect.Unknown
                     method.isAnnotationPresent(top.mcfpp.mni.annotation.WritesReceiver::class.java) ->
                         receiver?.place?.let { Effect.Writes(setOf(it), setOf(it)) } ?: Effect.Pure
                     else -> Effect.Unknown
                 }
             }
+            if (receiver?.unknownPlace == true) return Effect.Unknown
             if (function in active) return if (active[function] == receiver) Effect.Pure else Effect.Unknown
             val body = function.bodyContext() ?: return Effect.Unknown
             active[function] = receiver
@@ -109,7 +111,9 @@ internal object SourceEffects {
                     is FunctionAccessor -> observe(function(getter.function, base))
                     is NativeAccessor -> observe(function(getter.function, base))
                 }
-                return Receiver(field.type, if (field.isStatic) StorageAccess.ensure(field).place else base.place?.field(name))
+                val unknown = base.unknownPlace && !field.isStatic
+                if (write && unknown) observe(Effect.Unknown)
+                return Receiver(field.type, if (field.isStatic) StorageAccess.ensure(field).place else base.place?.field(name), unknown)
             }
             lateinit var visit: (ParseTree) -> Unit
             fun invocation(context: Parser.FunctionCallContext, base: Receiver?): Receiver? {
@@ -135,11 +139,12 @@ internal object SourceEffects {
                 context.arguments()?.let { visit(it) }
                 if (candidates.all { it is top.mcfpp.model.function.DataTemplateConstructor && it.bodyContext() == null } && candidates.isNotEmpty()) Unit
                 else call(candidates, target)
-                return candidates.firstOrNull()?.returnType?.let { Receiver(it, null) }
+                return candidates.firstOrNull()?.returnType?.let { Receiver(it, null, target?.unknownPlace == true) }
             }
             fun selected(context: Parser.VarWithSelectorContext, write: Boolean, backingOnly: Boolean = false): Receiver? {
                 val primary = context.jvmAccessExpression().propertyOperator().primary()
                 val variable = primary.`var`()
+                val parenthesized = variable?.bucketExpression()?.expression()
                 var base = when {
                     primary.THIS() != null || primary.SUPER() != null -> receiver
                     primary.type() != null -> {
@@ -150,6 +155,14 @@ internal object SourceEffects {
                         (if (factory) declared else static?.getType() ?: declared)?.let { Receiver(it, null) }
                     }
                     variable?.functionCall() != null -> invocation(variable.functionCall(), null)
+                    parenthesized != null -> {
+                        visit(parenthesized)
+                        val type = try {
+                            DeclarationBinding(function, locals).expression(parenthesized).type
+                        } catch (_: DeclarationBinding.Failure) { null }
+                        // Resolve read-only methods by type while keeping writes through this receiver conservative.
+                        type?.let { Receiver(it, null, unknownPlace = true) }
+                    }
                     variable?.varWithSuffix() != null -> {
                         val identifier = variable.varWithSuffix().Identifier().text
                         val value = function.scope.getVar(identifier)
@@ -221,6 +234,11 @@ internal object SourceEffects {
                     }
                     is Parser.VarWithSelectorContext -> { selected(node, false); Unit }
                     is Parser.FunctionCallContext -> { invocation(node, null); Unit }
+                    is Parser.MultiLineStringExpressionContext -> {
+                        visit(node.expression())
+                        // The conversion can dispatch to a method that writes outside the function.
+                        observe(Effect.Unknown)
+                    }
                     is Parser.OrgCommandContext -> observe(EffectAnalysis.rawCommandEffect(node.start.inputStream.getText(
                         org.antlr.v4.runtime.misc.Interval(node.start.startIndex, node.stop.stopIndex)).removePrefix("/")))
                     else -> for (i in 0 until node.childCount) visit(node.getChild(i))

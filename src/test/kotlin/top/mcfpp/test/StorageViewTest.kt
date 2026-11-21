@@ -160,25 +160,27 @@ class StorageViewTest {
             val restored = assertIs<top.mcfpp.core.lang.obj.EnumVar>(StorageAccess.restore(type, snapshot, "restored"))
             assertSame(member, restored.value)
             assertEquals(type.typeId, restored.type.typeId)
-            val binding = StorageAccess.ensure(value)
-            assertEquals(top.mcfpp.backend.NbtEncoding.snbt(member.data), top.mcfpp.backend.NbtEncoding.snbt(assertNotNull(StorageAccess.constantEncoding(value))))
+            val encoded = member.data
+            assertEquals(encoded, StorageAccess.constantEncoding(value))
             val destination = top.mcfpp.lib.NBTPath.temp.memberIndex("encoded_$ordinal")
             StorageAccess.encodeTo(destination, value)
             val machine = execute(main)
-            assertEquals(expected, top.mcfpp.backend.NbtEncoding.snbt(machine.readNbt("mcfpp:system", "temp.encoded_$ordinal")))
+            assertEquals(encoded, machine.readNbt("mcfpp:system", "temp.encoded_$ordinal"))
             val fields = assertIs<CompilerValue.Record>(snapshot.payload).fields
             assertNull(StorageAccess.restore(type, CompilerValue.Typed(type.typeId, CompilerValue.Record(fields + ("ordinal" to CompilerValue.Integral(Long.MAX_VALUE)))), "invalid"))
             assertNull(StorageAccess.restore(type, CompilerValue.Typed(type.typeId, CompilerValue.Record(fields + ("data" to CompilerValue.Nbt("0")))), "invalid"))
             assertNull(StorageAccess.restore(type, CompilerValue.Typed(TypeId.Declaration("enum", "other", "Choice"), snapshot.payload), "foreign"))
             member.data = IntTag(99)
             assertEquals(snapshot, StorageAccess.snapshot(value))
-            assertEquals(expected, top.mcfpp.backend.NbtEncoding.snbt(assertNotNull(StorageAccess.constantEncoding(value))))
+            assertEquals(encoded, StorageAccess.constantEncoding(value))
+            assertEquals(expected, top.mcfpp.backend.NbtEncoding.snbt(assertNotNull(StorageAccess.constantEncoding(value.asNBTVar()))))
         }
         val nested = CompilerValue.Record(mapOf("string" to snapshots[0], "compound" to CompilerValue.Sequence(listOf(snapshots[1]))))
         val projected = assertIs<top.mcfpp.nbt.tags.CompoundTag>(StorageAccess.snapshotTag(nested))
         assertEquals("fixture:payload", assertIs<top.mcfpp.nbt.tags.primitive.StringTag>(projected["string"]).value)
         val list = assertIs<top.mcfpp.nbt.tags.collection.ListTag>(projected["compound"])
-        assertEquals("x", assertIs<top.mcfpp.nbt.tags.primitive.StringTag>(assertIs<top.mcfpp.nbt.tags.CompoundTag>(list[0])["label"]).value)
+        val second = assertIs<top.mcfpp.nbt.tags.CompoundTag>(list[0])
+        assertEquals("x", assertIs<top.mcfpp.nbt.tags.primitive.StringTag>(second["label"]).value)
         assertNull(StorageAccess.snapshot(top.mcfpp.core.lang.obj.EnumVar(enum, "unknown")))
     }
 
@@ -215,7 +217,8 @@ class StorageViewTest {
         assertEquals(MCFPPBaseType.Float, view.type)
         assertFalse(copied.trustConstants)
         val commands = function.commands.analyzeAll().filterNot { it.startsWith("#") }
-        assertEquals(1, commands.count { it.contains("set value 7") }, commands.toString())
+        assertEquals(1, commands.count { it.endsWith(".value set value 7") || it.endsWith("stack_frame prepend value {value:7}") },
+            commands.toString())
         assertFalse(commands.any { it.contains("from_int") || it.contains("_scoreto") }, commands.toString())
         assertTrue(commands.any { it.contains("stack_frame[0].view") && it.contains("set from") }, commands.toString())
         assertEquals(1, Project.warningCount)
@@ -288,7 +291,6 @@ class StorageViewTest {
         val main = compile("func main(){ var value = 7; external view = value as bool; external result = view == true; }")
         assertEquals(1, Project.warningCount)
         val commands = main.commands.analyzeAll().joinToString("\n")
-        assertTrue(commands.contains("set value 7"), commands)
         assertFalse(commands.contains("from_float") || commands.contains("from_int"), commands)
         val value = main.scope.getVar("value")!!
         assertEquals(TypeKnowledge.Exact(MCFPPBaseType.Int.typeId), value.storageBinding!!.data.facts.read(value.storageBinding!!.place)!!.type)

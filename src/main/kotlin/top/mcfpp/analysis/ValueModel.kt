@@ -429,6 +429,12 @@ internal fun StorageLayout.checkpointCopy(): StorageLayout = when (this) {
     else -> this
 }
 
+internal fun StorageLayout.usesScoreObjective(objective: String): Boolean = when (this) {
+    is StorageLayout.Scoreboard -> this.objective == objective
+    is StorageLayout.LegacyFloat -> components.any { it.objective == objective }
+    else -> false
+}
+
 /** Layout caches are versioned by writes; materialization itself is not a write to the value. */
 class StorageVersions {
     private var nextWrite = 0L
@@ -457,6 +463,9 @@ class StorageVersions {
         }
     }
     fun version(place: Place) = writes.filterKeys { it.overlaps(place) }.values.maxOrNull() ?: 0L
+    internal fun usesScoreObjective(objective: String): Boolean =
+        materialized.keys.any { it.second.usesScoreObjective(objective) } ||
+            ownedMaterialized.values.any { cache -> cache.keys.any { it.second.usesScoreObjective(objective) } }
     fun invalidate(place: Place) { writes[place] = ++nextWrite }
     fun isMaterialized(place: Place, layout: StorageLayout, owner: Function? = null, location: Location = Location(place)) =
         (if (owner == null) materialized else ownedMaterialized[owner])?.get(location to layout) == version(place)

@@ -121,15 +121,17 @@ object FloatProviders {
 
     /** The selected data-set provider uses safe getFloat; invalid results become positive zero. */
     internal fun arithmeticValue(left: Float, right: Float, operation: String): Float {
-        val result = when (operation) {
-            "+" -> (0f + left) + right // Sum starts at +0, including for two negative zero inputs.
-            "*" -> (1f * left) * right
-            "-" -> left - right
-            "/" -> left / right
-            "%" -> left % right
-            else -> error("Unsupported float operation: $operation")
-        }
+        val result = arithmeticResult(left, right, operation)
         return if (result.isFinite()) result else 0f
+    }
+
+    internal fun arithmeticResult(left: Float, right: Float, operation: String): Float = when (operation) {
+        "+" -> (0f + left) + right // Sum starts at +0, including for two negative zero inputs.
+        "*" -> (1f * left) * right
+        "-" -> left - right
+        "/" -> left / right
+        "%" -> left % right
+        else -> error("Unsupported float operation: $operation")
     }
 
     fun negate(value: MCFloat): Var<*> {

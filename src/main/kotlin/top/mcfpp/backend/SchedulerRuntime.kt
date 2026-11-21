@@ -5,13 +5,16 @@ import top.mcfpp.analysis.*
 import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
+import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.nbt.tags.primitive.ByteTag
 import top.mcfpp.nbt.tags.primitive.IntTag
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPFunctionType
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -22,6 +25,13 @@ internal object SchedulerRuntime {
     private var process: Function? = null
     private var runtimeStorage = ""
     private var nextCode = 0
+    private var everyTick = false
+    private var hasOneTick = false
+    private var nativeUpdates = false
+    private var batch: Function? = null
+    private var repeatTask: Function? = null
+    private const val activeHead = "active[0]"
+    private val taskPath get() = if (nativeUpdates) activeHead else "current"
 
     fun register(interval: Var<*>, callback: Var<*>, repeating: Boolean) {
         val callable = callback as? FunctionValue
@@ -32,45 +42,81 @@ internal object SchedulerRuntime {
             return
         }
         if (!repeating && known == 0L) { LambdaLowering.invoke(callable, emptyList()); return }
-        ensureRuntime()
+        ensureRuntime(known == 1L)
         val caller = Function.currFunction
+        val signature = callable.type as MCFPPFunctionType
+        val needsPayload = callable.candidates().size != 1 ||
+            callable.knownTarget()?.normalParams?.size != signature.parameters.size
+        val directReturn = !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.SAVES)
         val code = nextCode++
         val entry = Function(TempPool.getFunctionIdentify("scheduled_callback"), caller.namespace, null)
         entry.isDerivedImplementation = true
         GlobalScope.getOrCreateNamespace(entry.namespace).scope.addFunction(entry, false)
         entry.runInFunction {
-            val runtimeCallback = FunctionValue("callback", callable.type as MCFPPFunctionType)
-            runtimeCallback.nbtPath = current().memberIndex("callback")
+            val runtimeCallback = FunctionValue("callback", signature)
+            runtimeCallback.nbtPath = task().memberIndex("callback")
             StorageAccess.bindIncomingParameter(runtimeCallback)
             StorageAccess.copyRuntimeEvidence(StorageAccess.ensure(callable), StorageAccess.ensure(runtimeCallback))
             val args = if (repeating) {
                 val frame = MCInt("frame")
-                frame.nbtPath = current().memberIndex("frame")
+                frame.nbtPath = task().memberIndex("frame")
                 StorageAccess.bindIncomingParameter(frame)
                 listOf(frame)
             } else emptyList()
-            val result = LambdaLowering.invoke(runtimeCallback, args)
-            if (repeating && result is BaseBool) {
-                val keep = result.toScoreBool(false)
-                Function.addCommand("execute if score ${keep.name} ${keep.boolObject} matches 1 run data modify storage $runtimeStorage current.keep set value 1b")
+            if (repeating && directReturn) LambdaLowering.invokeBooleanInto(runtimeCallback, args, task().memberIndex("keep"))
+            else {
+                val result = LambdaLowering.invoke(runtimeCallback, args)
+                if (repeating && result is BaseBool) StorageAccess.encodeTo(task().memberIndex("keep"), result)
+            }
+            if (nativeUpdates && repeating) {
+                val keep = "predicate ${intCheck(taskNumber("keep"), 1)}"
+                if (known != 1L) Function.addCommand("execute if $keep run ${resetDelay()}")
+                Function.addCommand(Command("execute if $keep run").build(Commands.function(requireNotNull(repeatTask))))
             }
         }
         entry.bodyCompiled = true
-        process!!.commands.add(Command("execute if data storage $runtimeStorage current{code:$code} run function ${entry.namespaceID}"))
+        if (code == 0) process!!.commands.add(Command("function ${entry.namespaceID}")) else {
+            if (code == 1) {
+                val first = process!!.commands.single()
+                process!!.commands[0] = Command("execute if ${dispatchTest(0)} run return run").build(first)
+            }
+            process!!.commands.add(Command("execute if ${dispatchTest(code)} run return run function ${entry.namespaceID}"))
+        }
         process!!.child.add(entry)
         entry.parent.add(process!!)
 
-        val enqueue = Commands.tempFunction("schedule_register", caller) {
-            Function.addCommand("execute unless data storage $runtimeStorage queued run data modify storage $runtimeStorage queued set value []")
-            val record = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
-            Function.addCommand(Commands.dataSetValue(record, CompoundTag("code" to code, "frame" to 0, "keep" to 0)))
-            StorageAccess.encodeTo(record.memberIndex("interval"), interval)
-            StorageAccess.encodeTo(record.memberIndex("remaining"), interval)
-            StorageAccess.encodeTo(record.memberIndex("callback"), callable)
-            Function.addCommand(Command("data modify storage $runtimeStorage queued append from").build(record.toCommandPart()))
-        }.first
+        val record = CompoundTag("code" to code)
+        if (repeating || !nativeUpdates) record.put("frame", IntTag(0))
+        if (!nativeUpdates) {
+            record.put("keep", ByteTag(0))
+            if (known == 1L) record.put("oneTick", ByteTag(1))
+        }
+        val needsInterval = !nativeUpdates || (repeating && known != 1L)
+        if (known != null) {
+            if (needsInterval) record.put("interval", IntTag(known.toInt()))
+            record.put("remaining", IntTag(known.toInt()))
+        }
+        fun enqueueRecord() {
+            if (known != null && !needsPayload) {
+                Function.addCommand("data modify storage $runtimeStorage queued append value ${NbtEncoding.snbt(record)}")
+                return
+            }
+            val slot = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
+            Function.addCommand(Commands.dataSetValue(slot, record))
+            if (known == null) {
+                if (needsInterval) StorageAccess.encodeTo(slot.memberIndex("interval"), interval)
+                StorageAccess.encodeTo(slot.memberIndex("remaining"), interval)
+            }
+            if (needsPayload) StorageAccess.encodeTo(slot.memberIndex("callback"), callable)
+            Function.addCommand(Command("data modify storage $runtimeStorage queued append from").build(slot.toCommandPart()))
+        }
+        if (known != null) {
+            enqueueRecord()
+            return
+        }
+        val enqueue = Commands.tempFunction("schedule_register", caller) { enqueueRecord() }.first
         val score = StorageAccess.intRegister(interval)
-        if (!repeating && known == null) {
+        if (!repeating) {
             val immediate = Commands.tempFunction("schedule_immediate", caller) { LambdaLowering.invoke(callable, emptyList()) }.first
             Function.addCommand("execute if score ${score.player} ${score.objective} matches 0 run $immediate")
         }
@@ -78,16 +124,61 @@ internal object SchedulerRuntime {
         Function.addCommand("execute if score ${score.player} ${score.objective} matches ${if (repeating) "..0" else "..-1"} run tellraw @a {\"type\":\"text\",\"text\":\"Invalid scheduler delay or interval\"}")
     }
 
-    private fun current(): NBTPath = NBTPath(top.mcfpp.lib.StorageSource(runtimeStorage)).memberIndex("current")
+    private fun task(): NBTPath {
+        val root = NBTPath(top.mcfpp.lib.StorageSource(runtimeStorage))
+        return if (nativeUpdates) root.memberIndex("active").intIndex(0) else root.memberIndex("current")
+    }
 
-    private fun ensureRuntime() {
-        if (ownerTick === Project.projectTick) return
+    private fun taskNumber(field: String) = FloatProviders.storageProvider(runtimeStorage, "$taskPath.$field")
+
+    private fun intCheck(provider: String, number: Int) =
+        "{type:\"minecraft:int_value_check\",value:$provider,test:$number}"
+
+    private fun dispatchTest(code: Int) = if (nativeUpdates) "predicate ${intCheck(taskNumber("code"), code)}"
+        else "data storage $runtimeStorage current{code:$code}"
+
+    private fun resetDelay() = "data modify storage $runtimeStorage $taskPath.remaining set from storage $runtimeStorage $taskPath.interval"
+
+    private fun pendingTasks() = "data storage $runtimeStorage queued[0]"
+
+    internal fun nativeTickBody(): String? = ownerTick?.takeIf { it === Project.projectTick && nativeUpdates }
+        ?.child?.singleOrNull()?.namespaceID?.toString()
+
+    /** Keep the tick tag's entry and allocate its frame only when the scheduler runs. */
+    fun moveFrameToActiveTick(entry: Function): Boolean {
+        if (entry !== ownerTick || entry.frameExits.isNotEmpty() || Project.config.debugInfo ||
+            !Project.config.optimization.enabled(PassIds.FRAMES)) return false
+        val tick = entry.child.singleOrNull() ?: return false
+        val call = Commands.function(tick)
+        if (entry.commands.singleOrNull()?.analyze() != call.analyze() ||
+            tick.commands.firstOrNull()?.analyze() != "execute unless ${pendingTasks()} run return 0") return false
+
+        entry.commands[0] = Command("execute if ${pendingTasks()} run").build(call)
+        tick.commands[0] = Commands.stackIn()
+        tick.commands.add(Commands.stackOut())
+        return true
+    }
+
+    private fun ensureRuntime(fast: Boolean) {
+        if (ownerTick === Project.projectTick) {
+            if (everyTick && !fast || !nativeUpdates && !hasOneTick && fast) {
+                everyTick = false
+                hasOneTick = hasOneTick || fast
+                batchCommands()
+            }
+            return
+        }
         ownerTick = Project.projectTick
+        everyTick = fast
+        hasOneTick = fast
+        nativeUpdates = FloatProviders.enabled && !Project.config.debugInfo &&
+            Project.config.optimization.enabled(PassIds.COMMANDS)
         nextCode = 0
         runtimeStorage = "${Project.config.rootNamespace}:scheduler"
         val namespace = GlobalScope.getOrCreateNamespace(Project.config.rootNamespace).scope
         val tick = Function("__scheduler/tick", Project.config.rootNamespace, null)
         val batch = Function("__scheduler/batch", Project.config.rootNamespace, null)
+        this.batch = batch
         val dispatch = Function("__scheduler/dispatch", Project.config.rootNamespace, null)
         process = dispatch
         for (function in listOf(tick, batch, dispatch)) {
@@ -95,36 +186,28 @@ internal object SchedulerRuntime {
             function.bodyCompiled = true
             namespace.addFunction(function, false)
         }
-        val counter = MCInt()
-        val frame = MCInt()
         tick.runInFunction {
+            Function.addCommand("execute unless ${pendingTasks()} run return 0")
             Function.addCommand("data modify storage $runtimeStorage active set from storage $runtimeStorage queued")
             Function.addCommand("data modify storage $runtimeStorage queued set value []")
-            Function.addCommand("execute if data storage $runtimeStorage active[0] run function ${batch.namespaceID}")
-            Function.addCommand("data remove storage $runtimeStorage current")
+            Function.addCommand(Commands.function(batch))
+            if (!nativeUpdates) Function.addCommand("data remove storage $runtimeStorage current")
             Function.addCommand("data remove storage $runtimeStorage active")
         }
-        batch.runInFunction {
-            Function.addCommand("data modify storage $runtimeStorage current set from storage $runtimeStorage active[0]")
-            Function.addCommand("data remove storage $runtimeStorage active[0]")
-            Function.addCommand("data modify storage $runtimeStorage current.keep set value 0b")
-            Function.addCommand("execute store result score ${counter.name} ${counter.sbObject} run data get storage $runtimeStorage current.remaining")
-            Function.addCommand("scoreboard players remove ${counter.name} ${counter.sbObject} 1")
-            Function.addCommand("execute store result storage $runtimeStorage current.remaining int 1 run scoreboard players get ${counter.name} ${counter.sbObject}")
-            Function.addCommand("execute if score ${counter.name} ${counter.sbObject} matches ..0 run function ${dispatch.namespaceID}")
-            // Callback code can use arbitrary temporary scores, so reread the owned task state.
-            Function.addCommand("execute store result score ${counter.name} ${counter.sbObject} run data get storage $runtimeStorage current.remaining")
-            Function.addCommand("execute if score ${counter.name} ${counter.sbObject} matches 1.. run data modify storage $runtimeStorage queued append from storage $runtimeStorage current")
-            val repeat = Commands.tempFunction("schedule_repeat", batch) {
-                Function.addCommand("data modify storage $runtimeStorage current.remaining set from storage $runtimeStorage current.interval")
+        repeatTask = Commands.tempFunction("schedule_repeat", batch) {
+            if (nativeUpdates) {
+                emitNativeFrameAdvance()
+                // A queued task has no repeat flag. Only completed repeating callbacks can set it.
+                Function.addCommand("data remove storage $runtimeStorage $taskPath.keep")
+            } else {
+                val frame = MCInt()
                 Function.addCommand("execute store result score ${frame.name} ${frame.sbObject} run data get storage $runtimeStorage current.frame")
                 Function.addCommand("scoreboard players add ${frame.name} ${frame.sbObject} 1")
                 Function.addCommand("execute store result storage $runtimeStorage current.frame int 1 run scoreboard players get ${frame.name} ${frame.sbObject}")
-                Function.addCommand("data modify storage $runtimeStorage queued append from storage $runtimeStorage current")
-            }.first
-            Function.addCommand("execute if data storage $runtimeStorage current{keep:1b} run $repeat")
-            Function.addCommand("execute if data storage $runtimeStorage active[0] run function ${batch.namespaceID}")
-        }
+            }
+            Function.addCommand("data modify storage $runtimeStorage queued append from storage $runtimeStorage $taskPath")
+        }.second
+        batchCommands()
         tick.child.add(batch); batch.parent.add(tick)
         batch.child.add(dispatch); dispatch.parent.add(batch)
         Project.projectTick.commands.add(Command("function ${tick.namespaceID}"))
@@ -133,5 +216,67 @@ internal object SchedulerRuntime {
         Project.projectLoad.commands.add(Command("data modify storage $runtimeStorage queued set value []"))
         Project.projectLoad.commands.add(Command("data remove storage $runtimeStorage active"))
         Project.projectLoad.commands.add(Command("data remove storage $runtimeStorage current"))
+    }
+
+    private fun emitNativeFrameAdvance() {
+        val frame = taskNumber("frame")
+        val increment = FloatProviders.arithmeticProvider(frame, "1", "+")
+        // The provider rejects overflow. Keep the scoreboard counter's 32-bit wraparound.
+        val maxFrame = intCheck(frame, Int.MAX_VALUE)
+        val next = "{type:\"minecraft:conditional\",condition:$maxFrame,on_true:${Int.MIN_VALUE},on_false:$increment}"
+        Function.addCommand("data modify storage $runtimeStorage $taskPath.frame set compute default integer $next")
+    }
+
+    private fun batchCommands() {
+        val batch = requireNotNull(batch)
+        val dispatch = requireNotNull(process)
+        val repeat = requireNotNull(repeatTask)
+        val fastTask = "data storage $runtimeStorage current{oneTick:1b}"
+        if (!nativeUpdates) {
+            val reset = resetDelay()
+            repeat.commands.removeAll { it.toString().endsWith(reset) }
+            if (!everyTick) repeat.commands.add(0, Command(if (hasOneTick) "execute unless $fastTask run $reset" else reset))
+        }
+        batch.commands.clear()
+        batch.runInFunction {
+            val removeHead = "data remove storage $runtimeStorage $activeHead"
+            if (!nativeUpdates) {
+                Function.addCommand("data modify storage $runtimeStorage current set from storage $runtimeStorage $activeHead")
+                Function.addCommand(removeHead)
+                Function.addCommand("data modify storage $runtimeStorage current.keep set value 0b")
+            }
+            when {
+                everyTick -> Function.addCommand(Commands.function(dispatch))
+                nativeUpdates -> Function.addCommand(Commands.tempFunction("schedule_countdown", batch) { emitNativeCountdown(dispatch) }.first)
+                hasOneTick -> {
+                    val countdown = Commands.tempFunction("schedule_countdown", batch) { emitCountdown(dispatch) }.first
+                    Function.addCommand(Command("execute if $fastTask run").build(Commands.function(dispatch)))
+                    Function.addCommand(Command("execute unless $fastTask run").build(countdown))
+                }
+                else -> emitCountdown(dispatch)
+            }
+            if (nativeUpdates) Function.addCommand(removeHead)
+            else Function.addCommand("execute if data storage $runtimeStorage current{keep:1b} run function ${repeat.namespaceID}")
+            Function.addCommand("execute if data storage $runtimeStorage $activeHead run function ${batch.namespaceID}")
+        }
+    }
+
+    private fun emitNativeCountdown(dispatch: Function) {
+        // New and repeated tasks enter the queue with a positive remaining delay.
+        val remaining = taskNumber("remaining")
+        Function.addCommand("execute if predicate ${intCheck(remaining, 1)} run return run function ${dispatch.namespaceID}")
+        val decrement = FloatProviders.arithmeticProvider(remaining, "1", "-")
+        Function.addCommand("data modify storage $runtimeStorage $taskPath.remaining set compute default integer $decrement")
+        Function.addCommand("data modify storage $runtimeStorage queued append from storage $runtimeStorage $taskPath")
+    }
+
+    private fun emitCountdown(dispatch: Function) {
+        val counter = MCInt().let { "${it.name} ${it.sbObject}" }
+        Function.addCommand("execute store result score $counter run data get storage $runtimeStorage current.remaining")
+        Function.addCommand("scoreboard players remove $counter 1")
+        Function.addCommand("execute store result storage $runtimeStorage current.remaining int 1 run scoreboard players get $counter")
+        // Complete the waiting path before a due callback can clobber scratch registers.
+        Function.addCommand("execute if score $counter matches 1.. run data modify storage $runtimeStorage queued append from storage $runtimeStorage current")
+        Function.addCommand("execute if score $counter matches ..0 run function ${dispatch.namespaceID}")
     }
 }

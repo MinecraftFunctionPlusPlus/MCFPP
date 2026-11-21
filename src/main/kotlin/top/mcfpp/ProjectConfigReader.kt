@@ -149,10 +149,13 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
         val path = Path.of(directory)
         (if (path.isAbsolute) path else config.targetPath!!.resolve(path)).normalize()
     }
-    config.debugInfo = options.debugInfo ?: fileFlags.debugInfo ?: false
+    config.renderInfo = options.renderInfo ?: fileFlags.renderInfo ?: false
+    config.debugInfo = !config.renderInfo && (options.debugInfo ?: fileFlags.debugInfo ?: false)
     if (config.debugInfo) {
         config.optimization = config.optimization.copy(level = 0)
         config.targetPath = config.targetPath!!.resolve("debug")
+    } else if (config.renderInfo) {
+        config.targetPath = config.targetPath!!.resolve("preview")
     }
     return config
 }

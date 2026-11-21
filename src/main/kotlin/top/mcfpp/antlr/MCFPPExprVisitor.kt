@@ -8,6 +8,7 @@ import top.mcfpp.analysis.OptionalExpression
 import top.mcfpp.analysis.OptionalExpressions
 import top.mcfpp.analysis.ExpressionReturns
 import top.mcfpp.analysis.DeclarationBinding
+import top.mcfpp.analysis.IntegralLiteralSyntax
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 
@@ -40,6 +41,7 @@ import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.primitive.DoubleTag
 import top.mcfpp.nbt.tags.primitive.LongTag
 import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPEnumType
 import top.mcfpp.type.MCFPPFunctionType
@@ -95,10 +97,17 @@ class MCFPPExprVisitor(
         val previous = expectedLiteral
         val previousFunction = expectedFunction
         val previousResultType = expectedResultType
+        val previousEnum = enumType
+        enumType = expectedType as? MCFPPEnumType ?: previousEnum
         expectedResultType = expectedType
         expectedLiteral = expectedType?.let { type -> literalToken(ctx)?.let { it to type } }
         expectedFunction = (expectedType as? top.mcfpp.type.MCFPPFunctionType)?.let { ctx.start.tokenIndex to it }
-        return try { visitExpression(ctx) } finally { expectedLiteral = previous; expectedFunction = previousFunction; expectedResultType = previousResultType }
+        return try { visitExpression(ctx) } finally {
+            expectedLiteral = previous
+            expectedFunction = previousFunction
+            expectedResultType = previousResultType
+            enumType = previousEnum
+        }
     }
 
     fun visitValue(ctx: mcfppParser.ValueContext, expectedType: MCFPPType?): Var<*> {
@@ -343,9 +352,12 @@ class MCFPPExprVisitor(
         var visitEqualityExpressionRe = visitRelationalExpression(ctx.relationalExpression(0))
         processVarCache.add(visitEqualityExpressionRe)
         for (i in 1..<ctx.relationalExpression().size) {
-            visitEqualityExpressionRe = top.mcfpp.analysis.StorageAccess.capture(visitEqualityExpressionRe)
+            val right = ctx.relationalExpression(i)
+            visitEqualityExpressionRe = captureComparisonLeft(visitEqualityExpressionRe, right)
             processVarCache[processVarCache.lastIndex] = visitEqualityExpressionRe
-            val b: Var<*> = visitRelationalExpression(ctx.relationalExpression(i))
+            val previousEnum = enumType
+            enumType = visitEqualityExpressionRe.type as? MCFPPEnumType
+            val b = try { visitRelationalExpression(right) } finally { enumType = previousEnum }
             visitEqualityExpressionRe = top.mcfpp.analysis.StorageAccess.binary(visitEqualityExpressionRe, b, ctx.op[i-1].text)
             processVarCache[processVarCache.size - 1] = visitEqualityExpressionRe
         }
@@ -363,14 +375,22 @@ class MCFPPExprVisitor(
         var visitRelationalExpressionRe = visitElvisExpression(ctx.elvisExpression(0))
         processVarCache.add(visitRelationalExpressionRe)
         for (i in 1..<ctx.elvisExpression().size) {
-            visitRelationalExpressionRe = top.mcfpp.analysis.StorageAccess.capture(visitRelationalExpressionRe)
+            val right = ctx.elvisExpression(i)
+            visitRelationalExpressionRe = captureComparisonLeft(visitRelationalExpressionRe, right)
             processVarCache[processVarCache.lastIndex] = visitRelationalExpressionRe
-            val b: Var<*> = visitElvisExpression(ctx.elvisExpression(i))
+            val b: Var<*> = visitElvisExpression(right)
             visitRelationalExpressionRe = top.mcfpp.analysis.StorageAccess.binary(visitRelationalExpressionRe, b, ctx.op[i-1].text)
             processVarCache[processVarCache.size - 1] = visitRelationalExpressionRe
         }
         processVarCache.remove(visitRelationalExpressionRe)
         return visitRelationalExpressionRe
+    }
+
+    private fun captureComparisonLeft(left: Var<*>, right: ParserRuleContext): Var<*> {
+        // A bare integer literal cannot change the score before it is compared.
+        val keepScore = left is MCInt && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES) &&
+            (IntegralLiteralSyntax.parse(right) as? IntegralLiteralSyntax.Result.Value)?.type == MCFPPBaseType.Int
+        return StorageAccess.capture(left, keepIntScore = keepScore)
     }
 
     private fun optionalOperand(body: () -> Var<*>): Var<*> {
@@ -381,11 +401,17 @@ class MCFPPExprVisitor(
 
     override fun visitElvisExpression(ctx: mcfppParser.ElvisExpressionContext): Var<*> {
         if (ctx.elvisOperand().isEmpty()) return visitAdditiveExpression(ctx.additiveExpression())
-        val bound = try { DeclarationBinding(Function.currFunction, emptyMap()).syntax(ctx, expectedResultType) }
+        val binding = DeclarationBinding(Function.currFunction, emptyMap())
+        val bound = try { binding.syntax(ctx, expectedResultType) }
             catch (failure: DeclarationBinding.Failure) {
                 LogProcessor.error(failure.message.orEmpty()); return UnknownVar("elvis")
             }
         var result = optionalOperand { visitAdditiveExpression(ctx.additiveExpression()) }
+        val fallback = ctx.elvisOperand().singleOrNull()?.additiveExpression()
+        if (fallback != null && result is PropertyVar && isElvisLiteral(fallback)) {
+            val literal = binding.syntax(fallback, bound.type)
+            OptionalExpressions.copyOrDefault(result, bound.type, literal)?.let { return it }
+        }
         for (operand in ctx.elvisOperand()) {
             val left = result
             if (operand.returnExpression() != null) {
@@ -409,6 +435,10 @@ class MCFPPExprVisitor(
         }
         return result
     }
+
+    private fun isElvisLiteral(node: mcfppParser.AdditiveExpressionContext): Boolean =
+        IntegralLiteralSyntax.parse(node) is IntegralLiteralSyntax.Result.Value ||
+            node.start.tokenIndex == node.stop.tokenIndex && node.start.type in setOf(mcfppLexer.TRUE, mcfppLexer.FALSE, mcfppLexer.LineString)
 
     /**
      * 计算一个加减法表达式，例如a + b
@@ -516,15 +546,19 @@ class MCFPPExprVisitor(
 
     /** Resolve an assignment target without calling its final property getter. */
     private var assignmentTarget: mcfppParser.VarWithSuffixContext? = null
+    private var writeTarget: mcfppParser.VarWithSelectorContext? = null
 
-    fun visitAssignableVarWithSelector(ctx: mcfppParser.VarWithSelectorContext): Var<*> = withCompilationContext(ctx) {
+    fun visitAssignableVarWithSelector(ctx: mcfppParser.VarWithSelectorContext, writing: Boolean = false): Var<*> = withCompilationContext(ctx) {
         val previous = assignmentTarget
+        val previousWrite = writeTarget
+        if (writing) writeTarget = ctx
         assignmentTarget = if (ctx.selector().isNotEmpty()) ctx.selector().last().`var`()?.varWithSuffix()
             else ctx.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
         try {
             resolveVarWithSelector(ctx, true)
         } finally {
             assignmentTarget = previous
+            writeTarget = previousWrite
         }
     }
 
@@ -999,27 +1033,9 @@ class MCFPPExprVisitor(
                 StorageAccess.restore(spills)
                 return it
             }
-            val returnVar = top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicitContexts) { if(func is Generic<*>){
-                if(readOnlyArgs.any { it is UnknownVar } || normalArgs.any { it is UnknownVar }){
-                    UnknownVar("re")
-                }else{
-                    func.invoke(readOnlyArgs, normalArgs, currSelector)
-                }
-            }else if(func is NativeFunction){
-                if(readOnlyArgs.any { it is UnknownVar } || normalArgs.any { it is UnknownVar }){
-                    UnknownVar("re")
-                }else{
-                    func.invoke(readOnlyArgs, normalArgs, currSelector)
-                }
-            }else{
-                if(normalArgs.any { it is UnknownVar }){
-                    UnknownVar("re")
-                }else {
-                    func.invoke(normalArgs, if (func is top.mcfpp.model.function.TemplateFactory) null else currSelector)
-                }
-            } }
-            //函数树
-            Function.currFunction.recordCall(func)
+            val returnVar = top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicitContexts) {
+                invokeResolvedFunction(func, currSelector, readOnlyArgs, normalArgs)
+            }
             top.mcfpp.analysis.StorageAccess.restore(spills)
             return if (returnVar.isError || returnVar.type == top.mcfpp.type.MCFPPPrivateType.Void) returnVar
                 else top.mcfpp.analysis.StorageAccess.capture(returnVar)
@@ -1118,6 +1134,15 @@ class MCFPPExprVisitor(
         }else{
             if(currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
             //获取成员
+            if (writeTarget?.selector()?.any { it.`var`()?.varWithSuffix() === ctx } == true) {
+                val receiver = currSelector
+                val enum = (receiver as? StaticMemberView)?.declaration as? MCFPPEnumType
+                if (receiver is top.mcfpp.core.lang.obj.EnumVar && qwq in setOf("value", "identifier", "data") ||
+                    enum?.enum?.members?.containsKey(qwq) == true) {
+                    LogProcessor.error("Enum member '$qwq' is read-only")
+                    return@withCompilationContext UnknownVar(qwq).apply { isError = true }
+                }
+            }
             val re = if (superSelector != null && currSelector is DataTemplateObject) {
                 try {
                     Function.currFunction.superMember(currSelector as DataTemplateObject, superSelector!!, qwq) to true
@@ -1154,8 +1179,7 @@ class MCFPPExprVisitor(
         }
         if(re is UnknownVar && enumType != null && currSelector == null){
             //从枚举获取
-            currSelector = StaticMemberView(enumType!!)
-            val re2  = currSelector!!.getMemberVar(qwq, Function.currFunction)
+            val re2 = StaticMemberView(enumType!!).getMemberVar(qwq, Function.currFunction)
             if (re2.first == null) {
                 LogProcessor.error("Cannot get member ${enumType!!.simpleName}.$qwq")
             }else if (!re2.second){
@@ -1241,44 +1265,104 @@ class MCFPPExprVisitor(
         return top.mcfpp.analysis.StorageAccess.literal(bound.type, value, types = bound.descriptors)
     }
 
+    private fun invokeResolvedFunction(
+        function: Function,
+        receiver: Var<*>?,
+        readOnlyArgs: List<Var<*>>,
+        normalArgs: List<Var<*>>
+    ): Var<*> {
+        val result = when {
+            normalArgs.any { it is UnknownVar } -> UnknownVar("re")
+            function is Generic<*> -> if (readOnlyArgs.any { it is UnknownVar }) UnknownVar("re")
+                else function.invoke(readOnlyArgs, normalArgs, receiver)
+            function is NativeFunction -> if (readOnlyArgs.any { it is UnknownVar }) UnknownVar("re")
+                else function.invoke(readOnlyArgs, normalArgs, receiver)
+            else -> function.invoke(normalArgs, if (function is top.mcfpp.model.function.TemplateFactory) null else receiver)
+        }
+        Function.currFunction.recordCall(function)
+        return result
+    }
+
+    private fun interpolatedText(ctx: mcfppParser.MultiLineStringLiteralContext): Var<*> {
+        val text = top.mcfpp.backend.StandardTextOperations
+        val pending = processVarCache.size
+        var result: JsonText? = null
+        fun append(part: JsonText) {
+            val joined = result?.let { text.concatenate(it, part) } ?: part
+            result = joined
+            if (processVarCache.size == pending) processVarCache.add(joined)
+            else processVarCache[pending] = joined
+        }
+        val literal = StringBuilder()
+        fun flush() {
+            if (literal.isEmpty()) return
+            append(text.plain(literal.toString()))
+            literal.clear()
+        }
+        try {
+            for (part in ctx.multiLineStringContent()) {
+                val expression = part.multiLineStringExpression()
+                if (expression == null) {
+                    literal.append(part.text)
+                    continue
+                }
+                flush()
+                val converted = withCompilationContext(expression) {
+                    val receiver = MCFPPExprVisitor(processVarCache = processVarCache)
+                        .visitExpression(expression.expression(), null)
+                    if (receiver.isError) receiver else interpolationConversion(receiver)
+                }
+                if (converted.isError) return converted
+                append(converted as JsonText)
+            }
+            literal.append(ctx.TRIPLE_QUOTE_CLOSE()?.text?.drop(3).orEmpty())
+            flush()
+            return result ?: text.empty()
+        } finally {
+            if (processVarCache.size > pending) processVarCache.removeAt(pending)
+        }
+    }
+
+    private fun interpolationConversion(receiver: Var<*>): Var<*> {
+        val errors = Project.errorCount
+        val value = StorageAccess.read(receiver)
+        if (value.isError) return value
+        val method = MCFPPFuncGetter.getFunction(value, "toText", emptyList(), arrayListOf())
+        val invalid = UnknownVar("invalid_string_interpolation").apply { isError = true }
+        if (Project.errorCount != errors) return invalid
+        if (method is UnknownFunction || method.returnType != MCFPPBaseType.JsonText) {
+            LogProcessor.error("String interpolation requires ${value.type.typeName}.toText() returning text")
+            return invalid
+        }
+        val spills = StorageAccess.spill(processVarCache)
+        val converted = try {
+            invokeResolvedFunction(method, value, emptyList(), emptyList())
+        } finally {
+            StorageAccess.restore(spills)
+        }
+        return when {
+            converted.isError -> converted
+            converted is JsonText -> StorageAccess.capture(converted)
+            else -> {
+                LogProcessor.error("String interpolation requires ${value.type.typeName}.toText() to produce text")
+                invalid
+            }
+        }
+    }
+
     override fun visitValue(ctx: mcfppParser.ValueContext): Var<*> = withCompilationContext(ctx) {
         top.mcfpp.analysis.StructuredBindings.literal(ctx)?.let { return@withCompilationContext it }
         if (ctx.LineString() != null || ctx.coordinate() != null || ctx.NULL() != null) {
             return closedLiteral(top.mcfpp.analysis.DeclarationBinding(Function.currFunction, emptyMap()).value(ctx))
         }
-        if (ctx.multiLineStringLiteral()!=null){
-            val stringArray = mutableListOf<String>()
-            for(stringContext in ctx.multiLineStringLiteral().multiLineStringContent()){
-                var r:String
-                if(stringContext.MultiLineStrText()!=null) r= stringContext.MultiLineStrText().text
-                else if(stringContext.MultiLineStringQuote()!=null) r= stringContext.MultiLineStringQuote().text
-                else {
-                    val expressionContext = stringContext.multiLineStringExpression().expression()
-                    val res = top.mcfpp.analysis.StorageAccess.capture(visit(expressionContext))
-                    var frozen = top.mcfpp.analysis.StorageAccess.snapshot(res)
-                    while (frozen is top.mcfpp.analysis.CompilerValue.Typed) frozen = frozen.payload
-                    r = when (frozen) {
-                        is top.mcfpp.analysis.CompilerValue.Text -> frozen.value
-                        is top.mcfpp.analysis.CompilerValue.Integral -> frozen.value.toString()
-                        is top.mcfpp.analysis.CompilerValue.Bool -> frozen.value.toString()
-                        is top.mcfpp.analysis.CompilerValue.FloatBits -> Float.fromBits(frozen.bits).toString()
-                        is top.mcfpp.analysis.CompilerValue.DoubleBits -> Double.fromBits(frozen.bits).toString()
-                        else -> {
-                            LogProcessor.error("String interpolation requires an encodable scalar value")
-                            return UnknownVar("invalid_string_interpolation").apply { isError = true }
-                        }
-                    }
-                }
-                stringArray.add(r)
+        ctx.multiLineStringLiteral()?.let { literal ->
+            return if (literal.multiLineStringContent().any { it.multiLineStringExpression() != null }) {
+                interpolatedText(literal)
+            } else {
+                closedLiteral(DeclarationBinding(Function.currFunction, emptyMap()).value(ctx))
             }
-            val tailQuote = ctx.multiLineStringLiteral().TRIPLE_QUOTE_CLOSE().text
-            if(tailQuote.length>3) {
-                stringArray.add(tailQuote.substring(3,tailQuote.length))
-            }
-            return top.mcfpp.analysis.StorageAccess.literal(MCFPPBaseType.String,
-                top.mcfpp.analysis.CompilerValue.Typed(MCFPPBaseType.String.typeId,
-                    top.mcfpp.analysis.CompilerValue.Text(stringArray.joinToString(""))))
-        } else if (ctx.nbtValue() != null){
+        }
+        if (ctx.nbtValue() != null){
             return visit(ctx.nbtValue())
         } else if (ctx.TargetSelector() != null){
             return SelectorVar(EntitySelector(ctx.TargetSelector()!!.text[1]))

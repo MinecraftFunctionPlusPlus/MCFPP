@@ -1,5 +1,7 @@
 package top.mcfpp.type
 
+import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.obj.EnumVar
 import top.mcfpp.model.Member
@@ -23,15 +25,16 @@ open class MCFPPEnumType(
         get() = enum.identifier
 
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        if(!enum.members.containsKey(key)){
-            return null to true
-        }
-        val member = enum.members[key]!!
-        val re = EnumVar(enum, member.value, member.identifier)
-        return re to true
+        val member = enum.members[key] ?: return null to true
+        return EnumVar(enum, member) to true
     }
 
-    override fun defaultValue() = enum.getMember(0)!!
+    fun snapshot(member: EnumMember) = CompilerValue.Typed(typeId, CompilerValue.Record(mapOf(
+        "ordinal" to CompilerValue.Integral(member.value.toLong()),
+        "data" to CompilerValue.Nbt(NbtEncoding.snbt(member.data))
+    )))
+
+    override fun defaultValue() = enum.members.values.minBy { it.value }
 
     override fun build(identifier: String, value: Any?): Var<*> = EnumVar(enum, value as EnumMember, identifier)
     override fun buildUnConcrete(identifier: String): Var<*> = EnumVar(enum, identifier)

@@ -139,6 +139,9 @@ class StoredData(val root: Place, var path: NBTPath, private var initialize: (()
         return address
     }
     fun layoutAt(place: Place): StorageLayout = childLayouts[place] ?: layout
+    internal fun usesScoreObjective(objective: String): Boolean = layout.usesScoreObjective(objective) ||
+        childLayouts.values.any { it.usesScoreObjective(objective) } || registers.values.any { it.objective == objective } ||
+        versions.usesScoreObjective(objective)
     fun registerLayout(place: Place, layout: StorageLayout, replace: Boolean = true) {
         if (place != root) {
             if (replace) childLayouts[place] = layout else childLayouts.putIfAbsent(place, layout)

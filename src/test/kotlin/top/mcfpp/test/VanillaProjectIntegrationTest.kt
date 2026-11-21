@@ -6,6 +6,7 @@ import top.mcfpp.api.resources.PackResources
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.PackAssembly
 import top.mcfpp.project.ProjectTemplates
+import top.mcfpp.project.toml
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
@@ -21,10 +22,12 @@ class VanillaProjectIntegrationTest {
         val previous = Project.config
         val root = Files.createTempDirectory("mcfpp-vanilla-")
         try {
-            ProjectTemplates.create(root, false)
-            val config = root.resolve("mcfpp.toml")
-            Files.writeString(config, Files.readString(config).replace(root.fileName.toString(), "demo") +
-                "\n[entrypoints]\n\"demo:on_use\" = \"demo:handleUse\"\n")
+            val project = ProjectTemplates.create(root, false)
+            val config = project.file
+            Files.writeString(config, toml(project.values + mapOf(
+                "name" to "demo", "namespace" to "demo", "version" to "1.21.8",
+                "entrypoints" to mapOf("demo:on_use" to "demo:handleUse")
+            )))
             write(root, "src/main/mcfpp/main.mcfpp", "func handleUse() {\n    print(\"callback\")\n    /function demo:raw\n}\n")
             write(root, "src/main/resources/data/demo/function/raw.mcfunction", "say raw\n")
             write(root, "src/main/resources/data/demo/advancement/use.json", """{"criteria":{"used":{"trigger":"minecraft:impossible"}},"rewards":{"function":"demo:on_use"}}""")

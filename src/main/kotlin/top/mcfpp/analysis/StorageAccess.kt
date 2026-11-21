@@ -28,6 +28,7 @@ import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.IntTag
+import top.mcfpp.optimization.ReferenceDescriptorAssignment
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -153,6 +154,10 @@ object StorageAccess {
         if (!hasRuntimeRepresentation(value))
             return error(MCFPPBaseType.Bool, "Compiler-only list iteration requires a closed element sequence")
         binding.data.materialize(binding.place)
+        if (!top.mcfpp.Project.config.debugInfo && top.mcfpp.Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COMMANDS)) {
+            val head = binding.copy(place = binding.place.index(0), path = binding.path.intIndex(0))
+            return top.mcfpp.core.lang.bool.PresenceBool(head, present = true)
+        }
         val result = ScoreBool()
         emit(Command("scoreboard players set ${result.name} ${result.boolObject} 0"))
         emit(Command("execute if data").build(binding.path.intIndex(0).toCommandPart())
@@ -176,7 +181,7 @@ object StorageAccess {
         return read(adapter(type, TempPool.getVarIdentify(), root.copy(place = place, path = root.path.intIndex(0))))
     }
 
-    /** Only the owned capture created for for-in traversal is consumed. */
+    /** Consume the traversal's owned work list. */
     fun consumeIterationHead(value: Var<*>) {
         emit(Command("data remove").build(ensure(value).path.intIndex(0).toCommandPart()))
     }
@@ -380,6 +385,21 @@ object StorageAccess {
             emit(Command.buildAll("execute", if (operation == "==") "unless" else "if", "data", source.path,
                 "run scoreboard players set ${result.name} ${result.boolObject} 1"))
             return publishBoolean(result, StorageLayout.Scoreboard(result.name, result.boolObject.toString()))
+        }
+        if (left is top.mcfpp.core.lang.obj.EnumVar && right is top.mcfpp.core.lang.obj.EnumVar &&
+            operation in setOf("==", "!=")) {
+            if (left.type != right.type) return error(MCFPPBaseType.Bool, "Cannot compare '${left.type}' and '${right.type}'")
+            val a = snapshot(left)
+            val b = snapshot(right)
+            if (a != null && b != null) return ScoreBool((a == b) == (operation == "=="))
+            val probe = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
+            encodeTo(probe, left)
+            materialize(right)
+            val changed = ScoreBool()
+            emit(Command("execute store success score ${changed.name} ${changed.boolObject} run")
+                .build(Commands.dataSetFrom(probe, ensure(right).path)))
+            publishBoolean(changed, StorageLayout.Scoreboard(changed.name, changed.boolObject.toString()))
+            return if (operation == "!=") changed else binary(changed, ScoreBool(false), "==")
         }
         if (left.type == right.type && left.type in setOf(MCFPPNBTType.Byte, MCFPPNBTType.Short)) {
             val first = top.mcfpp.backend.NumericConversions.convert(left, MCFPPBaseType.Int)
@@ -843,7 +863,7 @@ object StorageAccess {
         }
         val writer = if (layout is StorageLayout.Scoreboard)
             scoreWriter(ownerPath, layout.player, layout.objective, scoreTag(value.type.typeId))
-        else (data.facts.read(data.root)?.value as? ValueKnowledge.Constant)?.value?.let(::snapshotTag)
+        else (data.facts.read(data.root)?.value as? ValueKnowledge.Constant)?.value?.let { snapshotTag(it, types = data.types) }
             ?.let(NbtEncoding::snbt)?.let { encoded ->
                 { emit(Command.buildAll("data modify", ownerPath, "set value", encoded)) }
             }?.takeIf { layout != StorageLayout.CompilerOnly }
@@ -913,10 +933,12 @@ object StorageAccess {
             }
             val rootName = value.symbol?.name ?: value.identifier
             val rootPath = NBTPath.stack.intIndex(0).memberIndex(rootName)
-            val frozen = (rootFact?.value as? ValueKnowledge.Constant)?.value?.let(::snapshotTag)
+            val frozen = rootValue?.let { snapshotTag(it, types = data.types) }
                 ?.let(NbtEncoding::snbt)
+            val localReference = value.type is MCFPPReferenceType && isLocalRoot(value, existing) &&
+                rootFact?.reference?.staticDescriptor?.complete == true
             val writer: (() -> Unit)? = frozen?.let { encoded ->
-                { emit(Command.buildAll("data modify", rootPath, "set value", encoded)) }
+                { writeLiteral(rootPath, encoded, localReference) }
             }
             data.allocate(rootPath, StorageLayout.Nbt(rootPath.source.toString(), rootPath.toCommandPart().toString()), writer)
             var path = rootPath
@@ -945,6 +967,15 @@ object StorageAccess {
             return
         }
         Function.addCommands(command.buildMacroFunction())
+    }
+
+    private fun isLocalRoot(value: Var<*>, binding: StorageBinding): Boolean =
+        binding.place == binding.data.root && binding.view == null && value.parent == null && !value.isStatic &&
+            (value.symbol ?: binding.data.declarations[binding.place])?.forceRuntime != true
+
+    private fun writeLiteral(path: NBTPath, encoded: String, localReference: Boolean) {
+        val command = Command.buildAll("data modify", path, "set value", encoded)
+        emit(if (localReference && !command.isMacro) ReferenceDescriptorAssignment(command.analyze()) else command)
     }
 
     /** Freeze source codecs/addresses, including partially known containers, before delayed materialization. */
@@ -1133,7 +1164,7 @@ object StorageAccess {
         return constantFor(value.type, binding, value is DataTemplateObject)
     }
 
-    private fun runtimeOnly(binding: StorageBinding): Boolean {
+    internal fun runtimeOnly(binding: StorageBinding): Boolean {
         val ancestors = binding.data.declarations.filterKeys { place ->
             place.root == binding.place.root && binding.place.path.take(place.path.size) == place.path
         }
@@ -1574,7 +1605,7 @@ object StorageAccess {
      * not NBT locations: projecting them through binding.path leaves the original score
      * unchanged while writing an unrelated temporary storage path.
      */
-    private fun writePhysicalLayout(binding: StorageBinding, source: Var<*>): Boolean {
+    private fun writePhysicalLayout(binding: StorageBinding, source: Var<*>, localReference: Boolean = false): Boolean {
         val layout = binding.data.layoutAt(binding.place)
         // The primary scoreboard/float components are only the current frame. A binding
         // rebased to another frame must keep using its offset NBT address, matching the
@@ -1606,7 +1637,7 @@ object StorageAccess {
             }
             else -> {
                 binding.data.materialize(binding.place)
-                encodeTo(binding.path, source)
+                encodeTo(binding.path, source, localReference)
                 return true
             }
         }
@@ -1743,7 +1774,8 @@ object StorageAccess {
         if (!static) {
             if (binding.place == binding.data.root && source.storageBinding?.data !== binding.data)
                 binding.data.overwriteRoot()
-            if (!writePhysicalLayout(binding, source))
+            val localReference = target.type is MCFPPReferenceType && source.type is MCFPPReferenceType && isLocalRoot(target, binding)
+            if (!writePhysicalLayout(binding, source, localReference))
                 return target.clone().apply { isError = true }
         }
         val sourceDescriptor = if (target.type is MCFPPLiteralType) target.type else
@@ -1923,7 +1955,9 @@ object StorageAccess {
         binding.data.materialize(binding.place)
     }
 
-    fun capture(value: Var<*>): Var<*> {
+    fun capture(value: Var<*>): Var<*> = capture(value, keepIntScore = false)
+
+    internal fun capture(value: Var<*>, keepIntScore: Boolean): Var<*> {
         if (value is OptionalExpression) return capture(OptionalExpressions.require(value))
         if (value is top.mcfpp.core.lang.bool.PresenceBool) return capture(value.materializePredicate())
         if (value.isError) return value
@@ -1938,6 +1972,14 @@ object StorageAccess {
         if (fact?.state != ValueState.INITIALIZED) {
             LogProcessor.error("Cannot capture uninitialized variable '${value.identifier}'")
             return UnknownVar(value.identifier).apply { type = value.type; isError = true }
+        }
+        val score = sourceBinding.data.layout as? StorageLayout.Scoreboard
+        if (keepIntScore && value is MCInt && value.type == MCFPPBaseType.Int && score != null &&
+            value.name == score.player && value.sbObject.toString() == score.objective && sourceBinding.place == sourceBinding.data.root &&
+            sourceBinding.location.frameOffset == 0 && StorageWriteContracts.accessRejection(value, write = false) == null) {
+            // The primary score already implements the read expected by the operator.
+            value.storageReadVersion = Function.currFunction to sourceBinding.data.versions.version(sourceBinding.place)
+            return value
         }
         val loaded = read(value)
         if (loaded.isError) return loaded
@@ -2121,6 +2163,14 @@ object StorageAccess {
         values.mapNotNull { it.storageBinding?.data }.distinct().forEach(StoredData::barrier)
     }
 
+    /** Keep the usual barrier for values and cached layouts that can read the written objective. */
+    internal fun barrierAfterScoreSet(values: Collection<Var<*>>, objective: String) {
+        fun observes(data: StoredData, visited: MutableSet<StoredData>): Boolean = visited.add(data) &&
+            (data.usesScoreObjective(objective) || data.retainedSources().any { observes(it, visited) })
+        values.mapNotNull { it.storageBinding?.data }.distinct()
+            .filter { observes(it, hashSetOf()) }.forEach(StoredData::barrier)
+    }
+
     /** Apply an actual callee's mapped writes, rather than invalidating unrelated visible roots. */
     fun applyEffect(values: Collection<Var<*>>, effect: Effect) {
         when (effect) {
@@ -2204,7 +2254,9 @@ object StorageAccess {
         }
     }
 
-    fun encodeTo(path: NBTPath, source: Var<*>) {
+    fun encodeTo(path: NBTPath, source: Var<*>) = encodeTo(path, source, localReference = false)
+
+    private fun encodeTo(path: NBTPath, source: Var<*>, localReference: Boolean) {
         if (source is top.mcfpp.core.lang.bool.PresenceBool) {
             encodeTo(path, source.materializePredicate())
             return
@@ -2217,7 +2269,10 @@ object StorageAccess {
             return
         }
         if (!collectionEncodingSupported(source)) { reportListEncoding(); return }
-        constantEncoding(source)?.let { emit(Command.buildAll("data modify", path, "set value", NbtEncoding.snbt(it))); return }
+        constantEncoding(source)?.let {
+            writeLiteral(path, NbtEncoding.snbt(it), localReference && referenceBorrows.isEmpty())
+            return
+        }
         source.storageBinding?.let {
             val binding = ensure(source)
             if (accessFacts(source)?.state != ValueState.INITIALIZED) {
@@ -2234,7 +2289,7 @@ object StorageAccess {
 
     fun constantEncoding(value: Var<*>): Tag<*>? {
         if (!hasRuntimeRepresentation(value) || !collectionEncodingSupported(value)) return null
-        return (snapshot(value) ?: knownRawNbtProducer(value))?.let(::snapshotTag)
+        return (snapshot(value) ?: knownRawNbtProducer(value))?.let { snapshotTag(it, types = boundTypes(value)) }
     }
 
     /** A raw NBT view may expose the original physical tag without claiming target-type facts. */
@@ -2280,7 +2335,7 @@ object StorageAccess {
         fun supported(closed: CompilerValue): Boolean = when (closed) {
             is CompilerValue.Typed -> supported(closed.payload)
             is CompilerValue.Sequence -> {
-                val encodings = closed.elements.map { snapshotTag(it)?.javaClass }
+                val encodings = closed.elements.map { snapshotTag(it, types = boundTypes(value))?.javaClass }
                 (encodings.size <= 1 || encodings.all { it != null } && encodings.distinct().size == 1) && closed.elements.all(::supported)
             }
             is CompilerValue.Record -> closed.fields.values.all(::supported)
@@ -2332,6 +2387,7 @@ object StorageAccess {
         MCFPPNBTType.LongArray.typeId -> top.mcfpp.nbt.tags.collection.LongArrayTag::class.java
         else -> when (type) {
             is MCFPPUnionType -> type.types.map(::encoding).distinct().singleOrNull()
+            is MCFPPEnumType -> type.enum.members.values.map { it.data.javaClass }.distinct().singleOrNull()
             is MCFPPListType, is MCFPPImmutableListType, is MCFPPCompoundType, is MCFPPDataTemplateType,
             is MCFPPReferenceType -> type.nbtType
             else -> if (type in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.String)) type.nbtType else null
@@ -2356,10 +2412,8 @@ object StorageAccess {
             .build("$tag 1 run scoreboard players get $player $objective"))
     }
 
-    internal fun snapshotTag(value: CompilerValue, type: TypeId? = null): Tag<*>? = when (value) {
-        is CompilerValue.Typed -> if (value.type is TypeId.Declaration && value.type.kind == "enum")
-            (value.payload as? CompilerValue.Record)?.fields?.get("data")?.let { snapshotTag(it) }
-        else snapshotTag(value.payload, primitiveIdentity(value.type))
+    internal fun snapshotTag(value: CompilerValue, type: TypeId? = null, types: Map<TypeId, MCFPPType> = emptyMap()): Tag<*>? = when (value) {
+        is CompilerValue.Typed -> snapshotTag(value.payload, primitiveIdentity(value.type), types)
         is CompilerValue.Integral -> when (type) {
             MCFPPNBTType.Byte.typeId -> top.mcfpp.nbt.tags.primitive.ByteTag(value.value.toByte())
             MCFPPNBTType.Short.typeId -> top.mcfpp.nbt.tags.primitive.ShortTag(value.value.toShort())
@@ -2375,7 +2429,7 @@ object StorageAccess {
         }
         is CompilerValue.DoubleBits -> top.mcfpp.nbt.tags.primitive.DoubleTag(Double.fromBits(value.bits))
         is CompilerValue.Sequence -> {
-            val elements = value.elements.map { snapshotTag(it) }
+            val elements = value.elements.map { snapshotTag(it, types = types) }
             if (elements.any { it == null }) null else when (type) {
                 MCFPPNBTType.ByteArray.typeId -> if (elements.all { it is top.mcfpp.nbt.tags.primitive.ByteTag })
                     top.mcfpp.nbt.tags.collection.ByteArrayTag(elements.map { (it as top.mcfpp.nbt.tags.primitive.ByteTag).value }.toByteArray()) else null
@@ -2386,10 +2440,13 @@ object StorageAccess {
                 else -> top.mcfpp.nbt.tags.collection.ListTag().apply { elements.forEach { add(it!!) } }
             }
         }
-        is CompilerValue.Record -> {
+        is CompilerValue.Record -> if (type is TypeId.Declaration && type.kind == "enum" || type is TypeId.Opaque &&
+            (types[type] ?: MCFPPType.resolveTypeId(type)) is MCFPPEnumType) {
+            (value.fields["data"] as? CompilerValue.Nbt)?.let { NbtEncoding.parse(it.snbt) }
+        } else {
             fun isNull(part: CompilerValue): Boolean = part == CompilerValue.NullValue ||
                 part is CompilerValue.Typed && isNull(part.payload)
-            val fields = value.fields.filterValues { !isNull(it) }.mapValues { snapshotTag(it.value) }
+            val fields = value.fields.filterValues { !isNull(it) }.mapValues { snapshotTag(it.value, types = types) }
             if (fields.values.any { it == null }) null else CompoundTag().apply { fields.forEach { (key, tag) -> put(key, tag!!) } }
         }
         else -> null

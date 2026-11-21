@@ -11,6 +11,30 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class DataPresenceTest {
+    @Test fun copiesOptionalFieldsOverLiteralDefaultsWithoutRuntimeBranches() {
+        MCFPPStringTest.readFromString("""
+            data Box { var number: int?; var label: string?; var ready: bool? }
+            func number(box: Box): int { return box.number ?: -7; }
+            func label(box: Box): string { return box.label ?: "fallback"; }
+            func ready(box: Box): bool { return box.ready ?: true; }
+            func fallback(): int {
+                /scoreboard players add visits mcfpp_default 1
+                return 19;
+            }
+            func lazy(box: Box): int { return box.number ?: fallback(); }
+            func callReaders(box: Box) { number(box); label(box); ready(box); lazy(box); }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        for ((field, default) in mapOf("number" to "-7", "label" to "\"fallback\"", "ready" to "1b")) {
+            val commands = functions.getValue(field).single().commands.analyzeAll().filterNot { it.startsWith('#') }
+            val prefix = "data modify storage mcfpp:system stack_frame[0].return"
+            assertEquals(listOf("$prefix set value $default", "$prefix set from storage mcfpp:system stack_frame[0].box.$field", "return 1"), commands)
+        }
+        val lazy = functions.getValue("lazy").single().commands.analyzeAll()
+        assertTrue(lazy.any { "function default.test:optional_" in it }, lazy.toString())
+    }
+
     @Test fun methodPresenceQueriesBypassMutatingGettersOnConstants() {
         val diagnostics = compilerDiagnostics {
             MCFPPStringTest.readFromString("""

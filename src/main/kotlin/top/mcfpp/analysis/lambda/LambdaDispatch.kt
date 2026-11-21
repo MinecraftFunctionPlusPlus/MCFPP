@@ -47,7 +47,6 @@ internal object LambdaDispatch {
             StorageAccess.copyRuntimeEvidence(StorageAccess.ensure(value), StorageAccess.ensure(payload), includeRoot = false)
             val callable = StorageAccess.adapter(signature, "callable", StorageAccess.ensure(payload)) as FunctionValue
             val targetPath = StorageAccess.ensure(payload).path.memberIndex("target")
-            Function.addCommand("execute unless data ${targetPath.toCommandPart()} run return fail")
             for (target in targets) {
                 val branch = NoStackFunction(TempPool.getFunctionIdentify("lambda_target"), dispatcher)
                 branch.isDerivedImplementation = true

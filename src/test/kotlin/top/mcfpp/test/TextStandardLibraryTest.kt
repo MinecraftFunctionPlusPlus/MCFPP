@@ -14,6 +14,86 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class TextStandardLibraryTest {
+    @Test fun interpolationReturnsTextAndEscapedMarkersRemainStrings() {
+        MCFPPStringTest.readFromString("""
+            func accept(value: string) { print(value); }
+            func main() {
+                accept("\${'$'}{literal}");
+                accept('${'$'}{literal}');
+                var x: text = "${'$'}{1}${'$'}{"${'$'}{2}"}";
+                print(x);
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+
+        MCFPPStringTest.readFromString("""
+            func accept(value: string) {}
+            func main() { accept("${'$'}{1}"); }
+        """.trimIndent(), version = "26.3")
+        assertTrue(Project.errorCount > 0)
+    }
+
+    @Test fun interpolationRuntimeAndLibraryImport() {
+        val previous = Project.config.includes
+        val root = Files.createTempDirectory(Files.createDirectories(Path.of("build/text-interpolation")).toAbsolutePath(), "run-")
+        val library = Files.createDirectory(root.resolve("library"))
+        val tripleQuote = "\"\"\""
+        try {
+            MCFPPStringTest.readFromString("""
+                namespace fixture.interpolation
+                func describe(name: string, points: int): text {
+                    return ${tripleQuote}Name=${'$'}{name}, points=${'$'}{points + 1}${tripleQuote};
+                }
+            """.trimIndent(), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            LibBinWriter.write(library.toString())
+            Project.config.includes = arrayListOf(library.toString())
+            MCFPPStringTest.readFromString("""
+                import fixture.interpolation:*
+                import mcfpp.lang:*
+                data Badge {
+                    var label: string;
+                    func toText(): text { return Text.of(this.label).color("gold"); }
+                }
+                object data Trace { var order: int = 0; }
+                func record(n: int, label: string): string {
+                    Trace.order = Trace.order * 10 + n;
+                    return label;
+                }
+                func main() {
+                    external label: string = "A\"\\中";
+                    external points: int = 6;
+                    var badge: Badge = {label: "VIP"};
+                    var styled: text = "${'$'}{badge}!";
+                    print(describe(label, points));
+                    print(styled);
+                    print("${'$'}{record(1, "left")}${'$'}{record(2, "right")}");
+                    print(Trace.order);
+                    /data modify storage text:interpolation styled set from storage mcfpp:system stack_frame[0].styled
+                }
+            """.trimIndent(), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            Project.config.name = "pack"
+            Project.config.copyImport = true
+            DatapackCreator.createDatapack(root.toString())
+            val assertions = listOf("Name=A\"\\中, points=7", "VIP!", "leftright", "12").map { output ->
+                mapOf("output" to mapOf("command" to "tellraw", "target" to "Steve", "text" to output, "count" to 1))
+            } + listOf(
+                mapOf("storage" to mapOf("id" to "text:interpolation", "path" to "styled[0].extra[0].color", "equals" to "gold")),
+                mapOf("storage" to mapOf("id" to "text:interpolation", "path" to "styled[0].extra[1]", "equals" to mapOf("type" to "text", "text" to "!")))
+            )
+            Files.writeString(root.resolve("interpolation.dps.json"), JSON.toJSONString(mapOf(
+                "version" to "26.3", "packs" to listOf("./pack"), "unsupported" to "error",
+                "steps" to listOf(
+                    mapOf("load" to true), mapOf("player" to mapOf("name" to "Steve")),
+                    mapOf("commands" to listOf(
+                        "data modify storage mcfpp:system stack_frame set value []", "function default.test:main"
+                    ))
+                ), "assertions" to assertions
+            ), JSONWriter.Feature.PrettyFormat))
+        } finally { Project.config.includes = previous }
+    }
+
     @Test fun componentSerializersProduceValidEscapedObjects() {
         val styled = PlainChatComponent("quote: \" \\ 中").apply {
             styles += ColorStyle(0x00000a)
@@ -59,6 +139,68 @@ class TextStandardLibraryTest {
         }
     }
 
+    @Test fun numericAndRuntimeNbtPrintUsePlainText() {
+        for (version in listOf("26.3", "1.21.8")) {
+            MCFPPStringTest.readFromString("""
+                func show(value: nbt) {
+                    print(value);
+                    print("NBT=${'$'}{value}");
+                }
+                func main() {
+                    external value: nbt = {number: 2.5};
+                    show(value);
+                    print(2.5);
+                }
+            """.trimIndent(), version = version)
+            assertEquals(0, Project.errorCount, version)
+            val output = GlobalScope.localNamespaces.values.flatMap { it.scope.functions.values.flatten() }
+                .flatMap { it.commands.analyzeAll() }.filter { it.startsWith("tellraw @a ") }
+            val dynamic = output.filter { it.startsWith("tellraw @a {\"type\":\"nbt\"") }
+            assertTrue(dynamic.isNotEmpty(), output.toString())
+            val interpolated = output.filter { "NBT=" in it }
+            assertTrue(interpolated.isNotEmpty(), output.toString())
+            if (version == "26.3") {
+                assertTrue(dynamic.all { "\"plain\":true" in it }, dynamic.toString())
+                assertTrue(interpolated.all { "\"plain\":1b" in it }, interpolated.toString())
+                assertContains(output, "tellraw @a \"2.5f\"")
+                assertTrue(output.none { "\"color\"" in it }, output.toString())
+            } else {
+                assertTrue(dynamic.all { "\"interpret\":false" in it }, dynamic.toString())
+                assertTrue(interpolated.all { "\"interpret\":0b" in it }, interpolated.toString())
+            }
+        }
+    }
+
+    @Test fun textBuilderEliminatesCallsWithKnownArguments() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func label(name: string, points: int): text {
+                return (Text.of(name).color("gold") + Text.of(points).bold())
+                    .hover(Text.of("hint")).suggestCommand("/help");
+            }
+            func main() {
+                var points = 25;
+                print(label("known", points));
+                /{
+                    scoreboard objectives add showcase dummy
+                    scoreboard players set #points showcase ${'$'}{points}
+                }
+            }
+            func dynamic(points: int) {
+                print(label("live", points));
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single().commands.analyzeAll().joinToString("\n")
+        assertFalse("function default.test:label" in main, main)
+        assertFalse("stack_frame" in main || "mcfpp:dynamic/" in main, main)
+        assertContains(main, "scoreboard players set #points showcase 25")
+        assertTrue(listOf("known", "25", "gold", "hint", "/help").all { it in main }, main)
+        val dynamic = functions.getValue("dynamic").single().commands.analyzeAll().joinToString("\n")
+        assertContains(dynamic, "function default.test:label")
+    }
+
     @Test fun invalidJsonColorsAndDynamicParsingHaveSourceDiagnostics() {
         for (body in listOf("Text.fromJson(\"{oops\");", "Text.of(\"x\").color(\"#12\");", "Text.of(\"x\").changePage(0);",
             "Text.fromJson(\"{\\\"text\\\":\\\"x\\\",\\\"bold\\\":1}\");")) {
@@ -90,6 +232,9 @@ class TextStandardLibraryTest {
             MCFPPStringTest.readFromString("""
                 import fixture.richtext:*
                 import mcfpp.lang:*
+                func withSuffix(points: int): text {
+                    return Text.of(points).color("green") + Text.of("!");
+                }
                 func main() {
                     var result = message(${JSON.toJSONString(name)}, 7, true);
                     var source = Text.of("left").color("red");
@@ -126,6 +271,7 @@ class TextStandardLibraryTest {
                     print(audience);
                     print(liveScore);
                     print(stored);
+                    print(withSuffix(-7));
                 }
             """.trimIndent(), version = "26.3")
             assertEquals(0, Project.errorCount)
@@ -142,6 +288,7 @@ class TextStandardLibraryTest {
                 mapOf("output" to mapOf("command" to "tellraw", "target" to "Steve", "text" to "Steve", "count" to 1)),
                 mapOf("output" to mapOf("command" to "tellraw", "target" to "Steve", "text" to "11", "count" to 1)),
                 mapOf("output" to mapOf("command" to "tellraw", "target" to "Steve", "text" to "stored", "count" to 1)),
+                mapOf("output" to mapOf("command" to "tellraw", "target" to "Steve", "text" to "-7!", "count" to 1)),
                 mapOf("storage" to mapOf("id" to "text:results", "path" to "source[0].color", "equals" to "red")),
                 mapOf("storage" to mapOf("id" to "text:results", "path" to "changed[0].color", "equals" to "blue")),
                 mapOf("storage" to mapOf("id" to "text:results", "path" to "changed[0].bold", "equals" to 0)),

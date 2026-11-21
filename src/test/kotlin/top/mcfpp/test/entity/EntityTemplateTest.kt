@@ -104,16 +104,17 @@ class EntityTemplateTest {
             assertFalse(summon.isOverride)
         }
         val machine = execute("fixture.entityoverride:main")
-        assertEquals(4, machine.entities.size)
-        val first = machine.entities.first().name
-        val second = machine.entities[1].name
+        val displays = machine.entities.filter { it.type == "minecraft:block_display" }
+        assertEquals(4, displays.size)
+        val first = displays[0].name
+        val second = displays[1].name
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(4), machine.readEntity(first, "foo"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(2), machine.readEntity(first, "nested.keep"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(5), machine.readEntity(first, "nested.replace"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(6), machine.readEntity(second, "foo"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(2), machine.readEntity(second, "nested.keep"))
-        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(machine.entities[2].name, "foo"))
-        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readEntity(machine.entities[3].name, "foo"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(displays[2].name, "foo"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readEntity(displays[3].name, "foo"))
         assertEquals(3, machine.messages.count { it == "custom" })
     }
 
@@ -203,14 +204,22 @@ class EntityTemplateTest {
             if (data >= 0 && names.getOrNull(data + 2) == "function")
                 functions["${names[data + 1]}:${names.drop(data + 3).joinToString("/").removeSuffix(".mcfunction")}"] = Files.readAllLines(file)
         } }
+        val commands = functions.values.flatten()
+        val typeTags = commands.filter { it.startsWith("tag @s add mcfpp.entity.") }.map { it.removePrefix("tag @s add ") }
+        assertTrue(typeTags.isNotEmpty() && typeTags.all { it.matches(Regex("[A-Za-z0-9_.+\\-]+")) })
+        assertTrue(typeTags.none { it.startsWith("mcfpp.entity.mcfpp.minecraft.entity+") })
+        assertTrue(commands.any { command -> typeTags.any { "@s[tag=$it]" in command } })
         val machine = ContextCommandExecutor(listOf("function fixture.entitytemplates:main"), functions,
             macros = Project.macroFunction.toMap(), commandBudget = 60_000)
         assertEquals(19, machine.values["a fixture"])
         assertEquals(30, machine.values["b fixture"])
         assertEquals(1, machine.values["consumed fixture"])
-        assertEquals(2, machine.entities.count { it.type == "minecraft:block_display" })
-        for (entity in machine.entities) assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(entity.name, "data.qwq"))
-        for (entity in machine.entities) assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("minecraft:stone"), machine.readEntity(entity.name, "block_state.Name"))
+        val displays = machine.entities.filter { it.type == "minecraft:block_display" }
+        assertEquals(2, displays.size)
+        for (display in displays) {
+            assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(display.name, "data.qwq"))
+            assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("minecraft:stone"), machine.readEntity(display.name, "block_state.Name"))
+        }
         assertContains(machine.messages, "Im stone")
         assertContains(machine.messages, "types-good")
     }

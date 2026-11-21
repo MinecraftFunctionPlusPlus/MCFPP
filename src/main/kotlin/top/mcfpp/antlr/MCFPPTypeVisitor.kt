@@ -7,8 +7,8 @@ import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.*
 import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.nbt.tags.Tag
-import top.mcfpp.nbt.tags.primitive.IntTag
+import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPTypeAliasType
@@ -193,17 +193,16 @@ class MCFPPTypeVisitor: mcfppParserBaseVisitor<Unit>() {
         if (nsp.scope.hasDeclaredType(id)) {
             //重复声明
             LogProcessor.error("Type has been defined: $id in namespace ${Project.currNamespace}")
+            return@withCompilationContext
         }
         val enum = Enum(id, Project.currNamespace)
         enum.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
         nsp.scope.addEnum(id, enum)
         //添加成员
-        for (m in ctx.enumBody().enumMember()) {
-            val value = enum.getNextMemberValue()
-            val data = m.nbtValue()?.let { Tag.toNBT(it.text)}
-            val member =
-                EnumMember(m.Identifier().text, value, data ?: IntTag(0))
-            enum.addMember(member)
+        for (m in ctx.enumBody().enumMember()) withCompilationContext(m) {
+            val name = m.Identifier().text
+            val data = m.nbtValue()?.let { NbtEncoding.parse(it.text) } ?: StringTag(name)
+            enum.addMember(EnumMember(name, enum.getNextMemberValue(), data))
         }
     }
 }

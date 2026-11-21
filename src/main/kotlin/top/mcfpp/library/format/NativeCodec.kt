@@ -34,6 +34,7 @@ object NativeCodec : DeclarationPayloadHandler {
                 optional(recipe.target) { target -> when (target) {
                     LibraryReferenceTarget.PlayerName -> tagged(1) {}
                     LibraryReferenceTarget.UUIDText -> tagged(2) {}
+                    LibraryReferenceTarget.UUIDValue -> tagged(4) {}
                     is LibraryReferenceTarget.Selector -> tagged(3) {
                         u8(target.kind.wireValue); list(target.filters) { u32(strings.reference(it.name)); bool(it.reverse); u32(it.type.value) }
                     }
@@ -63,6 +64,7 @@ object NativeCodec : DeclarationPayloadHandler {
                 val target = optional { tagged { target -> when (target) {
                     1 -> LibraryReferenceTarget.PlayerName
                     2 -> LibraryReferenceTarget.UUIDText
+                    4 -> LibraryReferenceTarget.UUIDValue
                     3 -> LibraryReferenceTarget.Selector(enumValue(u8(), NativeSelectorKind.entries, { it.wireValue }, this),
                         list { ReferenceFilter(strings.value(u32()), bool(), TypeRef(u32())) })
                     else -> fail("Unknown reference target $target", LibraryFormatCode.UNSUPPORTED)

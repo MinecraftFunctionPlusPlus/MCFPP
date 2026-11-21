@@ -41,20 +41,31 @@ object ReferenceAccess {
             if (TypeRelations.resolveImplicitConversion(input.type, type.valueType) == null)
                 returnError("Cannot assign '${input.type.typeName}' to '${type.valueType.typeName}' reference target")
             else {
-                // Capture before flushing or invalidating aliases; both values belong to this operation.
-                val owned = StorageAccess.capture(reference)
-                val value = StorageAccess.capture(input.implicitCast(type.valueType))
+                // Capture shared operands before flushing or invalidating aliases.
+                val fixed = ReferenceValues.fixedScore(reference)
+                val owned = if (fixed != null) reference else StorageAccess.capture(reference)
+                val converted = input.implicitCast(type.valueType)
+                val scoreTemporary = fixed != null && converted is MCInt && converted.isTemp &&
+                    converted.storageBinding?.let { binding ->
+                        binding.place == binding.data.root && binding.location.frameOffset == 0 &&
+                            binding.data.layout is StorageLayout.Scoreboard &&
+                            binding.data.facts.read(binding.place)?.state == ValueState.INITIALIZED
+                    } == true
+                val value = if (scoreTemporary) converted else StorageAccess.capture(converted)
                 if (owned.isError || value.isError) returnError("Cannot capture reference write operands") else {
                     val observed = StorageAccess.visibleValues(Function.currFunction.scope)
                     StorageAccess.flush(observed)
-                    StorageAccess.materialize(value)
-                    val descriptor = ReferenceValues.descriptor(owned)
-                    if (descriptor != null) emitKnown(owned, descriptor) { target ->
-                        ReferenceCommands.write(owned, descriptor.kind, StorageAccess.ensure(value).path, target,
-                            multiple = descriptor.kind == ReferenceKind.NBT_ENTITY &&
-                                ReferenceValues.metadata(owned)?.targetFacts?.selectingSingleEntity != true,
-                            pathShape = descriptor.pathShape)
-                    } else dynamic(owned, value, reading = false)
+                    if (fixed != null) writeFixedScore(fixed, value as MCInt)
+                    else {
+                        StorageAccess.materialize(value)
+                        val descriptor = ReferenceValues.descriptor(owned)
+                        if (descriptor != null) emitKnown(owned, descriptor) { target ->
+                            ReferenceCommands.write(owned, descriptor.kind, StorageAccess.ensure(value).path, target,
+                                multiple = descriptor.kind == ReferenceKind.NBT_ENTITY &&
+                                    ReferenceValues.metadata(owned)?.targetFacts?.selectingSingleEntity != true,
+                                pathShape = descriptor.pathShape)
+                        } else dynamic(owned, value, reading = false)
+                    }
                     StorageAccess.applyEffect(observed, Effect.Unknown)
                     EffectAnalysis.recordEffect(Effect.Unknown)
                     Void
@@ -73,28 +84,55 @@ object ReferenceAccess {
         val type = requireReference(reference)
         if (destination.type != type.valueType)
             throw ContextAccessException("Reference read destination must have type '${type.valueType.typeName}'")
-        val owned = StorageAccess.capture(reference)
+        val fixed = ReferenceValues.fixedScore(reference)
+        val owned = if (fixed != null) reference else StorageAccess.capture(reference)
         if (owned.isError) throw ContextAccessException("Cannot capture reference read operand")
         StorageAccess.flush(StorageAccess.visibleValues(Function.currFunction.scope))
-        val path = StorageAccess.ensure(destination).path
-        Function.addCommand(Command("data remove").build(path.toCommandPart()))
-        Function.addCommand("scoreboard players set ${success.name} ${success.boolObject} 0")
-        val descriptor = ReferenceValues.descriptor(owned)
-        if (descriptor != null) emitKnown(owned, descriptor) { target ->
-            ReferenceCommands.read(owned, descriptor.kind, path,
-                Command("execute store success score ${success.name} ${success.boolObject} run"), target, descriptor.pathShape)
-        } else {
-            dynamic(owned, null, reading = true)
-            Function.addCommand(Command("execute store result score ${success.name} ${success.boolObject} run data get")
-                .build(ReferenceAccessHelpers.request.memberIndex("success").toCommandPart()).build("1"))
-            Function.addCommand(Commands.dataSetFrom(path, ReferenceAccessHelpers.request.memberIndex("value")))
-            Function.addCommand(Command("data remove").build(ReferenceAccessHelpers.request.toCommandPart()))
+        val destinationPath = StorageAccess.ensure(destination).path
+        val enum = destination.type as? MCFPPEnumType
+        val decoded = enum != null && ReferenceValues.fixedStorageMembers(owned)?.let { (storage, fields) ->
+            top.mcfpp.backend.EnumLookup().decodeStorage(enum.enum, storage, fields, destinationPath)
+        } == true
+        if (!decoded) {
+            val path = if (enum == null) destinationPath else top.mcfpp.lib.NBTPath.stack.intIndex(0)
+                .memberIndex(top.mcfpp.util.TempPool.getVarIdentify())
+            // An unconditional fixed score read sets both stores even when the score is absent.
+            if (fixed == null) {
+                Function.addCommand(Command("data remove").build(path.toCommandPart()))
+                Function.addCommand("scoreboard players set ${success.name} ${success.boolObject} 0")
+            }
+            val descriptor = ReferenceValues.descriptor(owned)
+            if (descriptor != null) emitKnown(owned, descriptor) { target ->
+                ReferenceCommands.read(owned, descriptor.kind, path,
+                    Command("execute store success score ${success.name} ${success.boolObject} run"), target, descriptor.pathShape)
+            } else {
+                dynamic(owned, null, reading = true)
+                Function.addCommand(Command("execute store result score ${success.name} ${success.boolObject} run data get")
+                    .build(ReferenceAccessHelpers.request.memberIndex("success").toCommandPart()).build("1"))
+                Function.addCommand(Commands.dataSetFrom(path, ReferenceAccessHelpers.request.memberIndex("value")))
+                Function.addCommand(Command("data remove").build(ReferenceAccessHelpers.request.toCommandPart()))
+            }
+            Function.addCommand(Command("execute if score ${success.name} ${success.boolObject} matches 0 run data remove")
+                .build(path.toCommandPart()))
+            if (enum != null) top.mcfpp.backend.EnumLookup().decode(enum.enum, path, destinationPath)
         }
-        Function.addCommand(Command("execute if score ${success.name} ${success.boolObject} matches 0 run data remove")
-            .build(path.toCommandPart()))
+        if (enum != null) {
+            Function.addCommand(Command("execute store success score ${success.name} ${success.boolObject} if data")
+                .build(destinationPath.toCommandPart()))
+        }
         StorageAccess.publishNbt(destination)
         StorageAccess.publishBoolean(success, StorageLayout.Scoreboard(success.name, success.boolObject.toString()))
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
+    }
+
+    private fun writeFixedScore(destination: StorageLayout.Scoreboard, value: MCInt) {
+        val closed = (StorageAccess.snapshot(value) as? CompilerValue.Typed)?.payload as? CompilerValue.Integral
+        val target = "${destination.player} ${destination.objective}"
+        if (closed != null) Function.addCommand("scoreboard players set $target ${closed.value}")
+        else {
+            val source = StorageAccess.intRegister(value)
+            Function.addCommand("scoreboard players operation $target = ${source.player} ${source.objective}")
+        }
     }
 
     private fun requireReference(value: Var<*>): MCFPPReferenceType = value.type as? MCFPPReferenceType
@@ -110,6 +148,8 @@ object ReferenceAccess {
             EntityContextCommandOperations.command(listOf(target.adapter("reference_executor", MCFPPEntityType.NormalSelector))) {
                 build(it.single())
             }
+        } else if (descriptor.targetShape == ReferenceTargetShape.UUIDValue) {
+            top.mcfpp.backend.UUIDOrigin.access(ReferenceValues.uuidValuePath(reference), build)
         } else build(descriptor.targetShape?.let { requireNotNull(ReferenceValues.entityTarget(reference, descriptor)).toCommandPart() })
         Function.addCommands(command.buildMacroFunction())
     }

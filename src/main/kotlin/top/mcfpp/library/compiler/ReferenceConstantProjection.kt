@@ -67,6 +67,7 @@ internal class ReferenceConstantProjection(
                 optional(recipe.shape) { shape -> when (shape) {
                     ReferenceTargetShape.PlayerName -> u8(1)
                     ReferenceTargetShape.UUIDText -> u8(2)
+                    ReferenceTargetShape.UUIDValue -> u8(4)
                     ReferenceTargetShape.BoundExecutor -> error("Invocation-owned executor helpers cannot be published")
                     is ReferenceTargetShape.Selector -> {
                         u8(3); string(shape.kind.name)

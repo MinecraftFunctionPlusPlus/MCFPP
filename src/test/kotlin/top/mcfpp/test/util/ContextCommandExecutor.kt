@@ -94,7 +94,8 @@ class ContextCommandExecutor(
     rootDimension: String = rootContext?.dimension ?: "minecraft:overworld",
     private val worldInDimension: ((String, Int, Int, Int) -> ContextBlock?)? = null,
     private val heightmap: ((String, String, Int, Int) -> Double)? = null,
-    private val dimensionScale: Map<String, Double> = mapOf("minecraft:overworld" to 1.0, "minecraft:the_nether" to 8.0, "minecraft:the_end" to 1.0)
+    private val dimensionScale: Map<String, Double> = mapOf("minecraft:overworld" to 1.0, "minecraft:the_nether" to 8.0, "minecraft:the_end" to 1.0),
+    private val chunkLoaded: (String, Int, Int) -> Boolean = { _, _, _ -> true },
 ) {
     val entities: MutableList<ContextEntity> = entities.map { it.copy(relations = it.relations.mapValues { (_, names) -> names.toList() }) }.toMutableList()
     private val rootContext = rootContext?.let { original -> this.entities.firstOrNull { it.name == original.name } ?: original.copy() }
@@ -202,6 +203,8 @@ class ContextCommandExecutor(
         if (command.startsWith("scoreboard ")) return scoreboard(command, context)
 
         if (command.startsWith("data ")) return data(command, context)
+        // The fixture already keeps all of its chunks loaded.
+        if (command.startsWith("forceload add ")) return CommandResult(result = 1)
         if (command.startsWith("summon ")) {
             val (parts, payload) = take(command.removePrefix("summon "), 4)
             val nbt = if (payload.isBlank()) CompoundTag() else Tag.toNBT(payload) as CompoundTag
@@ -263,9 +266,7 @@ class ContextCommandExecutor(
         }
         if (command.startsWith("tellraw ")) {
             check(command.startsWith("tellraw @a ")) { "Unsupported tellraw recipient: $command" }
-            val diagnostic = com.alibaba.fastjson2.JSON.parseObject(command.removePrefix("tellraw @a "))
-            check(diagnostic.getString("type") == "text") { "Only literal text components are supported: $command" }
-            messages += diagnostic.getString("text")
+            messages += literalCommandText(command.removePrefix("tellraw @a "))
             return CommandResult()
         }
         error("Unsupported command: $command")
@@ -371,6 +372,11 @@ class ContextCommandExecutor(
             "Unsupported relation: $relation"
         }
         val origin = context.executor ?: return emptyList()
+        if (relation == "origin" && origin.type == "minecraft:item") {
+            val thrower = storage["entity:${origin.name}"]?.get("Thrower") as? IntArrayTag ?: return emptyList()
+            val uuid = top.mcfpp.util.MCUUID(thrower).uuid
+            return entities.filter { it.uuid == uuid }
+        }
         val names = origin.relations[relation] ?: if (relation == "vehicle")
             entities.filter { origin.name in it.relations["passengers"].orEmpty() }.map { it.name } else emptyList()
         if (relation != "passengers") check(names.size <= 1) { "A $relation relation has at most one target" }
@@ -459,16 +465,26 @@ class ContextCommandExecutor(
     }
 
     private fun test(rest: String, context: ExecContext): Pair<Boolean, String> {
+        if (rest.startsWith("loaded ")) {
+            val (coordinates, after) = take(rest.removePrefix("loaded "), 3)
+            val pos = position(coordinates, context)
+            return chunkLoaded(context.dimension, Math.floorDiv(floor(pos.x).toInt(), 16),
+                Math.floorDiv(floor(pos.z).toInt(), 16)) to after
+        }
         if (rest.startsWith("predicate ")) {
             val (literal, after) = token(rest.removePrefix("predicate "))
             val predicate = com.alibaba.fastjson2.JSON.parseObject(literal, com.alibaba.fastjson2.JSONReader.Feature.AllowUnQuotedFieldNames)
-            check(predicate.getString("type") == "minecraft:float_value_check")
-            val actual = numberProvider(predicate["value"]!!, context)
+            fun number(value: Any): Double = when (predicate.getString("type")) {
+                "minecraft:float_value_check" -> numberProvider(value, context).toDouble()
+                "minecraft:int_value_check" -> integerProvider(value).toDouble()
+                else -> error("Unsupported value predicate: $predicate")
+            }
+            val actual = number(predicate["value"]!!)
             val range = predicate["test"]!!
             val matched = if (range is com.alibaba.fastjson2.JSONObject && !range.containsKey("type"))
-                (!range.containsKey("min") || actual >= numberProvider(range["min"]!!, context)) &&
-                    (!range.containsKey("max") || actual <= numberProvider(range["max"]!!, context))
-            else actual == numberProvider(range, context)
+                (!range.containsKey("min") || actual >= number(range["min"]!!)) &&
+                    (!range.containsKey("max") || actual <= number(range["max"]!!))
+            else actual == number(range)
             return matched to after
         }
         if (rest.startsWith("data entity ")) {
@@ -512,19 +528,23 @@ class ContextCommandExecutor(
             val result = blockMatches(at, predicate, context)
             return result to rest.substring(match.range.last + 1).trimStart()
         }
-        Regex("^data storage (\\S+) (\\S+)").find(rest)?.let { match ->
-            val path = match.groupValues[2]
+        if (rest.startsWith("data storage ")) {
+            val (parts, after) = take(rest.removePrefix("data storage "), 2)
+            val (source, path) = parts
             val predicateAt = path.indexOf('{')
             val actual = if (predicateAt < 0) path else path.substring(0, predicateAt)
             val present = try {
-                val value = readNbt(match.groupValues[1], actual)
-                predicateAt < 0 || matches(value, Tag.toNBT(path.substring(predicateAt)) as CompoundTag)
+                if (predicateAt == 0) matchStoragePattern(path) { leaf -> readNbt(source, leaf) }
+                else {
+                    val value = readNbt(source, actual)
+                    predicateAt < 0 || matches(value, Tag.toNBT(path.substring(predicateAt)) as CompoundTag)
+                }
             } catch (_: IllegalStateException) {
                 false
             } catch (_: IndexOutOfBoundsException) {
                 false
             }
-            return present to rest.substring(match.range.last + 1).trimStart()
+            return present to after
         }
         Regex("^function (\\S+)").find(rest)?.let { match ->
             val result = runFunction(match.groupValues[1], context)
@@ -548,6 +568,21 @@ class ContextCommandExecutor(
                 val inner = executeChain(afterObjective, context)
                 val value = if (mode == "result") inner.result else if (inner.success) 1 else 0
                 values[scoreKey("$holder $objective", context)] = value
+                inner
+            }
+            "entity" -> {
+                val (selector, afterSelector) = token(afterTarget)
+                val entity = select(selector, context).singleOrNull() ?: return CommandResult(success = false)
+                val (path, afterPath) = token(afterSelector)
+                val (type, afterType) = token(afterPath)
+                val (scale, afterScale) = token(afterType)
+                val inner = executeChain(afterScale, context)
+                val value = (if (mode == "result") inner.result else if (inner.success) 1 else 0) * scale.toDouble()
+                writeNbt("entity:${entity.name}", path, when(type) {
+                    "float" -> FloatTag(value.toFloat())
+                    "double" -> DoubleTag(value)
+                    else -> numericTag(type, value.toInt())
+                })
                 inner
             }
             "storage" -> {
@@ -760,7 +795,7 @@ class ContextCommandExecutor(
                     val left = values[target] ?: 0
                     values[target] = values.getValue(source)
                     values[source] = left
-                    return CommandResult(result = 1)
+                    return CommandResult(result = values.getValue(target))
                 }
                 val left = values[target] ?: 0
                 val right = values.getValue(source)
@@ -776,7 +811,7 @@ class ContextCommandExecutor(
                     "%=" -> Math.floorMod(left, right)
                     else -> error(command)
                 }
-                return CommandResult(result = 1)
+                return CommandResult(result = values.getValue(target))
             }
         if (command.startsWith("scoreboard players get ")) {
             val (parts, after) = take(command.removePrefix("scoreboard players get "), 2)
@@ -816,10 +851,32 @@ class ContextCommandExecutor(
     }
 
     private fun data(command: String, context: ExecContext): CommandResult {
-        Regex("^data modify storage (\\S+) ($NBT_PATH) set compute default float (.*)$").matchEntire(command)?.let {
-            val provider = com.alibaba.fastjson2.JSON.parse(it.groupValues[3], com.alibaba.fastjson2.JSONReader.Feature.AllowUnQuotedFieldNames)
-            val result = numberProvider(provider, context)
-            writeNbt(it.groupValues[1], it.groupValues[2], FloatTag(if (result.isFinite()) result else 0f))
+        Regex("^data merge entity (\\S+) (.*)$").matchEntire(command)?.let {
+            val entity = select(it.groupValues[1], context).singleOrNull() ?: return CommandResult(success = false)
+            val source = literalTag(it.groupValues[2]) as CompoundTag
+            val destination = storage.getOrPut("entity:${entity.name}") { mutableMapOf() }
+            for ((key, value) in source.value) {
+                val existing = destination[key]
+                if (existing is CompoundTag && value is CompoundTag) mergeNbt(existing, value)
+                else destination[key] = value.copy()
+            }
+            return CommandResult(result = 1)
+        }
+        Regex("^data modify (storage|entity) (\\S+) ($NBT_PATH) set compute default (float|integer) (.*)$").matchEntire(command)?.let {
+            val (kind, target, path, type, expression) = it.destructured
+            val source = if (kind == "storage") target else {
+                val entity = select(target, context).singleOrNull() ?: return CommandResult(success = false)
+                "entity:${entity.name}"
+            }
+            val provider = com.alibaba.fastjson2.JSON.parse(expression, com.alibaba.fastjson2.JSONReader.Feature.AllowUnQuotedFieldNames)
+            val tag = if (type == "integer") {
+                try { IntTag(integerProvider(provider)) }
+                catch (_: ArithmeticException) { return CommandResult(result = 0, success = false) }
+            } else {
+                val result = numberProvider(provider, context)
+                FloatTag(if (result.isFinite()) result else 0f)
+            }
+            writeNbt(source, path, tag)
             return CommandResult(result = 1)
         }
         Regex("^data modify entity (\\S+) \\{\\} merge from storage (\\S+) ($NBT_PATH)$").matchEntire(command)?.let {
@@ -841,8 +898,10 @@ class ContextCommandExecutor(
             writeNbt(source, it.groupValues[2], value)
             return CommandResult(result = if (old != value) 1 else 0, success = old != value)
         }
-        if (command == "data modify storage mcfpp:system stack_frame prepend value {}") {
-            frames.add(0, mutableMapOf())
+        val pushFrame = "data modify storage mcfpp:system stack_frame prepend value "
+        if (command.startsWith(pushFrame)) {
+            val payload = literalTag(command.removePrefix(pushFrame)) as CompoundTag
+            frames.add(0, payload.value.toMutableMap())
             return CommandResult(result = 1)
         }
         if (command == "data remove storage mcfpp:system stack_frame[0]") {
@@ -940,16 +999,25 @@ class ContextCommandExecutor(
                 return CommandResult(result = 1)
             }
         Regex("^data modify storage (\\S+) ($NBT_PATH) (append|prepend) value (.*)$").matchEntire(command)?.let {
-            val list = readNbt(it.groupValues[1], it.groupValues[2]) as ListTag
+            val list = insertionList(it.groupValues[1], it.groupValues[2])
             val value = literalTag(it.groupValues[4])
             if (it.groupValues[3] == "append") list.value.add(value) else list.value.add(0, value)
+            return CommandResult(result = 1)
+        }
+        Regex("^data modify storage (\\S+) ($NBT_PATH) (append|prepend) compute default integer (.*)$").matchEntire(command)?.let {
+            val provider = com.alibaba.fastjson2.JSON.parseObject(it.groupValues[4], com.alibaba.fastjson2.JSONReader.Feature.AllowUnQuotedFieldNames)
+            val target = provider.getJSONObject("target")
+            check(provider.getString("type") == "minecraft:score" && target.getString("type") == "minecraft:fixed")
+            val key = "${target.getString("name")} ${provider.getString("score")}"
+            val list = insertionList(it.groupValues[1], it.groupValues[2])
+            list.value.add(if (it.groupValues[3] == "append") list.size else 0, IntTag(values[scoreKey(key, context)] ?: 0))
             return CommandResult(result = 1)
         }
         Regex("^data modify storage (\\S+) ($NBT_PATH) (append|prepend) from storage (\\S+) ($NBT_PATH)$")
             .matchEntire(command)?.let {
                 val value = try { readNbt(it.groupValues[4], it.groupValues[5]).copy() }
                     catch (_: IllegalStateException) { return CommandResult(success = false) }
-                val list = readNbt(it.groupValues[1], it.groupValues[2]) as ListTag
+                val list = insertionList(it.groupValues[1], it.groupValues[2])
                 if (it.groupValues[3] == "append") list.value.add(value) else list.value.add(0, value)
                 return CommandResult(result = 1)
             }
@@ -991,6 +1059,25 @@ class ContextCommandExecutor(
             "minecraft:div" -> input("left") / input("right")
             "minecraft:negate" -> -input("input")
             else -> error("Unsupported number provider: $value")
+        }
+    }
+
+    private fun integerProvider(source: Any): Int {
+        if (source is Number) return source.toInt()
+        val provider = source as com.alibaba.fastjson2.JSONObject
+        fun input(name: String) = integerProvider(provider[name]!!)
+        return when (provider.getString("type")) {
+            "minecraft:storage" -> (runCatching { readNbt(provider.getString("storage"), provider.getString("path")) }.getOrNull()?.value as? Number)
+                ?.toInt() ?: provider["fallback"]?.let(::integerProvider) ?: 0
+            "minecraft:add" -> Math.toIntExact(provider.getJSONArray("inputs").sumOf { integerProvider(it).toLong() })
+            "minecraft:sub" -> Math.subtractExact(input("left"), input("right"))
+            "minecraft:conditional" -> {
+                val predicate = provider.getJSONObject("condition")
+                check(predicate.getString("type") == "minecraft:int_value_check")
+                val matched = integerProvider(predicate["value"]!!) == integerProvider(predicate["test"]!!)
+                input(if (matched) "on_true" else "on_false")
+            }
+            else -> error("Unsupported integer provider: $provider")
         }
     }
 
@@ -1071,7 +1158,7 @@ class ContextCommandExecutor(
         predicate.value.all { (key, part) -> value[key] == part }
 
     private fun element(value: Tag<*>, segment: Segment): Tag<*> = when {
-        segment.name != null -> (value as CompoundTag)[segment.name] ?: error("Missing NBT member ${segment.name}")
+        segment.name != null -> (value as? CompoundTag)?.get(segment.name) ?: error("Missing NBT member ${segment.name}")
         segment.predicate != null -> (value as ListTag).filter { matches(it, segment.predicate) }.singleOrNull()
             ?: error("NBT predicate must select one entry")
         else -> {
@@ -1108,6 +1195,11 @@ class ContextCommandExecutor(
     private fun readNbt(source: String, path: String): Tag<*> {
         val (root, key) = address(source, path)
         return getNbt(root, key, "$source $path")
+    }
+
+    private fun insertionList(source: String, path: String): ListTag {
+        val existing = try { readNbt(source, path) } catch (_: IllegalStateException) { null }
+        return (existing ?: ListTag().also { writeNbt(source, path, it) }) as ListTag
     }
 
     private fun getNbt(root: Map<String, Tag<*>>, key: String, description: String = key): Tag<*> {

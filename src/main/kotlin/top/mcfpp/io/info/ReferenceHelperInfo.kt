@@ -25,6 +25,7 @@ data class ReferenceHelperInfo(
             null -> null
             "player_name" -> ReferenceTargetShape.PlayerName
             "uuid_text" -> ReferenceTargetShape.UUIDText
+            "uuid_value" -> ReferenceTargetShape.UUIDValue
             "selector" -> ReferenceTargetShape.Selector(requireNotNull(selectorKind), filters.map {
                 ReferenceTargetShape.Filter(it.name, it.reverse, it.type)
             })
@@ -44,6 +45,7 @@ data class ReferenceHelperInfo(
                 null -> null
                 ReferenceTargetShape.PlayerName -> "player_name"
                 ReferenceTargetShape.UUIDText -> "uuid_text"
+                ReferenceTargetShape.UUIDValue -> "uuid_value"
                 is ReferenceTargetShape.Selector -> "selector"
                 ReferenceTargetShape.BoundExecutor -> error("Scoped reference helpers cannot be persisted into a library")
             }

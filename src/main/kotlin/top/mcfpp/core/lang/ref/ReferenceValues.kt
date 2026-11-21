@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.ref
 
+import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.command.Commands
@@ -10,6 +11,7 @@ import top.mcfpp.core.lang.entity.EntityTargetAccess
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.SelectorExpression
 import top.mcfpp.model.function.Function
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.*
 import top.mcfpp.util.TempPool
 
@@ -22,6 +24,42 @@ object ReferenceValues {
     }
     fun descriptor(value: Var<*>): ReferenceDescriptor? = metadata(value)?.staticDescriptor
 
+    /** Address fields retain their own proof when a runtime copy drops ordinary constant facts. */
+    private fun constantAddress(value: Var<*>): ReferenceDescriptor? {
+        val binding = value.storageBinding ?: return null
+        if (value.isError || Project.config.debugInfo || !Project.config.optimization.enabled(PassIds.CONSTANTS) ||
+            !binding.trustConstants || StorageAccess.runtimeOnly(binding)) return null
+        return binding.data.facts.readAccess(binding.place, binding.data.declarations, binding.data.types)
+            ?.takeIf { it.state == ValueState.INITIALIZED }?.reference?.staticDescriptor
+    }
+
+    /** A by-value capture can rebuild the owned descriptor when every operand is known. */
+    internal fun addressSnapshot(value: Var<*>): CompilerValue.Typed? {
+        val type = value.type as? MCFPPReferenceType ?: return null
+        val address = constantAddress(value)?.takeIf { it.complete } ?: return null
+        if (provenance(value).isNotEmpty()) return null
+        return CompilerValue.Typed(type.typeId, address.fields)
+    }
+
+    internal fun fixedScore(value: Var<*>): StorageLayout.Scoreboard? {
+        val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.SCORE_HOLDER } ?: return null
+        fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
+        val holder = text("holder") ?: return null
+        val objective = text("objective") ?: return null
+        if (holder.isEmpty() || holder == "*" || holder.startsWith('@') || holder.any(Char::isWhitespace) ||
+            !objective.matches(Regex("[A-Za-z0-9_.+\\-]+"))) return null
+        return StorageLayout.Scoreboard(holder, objective)
+    }
+
+    internal fun fixedStorageMembers(value: Var<*>): Pair<String, List<String>>? {
+        val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.NBT_STORAGE && it.complete } ?: return null
+        fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
+        val storage = text("storage")?.takeIf { it.matches(Regex("(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")) } ?: return null
+        val fields = text("path")?.split('.') ?: return null
+        if (fields.any { !it.matches(Regex("[A-Za-z0-9_+-]+")) }) return null
+        return storage to (fields + address.pathShape.map { (it as? ReferencePathShape.Field)?.name ?: return null })
+    }
+
     /** Restored constants derive their evidence from the descriptor itself, without a global cache. */
     internal fun metadataFromSnapshot(value: CompilerValue): ReferenceMetadata? {
         val fields = unwrap(value) as? CompilerValue.Record ?: return null
@@ -32,6 +70,7 @@ object ReferenceValues {
         val shape = when (targetKind?.value) {
             "player_name" -> ReferenceTargetShape.PlayerName
             "uuid_text" -> ReferenceTargetShape.UUIDText
+            "uuid_value" -> ReferenceTargetShape.UUIDValue
             "bound_executor" -> return null // A frozen record cannot reconstruct a lexical capability.
             "selector" -> {
                 val name = (target!!.fields["selectorKind"]?.let(::unwrap) as? CompilerValue.Text)?.value ?: return null
@@ -55,10 +94,10 @@ object ReferenceValues {
                 else -> return null
             }
         }
-        val descriptor = ReferenceDescriptor(kind, fields, shape, pathShape)
+        val descriptor = ReferenceDescriptor(kind, fields, shape, pathShape, complete = true)
         val facts = when (shape) {
             ReferenceTargetShape.PlayerName -> top.mcfpp.lib.EntityFacts.PLAYER
-            ReferenceTargetShape.UUIDText -> top.mcfpp.lib.EntityFacts.SINGLE
+            ReferenceTargetShape.UUIDText, ReferenceTargetShape.UUIDValue -> top.mcfpp.lib.EntityFacts.SINGLE
             is ReferenceTargetShape.Selector -> {
                 val filters = (target!!.fields["filters"] as CompilerValue.Sequence).elements
                 val snapshot = CompilerValue.Typed(MCFPPEntityType.NormalSelector.typeId, CompilerValue.Record(mapOf(
@@ -109,6 +148,8 @@ object ReferenceValues {
             ReferenceTargetShape.UUIDText -> top.mcfpp.lib.EntityTarget.UUIDText(
                 operand(MCFPPBaseType.String, listOf("target", "operand")).adapter(binding.data.types, binding.data, 0)
                     as top.mcfpp.core.lang.nbt.MCString)
+            ReferenceTargetShape.UUIDValue -> top.mcfpp.lib.EntityTarget.UUIDText(
+                top.mcfpp.backend.UUIDOrigin.text(uuidValuePath(value)))
             is ReferenceTargetShape.Selector -> SelectorExpression(shape.kind, shape.filters.mapIndexed { index, filter ->
                 val type = binding.data.types[filter.type] ?: MCFPPType.resolveTypeId(filter.type) ?: return null
                 SelectorExpression.Filter(filter.name, filter.reverse, operand(type, listOf("target", "filters", index, "operand")))
@@ -117,13 +158,20 @@ object ReferenceValues {
         }
     }
 
+    internal fun uuidValuePath(value: Var<*>) = StorageAccess.ensure(value).field("target").field("operand").path
+
     /** Read an owned descriptor field at the reference's current location, including unknown runtime values. */
     fun field(value: Var<*>, name: String, type: MCFPPType): Var<*> {
-        val binding = StorageAccess.ensure(value).field(name)
+        val owner = StorageAccess.ensure(value)
+        val identifier = value.identifier + "_" + name
+        constantAddress(value)?.fields?.fields?.get(name)?.let { constant ->
+            StorageAccess.restore(type, constant, identifier, owner.data.types)?.let { return it }
+        }
+        val binding = owner.field(name)
         binding.data.types[type.typeId] = type
         if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED)
             binding.data.facts.refine(binding.place, ValueFacts(TypeKnowledge.Exact(type.typeId), ValueKnowledge.Unknown))
-        return StorageAccess.adapter(type, value.identifier + "_" + name, binding)
+        return StorageAccess.adapter(type, identifier, binding)
     }
 
     internal fun pathIndex(value: Var<*>, index: Int): Var<*> {
@@ -195,6 +243,17 @@ object ReferenceValues {
                 targetFacts = top.mcfpp.lib.EntityFacts.SINGLE
                 values["target"] = CompilerValue.Record(mapOf("kind" to CompilerValue.Text("bound_executor"),
                     "borrow" to CompilerValue.Text(borrowIdentity(borrow))))
+            } else if (entity is top.mcfpp.core.lang.entity.EntityRefVar && top.mcfpp.backend.UUIDOrigin.enabled &&
+                StorageAccess.constantEncoding(entity) !is top.mcfpp.nbt.tags.primitive.StringTag) {
+                shape = ReferenceTargetShape.UUIDValue
+                targetFacts = entity.entityFacts
+                val target = linkedMapOf<String, CompilerValue>("kind" to CompilerValue.Text("uuid_value"))
+                StorageAccess.materialize(entity)
+                val operand = StorageAccess.publishNbt(MCFPPNBTType.NBT.buildUnConcrete("entity_uuid").apply {
+                    nbtPath = StorageAccess.ensure(entity).path
+                })
+                capture(listOf("target", "operand"), operand)?.let { target["operand"] = it }
+                values["target"] = CompilerValue.Record(target)
             } else {
                 val accessEntity = if (entity is top.mcfpp.core.lang.entity.EntityRefVar)
                     top.mcfpp.core.lang.entity.SelectorVar(entity.entityTargetOrNull()) else entity
@@ -256,7 +315,7 @@ object ReferenceValues {
         val binding = StorageAccess.ensure(result)
         val fact = binding.data.facts.read(binding.place)!!
         binding.data.facts.refine(binding.place, fact.copy(reference = ReferenceMetadata(
-            setOf(ReferenceDescriptor(kind, record, shape, pathShape)), borrows, targetFacts)))
+            setOf(ReferenceDescriptor(kind, record, shape, pathShape, complete = dynamic.isEmpty())), borrows, targetFacts)))
         return result
     }
 }

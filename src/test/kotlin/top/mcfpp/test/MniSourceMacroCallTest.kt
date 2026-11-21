@@ -53,6 +53,20 @@ class MniSourceMacroCallTest {
             var hostCalls = 0
 
             @JvmStatic
+            @MNIMacro(normalParams = ["int"], returnType = "int")
+            fun sumBelow(context: MacroContext, limit: Value<IntT>): Expr<IntT> =
+                context.quote.expression(context.types().intType()) {
+                    hostCalls++
+                    val index = local("index", literal(0))
+                    val sum = local("sum", literal(0))
+                    whileLoop({ index.value lt limit.value }) {
+                        sum.value = sum.value + index.value
+                        index += 1
+                    }
+                    yield(sum.value)
+                }
+
+            @JvmStatic
             @MNIMacro(
                 identifier = "ignorePair",
                 normalParams = [
@@ -264,6 +278,22 @@ class MniSourceMacroCallTest {
             else -> null
         }
     } as Logger
+
+    @Test
+    fun closedScalarPlansFoldWhileRuntimeAndLongRunningPlansKeepTheirBodies() = isolated {
+        val fixture = Fixture("""
+            var total = sumBelow(4);
+            /scoreboard players set result mcfpp_default ${'$'}{total}
+            sumBelow(value0);
+            sumBelow(5000);
+        """.trimIndent(), parameters = listOf(MCFPPBaseType.Int))
+        fixture.compile()
+        val commands = fixture.caller.commands.filterNot { it is Comment }.map { it.analyze() }
+        assertEquals(0, Project.errorCount)
+        assertEquals(3, Entries.hostCalls)
+        assertTrue("scoreboard players set result mcfpp_default 6" in commands, commands.toString())
+        assertEquals(2, commands.count { it.startsWith("function source-macro:mniu2f") }, commands.toString())
+    }
 
     @Test
     fun valueArgumentsAreEvaluatedOnceInSourceOrderEvenWhenTheHostIgnoresThem() = isolated {

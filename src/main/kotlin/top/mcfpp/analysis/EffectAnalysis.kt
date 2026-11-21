@@ -203,9 +203,21 @@ object EffectAnalysis {
         val mappedPlaces = effect.places.map { mapped(it) ?: return Effect.Unknown }.toSet()
         return writes(mappedPlaces, effect.contents.mapNotNull(::mapped).toSet())
     }
-    /** A literal say observes values but cannot mutate compiler storage. */
+    private val objectiveCreation = Regex("""scoreboard[ \t]+objectives[ \t]+add[ \t]+\S+[ \t]+\S+[ \t]*""")
+    private val fixedScoreSet = Regex("""scoreboard[ \t]+players[ \t]+set[ \t]+[#A-Za-z0-9_.+:-]+[ \t]+([A-Za-z0-9_.+:-]+)[ \t]+([+-]?[0-9]+)[ \t]*""")
+
+    internal fun fixedScoreSetObjective(command: String): String? =
+        fixedScoreSet.matchEntire(command.trimStart())?.destructured?.let { (objective, value) ->
+            objective.takeIf { value.toIntOrNull() != null }
+        }
+
+    internal fun createsLiteralScoreObjective(command: String): Boolean =
+        '$' !in command && '\n' !in command && '\r' !in command && objectiveCreation.matches(command.trimStart())
+
+    /** These commands can affect the world without changing any existing compiler location. */
     fun rawCommandEffect(command: String): Effect {
         val literal = command.trimStart()
+        if (createsLiteralScoreObjective(literal)) return Effect.ReadsRuntime
         return if ('$' !in literal && '\n' !in literal && '\r' !in literal &&
             (literal == "say" || literal.startsWith("say "))) Effect.ReadsRuntime else Effect.Unknown
     }

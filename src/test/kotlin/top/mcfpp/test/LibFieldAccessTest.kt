@@ -2350,7 +2350,7 @@ class LibFieldAccessTest {
             assertEquals(7, machine.values.getValue("$scoreName $objective"))
             assertEquals(Tag.toNBT("""[{type:"text",text:"live"}]"""), machine.readNbt("fixture:observed", "runtimeString"))
             for ((name, parameter) in listOf("runtimeNbt" to "n")) {
-                assertEquals(Tag.toNBT("""[{type:"nbt",storage:"mcfpp:system",nbt:"stack_frame[0].$parameter",interpret:false}]"""), machine.readNbt("fixture:observed", name))
+                assertEquals(Tag.toNBT("""[{type:"nbt",storage:"mcfpp:system",nbt:"stack_frame[0].$parameter",plain:true}]"""), machine.readNbt("fixture:observed", name))
             }
         }
         check(GlobalScope.localNamespaces.getValue("fixture.fields").scope.functions.getValue("main").single())
@@ -2481,7 +2481,7 @@ class LibFieldAccessTest {
             val machine = execute(main, output)
             assertEquals(7, machine.read(main.scope.getVar("result") as MCInt))
             assertEquals(Tag.toNBT("7"), machine.readNbt("fixture:observed", "payloadValue"))
-            assertEquals(Tag.toNBT("""[{type:"nbt",storage:"mcfpp:system",nbt:"stack_frame[0].payload",interpret:false}]"""),
+            assertEquals(Tag.toNBT("""[{type:"nbt",storage:"mcfpp:system",nbt:"stack_frame[0].payload",plain:true}]"""),
                 machine.readNbt("fixture:observed", "payloadText"))
         }
         check(GlobalScope.localNamespaces.getValue("fixture.fields").scope.functions.getValue("main").single())

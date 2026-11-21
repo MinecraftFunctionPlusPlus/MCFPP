@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
 import top.mcfpp.CompilerOptions
 import top.mcfpp.Project
+import top.mcfpp.ProjectConfig
 import top.mcfpp.library.mcfpm.McfpmCliCompiler
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
@@ -21,7 +22,7 @@ data class McfppTestCase(val id: String, val function: String, val file: String,
 /** Compiles main + test sources, then executes each case in a fresh DSB world. */
 class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter, private val teamcity: Boolean = false) {
     fun run(project: ProjectDefinition, prepared: PreparedProject, jar: Path?, java: String,
-            filter: String?, list: Boolean, debugInfo: Boolean = false): Int {
+            filter: String?, list: Boolean, debugInfo: Boolean = false, reuseBuild: Boolean = false, renderInfo: Boolean = false): Int {
         val tests = project.root.resolve("src/test/mcfpp")
         val hasTests = Files.isDirectory(tests) && Files.walk(tests).use { paths ->
             paths.anyMatch { Files.isRegularFile(it) && it.toString().endsWith(".mcfpp") }
@@ -32,10 +33,24 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
             return 0
         }
         val work = project.output.resolve("tests/mcfpp")
+        val configRoot = project.root.resolve(project.values["root"] as? String ?: "").normalize()
+        val cache = if (reuseBuild && !list) CompilationCache.create(project, "tests", CompilerOptions().also { it.debugInfo = debugInfo; it.renderInfo = renderInfo }) else null
+        val input = cache?.inputFingerprint()
+        val allCases = work.resolve("compiled-tests.json")
+        val artifacts = listOf(work.resolve("compiled"), work.resolve("sources"), work.resolve("mcfpp.toml"), allCases)
+        var cases: List<McfppTestCase>
+        if (cache?.matches(input, artifacts) == true) {
+            cases = JSON.parseArray(Files.readString(allCases)).map { raw ->
+                val item = raw as com.alibaba.fastjson2.JSONObject
+                McfppTestCase(item.getString("id"), item.getString("function"), item.getString("file"), item.getIntValue("line"),
+                    item.getString("disabled"), item.getList("before", String::class.java), item.getList("after", String::class.java))
+            }
+            out.println("MCFPP test compilation is up-to-date.")
+        } else {
+        cache?.invalidate()
         deleteTree(work, project.root)
         val source = Files.createDirectories(work.resolve("sources"))
         val origins = linkedMapOf<Path, Path>()
-        val configRoot = project.root.resolve(project.values["root"] as? String ?: "").normalize()
         fun copy(root: Path, test: Boolean) {
             if (!Files.isDirectory(root)) return
             Files.walk(root).use { paths -> paths.filter { Files.isRegularFile(it) && it.toString().endsWith(".mcfpp") }.sorted().forEach { input ->
@@ -62,7 +77,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
             put("args", (project.values["args"] as? List<*>)?.filterIsInstance<String>().orEmpty().filterNot { it == "-isLib" })
         }
         atomicWrite(config, toml(values).toByteArray())
-        var cases = emptyList<McfppTestCase>()
+        cases = emptyList()
         val register: () -> Unit = {
             val namespace = Namespace("mcfpp.test")
             listOf(Test::class.java, BeforeEach::class.java, AfterEach::class.java, Disabled::class.java).forEach {
@@ -77,11 +92,16 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         val exit = try {
             URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), javaClass.classLoader).use { loader ->
                 val request = prepared.compilerRequest(loader).toMutableMap().apply { put("configuration", config) }
-                McfpmCliCompiler.compile(CompilerOptions().also { it.file = config.toFile(); it.debugInfo = debugInfo }, request, err)
+                McfpmCliCompiler.compile(CompilerOptions().also { it.file = config.toFile(); it.debugInfo = debugInfo; it.renderInfo = renderInfo }, request, err)
             }
         } finally { init.remove(register); emitted.remove(collect) }
         if (exit != 0) return exit
-        if (debugInfo) remapDebugSources(work.resolve("compiled/debug/mcfpp.debug.json"), origins)
+        if (debugInfo && !renderInfo) remapDebugSources(work.resolve("compiled/debug/mcfpp.debug.json"), origins)
+        if (cache != null) {
+            atomicWrite(allCases, JSON.toJSONBytes(cases, JSONWriter.Feature.PrettyFormat))
+            cache.store(input, artifacts)
+        }
+        }
         val pattern = filter?.let { glob(it) }
         cases = cases.filter { pattern == null || pattern.matches(it.id) }
         require(cases.isNotEmpty()) { if (filter == null) "No @Test functions found in src/test/mcfpp" else "No MCFPP tests match '$filter'" }
@@ -93,7 +113,8 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         require(cases.all { it.disabled != null } || jar != null && Files.isRegularFile(jar)) {
             "Set --dsb-jar <datapack-sandbox-cli.jar> or DSB_JAR. See https://dbs.afox.moe/workflows/installation.html"
         }
-        val pack = work.resolve(if (debugInfo) "compiled/debug" else "compiled").resolve(project.values["name"] as? String ?: configRoot.fileName.toString())
+        val pack = work.resolve(when { renderInfo -> "compiled/preview"; debugInfo -> "compiled/debug"; else -> "compiled" })
+            .resolve(project.values["name"] as? String ?: configRoot.fileName.toString())
         event("testSuiteStarted", "name" to "MCFPP")
         val results = try { cases.mapIndexed { index, test -> execute(test, index, project, work, pack, jar, java) } }
             finally { event("testSuiteFinished", "name" to "MCFPP") }
@@ -158,17 +179,19 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         var message = test.disabled.orEmpty()
         event("testStarted", "name" to test.id, "locationHint" to "mcfpp://${Path.of(test.file).toUri().rawPath}:${test.line}")
         if (test.disabled == null) {
+            var wrapper: Path? = null
             try {
                 val directory = Files.createDirectories(work.resolve("cases/$index"))
-                val wrapper = pack.resolve("data/mcfpp_test/function/case_$index.mcfunction")
-                require(!Files.exists(wrapper)) { "Reserved test function already exists: $wrapper" }
-                Files.createDirectories(wrapper.parent)
-                Files.writeString(wrapper, (test.before + test.function + test.after).joinToString("\n") {
+                val function = pack.resolve("data/mcfpp_test/function/case_$index.mcfunction")
+                require(!Files.exists(function)) { "Reserved test function already exists: $function" }
+                Files.createDirectories(function.parent)
+                Files.writeString(function, (test.before + test.function + test.after).joinToString("\n") {
                     "data modify storage mcfpp:system stack_frame prepend value {}\nfunction $it\ndata remove storage mcfpp:system stack_frame[0]"
                 } + "\n")
+                wrapper = function
                 val manifest = directory.resolve("test.dps.json")
                 atomicWrite(manifest, JSON.toJSONBytes(mapOf(
-                    "version" to (project.values["version"] ?: "1.21.8"), "packs" to listOf(pack.toString()),
+                    "version" to (project.values["version"] ?: ProjectConfig.DEFAULT_VERSION), "packs" to listOf(pack.toString()),
                     "unsupported" to "error", "failOnMissingResources" to true,
                     "world" to mapOf("players" to listOf(mapOf("name" to "MCFPPTest", "position" to listOf(0, 64, 0)))),
                     "steps" to listOf(mapOf("load" to true), mapOf("commands" to listOf(
@@ -179,7 +202,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
                 val report = directory.resolve("dsb-report.json")
                 val outputs = directory.resolve("dsb-outputs.jsonl")
                 val log = directory.resolve("dsb.log")
-                val process = ProcessBuilder(java, "-Dfile.encoding=UTF-8", "-jar", requireNotNull(jar).toAbsolutePath().toString(),
+                val process = ProcessBuilder(java, "--sun-misc-unsafe-memory-access=allow", "-Dfile.encoding=UTF-8", "-jar", requireNotNull(jar).toAbsolutePath().toString(),
                     "check", manifest.toString(), "--report-file", report.toString(), "--outputs-file", outputs.toString()).directory(project.root.toFile())
                     .redirectErrorStream(true).redirectOutput(log.toFile()).start()
                 val code = try { process.waitFor() } catch (interrupted: InterruptedException) {
@@ -189,13 +212,20 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
                 status = if (code == 0 && result?.get("passed") == true) "passed" else "failed"
                 if (status == "failed") message = buildString {
                     appendLine("DSB exit code: $code")
-                    if (result != null) appendLine(JSON.toJSONString(result))
-                    if (Files.isRegularFile(outputs)) appendLine(Files.readString(outputs))
-                    append(Files.readString(log))
+                    if (result != null) {
+                        result.filterKeys { it in setOf("passed", "messages", "diagnostics") }.forEach { (key, value) ->
+                            appendLine("$key: ${JSON.toJSONString(value).take(2000)}")
+                        }
+                    }
+                    appendLine("DSB report: $report")
+                    appendLine("DSB command outputs: $outputs")
+                    append("DSB execution log: $log")
                 }
             } catch (failure: Exception) {
                 if (failure is InterruptedException) throw failure
                 status = "failed"; message = failure.message ?: failure.toString()
+            } finally {
+                wrapper?.let { Files.deleteIfExists(it) }
             }
         }
         val seconds = (System.nanoTime() - start) / 1_000_000_000.0

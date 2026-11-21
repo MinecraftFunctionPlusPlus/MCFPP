@@ -8,6 +8,11 @@ import top.mcfpp.backend.StandardTextOperations as TextOps
 /** Implements joining MCFPP text components and strings. */
 @top.mcfpp.mni.annotation.NoExternalWrites
 object JsonTextData {
+    @JvmStatic @MNIFunction(caller = "text", returnType = "text", `override` = true)
+    fun toText(context: NativeCallContext) = context.withAdapters { receiver, _ ->
+        context.publishResult(receiver)
+    }
+
     @JvmStatic @MNIFunction(caller = "text", returnType = "string")
     fun toJson(context: NativeCallContext) = TextOps.toJson(context)
     @JvmStatic @MNIFunction(caller = "text", normalParams = ["string"], returnType = "text")

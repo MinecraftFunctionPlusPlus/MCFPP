@@ -25,6 +25,8 @@ class LegacyFloatIRTest {
     }
     private val constants = Files.readAllLines(datapack.resolve("math/function/_init.mcfunction"))
         .filter { it.startsWith("scoreboard players set ") }
+    // Interpolated commands are handled by the legacy body compiler.
+    private val legacyBoundary = "/say \${1}"
     private fun function(name: String) =
         GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue(name).single()
 
@@ -129,7 +131,7 @@ class LegacyFloatIRTest {
                 func literal(): float { return 1.25; }
                 func mix(left: float, right: float = 0.75): float { return left * 10.0 + right; }
                 func main(){
-                    ${if (legacy) "var ignored = 6 / 2;" else ""}
+                    ${if (legacy) legacyBoundary else ""}
                     var left = 1.25
                     var right = 2.5
                     var first = mix(literal(), identity(right))
@@ -147,11 +149,11 @@ class LegacyFloatIRTest {
     @Test fun IRCallerReadsLegacyReturnsFromTheSameCompoundABI() = modes {
         val main = compile("""
             func oldMix(left: float, right: float): float {
-                var ignored = 6 / 2
+                $legacyBoundary
                 return left * 10.0 + right
             }
             func oldChange(value: float): float {
-                var ignored = 6 / 2
+                $legacyBoundary
                 value += 1.25
                 return value
             }

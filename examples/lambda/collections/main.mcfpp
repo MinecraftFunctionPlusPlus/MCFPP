@@ -6,8 +6,9 @@ func provide(): list<int> {
 }
 
 func consume(values: list<int>): int {
-    var offset = 10;
+    external offset = 10;
     var mapped = values.map { it + offset };
+    var indexed = values.mapIndexed { index, value -> index * 10 + value };
     var selected = values.filter { it % 2 == 0 };
     var folded = values.fold(5) { accumulator, element -> accumulator + element };
     var referenced = values.map(doubled);
@@ -33,12 +34,15 @@ func consume(values: list<int>): int {
     var empty = values.filter { it < 0 };
     var emptyMapped = empty.map { it + 1 };
     var emptyFold = empty.fold(17) { accumulator, element -> accumulator + element };
+    var inspected = values.onEach { var element = it; };
     empty.foreach {
         /scoreboard players add collection_visits mcfpp_default 100
     };
     /data modify storage lambda:results mapped set from storage mcfpp:system stack_frame[0].mapped
+    /data modify storage lambda:results indexed set from storage mcfpp:system stack_frame[0].indexed
     /data modify storage lambda:results selected set from storage mcfpp:system stack_frame[0].selected
     /data modify storage lambda:results original set from storage mcfpp:system stack_frame[0].values
+    /data modify storage lambda:results inspected set from storage mcfpp:system stack_frame[0].inspected
     /data modify storage lambda:results emptyMapped set from storage mcfpp:system stack_frame[0].emptyMapped
     /data modify storage lambda:results emptyFold set from storage mcfpp:system stack_frame[0].emptyFold
     /data modify storage lambda:results mappedFirst set from storage mcfpp:system stack_frame[0].mappedFirst

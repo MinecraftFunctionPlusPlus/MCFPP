@@ -2,7 +2,8 @@ func plus(a: int, b: int): int { return a + b; }
 
 func main() {
     var add: (int, int) -> int = { a, b -> a + b };
-    var first = add(2, 3);
+    external firstOperand = 2;
+    var first = add(firstOperand, 3);
     var second = add(4, 5);
     var reference: (int, int) -> int = plus;
     var referenced = reference(3, 4);
