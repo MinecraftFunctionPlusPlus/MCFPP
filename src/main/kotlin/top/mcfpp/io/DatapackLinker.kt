@@ -9,7 +9,7 @@ import top.mcfpp.optimization.FoldAccumulatorScores
 import top.mcfpp.optimization.LinkedFramePlanning
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.optimization.ScalarCallbackInlining
-import top.mcfpp.optimization.ScoreLiteralAssignment
+import top.mcfpp.command.CommandTag
 import top.mcfpp.optimization.ScoreLiteralPooling
 import top.mcfpp.optimization.StaticFloatArguments
 import top.mcfpp.type.MCFPPBaseType
@@ -138,14 +138,15 @@ internal object DatapackLinker {
         }.associateWith { if (it in userResources) "project resource" else "project function or event tag" }
         val plan = resolve(resources, roots)
         val overrides = userResources + Project.config.resourceOverrides
-        val pooled = if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES)) {
-            val load = Project.projectLoad.namespaceID.toString()
+        val load = Project.projectLoadOrNull?.namespaceID?.toString()
+        val pooled = if (load != null && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES)) {
             val loadPath = "${load.substringBefore(':')}/function/${load.substringAfter(':')}.mcfunction"
             val assignments = FunctionInventory.all().mapNotNull { function ->
                 val id = function.namespaceID
                 val path = "${id.namespace}/function/${id.identifier}.mcfunction"
                 if (path !in plan.retained || path !in generated || path in overrides) return@mapNotNull null
-                val literals = function.commands.filterIsInstance<ScoreLiteralAssignment>().mapTo(hashSetOf()) { it.toString() }
+                val literals = function.commands.asSequence().filter { it.hasTag(CommandTag.SCORE_LITERAL_ASSIGNMENT) }
+                    .mapTo(hashSetOf()) { it.toString() }
                 if (literals.isEmpty()) null else path to literals
             }.toMap()
             if (loadPath !in generated || loadPath in overrides || assignments.isEmpty()) emptyMap()

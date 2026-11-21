@@ -490,18 +490,24 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
     }
     fun read(result: PlanTemp, location: CompilerPlanLocation) {
         produced.borrows[result.index]?.let { ContextBorrowing.requireUsable(it); return }
+        val snapshot = produced.registers[result.index]
         if (location.layout == StorageLayout.CompilerOnly ||
             !out.type(result.type).hasRuntimeRepresentation ||
-            produced.registers[result.index]?.let(::containsType) == true
+            snapshot?.let(::containsType) == true
         ) {
-            if (produced.registers[result.index] == null) out.fail("Compiler-only location has no common closed value at this read")
+            if (snapshot == null) out.fail("Compiler-only location has no common closed value at this read")
             return
         }
-        if (produced.registers[result.index]?.let(::isNull) == true) {
+        if (snapshot?.let(::isNull) == true) {
             out.emit("data remove ${slot(result)}")
             return
         }
         when (val layout = location.layout) {
+            StorageLayout.Constant -> {
+                val value = snapshot?.let { StorageAccess.snapshotTag(it) }
+                    ?: out.fail("Constant location has no closed runtime value at this read")
+                out.emitLiteral("data modify ${slot(result)} set value ${Tag.toSNBT(value)}")
+            }
             is StorageLayout.Scoreboard -> {
                 val score = out.score("read")
                 out.emit("scoreboard players set $score 0")

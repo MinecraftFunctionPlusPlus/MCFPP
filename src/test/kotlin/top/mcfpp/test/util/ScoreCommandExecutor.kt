@@ -49,15 +49,8 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
     private val storage = mutableMapOf<String, MutableMap<String, Tag<*>>>()
     val failedComputations = mutableListOf<String>()
     private data class Segment(val name: String?, val index: Int?, val end: Int, val predicate: CompoundTag? = null)
-    private fun literalTag(snbt: String): Tag<*> {
-        // The library's SNBT parser normalizes negative zero; Minecraft parses these numeric tokens directly.
-        val numeric = Regex("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[fFdD]")
-        if (numeric.matches(snbt)) return when (snbt.last().lowercaseChar()) {
-            'f' -> FloatTag(snbt.dropLast(1).toFloat())
-            else -> DoubleTag(snbt.dropLast(1).toDouble())
-        }
-        return Tag.toNBT(snbt)
-    }
+    private class MissingNbt(message: String) : IllegalStateException(message)
+    private fun literalTag(snbt: String): Tag<*> = top.mcfpp.backend.NbtEncoding.parse(snbt)
     private fun segments(path: String): List<Segment> {
         val result = mutableListOf<Segment>()
         var cursor = 0
@@ -110,7 +103,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
     private fun matches(value: Tag<*>, predicate: CompoundTag) = value is CompoundTag &&
         predicate.value.all { (key, part) -> value[key] == part }
     private fun element(value: Tag<*>, segment: Segment): Tag<*> = when {
-        segment.name != null -> (value as CompoundTag)[segment.name] ?: error("Missing NBT member ${segment.name}")
+        segment.name != null -> (value as CompoundTag)[segment.name] ?: throw MissingNbt("Missing NBT member ${segment.name}")
         segment.predicate != null -> (value as ListTag).filter { matches(it, segment.predicate) }.singleOrNull()
             ?: error("NBT predicate must select one entry")
         else -> {
@@ -160,7 +153,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             for (part in parts.drop(size)) value = element(value, part)
             return value
         }
-        error("Missing NBT $description")
+        throw MissingNbt("Missing NBT $description")
     }
     private fun writeNbt(source: String, path: String, value: Tag<*>) {
         val (root, key) = address(source, path)
@@ -440,7 +433,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             }
             val pushFrame = "data modify storage mcfpp:system stack_frame prepend value "
             if (command.startsWith(pushFrame)) {
-                val payload = Tag.toNBT(command.removePrefix(pushFrame)) as CompoundTag
+                val payload = literalTag(command.removePrefix(pushFrame)) as CompoundTag
                 stackOperations++
                 stackDepth++
                 frames.add(0, payload.value.toMutableMap())
@@ -611,7 +604,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 return@command false
             }
             copyNbt.matchEntire(command)?.let {
-                val value = readNbt(it.groupValues[3], it.groupValues[4])
+                val value = try {
+                    readNbt(it.groupValues[3], it.groupValues[4])
+                } catch (_: MissingNbt) {
+                    return@command false
+                }
                 writeNbt(it.groupValues[1], it.groupValues[2], value.copy()); return@command false
             }
             mergeNbtValue.matchEntire(command)?.let {

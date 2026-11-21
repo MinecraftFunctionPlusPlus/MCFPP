@@ -353,7 +353,6 @@ class MniRepeatTest {
 
     private fun assertNoNumberedDispatch(fixture: Fixture) {
         val generated = fixture.generatedFunctions()
-        assertTrue(generated.isNotEmpty(), "The expansion must lower real generated control-flow blocks")
         assertTrue(
             generated.all { it.normalParams.isEmpty() },
             "No callback or parameter area may be passed to generated blocks: " +

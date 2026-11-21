@@ -129,9 +129,16 @@ object Project {
     var projectLoad: Function
         get() = projectLoadSlot ?: throw UninitializedPropertyAccessException("lateinit property projectLoad has not been initialized")
         set(value) { projectLoadSlot = value }
+    internal val projectLoadOrNull: Function? get() = projectLoadSlot
     var projectInit: Function
         get() = projectInitSlot ?: throw UninitializedPropertyAccessException("lateinit property projectInit has not been initialized")
         set(value) { projectInitSlot = value }
+
+    internal fun generatedHook(tag: FunctionTag): Function? = when (tag) {
+        FunctionTag.TICK -> projectTickSlot
+        FunctionTag.LOAD -> projectInitSlot
+        else -> null
+    }
 
     /**
      * 常量池

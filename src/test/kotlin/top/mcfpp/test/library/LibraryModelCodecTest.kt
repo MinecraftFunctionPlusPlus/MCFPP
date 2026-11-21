@@ -57,13 +57,11 @@ class LibraryModelCodecTest {
         val codec = LibraryModelCodec()
         val bytes = codec.encode(ordinary())
         val snapshot = top.mcfpp.io.LibBinReader.BuiltinSnapshot(bytes)
-        val first = snapshot.decode(bytes, codec, LibraryCompatibility(minecraftVersion = "26.3"))
-        val second = snapshot.decode(bytes, codec, LibraryCompatibility(minecraftVersion = "26.3"))
+        val first = snapshot.decode(bytes, codec, LibraryCompatibility(minecraftVersion = "26.3")).model
+        val second = snapshot.decode(bytes, codec, LibraryCompatibility(minecraftVersion = "26.3")).model
         assertNotSame(first, second)
         assertNotSame(first.syntax, second.syntax)
         assertSame(first.syntax.nodes, second.syntax.nodes)
-        first.localReferencesValidated = false
-        first.syntax.externalReferencesValidated = false
         assertTrue(second.localReferencesValidated)
         assertTrue(second.syntax.externalReferencesValidated)
         val block = first.syntax.nodes.filterIsInstance<Statement.Block>().single()

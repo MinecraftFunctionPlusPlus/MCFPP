@@ -2,10 +2,6 @@ package top.mcfpp.optimization
 
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONObject
-import top.mcfpp.command.Command
-
-/** Provenance for a fixed literal emitted by the typed backend. */
-internal class ScoreLiteralAssignment(text: String) : Command(text)
 
 /** Share literals after linking, so removed functions do not increase the load cost. */
 internal object ScoreLiteralPooling {

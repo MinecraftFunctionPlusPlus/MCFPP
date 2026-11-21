@@ -312,9 +312,9 @@ class MniCompilerDiagnosticRoutingTest {
                 publication.publishLogs()
                 assertEquals(
                     listOf(
+                        "Find entrance function: $originalTags entry",
                         "Optimizing...",
                         "Adding scoreboards declare in mcfpp:load function",
-                        "Find entrance function: $originalTags entry",
                         "Complete compiling project route_test with [0] error and [0] warning"
                     ),
                     appender.events.map { it.message.formattedMessage }

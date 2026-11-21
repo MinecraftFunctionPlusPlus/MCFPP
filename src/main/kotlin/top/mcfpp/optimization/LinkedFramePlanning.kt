@@ -38,7 +38,8 @@ internal object LinkedFramePlanning {
             }
         }
         FrameValues.run(output, mutable, config)
-        if (config.enabled(PassIds.FRAMES)) for (id in mutable) {
+        val requiredFrames = functions.filter { it.hasRequiredFrameStorage() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
+        if (config.enabled(PassIds.FRAMES)) for (id in mutable - requiredFrames) {
             val body = output.getValue(id)
             val first = body.indexOfFirst { it !is MinecraftInstruction.Comment }
             val last = body.indexOfLast { it !is MinecraftInstruction.Comment }

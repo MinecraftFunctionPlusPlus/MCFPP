@@ -32,8 +32,7 @@ class ContextOptimizationTest {
                 "data modify storage mcfpp:system stack_frame[0].sentinel set value 73", "function default.test:main"), functions, entities, entities.first(),
                 ContextPosition(0.0, 0.0, 0.0), ContextRotation(0.0, 0.0), macros = Project.macroFunction.toMap())
             assertEquals(73, assertIs<IntTag>(machine.readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
-            assertEquals(1, machine.executedFunctionLines.count { it == "data modify storage mcfpp:system stack_frame prepend value {}" } -
-                machine.executedFunctionLines.count { it == "data remove storage mcfpp:system stack_frame[0]" })
+            assertEquals(1, machine.stackDepth)
             return Output(main, functions, machine.messages, Project.macroFunction.toMap())
         } finally {
             Project.config = config

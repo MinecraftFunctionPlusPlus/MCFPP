@@ -10,6 +10,26 @@ class LibrarySyntaxCodecTest {
     private val environment = EnvironmentId(1)
     private val local = DeclarationReference.Local(DeclarationId(1))
 
+    @Test fun sessionCopyKeepsValidationStatusLocal() {
+        val model = LibraryModel(
+            LibraryManifest(PackageKey("fixture:snapshot", "1"), "main", LibraryTarget("26.3")),
+            LibraryDeclarations(emptyList(), emptyList()),
+            LibraryTables(emptyList(), emptyList()),
+            SyntaxCodec.flatten(emptyList(), emptyList())
+        )
+        model.localReferencesValidated = true
+        model.syntax.externalReferencesValidated = true
+
+        val copy = model.sessionCopy()
+        assertTrue(copy.localReferencesValidated)
+        assertTrue(copy.syntax.externalReferencesValidated)
+        copy.localReferencesValidated = false
+        copy.syntax.externalReferencesValidated = false
+
+        assertTrue(model.localReferencesValidated)
+        assertTrue(model.syntax.externalReferencesValidated)
+    }
+
     private class References : SyntaxReferenceValidator {
         val declarations = arrayListOf<DeclarationReference>()
         val environments = arrayListOf<EnvironmentId>()

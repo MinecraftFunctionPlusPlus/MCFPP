@@ -63,8 +63,7 @@ class EntityContextRelationTest {
 
     private fun ContextCommandExecutor.assertCleanFrame() {
         assertEquals(73, assertIs<IntTag>(readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
-        assertEquals(1, executedFunctionLines.count { it == "data modify storage mcfpp:system stack_frame prepend value {}" } -
-            executedFunctionLines.count { it == "data remove storage mcfpp:system stack_frame[0]" })
+        assertEquals(1, stackDepth)
     }
 
     @Test fun directPassengersTeleportThroughBoundOperandsAndEachLocalReturnCleansItsFrame() = compile("""

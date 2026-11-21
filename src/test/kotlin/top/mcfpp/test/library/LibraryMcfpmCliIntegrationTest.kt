@@ -75,7 +75,7 @@ class LibraryMcfpmCliIntegrationTest {
 
     @Test
     fun missingInstalledLockOrCacheReportsInstallGuidanceAndNeverRewritesTheLock() = isolated { root ->
-        val configuration = writeProjectFixture(root.resolve("mcfpp.toml"), """{"targetPath":"out","mcfpm":{"default-repository":"private","repositories":{"private":"https://unreachable.invalid/maven/"},"bindings":{"fixture":"private"}}}""")
+        val configuration = writeProjectFixture(root.resolve("mcfpp.toml"), """{"targetPath":"out","version":"1.21.8","mcfpm":{"default-repository":"private","repositories":{"private":"https://unreachable.invalid/maven/"},"bindings":{"fixture":"private"}}}""")
         Files.writeString(root.resolve("mcfpp-packages.json"), """{"schema":1,"mcfpp":{"fixture:library":"1.0.0"}}""")
         val lock = root.resolve("mcfpp.lock")
         val missingLock = invoke(arrayOf(configuration.toString(), "--locked", "--offline"))
@@ -108,7 +108,7 @@ class LibraryMcfpmCliIntegrationTest {
         assertTrue(missingCache.first != 0)
         assertTrue(missingCache.second.contains("MCFPM-CACHE-001"), missingCache.second)
         assertTrue(missingCache.second.contains("fixture:library"), missingCache.second)
-        assertTrue(missingCache.second.contains("fixture:library"), missingCache.second)
+        assertTrue(missingCache.second.contains("mcfpp install"), missingCache.second)
         assertContentEquals(before, Files.readAllBytes(lock))
         assertFalse(Files.exists(root.resolve("out")))
     }

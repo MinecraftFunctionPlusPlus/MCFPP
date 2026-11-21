@@ -4,6 +4,7 @@ import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.backend.SchedulerRuntime
 import top.mcfpp.command.Command
+import top.mcfpp.command.CommandTag
 import top.mcfpp.command.Comment
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.command.TargetCapabilities
@@ -150,7 +151,9 @@ internal object OptimizationPipeline {
         }
         val lowered = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.DEAD)) {
             val descriptors = functions.mapNotNull { function ->
-                val indices = function.commands.indices.filter { function.commands[it] is ReferenceDescriptorAssignment }.toSet()
+                val indices = function.commands.indices.filter {
+                    function.commands[it].hasTag(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT)
+                }.toSet()
                 if (indices.isEmpty()) null else function.namespaceID.toString() to indices
             }.toMap()
             DeadReferenceDescriptors.run(original, Project.macroFunction, descriptors)
@@ -201,7 +204,8 @@ internal object OptimizationPipeline {
             val body = framePlanned.getValue(function.namespaceID.toString())
             val input = textCalls?.run(body) ?: body
             val planned = if (cleanup && config.enabled(PassIds.FRAMES)) MinecraftFramePlanning.run(input,
-                removeLocalWrites = !Project.config.debugInfo && config.enabled(PassIds.DEAD),
+                removeLocalWrites = !Project.config.debugInfo && config.enabled(PassIds.DEAD) &&
+                    !function.hasRequiredFrameStorage(),
                 inlineStoredText = nativeTextComponents && config.enabled(PassIds.COMMANDS) && config.enabled(PassIds.CONSTANTS) &&
                     top.mcfpp.CompileSettings.foldIRConstants) else input
             val output = if (cleanup && config.enabled(PassIds.COMMANDS)) {
@@ -211,7 +215,10 @@ internal object OptimizationPipeline {
             function.minecraftIR = output
             if (Project.config.debugInfo) continue
             // Preserve comment levels and the provenance of surviving literal assignments for the linker.
-            val annotatedCommands = function.commands.filter { it is Comment || it is ScoreLiteralAssignment || it is ReferenceDescriptorAssignment }
+            val annotatedCommands = function.commands.filter {
+                it is Comment || it.hasTag(CommandTag.SCORE_LITERAL_ASSIGNMENT) ||
+                    it.hasTag(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT)
+            }
                 .associateBy { it.toString() }
             function.commands.clear()
             output.forEach { function.commands.add(annotatedCommands[it.render()] ?: Command(it.render())) }

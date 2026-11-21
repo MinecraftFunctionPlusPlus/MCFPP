@@ -29,7 +29,7 @@ object EnumBindings {
         }
     }
 
-    internal fun representations(tag: Tag<*>): List<Tag<*>> {
+    fun representations(tag: Tag<*>): List<Tag<*>> {
         val exact = number(tag) ?: return listOf(tag)
         return buildList {
             val integer = try { exact.longValueExact() } catch (_: ArithmeticException) { null }

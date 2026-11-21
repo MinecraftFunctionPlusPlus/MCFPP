@@ -3,10 +3,6 @@ package top.mcfpp.optimization
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONObject
 import com.alibaba.fastjson2.JSONReader
-import top.mcfpp.command.Command
-
-/** A closed reference descriptor written to a compiler-managed local. */
-internal class ReferenceDescriptorAssignment(text: String) : Command(text)
 
 internal object DeadReferenceDescriptors {
     fun run(

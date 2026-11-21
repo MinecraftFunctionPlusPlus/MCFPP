@@ -164,7 +164,7 @@ class ConstructorExecutionTest {
     @Test fun calledDynamicBranchesLeaveTheirFramesForWritebackAndEntryReturnsPopOnce() {
         val main = compile("""
             func choose(value: int): int {
-                var ignored = 6/2
+                var ignored = 6/value
                 if(value > 0){ return value + 1; }
                 return 0
             }

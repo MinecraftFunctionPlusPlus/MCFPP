@@ -3,6 +3,7 @@ package top.mcfpp.test
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.project.ProjectTemplates
+import top.mcfpp.project.toml
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
@@ -11,10 +12,11 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class McfppSourceTestTest {
-    private fun project(action: (Path) -> Unit) {
+    private fun project(target: String? = null, action: (Path) -> Unit) {
         val root = Files.createTempDirectory("mcfpp-source-tests-")
         try {
-            ProjectTemplates.create(root, false)
+            val definition = ProjectTemplates.create(root, false)
+            if (target != null) Files.writeString(definition.file, toml(definition.values + ("version" to target)))
             Files.createDirectories(root.resolve("src/test/mcfpp"))
             action(root)
         } finally { root.toFile().deleteRecursively() }
@@ -58,7 +60,7 @@ class McfppSourceTestTest {
     @Test fun executesRealSandboxWithIsolationTeardownFailureAndDisabledResults() {
         val jar = System.getenv("DSB_JAR")
         assumeTrue(jar != null && Files.isRegularFile(Path.of(jar)), "Set DSB_JAR to run the real DSB integration")
-        project { root ->
+        project(target = "26.2") { root ->
             Files.writeString(root.resolve("src/test/mcfpp/runtime.mcfpp"), """
                 namespace source.tests
                 import mcfpp.test:*

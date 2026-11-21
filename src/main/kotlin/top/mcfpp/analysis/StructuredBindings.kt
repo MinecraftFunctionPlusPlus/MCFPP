@@ -242,8 +242,8 @@ internal object StructuredBindings {
         val provider = requireNotNull(provider(site))
         fun resolve(node: TypeSyntax): MCFPPType {
             frame?.let { (provider as? StructuredSessionBindings)?.dependentType(node, StructuredBindings.frame(it)) }?.let { return it }
-            if (node is TypeSyntax.Name && node.use is NameUse.Local)
-                localType?.invoke(node.use.target)?.let { return it }
+            val localName = (node as? TypeSyntax.Name)?.use as? NameUse.Local
+            localName?.let { localType?.invoke(it.target) }?.let { return it }
             val resolved = when (node) { is TypeSyntax.Name -> node.resolved; is TypeSyntax.Apply -> node.resolved; else -> null }
             resolved?.let { reference ->
                 (frame?.let { (provider as? StructuredSessionBindings)?.boundType(reference, StructuredBindings.frame(it)) }

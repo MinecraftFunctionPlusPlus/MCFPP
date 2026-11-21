@@ -3,14 +3,14 @@ import java.io.OutputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+import org.gradle.api.publish.PublishingExtension
 
 plugins {
     kotlin("jvm") version "2.4.10"
     groovy
     application
-    antlr
     id("org.jetbrains.dokka") version "2.1.0"
-    java
+    `java-library`
     id("maven-publish")
     id("com.gradleup.shadow") version "9.2.2"
 }
@@ -22,6 +22,12 @@ group = GROUP
 version = VERSION
 
 val releaseCompression by configurations.creating
+val legacyEditorModules by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+    attributes.attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+}
 // Documentation extraction uses Kotlin PSI independently of the MCFPP runtime and its dependencies.
 val apiDocumentation by sourceSets.creating
 
@@ -36,15 +42,14 @@ repositories {
     maven("https://nexus.mcfpp.top/repository/maven-releases/")
 }
 
-configurations.implementation {
-    // Gradle's built-in antlr plugin adds the full ANTLR tool (including 25MB ICU4J) to implementation;
-    // keep only antlr4-runtime on the runtime classpath.
-    exclude(group = "org.antlr", module = "antlr4")
-}
-
 val log4jVersion = "2.25.3"
 
 dependencies {
+    api(project(":mcfpp-syntax"))
+    api(project(":mcfpp-library-model"))
+    legacyEditorModules(project(":mcfpp-syntax"))
+    legacyEditorModules(project(":mcfpp-library-model"))
+    legacyEditorModules("top.mcfpp:nbt:1.0")
     add(apiDocumentation.implementationConfigurationName, kotlin("compiler-embeddable"))
     add(apiDocumentation.implementationConfigurationName, "com.alibaba.fastjson2:fastjson2:2.0.28")
     releaseCompression("com.github.luccappellaro:jzopfli:0.0.4") { isTransitive = false }
@@ -87,11 +92,8 @@ dependencies {
     // Others
     implementation("info.debatty:java-string-similarity:2.0.0")
     implementation("com.alibaba.fastjson2:fastjson2:2.0.28")
-    implementation("top.mcfpp:nbt:1.0")
     implementation("info.picocli:picocli:4.7.7")
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.debug:0.22.0")
-    implementation("org.antlr:antlr4-runtime:4.13.1")
-    antlr("org.antlr:antlr4:4.13.1")
 }
 
 tasks.register<JavaExec>("exportKotlinApiDocs") {
@@ -188,18 +190,6 @@ tasks.test {
     doFirst { systemProperty("mcfpp.compiler.classpath", sourceSets.main.get().runtimeClasspath.asPath) }
 }
 
-tasks.compileTestKotlin {
-    dependsOn("generateTestGrammarSource")
-}
-
-tasks.generateGrammarSource {
-    mkdir("build")
-    arguments = arguments +
-            listOf("-visitor", "-long-messages") +
-            listOf( "-package", "top.mcfpp.antlr")
-    outputDirectory =  File("build/generated-src/antlr/main/top/mcfpp/antlr")
-}
-
 tasks.jar{
     // Keep the ordinary JAR from overwriting the standalone runtime.
     archiveClassifier.set("plain")
@@ -235,7 +225,6 @@ kotlin {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25)
-    dependsOn(tasks.generateGrammarSource)
 }
 
 // Generate closed, immutable import directories on the desktop JVM. The browser keeps the
@@ -312,25 +301,16 @@ val exportEditorValueMembers by tasks.registering(JavaExec::class) {
 val editorRuntimeJar by tasks.registering(Jar::class) {
     group = "build"
     description = "Lightweight compiler syntax, library-model, and editor metadata JAR for LSP and IDE plugins."
-    dependsOn(tasks.compileKotlin, tasks.compileJava, exportEditorValueMembers)
+    dependsOn(legacyEditorModules, exportEditorValueMembers)
     archiveClassifier.set("editor")
     from(sourceSets.main.get().output.classesDirs) {
-        include(
-            "top/mcfpp/antlr/**",
-            "top/mcfpp/library/format/**",
-            "top/mcfpp/library/model/**",
-            "top/mcfpp/library/syntax/**",
-            "top/mcfpp/backend/NbtEncoding*.class",
-            "top/mcfpp/model/compound/EnumBindings*.class",
-        )
+        include("top/mcfpp/antlr/**")
     }
     from(editorMetadataDir)
     from("src/main/resources") {
         include("testing/assertions.mcfpp")
     }
-    from({
-        configurations.runtimeClasspath.get().filter { it.name.startsWith("nbt-") }.map { zipTree(it) }
-    }) {
+    from({ legacyEditorModules.map(::zipTree) }) {
         exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/MANIFEST.MF")
     }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -345,13 +325,45 @@ val stdlibIndexJar by tasks.registering(Jar::class) {
     }
 }
 
+val editorMetadataJar by tasks.registering(Jar::class) {
+    archiveClassifier.set("editor-metadata")
+    from(exportEditorValueMembers.map { editorMetadataDir.get() })
+    from("src/main/resources") { include("testing/assertions.mcfpp") }
+}
+
+val stdlibSourcesJar by tasks.registering(Jar::class) {
+    archiveClassifier.set("stdlib-sources")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    into("stdlib") {
+        from("mcfpp.json")
+        from("src/main/mcfpp") { into("src/main/mcfpp") }
+        from("src/main/resources/testing/assertions.mcfpp") { into("src/main/mcfpp/test") }
+    }
+}
+
 val sourcesJar by tasks.registering(Jar::class) {
     archiveClassifier.set("sources")
     from("src/main/java")
     from("src/main/kotlin")
+    from("mcfpp-syntax/src/main/java")
+    from("mcfpp-library-model/src/main/kotlin")
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }
+
+fun exposeCompilerArtifact(name: String, purpose: String, jar: TaskProvider<out Jar>) {
+    configurations.consumable(name) {
+        attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(purpose))
+        outgoing.artifact(jar)
+    }
+}
+
+exposeCompilerArtifact("compilerCliElements", "mcfpp-cli", tasks.shadowJar)
+exposeCompilerArtifact("compilerSourcesElements", "mcfpp-sources", sourcesJar)
+exposeCompilerArtifact("editorMetadataElements", "mcfpp-editor-metadata", editorMetadataJar)
+exposeCompilerArtifact("stdlibIndexElements", "mcfpp-stdlib-index", stdlibIndexJar)
+exposeCompilerArtifact("stdlibSourcesElements", "mcfpp-stdlib-sources", stdlibSourcesJar)
 
 application.applicationDistribution.from(sourcesJar) { into("lib") }
 
@@ -375,7 +387,8 @@ val releaseSources by tasks.registering(Zip::class) {
         from(projectDir) {
             include("src/**", "gradle/**", "gradlew", "gradlew.bat", "build.gradle.kts", "settings.gradle.kts",
                 "README.md", "README_CN.md", "LICENSE", "INSTALL.md", "RELEASE-NOTES.md", "docs/**", "examples/**",
-                "mcfpp.json", "mcfpp.toml", "mcfpp-packages.json", ".gitignore", ".editorconfig", "build-support/**")
+                "mcfpp.json", "mcfpp.toml", "mcfpp-packages.json", ".gitignore", ".editorconfig", "build-support/**",
+                "mcfpp-syntax/**", "mcfpp-library-model/**")
             exclude("**/build/**", "**/.gradle/**", "**/.kotlin/**", "**/.mcfpp/**")
         }
     }
@@ -559,20 +572,7 @@ val nexusRepositoryUrl = provider {
     "${nexusBaseUrl.get().replace(Regex("/+$"), "")}/repository/${repositoryName}/"
 }
 
-publishing {
-    publications {
-        create<MavenPublication>("mavenJava") {
-            from(components["java"])
-            artifact(sourcesJar)
-            groupId = GROUP
-            artifactId = "mcfpp"
-            version = VERSION
-            pom {
-                name.set("mcfpp")
-                description.set("MCFPP is a minecraft function programming language.")
-            }
-        }
-    }
+fun PublishingExtension.configurePublicationRepositories() {
     repositories {
         mavenLocal()
         maven {
@@ -588,6 +588,29 @@ publishing {
                     .orNull
             }
         }
+    }
+}
+
+publishing {
+    publications {
+        create<MavenPublication>("mavenJava") {
+            from(components["java"])
+            artifact(sourcesJar)
+            groupId = GROUP
+            artifactId = "mcfpp"
+            version = VERSION
+            pom {
+                name.set("mcfpp")
+                description.set("MCFPP is a minecraft function programming language.")
+            }
+        }
+    }
+    configurePublicationRepositories()
+}
+
+subprojects {
+    pluginManager.withPlugin("maven-publish") {
+        extensions.configure<PublishingExtension> { configurePublicationRepositories() }
     }
 }
 

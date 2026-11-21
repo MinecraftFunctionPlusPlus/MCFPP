@@ -28,7 +28,7 @@ import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.IntTag
-import top.mcfpp.optimization.ReferenceDescriptorAssignment
+import top.mcfpp.command.CommandTag
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -975,7 +975,8 @@ object StorageAccess {
 
     private fun writeLiteral(path: NBTPath, encoded: String, localReference: Boolean) {
         val command = Command.buildAll("data modify", path, "set value", encoded)
-        emit(if (localReference && !command.isMacro) ReferenceDescriptorAssignment(command.analyze()) else command)
+        emit(if (localReference && !command.isMacro)
+            Command(command.analyze()).tagged(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT) else command)
     }
 
     /** Freeze source codecs/addresses, including partially known containers, before delayed materialization. */

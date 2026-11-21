@@ -195,21 +195,13 @@ MNI source callback 使用新的 `lambdaParameterList` / `lambdaBody`，值捕�
 
 ## 8. Parser 生成与调用接口
 
-Gradle 的 `generateGrammarSource` 使用 ANTLR 4.13.1，生成包 `top.mcfpp.antlr`，输出到：
+Gradle 的 `:mcfpp-syntax:generateGrammarSource` 使用 ANTLR 4.13.1，从 `src/main/antlr/` 生成 `top.mcfpp.antlr` 包。
 
 ```
-build/generated-src/antlr/main/top/mcfpp/antlr
+mcfpp-syntax/build/generated-src/antlr/main/top/mcfpp/antlr
 ```
 
-`compileKotlin` / `compileTestKotlin` 依赖该生成任务。不要手改生成文件。
-
-本地检查（等价于生成任务的核心参数，不写入共享 build 输出）可这样调用：
-
-```bash
-java -jar antlr-4.13.1-complete.jar -package top.mcfpp.antlr -o <out> mcfppLexer.g4
-java -jar antlr-4.13.1-complete.jar -visitor -long-messages \
-  -package top.mcfpp.antlr -lib <grammar-dir> -o <out> mcfppParser.g4
-```
+编译器和语言工具通过 Gradle 依赖使用该模块。生成的类采用 Java 21 字节码，供 IntelliJ 插件在 JBR 21 中加载。需要改动语法时，请编辑 `src/main/antlr/` 下的文法文件。
 
 `LambdaSyntaxTest` 的调用方式：
 

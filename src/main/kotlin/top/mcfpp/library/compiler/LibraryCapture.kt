@@ -740,10 +740,15 @@ internal class LibraryCapture(private val selection: OwnedLibrarySelection) : Co
         return LibraryBinaryWriter().apply { n(tree) }.toByteArray()
     }
 
-    private fun syntaxDependsOnReadonly(node: SemanticNode): Boolean =
-        (node is TypeSyntax.Name && node.use is NameUse.Local && node.use.target in readonlySlots) ||
-        (node is Expression.Name && node.use is NameUse.Local && node.use.target in readonlySlots) ||
-        semanticChildren(node).any(::syntaxDependsOnReadonly)
+    private fun syntaxDependsOnReadonly(node: SemanticNode): Boolean {
+        val use = when (node) {
+            is TypeSyntax.Name -> node.use
+            is Expression.Name -> node.use
+            else -> null
+        }
+        return (use is NameUse.Local && use.target in readonlySlots) ||
+            semanticChildren(node).any(::syntaxDependsOnReadonly)
+    }
     private fun semanticChildren(node: SemanticNode): List<SemanticNode> = when (node) {
         is TypeSyntax.Apply -> listOf(node.base) + node.readonly
         is TypeSyntax.Container -> listOf(node.argument)

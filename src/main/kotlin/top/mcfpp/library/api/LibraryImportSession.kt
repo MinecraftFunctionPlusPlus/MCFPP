@@ -395,14 +395,18 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
     /** Archive-owned builtin snapshots share only immutable protocol nodes, never session state. */
     internal fun stage(source: top.mcfpp.io.LibBinReader.Payload): LibraryModel = guarded {
         check(state == LibraryImportState.OPEN) { "Libraries must all be staged before binding" }
-        val model = source.builtinSnapshot?.decode(source.binary, codec, compatibility) ?: codec.decode(source.binary, compatibility)
-        if (model.importPlan == null) source.builtinPlan?.let {
-            model.importPlan = BuiltinImportPlan.decode(it, source.binary, model)
-        }
-        stageDecoded(model, source.identity, source.resources)
+        val cached = source.builtinSnapshot?.decode(source.binary, codec, compatibility)
+        val model = cached?.model ?: codec.decode(source.binary, compatibility)
+        val importPlan = cached?.plan ?: source.builtinPlan?.let { BuiltinImportPlan.decode(it, source.binary, model) }
+        stageDecoded(model, source.identity, source.resources, importPlan)
     }
 
-    private fun stageDecoded(model: LibraryModel, expectedIdentity: LibraryIdentity?, resources: Map<String, ByteArray>): LibraryModel {
+    private fun stageDecoded(
+        model: LibraryModel,
+        expectedIdentity: LibraryIdentity?,
+        resources: Map<String, ByteArray>,
+        importPlan: BuiltinImportPlan? = null,
+    ): LibraryModel {
         check(state == LibraryImportState.OPEN) { "Libraries must all be staged before binding" }
         val identity = LibraryIdentity(model.manifest.library, model.manifest.classifier)
         if (expectedIdentity != null && identity != expectedIdentity) problem("LIB_DEPENDENCY", "Payload identity differs from the resolved package: $identity")
@@ -410,10 +414,10 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         if (units.keys.any { it.library.coordinate == identity.library.coordinate && it.library.version != identity.library.version })
             problem("LIB_DEPENDENCY", "Multiple versions of one package are not supported")
         validateResourceBytes(model, resources)
-        val keys = model.importPlan?.publicKeys?.values?.toList()
+        val keys = importPlan?.publicKeys?.values?.toList()
             ?: model.declarations.declarations.mapNotNull { it.common.key }.map { TypeTableCodec.declarationKeyBytes(it).toList() }
         if (keys.distinct().size != keys.size) problem("LIB_DECL_CONFLICT", "Duplicate public declaration key")
-        units[identity] = ImportedUnit(identity, model, resources.mapValues { it.value.copyOf() })
+        units[identity] = ImportedUnit(identity, model, resources.mapValues { it.value.copyOf() }, importPlan)
         return model
     }
 
@@ -632,11 +636,16 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         }
     }
 
-    private inner class ImportedUnit(val identity: LibraryIdentity, val model: LibraryModel, val resourceBytes: Map<String, ByteArray>) : StructuredSessionBindings, StatementProjectionBindings, StructuredFunctionSignatures {
+    private inner class ImportedUnit(
+        val identity: LibraryIdentity,
+        val model: LibraryModel,
+        val resourceBytes: Map<String, ByteArray>,
+        private val importPlan: BuiltinImportPlan?,
+    ) : StructuredSessionBindings, StatementProjectionBindings, StructuredFunctionSignatures {
         // Protocol tables are immutable. Build these directories once per import, rather than
         // scanning every declaration for each source environment and every runtime for each head.
         // Keep declaration IDs and table order: overload selection and private names rely on both.
-        private val declarationsByNamespace = model.importPlan?.namespaces?.mapValues { (_, ids) ->
+        private val declarationsByNamespace = importPlan?.namespaces?.mapValues { (_, ids) ->
             ids.map { IndexedValue(it - 1, model.declarations.declarations[it - 1]) }
         } ?: model.declarations.declarations.withIndex().groupBy {
             model.declarations.environment(it.value.common.environment).namespace
@@ -662,7 +671,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         }.toMap()
         private val constantFunctions = arrayListOf<Function>()
         private lateinit var restoredAnnotations: RestoredAnnotations
-        private val lazyPlan = model.importPlan?.takeIf { preparedBuiltinMode && model.manifest.dependencies.isEmpty() }
+        private val lazyPlan = importPlan?.takeIf { preparedBuiltinMode && model.manifest.dependencies.isEmpty() }
         private val deferredCompounds = lazyPlan?.compounds?.values?.filter { it.deferred }?.map { it.declaration }?.toSet().orEmpty()
         fun usesPreparedBuiltin(): Boolean = lazyPlan != null
         private var annotationsReady = false
@@ -670,7 +679,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         private lateinit var annotationCloner: SessionAnnotationCloner
         val publicKeys = model.declarations.declarations.mapIndexedNotNull { index, declaration ->
             declaration.common.key?.takeIf { declaration.common.access != DeclarationAccess.PRIVATE }?.let {
-                (model.importPlan?.publicKeys?.get(index + 1) ?: TypeTableCodec.declarationKeyBytes(it).toList()) to DeclarationId(index + 1L)
+                (importPlan?.publicKeys?.get(index + 1) ?: TypeTableCodec.declarationKeyBytes(it).toList()) to DeclarationId(index + 1L)
             }
         }.toMap()
         private val files = linkedMapOf<EnvironmentId, MCFPPFile>()
@@ -1918,7 +1927,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
                     identities.parameter(identity, DeclarationReference.Local(requireNotNull(record.common.owner)),
                         if (record.role == ValueRole.LAMBDA_PARAMETER) ParameterRole.LAMBDA_TYPE else ParameterRole.READONLY, requireNotNull(record.parameterIndex)))
             } }
-            nativeUnit = NativeLibraryUnit(model.declarations, types, managed).also { it.importPlan = model.importPlan }
+            nativeUnit = NativeLibraryUnit(model.declarations, types, managed).also { it.importPlan = importPlan }
         }
         fun allocateCompounds() {
             model.declarations.declarations.forEachIndexed { index, record -> if (record is NamespaceDeclaration)
@@ -2062,7 +2071,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         }
 
         fun allocateHeads() {
-            val ids = model.importPlan?.signatures?.keys ?: model.declarations.declarations.indices
+            val ids = importPlan?.signatures?.keys ?: model.declarations.declarations.indices
                 .filter { model.declarations.declarations[it] is FunctionDeclaration }.map { it + 1 }
             ids.filter { lazyPlan?.signatures?.get(it)?.owner !in deferredCompounds }
                 .forEach { allocateHead(DeclarationId(it.toLong())) }
@@ -2090,8 +2099,9 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
                         }
                     })
                 val linked = runtimeByDeclaration[DeclarationReference.Local(id)]?.singleOrNull()
+                val result = record.result
                 if (linked?.policy == RuntimePolicy.LINK_ONLY && record.body == null && record.execution == FunctionExecutionKind.ORDINARY &&
-                    record.normal.isEmpty() && record.readonly.isEmpty() && (record.result == null || types.type(record.result) == MCFPPPrivateType.Void)) {
+                    record.normal.isEmpty() && record.readonly.isEmpty() && (result == null || types.type(result) == MCFPPPrivateType.Void)) {
                     val path = linked.resourcePath.substringAfter("/data/")
                     val namespace = path.substringBefore('/')
                     val identifier = path.substringAfter("/function/").removeSuffix(".mcfunction")

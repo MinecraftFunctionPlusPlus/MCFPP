@@ -211,6 +211,15 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             top.mcfpp.analysis.StorageAccess.materialize(value)
     }
 
+    private fun materializeBranchBindings() {
+        Function.currFunction.scope.forEachVar { value ->
+            val binding = value.storageBinding
+            if (binding?.data?.layoutAt(binding.place) != top.mcfpp.analysis.StorageLayout.CompilerOnly) {
+                makeRuntime(value)
+            }
+        }
+    }
+
     private fun visitStatements(
         statements: List<mcfppParser.StatementContext>,
         afterBlock: List<mcfppParser.StatementContext> = emptyList()
@@ -664,9 +673,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                     GlobalScope.localNamespaces[f3.namespace] = Namespace(f3.namespace)
                 GlobalScope.localNamespaces[f3.namespace]!!.scope.addFunction(f3, false)
                 //同样的，外层定义域中的变量可能丢失跟踪，这里处理为强制全部丢失跟踪
-                Function.currFunction.scope.forEachVar {
-                    makeRuntime(it)
-                }
+                materializeBranchBindings()
                 emitContinuation(f3)
                 Function.currFunction = f3
             }
@@ -739,7 +746,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 if(!GlobalScope.localNamespaces.containsKey(f.namespace))
                     GlobalScope.localNamespaces[f.namespace] = Namespace(f.namespace)
                 GlobalScope.localNamespaces[f.namespace]!!.scope.addFunction(f,false)
-                Function.currFunction.scope.forEachVar { makeRuntime(it) }
+                materializeBranchBindings()
                 StorageAccess.flush(StorageAccess.visibleValues(Function.currFunction.scope))
                 emitContinuation(f, exp)
             }
@@ -772,7 +779,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 if (condition) {
                     // A runtime chain registers this branch; a static chain inlines it.
                     if (breakIf == ConditionType.NORMAL) {
-                        Function.currFunction.scope.forEachVar { makeRuntime(it) }
+                        materializeBranchBindings()
                         emitContinuation(f)
                     }
                     //LogProcessor.warn("The condition is always true. ")
@@ -790,7 +797,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 if(!GlobalScope.localNamespaces.containsKey(f.namespace))
                     GlobalScope.localNamespaces[f.namespace] = Namespace(f.namespace)
                 GlobalScope.localNamespaces[f.namespace]!!.scope.addFunction(f,false)
-                Function.currFunction.scope.forEachVar { makeRuntime(it) }
+                materializeBranchBindings()
                 emitContinuation(f, exp)
                 breakIf = ConditionType.NORMAL
             }

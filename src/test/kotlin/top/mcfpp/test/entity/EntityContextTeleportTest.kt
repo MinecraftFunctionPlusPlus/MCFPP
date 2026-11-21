@@ -118,8 +118,7 @@ class EntityContextTeleportTest {
 
     private fun assertCleanFrame(machine: ContextCommandExecutor) {
         assertEquals(73, assertIs<IntTag>(machine.readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
-        assertEquals(1, machine.executedFunctionLines.count { it == "data modify storage mcfpp:system stack_frame prepend value {}" } -
-            machine.executedFunctionLines.count { it == "data remove storage mcfpp:system stack_frame[0]" })
+        assertEquals(1, machine.stackDepth)
     }
 
     private fun compile(entry: String = "main", artifact: Path? = null, action: (Function, Map<String, List<String>>) -> Unit) {

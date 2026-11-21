@@ -91,17 +91,14 @@ class LibraryModel private constructor(
     val resources = if (sharedDecodedGraph) resources else frozen(resources.map { it.copy(sha256 = frozen(it.sha256)) })
     var localReferencesValidated: Boolean = false
         internal set
-    /** Optional build-generated directories, shared only with this exact decoded protocol. */
-    internal var importPlan: top.mcfpp.library.compiler.BuiltinImportPlan? = null
     /** This codec never resolves dependency declarations or makes a runnable compiler session. */
     val requiresDependencyBinding: Boolean get() = manifest.dependencies.isNotEmpty()
 
     /** Only a private, fully decoded builtin snapshot calls this. Compiler declarations, parser
      * projections, providers and language-binding proofs are never included in the cache. */
-    internal fun sessionCopy(): LibraryModel = LibraryModel(manifest, declarations, tables,
+    fun sessionCopy(): LibraryModel = LibraryModel(manifest, declarations, tables,
         syntax.sessionCopy(), annotations, stateCells, runtime, resources, debug, true).also {
         it.localReferencesValidated = localReferencesValidated
-        it.importPlan = importPlan
     }
 }
 

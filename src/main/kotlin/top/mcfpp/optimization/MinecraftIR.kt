@@ -161,6 +161,16 @@ internal fun MinecraftInstruction.Execute.loadsStorageScore(): Boolean {
             (source.target as? MinecraftLocation.Nbt)?.kind == "storage")
 }
 
+/** A source declaration can require its runtime location even when no generated command reads it. */
+internal fun top.mcfpp.model.function.Function.hasRequiredFrameStorage(): Boolean =
+    scope.vars.values.any { value ->
+        val binding = value.storageBinding ?: return@any false
+        val requiresStorage = value.symbol?.forceRuntime == true || binding.data.declarations[binding.place]?.forceRuntime == true
+        requiresStorage &&
+            binding.data.layoutAt(binding.place) is top.mcfpp.analysis.StorageLayout.Nbt &&
+            binding.path.toCommandPart().analyze().startsWith("storage mcfpp:system stack_frame[0].")
+    }
+
 /** Legacy entry scaffolding can also be removed when its body cannot observe a frame. */
 object MinecraftFramePlanning {
     private val localField = Regex("""\.[A-Za-z0-9_+-]+""")

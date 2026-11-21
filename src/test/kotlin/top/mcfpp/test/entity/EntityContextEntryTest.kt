@@ -60,9 +60,7 @@ class EntityContextEntryTest {
 
     private fun ContextCommandExecutor.assertCleanFrame() {
         assertEquals(73, assertIs<IntTag>(readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
-        val pushed = executedFunctionLines.count { it == "data modify storage mcfpp:system stack_frame prepend value {}" }
-        val popped = executedFunctionLines.count { it == "data remove storage mcfpp:system stack_frame[0]" }
-        assertEquals(1, pushed - popped, "Only the driver frame may remain")
+        assertEquals(1, stackDepth, "Only the driver frame may remain")
     }
 
     @Test fun withPosCtxUsesAtAndInheritsTheOriginalExecutor() = compile("""

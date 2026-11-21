@@ -370,7 +370,9 @@ class UnifiedValueContractTest {
         if (!TargetCapabilities.forVersion(Project.config.version)!!.functionReturnRun)
             assertTrue(functions.values.flatten().none { Regex("\\breturn\\s+run\\b").containsMatchIn(it) },
                 "${Project.config.version} does not support return run")
-        return ScoreCommandExecutor(functions.getValue(entry.namespaceID.toString()), functions, targetVersion = Project.config.version).also {
+        val load = functions[Project.projectLoad.namespaceID.toString()].orEmpty()
+        val commands = load + functions.getValue(entry.namespaceID.toString())
+        return ScoreCommandExecutor(commands, functions, targetVersion = Project.config.version).also {
             assertEquals(0, it.stackDepth)
             assertTrue(it.branchGuards.isEmpty())
         }

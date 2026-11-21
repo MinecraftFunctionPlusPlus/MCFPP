@@ -117,11 +117,7 @@ object DatapackCreator {
     private fun renderTag(tag: FunctionTag, data: Path): String {
         val config = Project.config
         if (config.debugInfo || !config.optimization.enabled(PassIds.COMMANDS)) return tag.tagJSON
-        val generated = when (tag) {
-            FunctionTag.TICK -> Project.projectTick
-            FunctionTag.LOAD -> Project.projectInit
-            else -> return tag.tagJSON
-        }
+        val generated = Project.generatedHook(tag) ?: return tag.tagJSON
         val id = generated.namespaceID
         val relative = "${id.namespace}/function/${id.identifier}.mcfunction"
         val file = data.resolve(relative)

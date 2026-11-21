@@ -369,8 +369,8 @@ class DataTemplateParentIdentityMetadataTest {
         assertEquals(0, Project.errorCount)
     }
 
-    @Test fun previousAndFutureVersionsAreRejectedBeforeReadingAnyDeclarationPayload() = isolated { _ ->
-        for (version in listOf(LibraryWire.CURRENT_VERSION - 1, LibraryWire.CURRENT_VERSION + 1)) {
+    @Test fun unsupportedVersionsAreRejectedBeforeReadingAnyDeclarationPayload() = isolated { _ ->
+        for (version in listOf(3L, LibraryWire.CURRENT_VERSION + 1)) {
             Project.init()
             val bytes = LibraryBinaryWriter().apply {
                 rawBytes(byteArrayOf(0x4d, 0x43, 0x46, 0x50, 0x4c, 0x49, 0x42, 0))

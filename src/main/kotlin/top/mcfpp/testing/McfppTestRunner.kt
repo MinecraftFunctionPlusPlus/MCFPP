@@ -216,6 +216,12 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
                         result.filterKeys { it in setOf("passed", "messages", "diagnostics") }.forEach { (key, value) ->
                             appendLine("$key: ${JSON.toJSONString(value).take(2000)}")
                         }
+                        val assertions = (result["outputs"] as? List<*>).orEmpty().asSequence()
+                            .filterIsInstance<Map<*, *>>()
+                            .filter { it["command"] == "tellraw" && it["channel"] == "chat" }
+                            .mapNotNull { it["text"] as? String }
+                            .distinct().take(20)
+                        for (text in assertions) appendLine("Test output: ${text.take(500)}")
                     }
                     appendLine("DSB report: $report")
                     appendLine("DSB command outputs: $outputs")

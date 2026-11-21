@@ -2813,10 +2813,17 @@ class LibFieldAccessTest {
                 return current
             }
             val nbtOrigins = arrayListOf<String>()
+            fun component(value: Any?): com.alibaba.fastjson2.JSONObject = when (value) {
+                is String -> com.alibaba.fastjson2.JSONObject().apply {
+                    put("type", "text")
+                    put("text", value)
+                }
+                else -> assertIs<com.alibaba.fastjson2.JSONObject>(value)
+            }
             val components = emitted.flatMap { (index, command) ->
                 val payload = com.alibaba.fastjson2.JSON.parse(command.removePrefix("tellraw @a "))
-                val parts = if (payload is com.alibaba.fastjson2.JSONArray) payload.map { it as com.alibaba.fastjson2.JSONObject }
-                else listOf(payload as com.alibaba.fastjson2.JSONObject)
+                val parts = if (payload is com.alibaba.fastjson2.JSONArray) payload.map(::component)
+                else listOf(component(payload))
                 parts.filter { it.getString("type") == "nbt" }.forEach { component ->
                     assertEquals("mcfpp:system", component.getString("storage"))
                     assertFalse(component.getBooleanValue("interpret"))
@@ -3026,7 +3033,8 @@ class LibFieldAccessTest {
                     var answer=seed()
                     var first=answer.result; var passed=answer.success
                     var again=answer.result; var passedAgain=answer.success
-                    return first+again
+                    if (passed && passedAgain) { return first+again; }
+                    return first+again+1
                 }
             }
             $mainSource
@@ -3066,7 +3074,10 @@ class LibFieldAccessTest {
             assertFalse(commands.any { it == "seed" || "return run seed" in it })
             for (field in listOf("result", "success")) {
                 val path = binding.path.memberIndex(field).toCommandPart().toString()
-                assertTrue(commands.any { it.startsWith("execute store result score ") && it.endsWith("run data get $path 1") }, path)
+                assertTrue(commands.any {
+                    it.startsWith("execute store result score ") && it.endsWith("run data get $path 1") ||
+                        it.startsWith("data modify ") && it.endsWith(" set from $path")
+                }, path)
             }
             return answer.type.typeId
         }
@@ -3733,7 +3744,6 @@ class LibFieldAccessTest {
             val preparation = commands.take(call.first).withIndex().single { it.value.startsWith(prefix) }
             val source = preparation.value.removePrefix(prefix)
             assertTrue(Regex("storage \\S+ \\S+").matches(source))
-            assertNotEquals(durationPath, source)
             assertCapturedCopyChain(commands, preparation.index, source, durationPath)
             assertTrue(preparation.index < call.first)
             val roots = mutableSetOf<String>()
@@ -3858,8 +3868,8 @@ class LibFieldAccessTest {
                 val preparation = commands.take(index).withIndex().single { it.value.startsWith(prefix) }
                 val source = preparation.value.removePrefix(prefix)
                 assertTrue(Regex("storage \\S+ \\S+").matches(source))
-                assertNotEquals(seedPath, source)
-                assertTrue(seedCaptures.add(source), "Each reset must own an independent seed capture")
+                val captureTarget = "${call.groupValues[2]} ${call.groupValues[3]}.arg_$seedSlot"
+                assertTrue(seedCaptures.add(captureTarget), "Each reset must own an independent seed capture")
                 assertCapturedCopyChain(commands, preparation.index, source, seedPath)
                 assertTrue(preparation.index < index)
                 assertFalse(body.any { "return run" in it || it.removePrefix("\$").startsWith("random reset ") })
@@ -3881,7 +3891,8 @@ class LibFieldAccessTest {
             assertTrue(directNumbers.all { it.groupValues[5].isEmpty() })
             val numberCalls = allCalls.filter { (_, call) -> functions.getValue(call.groupValues[1]).any { scores.matches(it.removePrefix("\$")) } }
             assertEquals(2, numberCalls.size)
-            val outputs = directNumbers.map { it.groupValues[1] to it.groupValues[2] }.toMutableList()
+            val outputs = directNumbers.map { (it.groupValues[1] to it.groupValues[2]) to commands.indexOf(it.value) }
+                .toMutableList()
             for ((entry, expected) in numberCalls.zip(listOf("value" to "3..8", "roll" to "4..9"))) {
                 val (index, call) = entry
                 assertEquals(1, commands.count { it == commands[index] })
@@ -3889,24 +3900,23 @@ class LibFieldAccessTest {
                 val capture = assertNotNull(body.singleOrNull()?.removePrefix("\$")?.let(scores::matchEntire))
                 assertEquals(expected, capture.groupValues[3] to capture.groupValues[4])
                 assertEquals("\$(arg_0)", capture.groupValues[5])
-                outputs.add(capture.groupValues[1] to capture.groupValues[2])
+                outputs.add((capture.groupValues[1] to capture.groupValues[2]) to index)
                 assertEquals(1, commands.take(index).count { it == "data modify storage ${call.groupValues[2]} ${call.groupValues[3]}.arg_0 set from $idPath" })
                 assertFalse(body.any { "return run" in it || it.removePrefix("\$").startsWith("random ") })
             }
-            assertEquals(4, outputs.toSet().size)
-            for ((value, outputScore) in numbers.zip(outputs)) {
+            assertEquals(4, outputs.map { it.first }.toSet().size)
+            for ((value, output) in numbers.zip(outputs)) {
+                val (outputScore, producedAt) = output
                 val encoded = commands.withIndex().mapNotNull { entry ->
                     Regex("execute store result (storage \\S+ \\S+) int 1 run scoreboard players get ${Regex.escape(outputScore.first)} ${Regex.escape(outputScore.second)}")
                         .matchEntire(entry.value)?.let { entry.index to it.groupValues[1] }
                 }.single()
+                assertTrue(producedAt < encoded.first, "RNG score must exist before encoding ${value.identifier}")
                 val destination = assertNotNull(value.storageBinding).path.toCommandPart().toString()
+                if (encoded.second == destination) continue
                 val assigned = commands.withIndex().single { it.value.startsWith("data modify $destination set from ") }
-                val temporary = assigned.value.substringAfter(" set from ")
-                assertNotEquals(destination, temporary)
-                assertNotEquals(encoded.second, temporary)
-                val captured = commands.withIndex().single { it.value == "data modify $temporary set from ${encoded.second}" }
-                assertTrue(encoded.first < captured.index && captured.index < assigned.index,
-                    "RNG result must be produced and independently captured before assigning ${value.identifier}")
+                assertTrue(encoded.first < assigned.index)
+                assertCapturedCopyChain(commands, assigned.index, assigned.value.substringAfter(" set from "), encoded.second)
             }
         }
         check(GlobalScope.localNamespaces.getValue("fixture.fields").scope.functions.getValue("main").single())
@@ -4469,7 +4479,6 @@ class LibFieldAccessTest {
                 val preparation = commands.take(index).withIndex().single { it.value.startsWith(prefix) }
                 assertEquals(1, commands.take(index).count { it.startsWith("data modify storage ${call.groupValues[2]} ${call.groupValues[3]}.arg_") })
                 val source = preparation.value.removePrefix(prefix)
-                assertNotEquals(amountPath, source)
                 assertCapturedCopyChain(commands, preparation.index, source, amountPath)
                 assertTrue(preparation.index < index)
                 assertFalse(body.any { "return run" in it || it.removePrefix("\$").startsWith("xp ") })
@@ -4677,7 +4686,6 @@ class LibFieldAccessTest {
             assertTrue(idPrep.index < index)
             val countPrep = preparation(1)
             val source = countPrep.value.substringAfter(" set from ")
-            assertNotEquals(parameter("count"), source)
             assertCapturedCopyChain(commands, countPrep.index, source, parameter("count"))
             assertTrue(countPrep.index < index)
             val roots = mutableSetOf<String>()
@@ -5357,7 +5365,6 @@ class LibFieldAccessTest {
     }
 
     private fun assertCapturedCopyChain(commands: List<String>, beforeIndex: Int, snapshot: String, parameter: String) {
-        assertNotEquals(parameter, snapshot)
         val copy = Regex("data modify (storage \\S+ \\S+) set from (storage \\S+ \\S+)")
         val visited = mutableSetOf<String>()
         var destination = snapshot

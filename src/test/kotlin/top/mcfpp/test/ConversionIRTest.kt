@@ -135,7 +135,7 @@ class ConversionIRTest {
                 func narrow(value: int): short { return toShort(value); }
                 func narrowByte(value: int): byte { return toByte(value); }
                 func main(){
-                    ${if (legacy) "var ignored = 6 / 2;" else ""}
+                    ${if (legacy) "/say \${1}" else ""}
                     var small = narrow(65535)
                     var tiny = narrowByte(128)
                     external result = toInt(small) + toInt(tiny)

@@ -13,6 +13,8 @@ import top.mcfpp.nbt.tags.CompoundTag
 import java.io.Serializable
 import java.util.*
 
+internal enum class CommandTag { SCORE_LITERAL_ASSIGNMENT, REFERENCE_DESCRIPTOR_ASSIGNMENT }
+
 /**
  * 一条命令。在MCFPP编译过程中，一条命令可能会被分为多个命令片段，由接口`ICommandPart`实现。一个`Command`对象可以包含多个`CommandPart`对象。命令中的片段可以被字符串标签标记，从而能够对命令的某些片段进行替换操作。
  *
@@ -88,6 +90,10 @@ open class Command: Serializable {
     fun hasTag(tag: String): Boolean{
         return tags.contains(tag)
     }
+
+    internal fun hasTag(tag: CommandTag): Boolean = hasTag(tag.name)
+
+    internal fun tagged(tag: CommandTag): Command = apply { tags.add(tag.name) }
 
     /**
      * 将这个命令解析为字符串，同时合并所有的命令片段并清空替换位点

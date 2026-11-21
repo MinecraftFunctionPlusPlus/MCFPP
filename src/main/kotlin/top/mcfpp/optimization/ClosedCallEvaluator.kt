@@ -31,7 +31,17 @@ internal object ClosedCallEvaluator {
         if (!OptimizationPipeline.canEvaluateConstantCalls() || !canEvaluate(function) || function.typedIR != null) return null
         if (receiver == null && function.ownerType != Function.Companion.OwnerType.NONE && function !is TemplateFactory) return null
         val result = Evaluation().invoke(function, arguments, receiver) ?: return null
-        return StorageAccess.literal(function.returnType, result)
+        return StorageAccess.literal(function.returnType, preserveListElementTypes(function.returnType, result))
+    }
+
+    private fun preserveListElementTypes(type: MCFPPType, value: CompilerValue): CompilerValue {
+        val sequence = value as? CompilerValue.Sequence ?: return value
+        val element = when (type) {
+            is MCFPPListType -> type.generic.single()
+            is MCFPPImmutableListType -> type.generic.single()
+            else -> return value
+        }
+        return CompilerValue.Sequence(sequence.elements.map { CompilerValue.Typed(element.typeId, it) })
     }
 
     private fun canEvaluate(function: Function): Boolean =
@@ -113,7 +123,7 @@ internal object ClosedCallEvaluator {
                 charge()
                 val field = declarations[name] ?: unsupported()
                 when {
-                    matches(field.type, value) -> CompilerValue.Typed(field.type.typeId, value)
+                    matches(field.type, value) -> CompilerValue.Typed(field.type.typeId, preserveListElementTypes(field.type, value))
                     value is CompilerValue.Typed && field.type is MCFPPDataTemplateType -> normalize(field.type, value)
                     else -> unsupported()
                 }

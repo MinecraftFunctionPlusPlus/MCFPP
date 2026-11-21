@@ -119,6 +119,7 @@ class ContextCommandExecutor(
 
     private val storage = linkedMapOf<String, MutableMap<String, Tag<*>>>()
     private val frames = arrayListOf<MutableMap<String, Tag<*>>>()
+    val stackDepth: Int get() = frames.size
     private var steps = 0
     private var spawned = 0
     private val recent = ArrayDeque<String>()

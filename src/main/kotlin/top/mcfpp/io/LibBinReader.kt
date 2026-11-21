@@ -2,6 +2,7 @@ package top.mcfpp.io
 
 import top.mcfpp.Project
 import top.mcfpp.library.api.LibraryImportSession
+import top.mcfpp.library.compiler.BuiltinImportPlan
 import top.mcfpp.library.compiler.LibraryIdentity
 import top.mcfpp.library.model.LibraryModel
 import top.mcfpp.library.model.LibraryCompatibility
@@ -18,21 +19,22 @@ import java.util.zip.ZipFile
 object LibBinReader {
     private data class CachedBuiltin(val revision: String, val payload: Payload,
                                      val snapshot: BuiltinSnapshot = BuiltinSnapshot(payload.binary, payload.builtinPlan))
+    internal data class DecodedBuiltin(val model: LibraryModel, val plan: BuiltinImportPlan?)
 
     /** One private archive revision owns its immutable decoded graph. The caller's byte copy
      * is checked before reuse: mutating a Payload can neither poison nor bypass this cache. */
     internal class BuiltinSnapshot(binary: ByteArray, plan: ByteArray? = null) {
         private val binary = binary.copyOf()
         private val plan = plan?.copyOf()
-        private var decoded: LibraryModel? = null
-        @Synchronized fun decode(bytes: ByteArray, codec: LibraryModelCodec, compatibility: LibraryCompatibility): LibraryModel {
-            if (!bytes.contentEquals(binary)) return codec.decode(bytes, compatibility)
-            val model = decoded ?: codec.decode(binary, compatibility).also { model ->
-                plan?.let { model.importPlan = top.mcfpp.library.compiler.BuiltinImportPlan.decode(it, binary, model) }
-                decoded = model
+        private var decoded: DecodedBuiltin? = null
+        @Synchronized fun decode(bytes: ByteArray, codec: LibraryModelCodec, compatibility: LibraryCompatibility): DecodedBuiltin {
+            if (!bytes.contentEquals(binary)) return DecodedBuiltin(codec.decode(bytes, compatibility), null)
+            val snapshot = decoded ?: codec.decode(binary, compatibility).let { model ->
+                DecodedBuiltin(model, plan?.let { BuiltinImportPlan.decode(it, binary, model) })
+                    .also { decoded = it }
             }
-            ManifestCodec.validate(model.manifest, compatibility)
-            return model.sessionCopy()
+            ManifestCodec.validate(snapshot.model.manifest, compatibility)
+            return snapshot.copy(model = snapshot.model.sessionCopy())
         }
     }
     private val builtins = java.util.WeakHashMap<ClassLoader, MutableMap<String, CachedBuiltin>>()

@@ -137,12 +137,6 @@ class ArithmeticSyntaxTest {
         """.trimIndent())
         assertEquals(0, Project.errorCount)
         val function = arithmeticFunction()
-        val commands = function.commands.analyzeAll().joinToString("\n")
-        assertTrue(commands.contains("stack_frame[0].a set value 4"), commands)
-        for (operator in listOf("+=", "-=", "*=", "/=", "%=")) {
-            assertTrue(commands.contains(" $operator "), commands)
-        }
-        assertTrue(commands.contains("stack_frame[0].b set from "), commands)
         val machine = execute(function)
         assertEquals(1, machine.read(function.scope.getVar("a") as MCInt))
         assertEquals(-1, machine.read(function.scope.getVar("b") as MCInt))

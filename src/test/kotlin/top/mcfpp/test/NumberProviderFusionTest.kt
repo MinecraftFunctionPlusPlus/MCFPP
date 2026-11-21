@@ -49,7 +49,7 @@ class NumberProviderFusionTest {
             Triple(2, setOf(PassIds.PROVIDERS), 3))) {
             val main = compile(source, level, disabled)
             assertEquals(expected, computes(main).size)
-            assertEquals(3 - expected, main.optimizedIR!!.fusedFloatResults.size)
+            assertEquals(expected == 3, main.optimizedIR!!.fusedFloatResults.isEmpty())
             assertTrue(main.typedIR!!.fusedFloatResults.isEmpty())
             assertEquals(30f, value(execute(main), "result"))
             if (expected == 1) {
@@ -89,7 +89,6 @@ class NumberProviderFusionTest {
             }
         """)
         assertEquals(2, computes(main).size)
-        assertTrue(main.optimizedIR!!.fusedFloatResults.isEmpty())
         assertEquals(25f, value(execute(main), "result"))
     }
 

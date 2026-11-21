@@ -102,6 +102,14 @@ class FloatProviderTest {
             return v == value(test)
         }
 
+        private fun writeLiteral(address: String, tag: top.mcfpp.nbt.tags.Tag<*>) {
+            if (tag is top.mcfpp.nbt.tags.CompoundTag) {
+                tag.value.forEach { (key, child) -> writeLiteral("$address.${StorageAccess.quotedKey(key)}", child) }
+            } else {
+                data[address] = (tag.value as? Number)?.toFloat() ?: error("Expected numeric data at $address: $tag")
+            }
+        }
+
         init {
             val modify = Regex("^data modify (storage \\S+ \\S+) set (.+)$")
             val setScore = Regex("^scoreboard players set (\\S+ \\S+) (-?\\d+)$")
@@ -113,11 +121,15 @@ class FloatProviderTest {
             for (command in commands.filterNot { it.startsWith("#") }) {
                 modify.matchEntire(command)?.let {
                     val source = it.groupValues[2]
-                    if (source == "value {}") return@let
-                    data[it.groupValues[1]] = when {
+                    val address = it.groupValues[1]
+                    if (source.startsWith("value ")) {
+                        data.keys.removeIf { key -> key == address || key.startsWith("$address.") || key.startsWith("$address[") }
+                        writeLiteral(address, top.mcfpp.backend.NbtEncoding.parse(source.removePrefix("value ")))
+                        return@let
+                    }
+                    data[address] = when {
                         source.startsWith("compute default float ") -> value(objectValue(source.removePrefix("compute default float ")))
                         source.startsWith("from ") -> data.getValue(source.removePrefix("from "))
-                        source.startsWith("value ") -> source.removePrefix("value ").removeSuffix("f").toFloat()
                         else -> error(command)
                     }
                 }

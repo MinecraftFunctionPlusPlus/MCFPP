@@ -249,9 +249,9 @@ class DataInheritanceLibraryMetadataTest {
         assertEquals(listOf("saved", "writer-only"), marker.values)
     }
 
-    @Test fun thePreviousLibraryVersionIsRejectedBeforeAnyDeclarationIsRead() = withLibrary { _ ->
+    @Test fun theUnsupportedLibraryVersionIsRejectedBeforeAnyDeclarationIsRead() = withLibrary { _ ->
         Project.init()
-        val failure = rejectedVersion(LibraryWire.CURRENT_VERSION - 1)
+        val failure = rejectedVersion(3L)
         assertEquals(LibraryFormatCode.UNSUPPORTED, failure.code)
         assertEquals(0, Project.errorCount, "The explicit import API rejects the header through its exception")
         assertTrue(GlobalScope.libNamespaces.isEmpty())

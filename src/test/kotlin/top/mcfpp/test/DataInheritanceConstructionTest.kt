@@ -141,7 +141,13 @@ class DataInheritanceConstructionTest {
         val output = Files.createTempDirectory("mcfpp-factory-parent-export-")
         try {
             val main = compile("""
-                data Parent { var value: int; new(value: int) { return { value } } }
+                data Parent {
+                    var value: int
+                    new(value: int) {
+                        /say parent
+                        return { value }
+                    }
+                }
                 data Child: Parent {
                     new(value: int) { var parent = Parent.new(value); return { value: parent.value } }
                 }
@@ -156,7 +162,9 @@ class DataInheritanceConstructionTest {
             assertTrue(Files.exists(childFile))
             assertTrue(Files.readString(childFile).contains("function ${parent.namespaceID}"))
             assertTrue(Files.readString(parentFile).contains("stack_frame[0].return"))
-            assertEquals(5, execute(main).read(main.scope.getVar("result") as MCInt))
+            val machine = execute(main)
+            assertEquals(5, machine.read(main.scope.getVar("result") as MCInt))
+            assertEquals(listOf("parent"), machine.messages)
         } finally {
             output.toFile().deleteRecursively()
         }

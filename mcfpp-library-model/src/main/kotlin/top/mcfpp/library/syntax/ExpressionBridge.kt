@@ -311,19 +311,13 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
 
     private fun signedIntegral(site: Parser.UnaryExpressionContext): Expression.Literal? {
         if (site.SUB() == null) return null
-        return when (val parsed = top.mcfpp.analysis.IntegralLiteralSyntax.parse(site)) {
-            is top.mcfpp.analysis.IntegralLiteralSyntax.Result.Value -> {
-                val key = when (parsed.type) {
-                    top.mcfpp.type.MCFPPNBTType.Byte -> "byte"
-                    top.mcfpp.type.MCFPPNBTType.Short -> "short"
-                    top.mcfpp.type.MCFPPBaseType.Int -> "int"
-                    top.mcfpp.type.MCFPPNBTType.Long -> "long"
-                    else -> error("Unexpected integral literal type")
-                }
-                val payload = bindings.internConstant(ConstantValue.Integral(parsed.value.value), site)
-                Expression.Literal(scope(site), bindings.internConstant(ConstantValue.Typed(bindings.builtinType(key, site), payload), site))
+        return when (val parsed = IntegralLiteralSyntax.parse(site)) {
+            is IntegralLiteralSyntax.Result.Value -> {
+                val payload = bindings.internConstant(ConstantValue.Integral(parsed.value), site)
+                val type = bindings.builtinType(parsed.kind.typeName, site)
+                Expression.Literal(scope(site), bindings.internConstant(ConstantValue.Typed(type, payload), site))
             }
-            is top.mcfpp.analysis.IntegralLiteralSyntax.Result.Invalid -> unsupported(parsed.diagnostic)
+            is IntegralLiteralSyntax.Result.Invalid -> unsupported(parsed.diagnostic)
             null -> null
         }
     }

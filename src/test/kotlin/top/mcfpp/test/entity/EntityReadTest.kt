@@ -229,8 +229,7 @@ class EntityReadTest {
     }
 
     private fun cleanFrame(machine: ContextCommandExecutor) {
-        assertEquals(1, machine.executedFunctionLines.count { it == "data modify storage mcfpp:system stack_frame prepend value {}" } -
-            machine.executedFunctionLines.count { it == "data remove storage mcfpp:system stack_frame[0]" })
+        assertEquals(1, machine.stackDepth)
     }
 
     private fun fixture(program: String, errors: Boolean = false, action: (Function, Map<String, List<String>>) -> Unit) {

@@ -24,7 +24,7 @@ import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.optimization.RuntimeValues
-import top.mcfpp.optimization.ScoreLiteralAssignment
+import top.mcfpp.command.CommandTag
 import top.mcfpp.optimization.references
 import top.mcfpp.optimization.resultReferences
 import top.mcfpp.type.*
@@ -1062,7 +1062,8 @@ internal class PrimitiveBackend(
             }
             val destination = destinations.getValue(block.id)
             destination.runInFunction { commands.forEachIndexed { index, text ->
-                val command = if (text in literalAssignments) ScoreLiteralAssignment(text) else Command(text)
+                val command = Command(text)
+                if (text in literalAssignments) command.tagged(CommandTag.SCORE_LITERAL_ASSIGNMENT)
                 if (Project.config.debugInfo) {
                     command.debugPointCaptured = true
                     command.debugPoint = debugCommands.entries.lastOrNull { it.key <= index }?.value

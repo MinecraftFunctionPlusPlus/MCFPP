@@ -99,7 +99,8 @@ class RangeIRTest {
         for ((source, name) in listOf(
             """
                 func main(){
-                    var ignored=6/2; var bounds=1 ..
+                    /say ${'$'}{1}
+                    var bounds=1 ..
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
                     }
@@ -107,7 +108,8 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func main(){
-                    var ignored=6/2; var bounds=1.0 .. 2.0
+                    /say ${'$'}{1}
+                    var bounds=1.0 .. 2.0
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
                     }
@@ -115,7 +117,7 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func iterate(bounds: range){
-                    var ignored=6/2
+                    /say ${'$'}{1}
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
                     }
@@ -134,9 +136,12 @@ class RangeIRTest {
 
     @Test fun legacyMaterializationAndIterationUseIndependentExactBounds() {
         MCFPPStringTest.readFromString("""
-            func make(): range { var ignored = 6 / 2; return 16777217 .. 16777218; }
+            func make(): range {
+                /say ${'$'}{1}
+                return 16777217 .. 16777218
+            }
             func main(){
-                var ignored = 6 / 2
+                /say ${'$'}{1}
                 external first = 16777217
                 var bounds = first .. 16777218
                 var constantBounds = 16777217 .. 16777218
