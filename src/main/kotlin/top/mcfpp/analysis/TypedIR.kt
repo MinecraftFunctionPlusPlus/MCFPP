@@ -327,7 +327,10 @@ object FlowAnalysis {
                     state.write(instruction.place, fact)
                     for ((segment, part) in parts) {
                         val child = Place(instruction.place.root, instruction.place.path + segment)
-                        state.write(child, part)
+                        val payload = constants[segment]?.payload
+                        val stored = if (segment is PathSegment.Field && part.state == ValueState.INITIALIZED &&
+                            payload != CompilerValue.NullValue) part.copy(presence = Presence.Present) else part
+                        state.write(child, stored)
                         val source = origin(instruction.parts.getValue(segment))
                         if (source != null) capturedParts.getValue(segment)!!.let { state.copyFrom(it.facts, it.place, child, includeRoot = false) }
                     }
