@@ -45,6 +45,7 @@ sealed interface Instruction {
     data class Promote(val result: Int, val value: ValueRef, val type: TypeId) : Instruction
     data class Convert(val result: Int, val value: ValueRef, val type: TypeId, val place: Place? = null) : Instruction
     data class EnumProjection(val result: Int, val value: ValueRef, val field: EnumField, val place: Place) : Instruction
+    data class TextStyleRead(val result: Int, val value: ValueRef, val style: TextStyle, val place: Place) : Instruction
     data class Elvis(val result: Int, val source: Place, val alternative: ValueRef.Constant, val place: Place) : Instruction {
         internal fun select(value: CompilerValue?): CompilerValue = when (value) {
             null, CompilerValue.NullValue -> alternative.value
@@ -397,6 +398,16 @@ object FlowAnalysis {
                     val constant = if (foldIntrinsics && input != null && descriptor != null)
                         instruction.field.constant(descriptor, input) else null
                     val fact = ValueFacts(TypeKnowledge.Exact(instruction.field.type),
+                        constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
+                    values[instruction.result] = fact
+                    state.write(instruction.place, fact)
+                    origins[instruction.result] = instruction.place
+                    snapshots[instruction.result] = capture(instruction.place)
+                }
+                is Instruction.TextStyleRead -> {
+                    val input = (value(instruction.value).value as? ValueKnowledge.Constant)?.value
+                    val constant = if (foldIntrinsics && input != null) instruction.style.constant(input) else null
+                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.style.type.typeId),
                         constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
                     values[instruction.result] = fact
                     state.write(instruction.place, fact)

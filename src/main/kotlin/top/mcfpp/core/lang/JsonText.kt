@@ -2,6 +2,7 @@ package top.mcfpp.core.lang
 
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.TextStyle
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.lib.ChatComponent
@@ -38,14 +39,12 @@ class JsonText : NBTBasedData {
     override fun clone() = JsonText(this)
     override fun getTempVar() = StorageAccess.capture(this) as JsonText
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        val string = key in setOf("color", "font", "insertion")
-        if (!string && key !in setOf("bold", "italic", "underlined", "strikethrough", "obfuscated"))
-            return super.getMemberVar(key, accessModifier)
-        val field = (if (string) MCFPPBaseType.String else MCFPPBaseType.Bool).buildUnConcrete(key)
+        val style = TextStyle.named(key) ?: return super.getMemberVar(key, accessModifier)
+        val field = style.type.buildUnConcrete(key)
         field.isConst = isConst
         val property = Property(key, object : AbstractAccessor() {
             override fun getter(caller: CanSelectMember, field: Var<*>): Var<*> =
-                top.mcfpp.backend.StandardTextOperations.readStyle(this@JsonText, key)
+                top.mcfpp.backend.StandardTextOperations.readStyle(this@JsonText, style)
         }, object : AbstractMutator() {
             override fun setter(caller: CanSelectMember, field: Var<*>, b: Var<*>): Var<*> {
                 val changed = top.mcfpp.backend.StandardTextOperations.withField(this@JsonText, key, b)

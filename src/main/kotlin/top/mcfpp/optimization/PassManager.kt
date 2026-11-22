@@ -145,6 +145,12 @@ internal object IRVerifier {
                     "Invalid enum projection"
                 }
             }
+            for (read in block.instructions.filterIsInstance<Instruction.TextStyleRead>()) {
+                require(read.value.type == top.mcfpp.type.MCFPPBaseType.JsonText.typeId &&
+                    read.place.path.isEmpty() && ir.declarations[read.place.root]?.declaredType == read.style.type.typeId) {
+                    "Invalid text style read"
+                }
+            }
             for (read in block.instructions.filterIsInstance<Instruction.Elvis>()) {
                 val field = optionalField(read.source)
                 require(field?.optional == true && field.readable && field.type.typeId == read.alternative.type &&

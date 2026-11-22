@@ -456,6 +456,19 @@ internal class PrimitiveBackend(
         materializedPlaces.add(instruction.place)
     }
 
+    private fun readTextStyle(instruction: Instruction.TextStyleRead) {
+        val type = instruction.style.type.typeId
+        if (!runtime(ValueRef.Result(type, instruction.result))) return
+        val input = (instruction.value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+            ?: internal("text_style_input_${instruction.result}").also { encode(it, instruction.value) }
+        val destination = path(instruction.place)
+        encode(destination, ValueRef.Constant(type, instruction.style.default))
+        emit(Commands.dataSetFrom(destination, input.intIndex(0).memberIndex(instruction.style.key)))
+        nbtResults[instruction.result] = destination
+        initialized.add(instruction.place)
+        materializedPlaces.add(instruction.place)
+    }
+
     private fun elvis(instruction: Instruction.Elvis) {
         if (!runtime(ValueRef.Result(instruction.alternative.type, instruction.result))) return
         val source = address(instruction.source)
@@ -925,7 +938,7 @@ internal class PrimitiveBackend(
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
                 it is Instruction.Call && callUsesScratch(it) ||
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
-                it is Instruction.EnumProjection || it is Instruction.Elvis ||
+                it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
@@ -1054,6 +1067,7 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.Convert -> convert(instruction)
                 is Instruction.EnumProjection -> enumProjection(instruction)
+                is Instruction.TextStyleRead -> readTextStyle(instruction)
                 is Instruction.Elvis -> elvis(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)
                 is Instruction.CaptureKey -> {

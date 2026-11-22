@@ -15,6 +15,33 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class TextStandardLibraryTest {
+    @Test fun styleReadsUseTypedValuesAndKeepDefaultsForMissingFields() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func main() {
+                external source: text = Text.of("styled").color("gold").bold()
+                external color = source.color
+                external font = source.font
+                external bold = source.bold
+                external italic = source.italic
+                /data modify storage fixture:text color set from storage mcfpp:system stack_frame[0].color
+                /data modify storage fixture:text font set from storage mcfpp:system stack_frame[0].font
+                /data modify storage fixture:text bold set from storage mcfpp:system stack_frame[0].bold
+                /data modify storage fixture:text italic set from storage mcfpp:system stack_frame[0].italic
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val styles = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.Instruction.TextStyleRead>()
+        assertEquals(listOf("color", "font", "bold", "italic"), styles.map { it.style.key })
+        val machine = executePublishedFunctions(main)
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("gold"), machine.readNbt("fixture:text", "color"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("minecraft:default"), machine.readNbt("fixture:text", "font"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.ByteTag(1), machine.readNbt("fixture:text", "bold"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.ByteTag(0), machine.readNbt("fixture:text", "italic"))
+    }
+
     @Test fun ordinaryFunctionParametersAndReturnsPreserveStructuredTextPayloads() {
         MCFPPStringTest.readFromString("""
             import mcfpp.lang:*

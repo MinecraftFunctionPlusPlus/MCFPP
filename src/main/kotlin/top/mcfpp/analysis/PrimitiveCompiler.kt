@@ -1884,6 +1884,14 @@ object PrimitiveCompiler {
             val receiver = boundValue(source)
             val name = context.Identifier().text
             val declared = types[receiver.type]
+            if (declared == MCFPPBaseType.JsonText) {
+                val style = TextStyle.named(name) ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                val result = nextResult++
+                val type = style.type.typeId
+                val place = memberResult(context, result, type, runtime(receiver))
+                instructions += Instruction.TextStyleRead(result, receiver, style, place)
+                return indexed(context, initialValue = ValueRef.Result(type, result))
+            }
             if (declared is MCFPPEnumType) {
                 val field = EnumField.entries.firstOrNull { it.sourceName == name }
                     ?: unsupported(Fallback.MEMBER_ACCESS, context)

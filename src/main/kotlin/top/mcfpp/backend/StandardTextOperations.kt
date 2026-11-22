@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.TextStyle
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.command.TargetCapabilities
@@ -142,20 +143,14 @@ object StandardTextOperations {
         "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white")
     internal fun validColor(value: String) = value in colors || value.matches(Regex("#[0-9a-fA-F]{6}"))
 
-    fun readStyle(source: JsonText, key: String): Var<*> {
-        val fallback: Var<*> = when (key) {
-            "color" -> MCString(StringTag("white"))
-            "font" -> MCString(StringTag("minecraft:default"))
-            "insertion" -> MCString(StringTag(""))
-            else -> ScoreBool(false)
-        }
+    fun readStyle(source: JsonText, style: TextStyle): Var<*> {
+        val fallback = StorageAccess.literal(style.type, style.default)
         val components = StorageAccess.constantEncoding(source) as? ListTag
         if (components != null) {
-            val tag = (components.firstOrNull() as? CompoundTag)?.get(key) ?: return fallback
-            return if (fallback is ScoreBool) ScoreBool((tag.toJava() as Number).toInt() != 0) else MCString(tag as StringTag)
+            return style.read(components)?.let { StorageAccess.literal(style.type, it) } ?: fallback
         }
         StorageAccess.materialize(source)
-        val path = field(source, key)
+        val path = field(source, style.key)
         if (fallback is ScoreBool) {
             Function.addCommand("scoreboard players set ${fallback.name} ${fallback.boolObject} 0")
             emit(Command("execute if data").build(path.toCommandPart()).build("store result score ${fallback.name} ${fallback.boolObject} run data get")

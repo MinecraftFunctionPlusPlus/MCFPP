@@ -146,6 +146,10 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             val input = value(instruction.value) ?: return null
                             results[instruction.result] = instruction.field.constant(enum, input) ?: return null
                         }
+                        is Instruction.TextStyleRead -> {
+                            val input = value(instruction.value) ?: return null
+                            results[instruction.result] = instruction.style.constant(input) ?: return null
+                        }
                         is Instruction.Elvis -> {
                             val snapshot = read(Place(instruction.source.root)) as? CompilerValue.Typed ?: return null
                             val record = snapshot.payload as? CompilerValue.Record ?: return null
