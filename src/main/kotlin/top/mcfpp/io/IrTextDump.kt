@@ -93,7 +93,8 @@ internal object IrTextDump {
                     val line = when (instruction) {
                         is Instruction.Declare -> "declare ${symbol(instruction.symbol.id)}: ${type(instruction.symbol.declaredType)}" + if (instruction.symbol.forceRuntime) " [runtime]" else ""
                         is Instruction.Read -> "%${instruction.result} = read ${place(instruction.place)}: ${type(instruction.type)}"
-                        is Instruction.Write -> "write ${place(instruction.place)} <- ${value(instruction.value)}"
+                        is Instruction.Write -> if (instruction.removesField) "remove ${place(instruction.place)}"
+                            else "write ${place(instruction.place)} <- ${value(instruction.value)}"
                         is Instruction.CaptureIndex -> "%${instruction.result} = capture-index ${value(instruction.value)} in ${place(instruction.container.place)}"
                         is Instruction.CaptureKey -> "%${instruction.result} = capture-key ${value(instruction.value)}"
                         is Instruction.Binary -> "%${instruction.result} = ${instruction.operation} ${value(instruction.left)}, ${value(instruction.right)}: ${type(instruction.type)}" +

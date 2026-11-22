@@ -926,6 +926,15 @@ object PrimitiveCompiler {
                 else -> return null
             }
             val target = singleExpression<Parser.VarWithSelectorContext>(operand) ?: return null
+            val (base, field) = optionalMember(target) ?: return null
+            read(base)
+            val place = place(base).field(field.name)
+            val present = if (operation == "!=") whenTrue else whenFalse
+            val absent = if (operation == "!=") whenFalse else whenTrue
+            return Terminator.PresenceBranch(place, register(field.type).typeId, present, absent)
+        }
+
+        private fun optionalMember(target: Parser.VarWithSelectorContext, writing: Boolean = false): Pair<Symbol, ObjectFieldContract>? {
             val selector = target.selector().singleOrNull() ?: return null
             if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty()) return null
             val selected = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return null
@@ -933,17 +942,30 @@ object PrimitiveCompiler {
             if (property.propertyOperatorExpression().isNotEmpty()) return null
             val primary = property.primary()
             val base = if (primary.THIS() != null) receiver else
-                primary.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.let { lookup(it.Identifier().text, it) }
+                primary.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() && it.Identifier().text in visible }
+                    ?.let { lookup(it.Identifier().text, it) }
             base ?: return null
             val type = types[base.declaredType] as? MCFPPDataTemplateType ?: return null
             val field = TypeCompositions.objectShape(type)?.fieldsByName?.get(selected.Identifier().text)
-                ?.takeIf { it.optional && it.readable } ?: return null
-            if (type !is MCFPPObjectType) storedTemplateField(type, field.name, selected, allowOptional = true)
+                ?.takeIf { it.optional && if (writing) it.writable && it.kind == ObjectMemberKind.VAR else it.readable }
+                ?: return null
+            if (type !is MCFPPObjectType) storedTemplateField(type, field.name, selected, writing, allowOptional = true)
+            return base to field
+        }
+
+        private fun writeOptionalField(target: Parser.VarWithSelectorContext, assignment: Parser.StatementExpressionContext): Boolean {
+            if (assignment.assignmentOperator().text != "=") return false
+            val (base, field) = optionalMember(target, writing = true) ?: return false
             read(base)
-            val place = place(base).field(field.name)
-            val present = if (operation == "!=") whenTrue else whenFalse
-            val absent = if (operation == "!=") whenFalse else whenTrue
-            return Terminator.PresenceBranch(place, register(field.type).typeId, present, absent)
+            val destination = location(base).child(PathSegment.Field(field.name))
+            val type = register(field.type).typeId
+            val source = assignment.expression()
+            val value = if (singleExpression<Parser.ValueContext>(source)?.NULL() != null)
+                ValueRef.Constant(type, CompilerValue.NullValue)
+            else assignmentValue(assignment, destination, type, field.name)
+            instructions += Instruction.Write(destination.place, value, location = destination,
+                declaration = base, rebindsDeclaration = false, optionalField = true)
+            return true
         }
         private fun conditional(context: Parser.IfStatementContext) {
             val merge = newBlock()
@@ -1257,6 +1279,7 @@ object PrimitiveCompiler {
             if (assignment != null) {
                 val target = assignment.varWithSelector()
                 if (target == null) { expression(assignment.expression()); return }
+                if (writeOptionalField(target, assignment)) return
                 if (receiver != null) {
                     val selected = receiverSelection(target)
                     if (selected != null) {

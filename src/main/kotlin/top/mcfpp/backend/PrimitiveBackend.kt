@@ -1017,6 +1017,12 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.Write -> {
                     if (instruction.place.root in unmaterializedFloats) continue
+                    if (instruction.removesField) {
+                        materializedPlaces.add(instruction.place)
+                        initialized.remove(instruction.place)
+                        emit(Command("data remove").build(address(instruction.location).toCommandPart()))
+                        continue
+                    }
                     if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
                         materializedPlaces.add(instruction.place)
                         encode(address(instruction.location), instruction.value)

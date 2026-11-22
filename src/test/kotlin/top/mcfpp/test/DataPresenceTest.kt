@@ -113,6 +113,8 @@ class DataPresenceTest {
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
         val read = requireNotNull(functions.getValue("read").single().typedIR)
         assertTrue(read.blocks.any { it.terminator is top.mcfpp.analysis.Terminator.PresenceBranch })
+        val consume = requireNotNull(functions.getValue("consume").single().typedIR)
+        assertTrue(consume.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Write>().any { it.removesField })
         val main = functions.getValue("main").single()
         assertEquals(8, executePublishedFunctions(main).read(main.scope.getVar("result") as MCInt))
         val rejected = compilerDiagnostics {

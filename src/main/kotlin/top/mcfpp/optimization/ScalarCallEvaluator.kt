@@ -117,6 +117,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             results[instruction.result] = typedValue(read(instruction.place), instruction.type) ?: return null
                         }
                         is Instruction.Write -> {
+                            if (instruction.removesField) return null
                             val symbol = local(instruction.place) ?: return null
                             if (symbol.forceRuntime || instruction.location != Location(instruction.place)) return null
                             locals[symbol.id] = typedValue(value(instruction.value), symbol.declaredType) ?: return null

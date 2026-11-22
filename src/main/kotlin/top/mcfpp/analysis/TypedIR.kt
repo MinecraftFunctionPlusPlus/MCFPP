@@ -20,7 +20,10 @@ sealed interface Instruction {
     data class StaticRead(val result: Int, val storage: StorageLayout.Nbt, val type: TypeId, val place: Place) : Instruction
     data class StaticWrite(val storage: StorageLayout.Nbt, val type: TypeId, val value: ValueRef) : Instruction
     data class Write(val place: Place, val value: ValueRef, val containerType: TypeId? = null, val location: Location = Location(place),
-                     val declaration: Symbol? = null, val rebindsDeclaration: Boolean = true) : Instruction
+                     val declaration: Symbol? = null, val rebindsDeclaration: Boolean = true,
+                     val optionalField: Boolean = false) : Instruction {
+        val removesField: Boolean get() = optionalField && (value as? ValueRef.Constant)?.value == CompilerValue.NullValue
+    }
     data class CaptureIndex(val result: Int, val value: ValueRef, val container: Location) : Instruction
     data class CaptureKey(val result: Int, val value: ValueRef) : Instruction
     data class MapMember(val operation: MapOperation, val receiver: Location, val type: TypeId,
@@ -215,7 +218,12 @@ object FlowAnalysis {
                     val incoming = value(instruction.value)
                     if (incoming.state != ValueState.INITIALIZED) continue
                     state.forgetDescendants(resolved)
-                    state.write(resolved, incoming)
+                    val stored = when {
+                        instruction.removesField -> incoming.copy(value = ValueKnowledge.Unknown, presence = Presence.Absent)
+                        instruction.optionalField -> incoming.copy(presence = Presence.Present)
+                        else -> incoming
+                    }
+                    state.write(resolved, stored)
                     if (source != null) state.copyFrom(frozen!!.facts, frozen.place, resolved, includeRoot = false)
                 }
                 is Instruction.CaptureIndex -> values[instruction.result] = value(instruction.value)
