@@ -132,10 +132,14 @@ class PrimitiveIRTest {
                 var mode: Mode
                 new(mode: Mode) { return {mode} }
             }
+            func echo(choice: Mode): Mode { return choice }
+            func selected(): Mode { return Mode.active }
             func main() {
                 external mode: Mode = Mode.active
-                var value = Setting(mode)
+                var value = Setting(echo(mode))
+                var selectedValue = selected()
                 /data modify storage fixture:settings result set from storage mcfpp:system stack_frame[0].value
+                /data modify storage fixture:settings selectedMode set from storage mcfpp:system stack_frame[0].selectedValue
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
@@ -146,11 +150,15 @@ class PrimitiveIRTest {
             .filterIsInstance<Instruction.Construct>().single()
         assertEquals(setting.getType().typeId, record.type)
         val main = scope.functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        assertNotNull(scope.functions.getValue("echo").single().typedIR)
+        assertNotNull(scope.functions.getValue("selected").single().typedIR)
         val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
             FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
         val result = machine.readNbt("fixture:settings", "result") as? top.mcfpp.nbt.tags.CompoundTag
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), assertNotNull(result)["mode"])
         assertEquals(null, result["index"])
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readNbt("fixture:settings", "selectedMode"))
         assertEquals(0, machine.stackDepth)
     }
 

@@ -93,23 +93,20 @@ object PrimitiveCompiler {
         function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !parameterType(function, it.type) } ||
+        function.normalParams.any { !parameterType(it.type) } ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) &&
             nominalShape(function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
     }
 
-    private fun parameterType(function: Function, type: MCFPPType): Boolean =
-        supportedType(type) || function is TemplateFactory && runtimeEnum(type) || nominalShape(type) != null
-
-    private fun runtimeEnum(type: MCFPPType): Boolean = type is MCFPPEnumType && type.hasRuntimeRepresentation
+    private fun parameterType(type: MCFPPType): Boolean = supportedType(type) || nominalShape(type) != null
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
         if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
             type.template is GenericDataTemplate || type.template.isEntityTemplate || !type.hasRuntimeRepresentation
         ) return null
         return TypeCompositions.objectShape(type)?.takeIf { shape ->
-            shape.fields.all { (supportedType(it.type) || runtimeEnum(it.type)) && it.kind == ObjectMemberKind.VAR }
+            shape.fields.all { supportedType(it.type) && it.kind == ObjectMemberKind.VAR }
         }
     }
 
@@ -524,7 +521,7 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard)
+            if (!parameterType(type) && type !== MCFPPPrivateType.Wildcard)
                 unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
@@ -1393,7 +1390,8 @@ object PrimitiveCompiler {
         private fun binary(operation: String, sourceLeft: ValueRef, sourceRight: ValueRef): ValueRef {
             var left = boundValue(sourceLeft)
             var right = boundValue(sourceRight)
-            if (types[left.type] is MCFPPDataTemplateType || types[right.type] is MCFPPDataTemplateType)
+            fun hasMemberOperator(value: ValueRef): Boolean = types[value.type] is MCFPPDataTemplateType || types[value.type] is MCFPPEnumType
+            if (hasMemberOperator(left) || hasMemberOperator(right))
                 unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported(Fallback.UNSUPPORTED_OPERATOR)
@@ -1536,21 +1534,33 @@ object PrimitiveCompiler {
             val selector = node.selector().firstOrNull() ?: return null
             if (selector.memberKeyword()?.text != "new") return null
             val call = KeywordMemberCalls.call(selector) ?: return null
+            val owner = (staticQualifier(node) as? MCFPPDataTemplateType)?.template ?: return null
+            return owner to call
+        }
+
+        private fun enumMember(node: Parser.VarWithSelectorContext): ValueRef.Constant? {
+            val selector = node.selector().firstOrNull()?.`var`()?.varWithSuffix() ?: return null
+            if (selector.identifierSuffix().isNotEmpty()) return null
+            val type = staticQualifier(node) as? MCFPPEnumType ?: return null
+            val member = type.enum.members[selector.Identifier().text] ?: unsupported(Fallback.MEMBER_ACCESS, selector)
+            return ValueRef.Constant(register(type).typeId, type.snapshot(member).payload)
+        }
+
+        private fun staticQualifier(node: Parser.VarWithSelectorContext): MCFPPType? {
             val property = node.jvmAccessExpression().propertyOperator()
             if (property.propertyOperatorExpression().isNotEmpty()) return null
             val primary = property.primary()
-            val descriptor = primary.type()?.let(::type) ?: primary.`var`()?.varWithSuffix()?.let { name ->
+            return primary.type()?.let(::type) ?: primary.`var`()?.varWithSuffix()?.let { name ->
                 if (name.identifierSuffix().isNotEmpty()) return null
                 val identifier = name.Identifier().text
                 when (val binding = StructuredBindings.name(name, function)) {
                     is StructuredNameBinding.Type -> binding.type
                     null -> if (identifier in visible || function.scope.getVar(identifier) != null) null
                         else function.scope.getType(identifier) ?: GlobalScope.getTemplate(null, identifier)?.getType()
+                            ?: GlobalScope.getEnum(null, identifier)?.getType()
                     else -> null
                 }
             }
-            val owner = (descriptor as? MCFPPDataTemplateType)?.template ?: return null
-            return owner to call
         }
         private fun memberResult(context: ParserRuleContext, result: Int, type: TypeId, runtime: Boolean): Place {
             if (runtime) runtimeResults.add(result)
@@ -1810,8 +1820,9 @@ object PrimitiveCompiler {
                 if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) unsupported(Fallback.OPTIONAL_OPERATOR, node)
                 if (initializerFields != null && node.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node)
                 val factory = staticFactory(node)
-                val value = factory?.let { (owner, syntax) -> call(syntax, owner) } ?: expression(node.jvmAccessExpression())
-                val selectors = if (factory == null) node.selector() else node.selector().drop(1)
+                val leading = factory?.let { (owner, syntax) -> call(syntax, owner) } ?: enumMember(node)
+                val value = leading ?: expression(node.jvmAccessExpression())
+                val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->
                     val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
                     if (selected.functionCall() != null) member(receiver, selected.functionCall())

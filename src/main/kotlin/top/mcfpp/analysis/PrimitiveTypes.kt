@@ -21,6 +21,7 @@ internal object PrimitiveTypes {
     fun commandArgument(type: TypeId) = type in commandTypes
 
     fun supportedType(type: MCFPPType): Boolean = when (type) {
+        is MCFPPEnumType -> type.hasRuntimeRepresentation
         is MCFPPObjectType -> type.fields.all { supportedType(it.type) }
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
             it === MCFPPPrivateType.Wildcard || supportedType(it)
