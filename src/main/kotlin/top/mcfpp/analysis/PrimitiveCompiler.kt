@@ -95,14 +95,19 @@ object PrimitiveCompiler {
     }
 
     private fun parameterType(function: Function, type: MCFPPType): Boolean =
-        supportedType(type) || function is TemplateFactory && type is MCFPPEnumType && type.hasRuntimeRepresentation
+        supportedType(type) || function is TemplateFactory && runtimeEnum(type)
+
+    private fun runtimeEnum(type: MCFPPType): Boolean = type is MCFPPEnumType && type.hasRuntimeRepresentation
 
     private fun factoryShape(function: Function, type: MCFPPType): MCFPPObjectType? {
-        if (function !is TemplateFactory || type !is MCFPPDataTemplateType || type != function.returnType ||
-            !TemplateLiteralSupport.isTemplateLiteralType(type) || !type.hasRuntimeRepresentation
-        ) return null
+        if (function !is TemplateFactory || type != function.returnType) return null
+        return nominalShape(type)
+    }
+
+    private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
+        if (!TemplateLiteralSupport.isTemplateLiteralType(type) || !type.hasRuntimeRepresentation) return null
         return TypeCompositions.objectShape(type)?.takeIf { shape ->
-            shape.fields.all { parameterType(function, it.type) && it.kind == ObjectMemberKind.VAR }
+            shape.fields.all { (supportedType(it.type) || runtimeEnum(it.type)) && it.kind == ObjectMemberKind.VAR }
         }
     }
 
@@ -511,7 +516,7 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard && factoryShape(function, type) == null)
+            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard && nominalShape(type) == null)
                 unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
@@ -966,7 +971,8 @@ object PrimitiveCompiler {
                 checkOrdinary(boundValue(value))
                 val view = value is ValueRef.Result && value.instruction in views
                 if (view && value.type !in setOf(float, MCFPPBaseType.Range.typeId) &&
-                    types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null
+                    types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null &&
+                    types[value.type]?.let(::nominalShape) == null
                 ) unsupported(Fallback.UNSUPPORTED_CAST, declaration)
                 val type = declared ?: value.type
                 if (type !in types) invalid("A void expression cannot initialize a value")
@@ -1573,14 +1579,19 @@ object PrimitiveCompiler {
                 val source = try { expression(node.unaryExpression()) } finally { expectedLiteral = previous }
                 if (targetDescriptor == null) source else {
                     val target = targetDescriptor.typeId
+                    val nominal = nominalShape(targetDescriptor)
                     if (!FloatProviders.enabled && target == float && boundValue(source).type in
                         setOf(int, bool, MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId)) unsupported(Fallback.UNSUPPORTED_CAST, node)
                     if (target !in setOf(int, bool, float, MCFPPBaseType.Range.typeId, MCFPPNBTType.NBT.typeId) &&
-                        types[target] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(target) == null
+                        types[target] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(target) == null && nominal == null
                     ) unsupported(Fallback.UNSUPPORTED_CAST, node)
                     val place = (source as? ValueRef.Result)?.let { origins[it.instruction] } ?: unsupported(Fallback.UNSUPPORTED_CAST, node)
                     val sourceType = (source as? ValueRef.Result)?.let { sourceTypes[it.instruction] } ?: source.type
                     if (nbt(target) && !nbt(sourceType)) unsupported(Fallback.UNSUPPORTED_CAST, node)
+                    // A fresh literal has no other aliases. Its proven NBT shape can be copied to a local.
+                    if (nominal != null && (!TemplateLiteralSupport.isCompoundLiteral(node.unaryExpression()) ||
+                            types[sourceType]?.let { TypeRelations.isSubtype(it, targetDescriptor) } != true)
+                    ) unsupported(Fallback.UNSUPPORTED_CAST, node)
                     if (sourceType != any) {
                         val relation = top.mcfpp.type.TypeRelations.checkReinterpretation(types.getValue(sourceType), types.getValue(target))
                         if (relation is top.mcfpp.type.ReinterpretationCompatibility.Result.Unproven)

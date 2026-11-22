@@ -17,6 +17,31 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun aFreshRecordTemplateViewPreservesItsPayloadAndLexicalScopes() {
+        MCFPPStringTest.readFromString("""
+            data Payload { var values: list<int>; }
+            func main() {
+                var payload = {values: [2, 9]} as Payload
+                external depth = 99
+                external inner = 0
+                if (depth == 99) {
+                    var depth = 7
+                    inner = depth
+                }
+                external outer = depth
+                /data modify storage fixture:views payload set from storage mcfpp:system stack_frame[0].payload
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        assertTrue(assertNotNull(main.typedIR).blocks.any { block -> block.instructions.any { it is Instruction.View } })
+        val machine = execute(main)
+        assertEquals(7, machine.read(main.scope.getVar("inner") as MCInt))
+        assertEquals(99, machine.read(main.scope.getVar("outer") as MCInt))
+        val values = machine.readNbt("fixture:views", "payload.values") as? top.mcfpp.nbt.tags.collection.ListTag
+        assertEquals(listOf(2, 9), assertNotNull(values).map { (it as top.mcfpp.nbt.tags.primitive.IntTag).value })
+    }
+
     @Test fun templateFactoryConveysTheEnumValueAndOmitsOptionalFields() {
         MCFPPStringTest.readFromString("""
             enum Mode { active = 7 }
