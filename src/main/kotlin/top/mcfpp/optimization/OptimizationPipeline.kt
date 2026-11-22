@@ -300,7 +300,8 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
                 val transfers = if (target?.optimizedScalar == true)
                     ordinary(count = i.arguments.size + if (i.result != null) 1 else 0)
                 else ordinary(model.storage, i.arguments.size * 2 + (if (i.result != null) 3 else 0) +
-                    (if (target?.optimizedStaticFrame == null) 2 else 0) + (if (i.receiver != null) 2 else 0))
+                    (if (target?.optimizedStaticFrame == null) 2 else 0) + (if (i.receiver != null) 2 else 0) +
+                    (if (i.receiverDestination != null) 1 else 0))
                 ordinary() + transfers + body
             }
             is Instruction.RawCommand -> i.literal?.let(::command)

@@ -201,10 +201,16 @@ class PrimitiveIRTest {
         val call = readGauge.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>().single()
         assertEquals(readAdjusted.declarationId, call.declaration)
         assertNotNull(call.receiver)
-        assertTrue(assertNotNull(members.getValue("advance").single().typedIR).blocks.any { block ->
+        val advance = members.getValue("advance").single()
+        assertTrue(assertNotNull(advance.typedIR).blocks.any { block ->
             block.instructions.any { it is Instruction.Write && it.place.path.isNotEmpty() }
         })
         val main = scope.functions.getValue("main").single()
+        val update = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.Call>().single { it.declaration == advance.declarationId }
+        val receiver = assertNotNull(update.receiverDestination)
+        val effect = update.effect as top.mcfpp.analysis.Effect.Writes
+        assertEquals(setOf(receiver.field("reading")), effect.places)
         val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
             FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
         assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))

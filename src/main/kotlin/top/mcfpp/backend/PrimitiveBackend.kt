@@ -704,6 +704,11 @@ internal class PrimitiveBackend(
             val destination = internal("result_$id", if (staticTarget == null) 1 else 0)
             emit(Commands.dataSetFrom(destination, calleeFrame(target).memberIndex("return")))
         }
+        instruction.receiverDestination?.let { destination ->
+            emit(Commands.dataSetFrom(address(Location(destination, frameOffset = 1)), calleeFrame(target).memberIndex("this")))
+            initialized.add(destination)
+            materializedPlaces.add(destination)
+        }
         if (staticTarget == null) emit(Commands.stackOut())
         restoreRegisters(saved)
         if (instruction.result != null) bindCallResult(instruction, internal("result_$id"))
@@ -803,7 +808,10 @@ internal class PrimitiveBackend(
         for (block in reachable) for (instruction in block.instructions) {
             if (instruction is Instruction.Read && ((facts.values[block.id to instruction.result]?.value !is ValueKnowledge.Constant) || instruction.result in backendRuntime)) storagePlaces.add(instruction.place)
             if (block.id != 0 && instruction is Instruction.Write) storagePlaces.add(instruction.place)
-            if (instruction is Instruction.Call && instruction.effect is Effect.Writes) storagePlaces.addAll(instruction.effect.places)
+            if (instruction is Instruction.Call && instruction.effect is Effect.Writes) {
+                storagePlaces.addAll(instruction.effect.places)
+                instruction.receiverDestination?.let(storagePlaces::add)
+            }
         }
         for (block in reachable) for (instruction in block.instructions.filterIsInstance<Instruction.Write>()) {
             if (instruction.place.root in unmaterializedFloats) continue

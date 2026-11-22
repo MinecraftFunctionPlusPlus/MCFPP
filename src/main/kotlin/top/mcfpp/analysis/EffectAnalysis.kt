@@ -271,8 +271,15 @@ object EffectAnalysis {
 
     fun callEffect(call: Instruction.Call, functions: Map<SymbolId, TypedIR>, effects: Map<SymbolId, Effect>): Effect {
         if (call.provisional) return Effect.Unknown
-        if (call.declaration !in functions) return call.effect
-        return effects[call.declaration] ?: Effect.Unknown
+        val function = functions[call.declaration] ?: return call.effect
+        val effect = effects[call.declaration] ?: Effect.Unknown
+        if (call.receiver == null || effect !is Effect.Writes) return effect
+        val incoming = function.externalRoots.singleOrNull() ?: return Effect.Unknown
+        val destination = call.receiverDestination ?: return Effect.Unknown
+        if (effect.places.any { it.root != incoming } || effect.contents.any { it.root != incoming })
+            return Effect.Unknown
+        fun relocate(place: Place) = Place(destination.root, destination.path + place.path)
+        return writes(effect.places.map(::relocate).toSet(), effect.contents.map(::relocate).toSet())
     }
 
     fun bind(ir: TypedIR, functions: Map<SymbolId, TypedIR>, effects: Map<SymbolId, Effect>): TypedIR {

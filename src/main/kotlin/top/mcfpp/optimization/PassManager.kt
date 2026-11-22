@@ -104,9 +104,18 @@ internal object IRVerifier {
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
             for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
                 call.receiver?.let { receiver ->
-                    require(ir.boundTypes[receiver.type] is MCFPPDataTemplateType &&
-                        (call.effect == Effect.Pure || call.effect == Effect.ReadsRuntime)) {
-                        "Invalid read-only instance call"
+                    require(ir.boundTypes[receiver.type] is MCFPPDataTemplateType && call.effect != Effect.Unknown &&
+                        (call.effect is Effect.Writes) == (call.receiverDestination != null)) {
+                        "Invalid instance call"
+                    }
+                }
+                call.receiverDestination?.let { destination ->
+                    val effect = call.effect as? Effect.Writes
+                    val declaration = ir.declarations[destination.root]
+                    require(call.receiver != null && destination.path.isEmpty() && declaration?.mutable == true &&
+                        declaration.declaredType == call.receiver.type && effect != null &&
+                        effect.places.all { it.root == destination.root } && effect.contents.all { it.root == destination.root }) {
+                        "Invalid instance call writeback"
                     }
                 }
             }

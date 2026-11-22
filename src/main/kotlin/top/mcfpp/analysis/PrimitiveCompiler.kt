@@ -1436,6 +1436,18 @@ object PrimitiveCompiler {
             operations.forEachIndexed { index, operation -> value = binary(operation.text, value, expression(nodes[index + 1])) }
             return value
         }
+
+        private fun writableReceiver(receiver: ValueRef): Place? {
+            val result = (receiver as? ValueRef.Result)?.instruction ?: return null
+            val source = locations[result] ?: return null
+            val declaration = accessDeclarations[result] ?: return null
+            val place = source.place
+            return place.takeIf {
+                it.path.isEmpty() && source == Location(it) && declaration.id == it.root &&
+                    declaration.mutable && declaration.declaredType == receiver.type
+            }
+        }
+
         private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null): ValueRef {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
@@ -1507,6 +1519,7 @@ object PrimitiveCompiler {
             }
             if (target is TemplateFactory && function.accessTo(target.template) < target.accessModifier)
                 invalid("Cannot access factory '${target.template.identifier}.new'")
+            val receiverDestination = receiver?.let(::writableReceiver)
             val receiverEffect = if (receiverType != null) {
                 val owner = target.owner as? DataTemplate ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 if (owner !== receiverType.template || target.isStatic || target.isEntityMember || target.returnType.typeId in erased ||
@@ -1514,7 +1527,8 @@ object PrimitiveCompiler {
                 ) unsupported(Fallback.MEMBER_ACCESS, context)
                 if (function.accessTo(owner) < target.accessModifier) invalid("Cannot access member '${target.identifier}'")
                 val effect = callEffects[target.declarationId] ?: target.runtimeEffect
-                if ((!exploratory || target.bodyCompiled) && effect != Effect.Pure && effect != Effect.ReadsRuntime)
+                if ((!exploratory || target.bodyCompiled) &&
+                    (effect == Effect.Unknown || effect is Effect.Writes && receiverDestination == null))
                     unsupported(Fallback.MEMBER_ACCESS, context)
                 callReceivers[target.declarationId] = receiverType
                 effect
@@ -1558,8 +1572,10 @@ object PrimitiveCompiler {
                 Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
             }
             val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
+            val writeback = receiverDestination?.takeIf { exploratory || receiverEffect is Effect.Writes }
             instructions += Instruction.Call(result, target.declarationId, args, effect, type,
-                provisional, resultPlace, receiver)
+                provisional, resultPlace, receiver, writeback)
+            if (writeback != null && receiverEffect is Effect.Writes) runtimeSymbols.add(writeback.root)
             if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
             if (actual != null && result != null) { register(actual); provenResults[result] = actual }

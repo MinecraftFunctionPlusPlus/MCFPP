@@ -31,7 +31,8 @@ internal open class IRTransform {
         is Instruction.View -> i.copy(result = result(i.result), value = ref(i.value) as ValueRef.TypedView)
         is Instruction.Construct -> i.copy(result = result(i.result), place = place(i.place), parts = i.parts.mapValues { ref(it.value) })
         is Instruction.Call -> i.copy(result = i.result?.let(::result), arguments = i.arguments.map(::ref),
-            effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place), receiver = i.receiver?.let(::ref))
+            effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place), receiver = i.receiver?.let(::ref),
+            receiverDestination = i.receiverDestination?.let(::place))
         is Instruction.CaptureIndex -> i.copy(result = result(i.result), value = ref(i.value), container = location(i.container))
         is Instruction.CaptureKey -> i.copy(result = result(i.result), value = ref(i.value))
         is Instruction.MapProjection -> i.copy(result = result(i.result), place = place(i.place), receiver = location(i.receiver))
