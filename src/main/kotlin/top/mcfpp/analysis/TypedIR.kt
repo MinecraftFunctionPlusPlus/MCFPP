@@ -45,6 +45,13 @@ sealed interface Instruction {
     data class Promote(val result: Int, val value: ValueRef, val type: TypeId) : Instruction
     data class Convert(val result: Int, val value: ValueRef, val type: TypeId, val place: Place? = null) : Instruction
     data class EnumProjection(val result: Int, val value: ValueRef, val field: EnumField, val place: Place) : Instruction
+    data class Elvis(val result: Int, val source: Place, val alternative: ValueRef.Constant, val place: Place) : Instruction {
+        internal fun select(value: CompilerValue?): CompilerValue = when (value) {
+            null, CompilerValue.NullValue -> alternative.value
+            is CompilerValue.Typed -> if (value.payload == CompilerValue.NullValue) alternative.value else value
+            else -> value
+        }
+    }
     data class View(val result: Int, val value: ValueRef.TypedView) : Instruction
     data class Construct(val result: Int, val place: Place, val type: TypeId, val parts: Map<PathSegment, ValueRef>, val sequence: Boolean) : Instruction
     data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
@@ -375,6 +382,25 @@ object FlowAnalysis {
                     val constant = if (foldIntrinsics && input != null && descriptor != null)
                         instruction.field.constant(descriptor, input) else null
                     val fact = ValueFacts(TypeKnowledge.Exact(instruction.field.type),
+                        constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
+                    values[instruction.result] = fact
+                    state.write(instruction.place, fact)
+                    origins[instruction.result] = instruction.place
+                    snapshots[instruction.result] = capture(instruction.place)
+                }
+                is Instruction.Elvis -> {
+                    val field = state.read(instruction.source)
+                    val known = (field?.value as? ValueKnowledge.Constant)?.value
+                    val snapshot = (state.read(Place(instruction.source.root))?.value as? ValueKnowledge.Constant)?.value
+                    val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
+                    val name = (instruction.source.path.single() as PathSegment.Field).name
+                    val constant = if (!foldIntrinsics) null else when {
+                        field?.presence == Presence.Absent -> instruction.select(null)
+                        known != null -> instruction.select(known)
+                        record != null -> instruction.select(record.fields[name])
+                        else -> null
+                    }
+                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.alternative.type),
                         constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
                     values[instruction.result] = fact
                     state.write(instruction.place, fact)

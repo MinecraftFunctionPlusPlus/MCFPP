@@ -3,6 +3,7 @@ package top.mcfpp.test
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.CompileSettings
+import top.mcfpp.analysis.Instruction
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.io.FunctionInventory
@@ -389,18 +390,25 @@ class OptimizationPipelineTest {
                 print(label(item));
                 print(amountOrDefault(item));
                 print(amountOrDefault(missing));
-                print(amountOrDefault(Sample.new("runtime")));
+                external runtimeValue = amountOrDefault(Sample.new("runtime"));
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val optionalRead = requireNotNull(functions.getValue("amountOrDefault").single().typedIR)
+        assertTrue(optionalRead.blocks.any { block -> block.instructions.any { it is Instruction.Elvis } })
+        val main = functions.getValue("main").single()
         val commands = main.commands.analyzeAll()
         for (text in listOf("kept", "0", "7"))
             assertContains(commands, "tellraw @a \"$text\"")
         assertFalse(commands.any { it.startsWith("function default.test:label_") }, commands.toString())
         assertFalse(commands.any { it == "function default.test:sample/new_string_int" }, commands.toString())
         assertTrue(commands.any { it == "function default.test:sample/new_string" }, commands.toString())
-        assertEquals(1, commands.count { it.startsWith("function default.test:amount_or_default_") }, commands.toString())
+        val machine = ScoreCommandExecutor(commands, FunctionInventory.all().associate {
+            it.namespaceID.toString() to it.commands.analyzeAll()
+        }, initialScores = mapOf("visits mcfpp_default" to 0))
+        assertEquals(7, machine.read(main.scope.getVar("runtimeValue") as MCInt))
+        assertEquals(1, machine.values["visits mcfpp_default"])
     }
 
     @Test fun unrelatedScoreboardWritesKeepKnownInterpolationValues() {

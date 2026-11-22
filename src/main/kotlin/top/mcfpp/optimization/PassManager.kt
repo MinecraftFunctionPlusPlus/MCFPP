@@ -132,6 +132,15 @@ internal object IRVerifier {
                     "Invalid enum projection"
                 }
             }
+            for (read in block.instructions.filterIsInstance<Instruction.Elvis>()) {
+                val owner = ir.declarations[read.source.root]?.declaredType?.let(ir.boundTypes::get)
+                val name = (read.source.path.singleOrNull() as? PathSegment.Field)?.name
+                val field = name?.let { owner?.let(TypeCompositions::objectShape)?.fieldsByName?.get(it) }
+                require(field?.optional == true && field.readable && field.type.typeId == read.alternative.type &&
+                    read.place.path.isEmpty() && ir.declarations[read.place.root]?.declaredType == read.alternative.type) {
+                    "Invalid optional field default"
+                }
+            }
             for (construction in block.instructions.filterIsInstance<Instruction.Construct>()) {
                 val type = ir.boundTypes[construction.type] as? MCFPPDataTemplateType ?: continue
                 val shape = requireNotNull(TypeCompositions.objectShape(type))

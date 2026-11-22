@@ -1800,6 +1800,43 @@ object PrimitiveCompiler {
                 null -> null
             }
 
+        private fun elvis(node: Parser.ElvisExpressionContext): ValueRef {
+            if (node.elvisOperand().isEmpty()) return expression(node.additiveExpression())
+            val alternativeSyntax = node.elvisOperand().singleOrNull()?.additiveExpression()
+                ?: unsupported(Fallback.OPTIONAL_OPERATOR, node)
+            var left: ParserRuleContext = node.additiveExpression()
+            while (left !is Parser.VarWithSelectorContext) {
+                left = (left.children?.singleOrNull() as? ParserRuleContext) ?: unsupported(Fallback.OPTIONAL_OPERATOR, node)
+            }
+            val selector = left.selector().singleOrNull() ?: unsupported(Fallback.OPTIONAL_OPERATOR, left)
+            val selection = selector.`var`()?.varWithSuffix() ?: unsupported(Fallback.OPTIONAL_OPERATOR, selector)
+            if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty() || selection.identifierSuffix().isNotEmpty())
+                unsupported(Fallback.OPTIONAL_OPERATOR, selection)
+            val base = boundValue(expression(left.jvmAccessExpression())) as? ValueRef.Result
+                ?: unsupported(Fallback.OPTIONAL_OPERATOR, left)
+            val type = types[base.type] as? MCFPPDataTemplateType ?: unsupported(Fallback.OPTIONAL_OPERATOR, left)
+            val location = locations[base.instruction] ?: unsupported(Fallback.OPTIONAL_OPERATOR, left)
+            if (location.place.path.isNotEmpty() || location != Location(location.place) || sourceTypes[base.instruction] != type.typeId)
+                unsupported(Fallback.OPTIONAL_OPERATOR, left)
+            val name = selection.Identifier().text
+            val field = TypeCompositions.objectShape(type)?.fieldsByName?.get(name)
+                ?: unsupported(Fallback.OPTIONAL_OPERATOR, selection)
+            if (!field.optional || !field.readable || !PrimitiveTypes.commandArgument(field.type.typeId))
+                unsupported(Fallback.OPTIONAL_OPERATOR, selection)
+            if (type !is MCFPPObjectType) {
+                val declared = type.instanceFields.firstOrNull { it.identifier == name }
+                val property = type.template.scope.getProperty(name)
+                if (declared?.accessModifier != Member.AccessModifier.PUBLIC || property != null && property.accessor !is SimpleAccessor)
+                    unsupported(Fallback.OPTIONAL_OPERATOR, selection)
+            }
+            val alternative = expression(alternativeSyntax) as? ValueRef.Constant ?: unsupported(Fallback.OPTIONAL_OPERATOR, alternativeSyntax)
+            if (alternative.type != field.type.typeId) unsupported(Fallback.OPTIONAL_OPERATOR, alternativeSyntax)
+            val result = nextResult++
+            val destination = memberResult(node, result, alternative.type, runtime(base))
+            instructions += Instruction.Elvis(result, location.place.field(name), alternative, destination)
+            return ValueRef.Result(alternative.type, result)
+        }
+
         private fun expression(node: ParserRuleContext): ValueRef {
             if (node is Parser.UnaryExpressionContext || node is Parser.NbtValueContext)
                 integralLiteral(node)?.let { return ValueRef.Constant(it.type.typeId, it.value) }
@@ -1817,7 +1854,7 @@ object PrimitiveCompiler {
             is Parser.ConditionalAndExpressionContext -> fold(node.equalityExpression(), node.op)
             is Parser.EqualityExpressionContext -> fold(node.relationalExpression(), node.op)
             is Parser.RelationalExpressionContext -> fold(node.elvisExpression(), node.op)
-            is Parser.ElvisExpressionContext -> if (node.elvisOperand().isEmpty()) expression(node.additiveExpression()) else unsupported(Fallback.OPTIONAL_OPERATOR, node)
+            is Parser.ElvisExpressionContext -> elvis(node)
             is Parser.AdditiveExpressionContext -> fold(node.multiplicativeExpression(), node.op)
             is Parser.MultiplicativeExpressionContext -> fold(node.castExpression(), node.op)
             is Parser.CastExpressionContext -> {

@@ -35,6 +35,7 @@ internal object RuntimeValues {
                 if (result != null) values[result] = when (instruction) {
                     is Instruction.Read -> instruction.place.root in storage ||
                         (!directRoot(instruction.location) && result in ir.runtimeValues)
+                    is Instruction.Elvis -> instruction.source.root in storage
                     is Instruction.Binary -> runtime(instruction.left) || runtime(instruction.right) ||
                         ((instruction.left.type !in scalars || instruction.right.type !in scalars) && result in ir.runtimeValues)
                     is Instruction.Call -> true

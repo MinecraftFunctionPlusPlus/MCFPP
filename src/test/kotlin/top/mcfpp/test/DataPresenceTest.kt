@@ -1,6 +1,7 @@
 package top.mcfpp.test
 
 import top.mcfpp.Project
+import top.mcfpp.analysis.Instruction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.compilerDiagnostics
@@ -27,9 +28,12 @@ class DataPresenceTest {
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
         for ((field, default) in mapOf("number" to "-7", "label" to "\"fallback\"", "ready" to "1b")) {
-            val commands = functions.getValue(field).single().commands.analyzeAll().filterNot { it.startsWith('#') }
-            val prefix = "data modify storage mcfpp:system stack_frame[0].return"
-            assertEquals(listOf("$prefix set value $default", "$prefix set from storage mcfpp:system stack_frame[0].box.$field", "return 1"), commands)
+            val function = functions.getValue(field).single()
+            assertTrue(requireNotNull(function.typedIR).blocks.any { block -> block.instructions.any { it is Instruction.Elvis } })
+            val commands = function.commands.analyzeAll().filterNot { it.startsWith('#') }
+            assertTrue(commands.any { it.endsWith(" set value $default") }, commands.toString())
+            assertTrue(commands.any { " set from storage " in it && it.endsWith(".box.$field") }, commands.toString())
+            assertTrue(commands.none { it.startsWith("execute if ") || it.startsWith("execute unless ") }, commands.toString())
         }
         val lazy = functions.getValue("lazy").single().commands.analyzeAll()
         assertTrue(lazy.any { "function default.test:optional_" in it }, lazy.toString())

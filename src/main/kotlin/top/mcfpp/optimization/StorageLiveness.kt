@@ -44,6 +44,7 @@ internal object StorageLiveness {
                     if (record(instruction)) points[block.id to index] = live.toSet()
                     when (instruction) {
                         is Instruction.Read -> live.add(instruction.place)
+                        is Instruction.Elvis -> live.add(instruction.source)
                         is Instruction.Write -> live.remove(instruction.place)
                         is Instruction.RawCommand -> live.addAll(ir.declarations.keys.map(::Place))
                         is Instruction.View -> live.add(instruction.value.place)
