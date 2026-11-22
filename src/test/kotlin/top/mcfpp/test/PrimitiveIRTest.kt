@@ -11,6 +11,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
+import top.mcfpp.test.util.executePublishedFunctions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -227,6 +228,63 @@ class PrimitiveIRTest {
         assertEquals(11, machine.read(main.scope.getVar("changed") as MCInt))
         assertEquals(13, machine.read(main.scope.getVar("nested") as MCInt))
         assertEquals(13, machine.read(main.scope.getVar("observed") as MCInt))
+        assertEquals(0, machine.stackDepth)
+    }
+
+    @Test fun indexedReceiverFieldsReadAndWriteThroughTheSameCapturedIndex() {
+        MCFPPStringTest.readFromString("""
+            data Gauge {
+                var samples: list<int>;
+                new() { return { samples: [4, 7] }; }
+                func reading(index: int): int { return this.samples[index]; }
+                func advance(index: int, amount: int) { this.samples[index] += amount; }
+            }
+            func main() {
+                var gauge = Gauge();
+                external index = 1;
+                external before = gauge.reading(index);
+                gauge.advance(index, 5);
+                external after = gauge.reading(index);
+                external first = gauge.reading(0);
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val members = scope.template.getValue("Gauge").scope.functions
+        val reading = assertNotNull(members.getValue("reading").single().typedIR)
+        val advance = assertNotNull(members.getValue("advance").single().typedIR)
+        assertTrue(reading.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Read>()
+            .any { it.place.root in reading.externalRoots && it.place.path.size == 2 })
+        assertTrue(advance.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Write>()
+            .any { it.place.root in advance.externalRoots && it.place.path.size == 2 })
+        val main = scope.functions.getValue("main").single()
+        val machine = executePublishedFunctions(main)
+        assertEquals(7, machine.read(main.scope.getVar("before") as MCInt))
+        assertEquals(12, machine.read(main.scope.getVar("after") as MCInt))
+        assertEquals(4, machine.read(main.scope.getVar("first") as MCInt))
+        assertEquals(0, machine.stackDepth)
+    }
+
+    @Test fun staticObjectRoutinesUseTypedCallsAndLexicalAccess() {
+        MCFPPStringTest.readFromString("""
+            object data Arithmetic {
+                private func step(value: int): int { return value + 2; }
+                func advance(value: int): int { return Arithmetic.step(value); }
+            }
+            func main() {
+                external input = 10;
+                external result = Arithmetic.advance(input);
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val methods = assertNotNull(scope.getObject("Arithmetic")).scope.functions
+        for (name in listOf("step", "advance"))
+            assertNotNull(methods.getValue(name).single().typedIR)
+        val main = scope.functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val machine = executePublishedFunctions(main)
+        assertEquals(12, machine.read(main.scope.getVar("result") as MCInt))
         assertEquals(0, machine.stackDepth)
     }
 

@@ -77,7 +77,9 @@ object PrimitiveCompiler {
         fun bind(function: GenericFunction, readonly: List<DeclarationBinding.Bound>): Function? {
             if (function.ownerType != OwnerType.NONE || function.contextParams.isNotEmpty() ||
                 function.readOnlyParams.size != readonly.size ||
-                function.readOnlyParams.any { !PrimitiveTypes.commandArgument(it.type.typeId) }) return null
+                function.readOnlyParams.any {
+                    it.type != MCFPPConcreteType.Type && !PrimitiveTypes.commandArgument(it.type.typeId)
+                }) return null
             val values = readonly.map { argument ->
                 val constant = argument.constant ?: return null
                 StorageAccess.literal(argument.type, constant, types = argument.descriptors)
@@ -124,7 +126,8 @@ object PrimitiveCompiler {
 
     private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
-        function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory -> Fallback.MEMBER_FUNCTION
+        function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory &&
+            !staticRoutine(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
         function.normalParams.any { !parameterType(it.type) } ||
@@ -134,6 +137,10 @@ object PrimitiveCompiler {
     }
 
     private fun parameterType(type: MCFPPType): Boolean = supportedType(type) || nominalShape(type) != null
+
+    private fun staticRoutine(function: Function): Boolean =
+        function.isStatic && function.owner is top.mcfpp.model.compound.ObjectDataTemplate &&
+            function !is DataTemplateConstructor && !function.initializesReceiver
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
         if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
@@ -282,7 +289,10 @@ object PrimitiveCompiler {
         val specializations = genericBodies.reachable(reachable)
         if (specializations.any { it.function.declarationId !in prepared })
             throw Unsupported(Fallback.GENERIC_CALL, context)
-        return Preparation(prepared.filterKeys { it in reachable }.values.toList(), graph, specializations)
+        val entries = prepared.filterKeys { it in reachable }.values.toList()
+        if (entries.any { entry -> entry.lowering.staticTargets.keys.any { it !in graph } })
+            throw Unsupported(Fallback.MEMBER_FUNCTION, context)
+        return Preparation(entries, graph, specializations)
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
@@ -308,6 +318,7 @@ object PrimitiveCompiler {
             specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
             specialization.prototype.compiledFunctions[specialization.key] = specialization.function
         }
+        prepared.flatMap { it.lowering.staticTargets.values }.distinct().forEach(Project::prepareObjectInitializer)
         top.mcfpp.optimization.OptimizationPipeline.conventions(graph, prepared.map { it.function })
         // Publish the backend's parameter locations for the whole graph before recursive
         // calls consume them. This establishes layout, not an initialized value.
@@ -573,6 +584,7 @@ object PrimitiveCompiler {
                            private val callEffects: Map<SymbolId, Effect> = emptyMap()) {
         val symbols = linkedMapOf<String, Symbol>()
         val types = PrimitiveTypes.types.toMutableMap()
+        val staticTargets = linkedMapOf<SymbolId, DataTemplate>()
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
@@ -777,10 +789,10 @@ object PrimitiveCompiler {
             if (initializerFields == null) {
                 val owner = requireNotNull(receiver)
                 val type = types.getValue(owner.declaredType) as MCFPPDataTemplateType
-                if (selected.identifierSuffix().isNotEmpty() ||
-                    node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }
-                ) unsupported(Fallback.MEMBER_ACCESS, selected)
-                return readTemplateField(location(owner), type, name, selected)
+                if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() })
+                    unsupported(Fallback.MEMBER_ACCESS, selected)
+                val field = readTemplateField(location(owner), type, name, selected)
+                return indexed(selected, initialValue = field)
             }
             val symbol = fields[name] ?: if (name in initializerFields.expressions)
                 invalid("Cannot infer field '$name' before its initializer is evaluated (forward or self reference)") else unsupported(Fallback.MEMBER_ACCESS, node)
@@ -1084,16 +1096,21 @@ object PrimitiveCompiler {
                 if (receiver != null) {
                     val selected = receiverSelection(target)
                     if (selected != null) {
-                        if (selected.identifierSuffix().isNotEmpty() ||
-                            target.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }
-                        ) unsupported(Fallback.MEMBER_ACCESS, selected)
+                        if (target.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() })
+                            unsupported(Fallback.MEMBER_ACCESS, selected)
                         val name = selected.Identifier().text
                         val type = types.getValue(receiver.declaredType) as MCFPPDataTemplateType
                         val field = storedTemplateField(type, name, selected, writing = true)
                         val destination = location(receiver).child(PathSegment.Field(name))
-                        val value = assignmentValue(assignment, destination, register(field.type).typeId, name)
-                        instructions += Instruction.Write(destination.place, value, location = destination,
-                            declaration = receiver, rebindsDeclaration = false)
+                        val fieldType = register(field.type).typeId
+                        if (selected.identifierSuffix().isEmpty()) {
+                            val value = assignmentValue(assignment, destination, fieldType, name)
+                            instructions += Instruction.Write(destination.place, value, location = destination,
+                                declaration = receiver, rebindsDeclaration = false)
+                        } else {
+                            val base = read(destination, fieldType, selected)
+                            writeIndexed(assignment, selected, receiver, base)
+                        }
                         return
                     }
                 }
@@ -1110,21 +1127,25 @@ object PrimitiveCompiler {
                     return
                 }
                 val symbol = lookup(suffix.Identifier().text, suffix)
-                val operation = assignment.assignmentOperator().text
-                val indexedDestination = if (suffix.identifierSuffix().isEmpty()) null else indexed(suffix, writing = true, readFinal = operation != "=")
-                val destination = if (indexedDestination == null) location(symbol) to symbol.declaredType
-                    else (indexedDestination as ValueRef.Result).let { locations.getValue(it.instruction) to sourceTypes.getValue(it.instruction) }
-                val value = assignmentValue(assignment, destination.first, destination.second, symbol.name)
-                if (suffix.identifierSuffix().isEmpty()) write(symbol, value)
-                else {
-                    val map = (indexedDestination as? ValueRef.Result)?.let { mapDestinations[it.instruction] }
-                    if (map != null) instructions += Instruction.MapMember(MapOperation.PUT, map.receiver, map.type, map.key, value, declaration = symbol)
-                    else instructions += Instruction.Write(destination.first.place, value, (indexedDestination as? ValueRef.Result)?.let { parentTypes[it.instruction] }, destination.first,
-                        declaration = symbol, rebindsDeclaration = false)
-                }
+                if (suffix.identifierSuffix().isEmpty())
+                    write(symbol, assignmentValue(assignment, location(symbol), symbol.declaredType, symbol.name))
+                else writeIndexed(assignment, suffix, symbol)
                 return
             }
             if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
+        }
+
+        private fun writeIndexed(assignment: Parser.StatementExpressionContext, suffix: Parser.VarWithSuffixContext,
+                                 declaration: Symbol, base: ValueRef? = null) {
+            val target = indexed(suffix, writing = true, readFinal = assignment.assignmentOperator().text != "=",
+                initialValue = base) as ValueRef.Result
+            val location = locations.getValue(target.instruction)
+            val value = assignmentValue(assignment, location, sourceTypes.getValue(target.instruction), suffix.Identifier().text)
+            val map = mapDestinations[target.instruction]
+            if (map != null)
+                instructions += Instruction.MapMember(MapOperation.PUT, map.receiver, map.type, map.key, value, declaration = declaration)
+            else instructions += Instruction.Write(location.place, value, parentTypes[target.instruction], location,
+                declaration = declaration, rebindsDeclaration = false)
         }
 
         private fun assignmentValue(
@@ -1486,30 +1507,29 @@ object PrimitiveCompiler {
             }
         }
 
-        private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null): ValueRef {
+        private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null,
+                         staticOwner: DataTemplate? = null): ValueRef {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
             // legacy body compiler before any argument expression is visited.
             val receiverType = receiver?.let { types.getValue(it.type) as MCFPPDataTemplateType }
             val boundCandidates = if (receiverType == null) StructuredBindings.functions(context.namespaceID(), function)
                 else StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
-            if (explicitFactory == null && receiverType == null && boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function))
+            if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
+                MacroCallPipeline.isPotentialMacro(context, function))
                 unsupported(Fallback.MACRO_CALL, context)
             val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
-                if (initializerFields != null || receiver != null || explicitFactory != null)
+                if (initializerFields != null || receiver != null || explicitFactory != null || staticOwner != null)
                     unsupported(Fallback.GENERIC_CALL, syntax)
-                syntax.expressionList()?.expression().orEmpty().map { argument ->
-                    val value = expression(argument) as? ValueRef.Constant ?: unsupported(Fallback.GENERIC_CALL, argument)
-                    val type = types[value.type]?.takeIf { PrimitiveTypes.commandArgument(it.typeId) }
-                        ?: unsupported(Fallback.GENERIC_CALL, argument)
-                    DeclarationBinding.Bound(type, CompilerValue.Typed(type.typeId, value.value), descriptors = mapOf(type.typeId to type))
-                }.takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
+                syntax.expressionList()?.expression().orEmpty().map(::readonlyArgument)
+                    .takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
             }
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
-            val functions = boundCandidates ?: receiverType?.template?.scope?.getFunctionCandidates(name.second)
+            val functions = staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
+                ?: boundCandidates ?: receiverType?.template?.scope?.getFunctionCandidates(name.second)
                 ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
-            val factoryOwner = if (receiverType != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
+            val factoryOwner = if (receiverType != null || staticOwner != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
                 ?.type?.let { it as? MCFPPDataTemplateType }?.template
                 ?: if (boundCandidates == null && functions.isEmpty()) GlobalScope.getTemplate(name.first, name.second) else null
             val factoryCandidates = factoryOwner?.takeIf { template ->
@@ -1517,7 +1537,8 @@ object PrimitiveCompiler {
                     nominalShape(template.getType()) != null
             }?.scope?.functions?.get("new")?.filterIsInstance<TemplateFactory>()?.takeIf { it.isNotEmpty() }
             if (explicitFactory != null && factoryCandidates == null) unsupported(Fallback.UNSUPPORTED_CALL, context)
-            if ((factoryCandidates != null || receiverType != null) && context.arguments().normalArgs().callArgumentList() != null)
+            if ((factoryCandidates != null || receiverType != null || staticOwner != null) &&
+                context.arguments().normalArgs().callArgumentList() != null)
                 unsupported(Fallback.CONTEXT_PARAMETER, context)
             val candidateFunctions = factoryCandidates ?: functions
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
@@ -1547,6 +1568,7 @@ object PrimitiveCompiler {
                     args.map(::argumentType), receiver = receiverType)
                 factoryCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
                     candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
+                staticOwner != null -> ParameterMatcher.selectTypes(candidateFunctions, name.second, args.map(::argumentType))
                 boundCandidates != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, null, emptyList(), args.map(::argumentType))
                 else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             }
@@ -1576,6 +1598,11 @@ object PrimitiveCompiler {
             }
             if (target is TemplateFactory && function.accessTo(target.template) < target.accessModifier)
                 invalid("Cannot access factory '${target.template.identifier}.new'")
+            if (staticOwner != null) {
+                val owner = target.owner as? DataTemplate ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                if (function.accessTo(owner) < target.accessModifier) invalid("Cannot access member '${target.identifier}'")
+                staticTargets[target.declarationId] = staticOwner
+            }
             val receiverDestination = receiver?.let(::writableReceiver)
             val receiverEffect = if (receiverType != null) {
                 val owner = target.owner as? DataTemplate ?: unsupported(Fallback.MEMBER_ACCESS, context)
@@ -1648,11 +1675,54 @@ object PrimitiveCompiler {
             return ValueRef.Result(type, result ?: -1)
         }
 
+        private fun readonlyArgument(argument: Parser.ExpressionContext): DeclarationBinding.Bound {
+            var node: ParserRuleContext? = argument
+            while (node != null && node !is Parser.PrimaryContext)
+                node = node.children?.singleOrNull() as? ParserRuleContext
+            val atom = node as? Parser.PrimaryContext
+            val descriptor = atom?.type()?.let(::type) ?: atom?.`var`()?.varWithSuffix()
+                ?.takeIf { it.identifierSuffix().isEmpty() }?.let(::readonlyTypeName)
+            if (descriptor != null) {
+                val type = MCFPPConcreteType.Type
+                val value = CompilerValue.Typed(type.typeId, CompilerValue.TypeValue(descriptor.typeId))
+                return DeclarationBinding.Bound(type, value, descriptors = mapOf(descriptor.typeId to descriptor))
+            }
+            val value = expression(argument) as? ValueRef.Constant ?: unsupported(Fallback.GENERIC_CALL, argument)
+            val type = types[value.type]?.takeIf { PrimitiveTypes.commandArgument(it.typeId) }
+                ?: unsupported(Fallback.GENERIC_CALL, argument)
+            return DeclarationBinding.Bound(type, CompilerValue.Typed(type.typeId, value.value),
+                descriptors = mapOf(type.typeId to type))
+        }
+
+        private fun readonlyTypeName(site: Parser.VarWithSuffixContext): MCFPPType? {
+            val name = site.Identifier().text
+            fun readonly(name: String): MCFPPType? =
+                if (name in function.boundReadonlyNames) function.scope.vars[name]?.let(StorageAccess::resolveTypeValue)
+                else null
+            return when (val binding = StructuredBindings.name(site, function)) {
+                is StructuredNameBinding.Type -> binding.type
+                is StructuredNameBinding.Frame -> if (binding.declaration in semanticLocals) null else readonly(binding.identifier)
+                null -> if (name in visible) null else readonly(name) ?:
+                    function.scope.getType(name)?.takeIf { function.scope.getVar(name) == null }
+                else -> null
+            }
+        }
+
         private fun staticFactory(node: Parser.VarWithSelectorContext): Pair<DataTemplate, Parser.FunctionCallContext>? {
             val selector = node.selector().firstOrNull() ?: return null
             if (selector.memberKeyword()?.text != "new") return null
             val call = KeywordMemberCalls.call(selector) ?: return null
             val owner = (staticQualifier(node) as? MCFPPDataTemplateType)?.template ?: return null
+            return owner to call
+        }
+
+        private fun staticMethod(node: Parser.VarWithSelectorContext): Pair<DataTemplate, Parser.FunctionCallContext>? {
+            val call = node.selector().firstOrNull()?.`var`()?.functionCall() ?: return null
+            if (StructuredBindings.memberCandidates(call.namespaceID()) != null) return null
+            val type = staticQualifier(node) as? MCFPPDataTemplateType ?: return null
+            val owner = (type.template as? top.mcfpp.model.compound.ObjectDataTemplate ?: type.template.companionObject)
+                ?: return null
+            if (owner is GenericDataTemplate || owner is top.mcfpp.model.compound.CompiledGenericDataTemplate) return null
             return owner to call
         }
 
@@ -1675,6 +1745,7 @@ object PrimitiveCompiler {
                     is StructuredNameBinding.Type -> binding.type
                     null -> if (identifier in visible || function.scope.getVar(identifier) != null) null
                         else function.scope.getType(identifier) ?: GlobalScope.getTemplate(null, identifier)?.getType()
+                            ?: (GlobalScope.getObject(null, identifier) as? DataTemplate)?.getType()
                             ?: GlobalScope.getEnum(null, identifier)?.getType()
                     else -> null
                 }
@@ -2060,7 +2131,9 @@ object PrimitiveCompiler {
                 if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) unsupported(Fallback.OPTIONAL_OPERATOR, node)
                 if (initializerFields != null && node.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node)
                 val factory = staticFactory(node)
-                val leading = factory?.let { (owner, syntax) -> call(syntax, owner) } ?: enumMember(node)
+                val static = if (factory == null) staticMethod(node) else null
+                val leading = factory?.let { (owner, syntax) -> call(syntax, owner) }
+                    ?: static?.let { (owner, syntax) -> call(syntax, staticOwner = owner) } ?: enumMember(node)
                 val value = leading ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->

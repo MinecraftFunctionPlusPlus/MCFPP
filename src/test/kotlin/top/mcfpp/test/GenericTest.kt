@@ -3,9 +3,11 @@ package top.mcfpp.test
 import top.mcfpp.Project
 import top.mcfpp.analysis.Instruction
 import top.mcfpp.core.lang.MCInt
+import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.executePublishedFunctions
+import top.mcfpp.type.MCFPPBaseType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -51,6 +53,35 @@ class GenericTest {
                 }
             """.trimIndent()
         MCFPPStringTest.readFromString(test)
+    }
+
+    @Test fun explicitTypeArgumentsBindRuntimeSignaturesAndLocalsInTypedIR() {
+        MCFPPStringTest.readFromString("""
+            func identity<T>(value: T): T {
+                var copied: T = value;
+                return copied;
+            }
+            func forward<T>(value: T): T { return identity<T>(value); }
+            func main() {
+                external input = 9;
+                external result = forward<int>(input);
+                external flag = identity<bool>(true);
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val declarations = functions.getValue("identity").single().compiledFunctions.values
+        assertEquals(setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool), declarations.map { it.returnType }.toSet())
+        for (declaration in declarations) {
+            assertEquals(declaration.returnType, declaration.normalParams.single().type)
+            assertNotNull(declaration.typedIR)
+        }
+        assertNotNull(functions.getValue("forward").single().compiledFunctions.values.single().typedIR)
+        val main = functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val machine = executePublishedFunctions(main)
+        assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))
+        assertEquals(1, machine.read(main.scope.getVar("flag") as ScoreBool))
     }
 
     @Test
