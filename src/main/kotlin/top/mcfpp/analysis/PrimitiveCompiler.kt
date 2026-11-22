@@ -187,6 +187,7 @@ object PrimitiveCompiler {
         if (scoreReferenceWrite(function) && acceptsReceiver && readonlyCount == 0) return null
         if (literalTeleport(function) && !acceptsReceiver && readonlyCount == 0 &&
             function.contextParams.isEmpty() && supportedType(function.returnType)) return null
+        if (storageReferenceFactory(function) && !acceptsReceiver && readonlyCount == 1) return null
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
         val types = scalarTypes + MCFPPBaseType.JsonText
@@ -214,6 +215,10 @@ object PrimitiveCompiler {
     private fun literalTeleport(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
         function.javaMethod.name == "teleportEntitiesToPosition"
+
+    private fun storageReferenceFactory(function: Function) = function is NativeFunction &&
+        function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+        function.javaMethod.name in setOf("nbtStorageRef", "nbtBlockRef")
 
     private fun lower(context: Parser.CurlBlockContext, lowering: Lowering): List<String> {
         context.statement().forEach(lowering::statement)
@@ -643,6 +648,7 @@ object PrimitiveCompiler {
                 TypeId.Builtin("ImmutableList") -> MCFPPImmutableListType(register(id.arguments.single()))
                 TypeId.Builtin("dict") -> MCFPPDictType(register(id.arguments.single()))
                 TypeId.Builtin("map") -> MCFPPMapType(register(id.arguments.single()))
+                TypeId.Builtin("NBTRef") -> MCFPPNBTRefType(register(id.arguments.single()))
                 else -> unsupported(Fallback.UNSUPPORTED_TYPE)
             }
             is TypeId.Union -> MCFPPUnionType(*id.alternatives.map(::register).toTypedArray())
@@ -657,7 +663,7 @@ object PrimitiveCompiler {
                 syntax.DICT() != null -> MCFPPDictType(element)
                 syntax.MAP() != null -> MCFPPMapType(element)
                 syntax.IMMUTABLE_LIST() != null -> MCFPPImmutableListType(element)
-                syntax.literalObjectType() != null -> try {
+                syntax.literalObjectType() != null || (syntax.className()?.text ?: syntax.Identifier()?.text) == "NBTRef" -> try {
                     TypeSyntaxResolver.resolve(context, object : TypeSyntaxContext() {
                         override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext) =
                             function.scope.getType(site.text)
@@ -1797,7 +1803,9 @@ object PrimitiveCompiler {
                 target.readOnlyParams.zip(readonlyArgs).map { (parameter, argument) ->
                     val constant = argument.constant as CompilerValue.Typed
                     if (constant.type != parameter.type.typeId) unsupported(Fallback.GENERIC_CALL, context)
-                    register(parameter.type)
+                    if (storageReferenceFactory(target) && parameter.type == MCFPPConcreteType.Type)
+                        types[parameter.type.typeId] = parameter.type
+                    else register(parameter.type)
                     ValueRef.Constant(constant.type, constant.payload)
                 }
             } else emptyList()
@@ -1805,12 +1813,20 @@ object PrimitiveCompiler {
                 !scoreReferenceWrite(target))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
+            val returnType = if (storageReferenceFactory(target)) {
+                val argument = readonlyArgs?.singleOrNull() ?: unsupported(Fallback.GENERIC_CALL, context)
+                val value = (argument.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
+                    ?: unsupported(Fallback.GENERIC_CALL, context)
+                val stored = argument.descriptors[value.id] ?: unsupported(Fallback.GENERIC_CALL, context)
+                if (!supportedType(stored) || !stored.hasRuntimeRepresentation) unsupported(Fallback.GENERIC_CALL, context)
+                MCFPPNBTRefType(stored)
+            } else target.returnType
             if (literalTeleport(target)) {
                 if (args.size != 2 || args.any { it !is ValueRef.Constant } ||
                     types[args[0].type] !is MCFPPEntityType || args[1].type != MCFPPBaseType.Pos3.typeId)
                     unsupported(Fallback.NATIVE_FUNCTION, context)
             } else target.normalParams.forEach { register(it.type) }
-            if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
+            if (returnType !== MCFPPPrivateType.Void) register(returnType)
             for (parameter in target.normalParams.drop(args.size)) {
                 val constant = (parameter.defaultSyntax()?.let {
                     try { DeclarationBinding(target, emptyMap()).value(it).constant }
@@ -1824,7 +1840,7 @@ object PrimitiveCompiler {
                 args[index] = promote(args[index], parameter.type.typeId)
             }
             calls[target.declarationId] = target
-            val type = provisionalType ?: target.returnType.typeId
+            val type = provisionalType ?: returnType.typeId
             val result = if (type == MCFPPPrivateType.Void.typeId) null else nextResult++
             result?.let(runtimeResults::add)
             val resultPlace = result?.let {

@@ -283,7 +283,12 @@ class NativeFunction : Function, Native {
         return this
     }
 
-    fun replaceGenericParams(genericParams: Map<String, MCFPPType>) : NativeFunction{
+    fun replaceGenericParams(genericParams: Map<String, MCFPPType>): NativeFunction =
+        replaceGenericParams(genericParams, preserveReadonlyParameters = false)
+
+    internal fun replaceGenericParams(
+        genericParams: Map<String, MCFPPType>, preserveReadonlyParameters: Boolean,
+    ): NativeFunction {
         librarySessionGuard?.invoke()
         val n = NativeFunction(this.identifier, this.namespace, this.javaMethod)
         n.librarySessionGuard = librarySessionGuard
@@ -324,7 +329,7 @@ class NativeFunction : Function, Native {
             n.scope.putVar(p.identifier, p.buildVar())
         }
         for(rp in readOnlyParams){
-            if (rp.identifier in genericParams) continue
+            if (!preserveReadonlyParameters && rp.identifier in genericParams) continue
             val type = replace(rp.type)
             val p = FunctionParam(type, rp.identifier, n, rp.hasDefault, true)
             p.defaultValue = rp.defaultValue

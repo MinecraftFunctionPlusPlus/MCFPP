@@ -758,6 +758,12 @@ internal class PrimitiveBackend(
 
     private fun callNative(instruction: Instruction.Call, target: NativeFunction): Boolean {
         val id = callNumber++
+        val reference = instruction.returnType?.let(types::get) as? top.mcfpp.type.MCFPPNBTRefType
+        val invocationTarget = if (reference != null && reference.typeId != target.returnType.typeId) {
+            val parameter = target.readOnlyParams.single()
+            target.replaceGenericParams(mapOf(parameter.identifier to reference.valueType), preserveReadonlyParameters = true)
+                .apply { returnType = reference }
+        } else target
         check(target.readOnlyParams.size == instruction.nativeReadonly.size)
         val readonly = linkedMapOf<String, Var<*>>()
         target.readOnlyParams.zip(instruction.nativeReadonly).forEach { (parameter, value) ->
@@ -794,7 +800,7 @@ internal class PrimitiveBackend(
         destination.commands = commands
         try {
             val result = destination.runInFunction {
-                val returned = target.invokeCompleteArguments(readonly, arguments, receiver)
+                val returned = invocationTarget.invokeCompleteArguments(readonly, arguments, receiver)
                 if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
                 returned
             }

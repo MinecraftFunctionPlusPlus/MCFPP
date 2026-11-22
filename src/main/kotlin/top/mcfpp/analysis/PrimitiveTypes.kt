@@ -27,6 +27,7 @@ internal object PrimitiveTypes {
         is MCFPPEnumType -> type.hasRuntimeRepresentation
         is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending) }
         is MCFPPDataTemplateType -> nominalRuntimeType(type, pending)
+        is MCFPPNBTRefType -> supportedType(type.valueType, pending)
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
             it === MCFPPPrivateType.Wildcard || supportedType(it, pending)
         }

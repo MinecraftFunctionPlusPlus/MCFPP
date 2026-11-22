@@ -109,7 +109,11 @@ internal object IRVerifier {
             for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
                 if (call.nativeReadonly.isNotEmpty()) {
                     require(call.receiver == null && call.effect == Effect.ReadsRuntime &&
-                        call.nativeReadonly.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {
+                        call.nativeReadonly.all { argument ->
+                            top.mcfpp.analysis.PrimitiveTypes.commandArgument(argument.type) ||
+                                argument.type == top.mcfpp.type.MCFPPConcreteType.Type.typeId &&
+                                (argument.value as? CompilerValue.TypeValue)?.id?.let(ir.boundTypes::containsKey) == true
+                        }) {
                         "Invalid readonly native call"
                     }
                 }

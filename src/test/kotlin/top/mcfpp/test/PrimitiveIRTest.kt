@@ -18,6 +18,26 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun nbtReferenceTypeArgumentsUseTheTypedCallAbi() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func make(storage: string): NBTRef<int> { return nbtStorageRef<int>(storage, "amount") }
+            func forward(descriptor: NBTRef<int>): NBTRef<int> { return descriptor }
+            func main() {
+                external storageName = "fixture:warehouse"
+                external descriptor: NBTRef<int> = forward(make(storageName))
+                /data modify storage fixture:ref value set from storage mcfpp:system stack_frame[0].descriptor
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        for (name in listOf("main", "make", "forward")) assertNotNull(functions.getValue(name).single().typedIR)
+        val machine = executePublishedFunctions(functions.getValue("main").single())
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("nbt_storage"), machine.readNbt("fixture:ref", "value.kind"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("fixture:warehouse"), machine.readNbt("fixture:ref", "value.storage"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("amount"), machine.readNbt("fixture:ref", "value.path"))
+    }
+
     @Test fun typedStaticFieldAccessObservesInitializationAndLaterWrites() {
         MCFPPStringTest.readFromString("""
             object data Shared { var value: int = 7 }
