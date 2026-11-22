@@ -210,12 +210,25 @@ object EffectAnalysis {
         return writes(mappedPlaces, effect.contents.mapNotNull(::mapped).toSet())
     }
     private val objectiveCreation = Regex("""scoreboard[ \t]+objectives[ \t]+add[ \t]+\S+[ \t]+\S+[ \t]*""")
-    private val fixedScoreSet = Regex("""scoreboard[ \t]+players[ \t]+set[ \t]+[#A-Za-z0-9_.+:-]+[ \t]+([A-Za-z0-9_.+:-]+)[ \t]+([+-]?[0-9]+)[ \t]*""")
+    private val fixedScoreSet = Regex("""scoreboard[ \t]+players[ \t]+set[ \t]+([#A-Za-z0-9_.+:-]+)[ \t]+([A-Za-z0-9_.+:-]+)[ \t]+([+-]?[0-9]+)[ \t]*""")
 
     internal fun fixedScoreSetObjective(command: String): String? =
-        fixedScoreSet.matchEntire(command.trimStart())?.destructured?.let { (objective, value) ->
+        fixedScoreSet.matchEntire(command.trimStart())?.destructured?.let { (_, objective, value) ->
             objective.takeIf { value.toIntOrNull() != null }
         }
+
+    private fun fixedExternalScoreSet(command: String): Boolean =
+        fixedScoreSet.matchEntire(command.trimStart())?.destructured?.let { (holder, objective, value) ->
+            holder.startsWith('#') && !objective.startsWith("mcfpp_") && !objective.startsWith("mcfpp.") &&
+                value.toIntOrNull() != null
+        } == true
+
+    internal fun fixedExternalScorePrefix(prefix: String): Boolean =
+        prefix.lastOrNull()?.isWhitespace() == true && fixedExternalScoreSet(prefix + "0")
+
+    internal fun fixedExternalScoreArgument(text: List<String>, arguments: List<ValueRef>): Boolean =
+        text.size == 2 && text.last().isBlank() && fixedExternalScorePrefix(text.first()) &&
+            arguments.singleOrNull()?.type == PrimitiveTypes.int
 
     internal fun createsLiteralScoreObjective(command: String): Boolean =
         '$' !in command && '\n' !in command && '\r' !in command && objectiveCreation.matches(command.trimStart())
@@ -223,7 +236,7 @@ object EffectAnalysis {
     /** These commands can affect the world without changing any existing compiler location. */
     fun rawCommandEffect(command: String): Effect {
         val literal = command.trimStart()
-        if (createsLiteralScoreObjective(literal)) return Effect.ReadsRuntime
+        if (createsLiteralScoreObjective(literal) || fixedExternalScoreSet(literal)) return Effect.ReadsRuntime
         return if ('$' !in literal && '\n' !in literal && '\r' !in literal &&
             (literal == "say" || literal.startsWith("say "))) Effect.ReadsRuntime else Effect.Unknown
     }

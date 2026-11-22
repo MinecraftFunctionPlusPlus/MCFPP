@@ -68,7 +68,9 @@ sealed interface Instruction {
         constructor(command: String) : this(listOf(command), emptyList())
 
         val literal: String? get() = text.singleOrNull()
-        val effect: Effect get() = literal?.let(EffectAnalysis::rawCommandEffect) ?: Effect.Unknown
+        val effect: Effect
+            get() = literal?.let(EffectAnalysis::rawCommandEffect)
+                ?: if (EffectAnalysis.fixedExternalScoreArgument(text, arguments)) Effect.ReadsRuntime else Effect.Unknown
     }
 }
 sealed interface Terminator {

@@ -1137,7 +1137,8 @@ object PrimitiveCompiler {
                     if (interpolation == null) {
                         part.append(content.OrgCommandText().text)
                     } else {
-                        if (arguments.isEmpty() && !part.toString().trimStart().startsWith("say "))
+                        if (arguments.isEmpty() && !part.toString().trimStart().startsWith("say ") &&
+                            !EffectAnalysis.fixedExternalScorePrefix(part.toString()))
                             unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
                         text.add(part.toString())
                         part.clear()
@@ -1149,9 +1150,13 @@ object PrimitiveCompiler {
                 }
                 text.add(part.toString().trimEnd())
                 text[0] = text[0].trimStart()
+                if (arguments.isNotEmpty() && !text[0].startsWith("say ") &&
+                    !EffectAnalysis.fixedExternalScoreArgument(text, arguments))
+                    unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
                 if (loops.isNotEmpty() && rawLoopControl(text, arguments, it)) return
-                instructions += Instruction.RawCommand(text, arguments)
-                knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+                val instruction = Instruction.RawCommand(text, arguments)
+                instructions += instruction
+                if (instruction.effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
                 return
             }
             context.returnStatement()?.let {

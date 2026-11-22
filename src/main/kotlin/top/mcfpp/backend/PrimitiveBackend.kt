@@ -435,7 +435,19 @@ internal class PrimitiveBackend(
             command.build(instruction.text[index + 1], false)
         }
         emit(command)
+        instruction.literal?.let(::refreshWrittenRegister)
         constants.clear()
+    }
+
+    private fun refreshWrittenRegister(literal: String) {
+        val data = top.mcfpp.optimization.MinecraftLowering.lower(literal) as? top.mcfpp.optimization.MinecraftInstruction.Data
+            ?: return
+        val slot = data.target as? top.mcfpp.optimization.MinecraftLocation.FrameSlot ?: return
+        if (data.operation != "modify" || data.suffix.take(2) != listOf("set", "value") || slot.frame != 0) return
+        val written = initialized.firstOrNull { place ->
+            place.path.isEmpty() && place in scorePlaces && address(place).toCommandPart().toString() == slot.render()
+        } ?: return
+        emit(Command("execute store result score ${place(written)} run data get").build(slot.render()).build("1"))
     }
 
     private fun staticAddress(storage: StorageLayout.Nbt): NBTPath =
@@ -558,12 +570,16 @@ internal class PrimitiveBackend(
             else -> error("Unsupported map operation")
         }
     }
-    private fun constant(value: ValueRef): CompilerValue? = when (value) {
+    private fun constant(value: ValueRef, fromBlock: Int = blockId): CompilerValue? = when (value) {
         is ValueRef.Constant -> value.value
-        is ValueRef.Result -> (facts.values[blockId to value.instruction]?.value as? ValueKnowledge.Constant)?.value
+        is ValueRef.Result -> (facts.values[fromBlock to value.instruction]?.value as? ValueKnowledge.Constant)?.value
         else -> null
     }
-    private fun runtime(value: ValueRef) = value is ValueRef.Result && value.instruction in backendRuntime || constant(value) == null
+    private fun runtime(value: ValueRef, fromBlock: Int = blockId) =
+        value is ValueRef.Result && value.instruction in backendRuntime || constant(value, fromBlock) == null
+
+    private fun commandNeedsMacro(instruction: Instruction.RawCommand, fromBlock: Int): Boolean =
+        instruction.arguments.any { it.type != bool && runtime(it, fromBlock) }
     private fun number(value: CompilerValue): Int = when (value) {
         is CompilerValue.Integral -> value.value.toInt()
         is CompilerValue.Bool -> if (value.value) 1 else 0
@@ -695,9 +711,9 @@ internal class PrimitiveBackend(
 
     private fun callTarget(instruction: Instruction.Call) = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
 
-    private fun callUsesScratch(instruction: Instruction.Call): Boolean =
-        instruction.result != null || instruction.arguments.any { it !is ValueRef.Constant } ||
-            (instruction.receiver != null && instruction.receiver !is ValueRef.Constant) ||
+    private fun callUsesScratch(instruction: Instruction.Call, fromBlock: Int): Boolean =
+        instruction.result != null || instruction.arguments.any { runtime(it, fromBlock) } ||
+            instruction.receiver?.let { runtime(it, fromBlock) } == true ||
             callTarget(instruction) !is NativeFunction
 
     private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?): Boolean {
@@ -870,7 +886,10 @@ internal class PrimitiveBackend(
             if (symbol.declaredType == int || symbol.declaredType == bool) scorePlaces.add(Place(symbol.id))
         }
         if (reachable.any { block -> block.terminator is Terminator.ScoreBranch ||
-                block.instructions.any { it is Instruction.RawCommand || it is Instruction.Call && it.effect == Effect.Unknown } }) {
+                block.instructions.any {
+                    it is Instruction.RawCommand && (it.effect == Effect.Unknown || Project.config.debugInfo) ||
+                        it is Instruction.Call && it.effect == Effect.Unknown
+                } }) {
             // Source commands can observe physical registers.
             storagePlaces.addAll(symbols.values.map { Place(it.id) })
         }
@@ -899,9 +918,8 @@ internal class PrimitiveBackend(
         val supportsReturn = top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun == true
         if (top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionMacros != true &&
             reachable.any { block ->
-                blockId = block.id
                 block.instructions.filterIsInstance<Instruction.RawCommand>().any { command ->
-                    command.arguments.any { it.type != bool && runtime(it) }
+                    commandNeedsMacro(command, block.id)
                 }
             }) {
             top.mcfpp.util.LogProcessor.error("Target '${Project.config.version}' cannot interpolate runtime values without function macros")
@@ -966,11 +984,12 @@ internal class PrimitiveBackend(
             initialized.clear()
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
-                it is Instruction.Call && callUsesScratch(it) ||
+                it is Instruction.Call && callUsesScratch(it, candidate.id) ||
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
                 it is Instruction.StaticRead || it is Instruction.StaticWrite ||
                 it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
-                it is Instruction.RawCommand && it.arguments.isNotEmpty() ||
+                it is Instruction.RawCommand && it.arguments.isNotEmpty() &&
+                    (it.effect == Effect.Unknown || commandNeedsMacro(it, candidate.id)) ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
                 it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } })) {

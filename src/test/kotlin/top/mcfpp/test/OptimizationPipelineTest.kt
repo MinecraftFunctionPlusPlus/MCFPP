@@ -422,6 +422,7 @@ class OptimizationPipelineTest {
             }
             func updated() {
                 var points = 25;
+                /scoreboard objectives add showcase dummy
                 /data modify storage mcfpp:system stack_frame[0].points set value 26
                 /scoreboard players set #points showcase ${'$'}{points}
             }
@@ -431,7 +432,11 @@ class OptimizationPipelineTest {
         assertEquals(listOf("scoreboard objectives add showcase dummy", "scoreboard players set #points showcase 25",
             "scoreboard players set #again showcase 25", "tellraw @a \"25\""),
             functions.getValue("main").single().commands.analyzeAll().filterNot { it.startsWith('#') })
-        assertTrue(functions.getValue("updated").single().commands.analyzeAll().any { "function mcfpp:dynamic/" in it })
+        val updated = functions.getValue("updated").single()
+        assertNotNull(functions.getValue("main").single().typedIR)
+        assertNotNull(updated.typedIR)
+        assertTrue(updated.commands.analyzeAll().any { "function mcfpp:dynamic/" in it })
+        assertEquals(26, top.mcfpp.test.util.executePublishedFunctions(updated).values["#points showcase"])
     }
 
     @Test fun disablingConstantPropagationKeepsInliningAndRuntimeArithmetic() {
