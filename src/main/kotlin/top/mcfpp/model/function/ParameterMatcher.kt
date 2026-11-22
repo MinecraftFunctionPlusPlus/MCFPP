@@ -158,7 +158,7 @@ object ParameterMatcher {
 
     internal fun selectDeclaredTypes(
         functions: List<Function>,
-        key: String,
+        key: String?,
         readonlyArguments: List<DeclarationBinding.Bound>,
         normal: List<MCFPPType>,
         receiverTypes: Map<String, MCFPPType> = emptyMap(),
@@ -238,14 +238,14 @@ object ParameterMatcher {
     /** Both entry points query immutable argument knowledge and rank exactly the supplied parameters. */
     private fun declaredMatch(
         function: Function,
-        key: String,
+        key: String?,
         readonlyArguments: List<DeclarationBinding.Bound>,
         normal: List<MCFPPType>,
         defaults: Boolean,
         receiverTypes: Map<String, MCFPPType> = emptyMap()
     ): Match? {
         val readonly = readonlyParameters(function)
-        if (!(function.identifier == key || key.isEmpty() && function is DataTemplateConstructor)) return null
+        if (key != null && function.identifier != key && !(key.isEmpty() && function is DataTemplateConstructor)) return null
         if (readonlyArguments.size > readonly.size || normal.size > function.normalParams.size) return null
         if (!defaults && (readonlyArguments.size != readonly.size || normal.size != function.normalParams.size)) return null
         if (readonly.drop(readonlyArguments.size).any { !it.hasDefault } ||

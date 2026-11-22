@@ -99,6 +99,10 @@ internal object IRVerifier {
         val results = ir.blocks.flatMap { it.instructions }.mapNotNull { it.resultId() }
         require(results.distinct().size == results.size) { "Duplicate optimized result ID" }
         val defined = results.toSet()
+        fun optionalField(place: Place) = (place.path.singleOrNull() as? PathSegment.Field)?.let { part ->
+            ir.declarations[place.root]?.declaredType?.let(ir.boundTypes::get)
+                ?.let(TypeCompositions::objectShape)?.fieldsByName?.get(part.name)
+        }
         for (block in ir.blocks) {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
@@ -133,13 +137,16 @@ internal object IRVerifier {
                 }
             }
             for (read in block.instructions.filterIsInstance<Instruction.Elvis>()) {
-                val owner = ir.declarations[read.source.root]?.declaredType?.let(ir.boundTypes::get)
-                val name = (read.source.path.singleOrNull() as? PathSegment.Field)?.name
-                val field = name?.let { owner?.let(TypeCompositions::objectShape)?.fieldsByName?.get(it) }
+                val field = optionalField(read.source)
                 require(field?.optional == true && field.readable && field.type.typeId == read.alternative.type &&
                     read.place.path.isEmpty() && ir.declarations[read.place.root]?.declaredType == read.alternative.type) {
                     "Invalid optional field default"
                 }
+            }
+            (block.terminator as? Terminator.PresenceBranch)?.let { branch ->
+                val field = optionalField(branch.source)
+                require(field?.optional == true && field.readable && field.type.typeId == branch.type &&
+                    branch.whenPresent != branch.whenAbsent) { "Invalid optional field branch" }
             }
             for (construction in block.instructions.filterIsInstance<Instruction.Construct>()) {
                 val type = ir.boundTypes[construction.type] as? MCFPPDataTemplateType ?: continue

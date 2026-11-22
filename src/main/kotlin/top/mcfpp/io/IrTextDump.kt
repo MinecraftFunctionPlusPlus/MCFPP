@@ -124,6 +124,7 @@ internal object IrTextDump {
                 appendLine("  " + when (val terminator = block.terminator) {
                     is Terminator.Jump -> "jump bb${terminator.block}"
                     is Terminator.Branch -> "branch ${value(terminator.condition)} ? bb${terminator.whenTrue} : bb${terminator.whenFalse}"
+                    is Terminator.PresenceBranch -> "presence ${place(terminator.source)} ? bb${terminator.whenPresent} : bb${terminator.whenAbsent}"
                     is Terminator.Return -> "return" + terminator.value?.let { " ${value(it)}" }.orEmpty()
                     Terminator.Unreachable -> "unreachable"
                 })

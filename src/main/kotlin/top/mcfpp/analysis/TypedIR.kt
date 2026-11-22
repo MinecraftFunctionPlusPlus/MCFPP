@@ -69,6 +69,7 @@ sealed interface Instruction {
 sealed interface Terminator {
     data class Jump(val block: Int) : Terminator
     data class Branch(val condition: ValueRef, val whenTrue: Int, val whenFalse: Int) : Terminator
+    data class PresenceBranch(val source: Place, val type: TypeId, val whenPresent: Int, val whenAbsent: Int) : Terminator
     data class Return(val value: ValueRef?) : Terminator
     object Unreachable : Terminator
 }
@@ -418,17 +419,44 @@ object FlowAnalysis {
             if (exits[id] == state) continue
             exits[id] = state
             val successors = when (val terminator = block.terminator) {
-                is Terminator.Jump -> listOf(terminator.block)
+                is Terminator.Jump -> listOf(terminator.block to state)
                 is Terminator.Branch -> when (if (canFoldBranch(terminator.condition)) (value(terminator.condition).value as? ValueKnowledge.Constant)?.value else null) {
-                    CompilerValue.Bool(true) -> listOf(terminator.whenTrue)
-                    CompilerValue.Bool(false) -> listOf(terminator.whenFalse)
-                    else -> listOf(terminator.whenTrue, terminator.whenFalse)
+                    CompilerValue.Bool(true) -> listOf(terminator.whenTrue to state)
+                    CompilerValue.Bool(false) -> listOf(terminator.whenFalse to state)
+                    else -> listOf(terminator.whenTrue to state, terminator.whenFalse to state)
+                }
+                is Terminator.PresenceBranch -> {
+                    val field = state.read(terminator.source)
+                    val root = state.read(Place(terminator.source.root))
+                    val snapshot = (root?.value as? ValueKnowledge.Constant)?.value
+                    val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
+                    val name = (terminator.source.path.single() as PathSegment.Field).name
+                    val constant = (field?.value as? ValueKnowledge.Constant)?.value ?: record?.fields?.get(name)
+                    val known = when {
+                        !foldIntrinsics || symbols[terminator.source.root]?.forceRuntime == true -> Presence.Unknown
+                        field?.presence == Presence.Absent -> Presence.Absent
+                        constant == CompilerValue.NullValue || (constant as? CompilerValue.Typed)?.payload == CompilerValue.NullValue -> Presence.Absent
+                        field?.presence == Presence.Present || constant != null -> Presence.Present
+                        record != null -> Presence.Absent
+                        else -> Presence.Unknown
+                    }
+                    buildList {
+                        if (known != Presence.Absent) add(terminator.whenPresent to state.fork().apply {
+                            refine(terminator.source, ValueFacts(TypeKnowledge.Exact(terminator.type),
+                                constant?.takeIf { known == Presence.Present }?.let(ValueKnowledge::Constant)
+                                    ?: ValueKnowledge.Unknown, presence = Presence.Present))
+                        })
+                        if (known != Presence.Present) add(terminator.whenAbsent to state.fork().apply {
+                            refine(terminator.source, ValueFacts(TypeKnowledge.Exact(terminator.type),
+                                ValueKnowledge.Unknown, presence = Presence.Absent))
+                        })
+                    }
                 }
                 else -> emptyList()
             }
-            for (successor in successors) {
+            for ((successor, evidence) in successors) {
                 require(successor in blocks) { "Missing basic block $successor" }
-                val joined = entries[successor]?.join(state) ?: state.fork()
+                val joined = entries[successor]?.join(evidence) ?: evidence.fork()
                 if (entries[successor] != joined) {
                     entries[successor] = joined
                     pending.add(successor)

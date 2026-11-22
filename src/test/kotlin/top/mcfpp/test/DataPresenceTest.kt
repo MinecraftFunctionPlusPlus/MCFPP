@@ -18,12 +18,7 @@ class DataPresenceTest {
             func number(box: Box): int { return box.number ?: -7; }
             func label(box: Box): string { return box.label ?: "fallback"; }
             func ready(box: Box): bool { return box.ready ?: true; }
-            func fallback(): int {
-                /scoreboard players add visits mcfpp_default 1
-                return 19;
-            }
-            func lazy(box: Box): int { return box.number ?: fallback(); }
-            func callReaders(box: Box) { number(box); label(box); ready(box); lazy(box); }
+            func callReaders(box: Box) { number(box); label(box); ready(box); }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
@@ -35,8 +30,39 @@ class DataPresenceTest {
             assertTrue(commands.any { " set from storage " in it && it.endsWith(".box.$field") }, commands.toString())
             assertTrue(commands.none { it.startsWith("execute if ") || it.startsWith("execute unless ") }, commands.toString())
         }
-        val lazy = functions.getValue("lazy").single().commands.analyzeAll()
-        assertTrue(lazy.any { "function default.test:optional_" in it }, lazy.toString())
+    }
+
+    @Test fun branchesForLazyDefaultsAndElvisReturns() {
+        for (version in listOf("1.20.1", "26.3")) {
+            MCFPPStringTest.readFromString("""
+                data Box { var number: int? }
+                func fallback(): int {
+                    /scoreboard players add visits mcfpp_default 1
+                    return 19;
+                }
+                func lazy(box: Box): int { return box.number ?: fallback(); }
+                func take(box: Box): int {
+                    external result = box.number ?: return 8;
+                    return result + 1;
+                }
+                func main() {
+                    /scoreboard players set visits mcfpp_default 0
+                    external kept: Box = {number: 0};
+                    external missing: Box = {};
+                    external result = lazy(kept) + lazy(missing) * 10 + take(kept) * 100 + take(missing) * 1000;
+                }
+            """.trimIndent(), version = version)
+            assertEquals(0, Project.errorCount, version)
+            val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+            for (name in listOf("lazy", "take")) {
+                val ir = requireNotNull(functions.getValue(name).single().typedIR)
+                assertTrue(ir.blocks.any { it.terminator is top.mcfpp.analysis.Terminator.PresenceBranch }, name)
+            }
+            val main = functions.getValue("main").single()
+            val machine = executePublishedFunctions(main)
+            assertEquals(8290, machine.read(main.scope.getVar("result") as MCInt), version)
+            assertEquals(1, machine.values["visits mcfpp_default"], version)
+        }
     }
 
     @Test fun methodPresenceQueriesBypassMutatingGettersOnConstants() {

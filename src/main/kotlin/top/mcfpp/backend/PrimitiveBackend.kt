@@ -1141,25 +1141,44 @@ internal class PrimitiveBackend(
                 val prefix = if (supportsReturn) "return run function" else "function"
                 commands += "$prefix ${destinations.getValue(target).namespaceID}"
             }
+            fun guardedBranch(condition: Score, whenTrue: Int, whenFalse: Int) {
+                // Each recursive branch owns a guard so loops cannot change the caller's choice.
+                commands += "data modify storage mcfpp:system ir_branch_stack prepend value {condition:0b}"
+                commands += "execute store result storage mcfpp:system ir_branch_stack[0].condition byte 1 run scoreboard players get $condition"
+                commands += "execute if data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(whenTrue).namespaceID}"
+                commands += "execute unless data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(whenFalse).namespaceID}"
+                commands += "data remove storage mcfpp:system ir_branch_stack[0]"
+            }
             when (val terminator = block.terminator) {
                 is Terminator.Jump -> jump(terminator.block)
                 is Terminator.Branch -> {
                     val known = constant(terminator.condition) as? CompilerValue.Bool
                     if (known != null && (terminator.condition !is ValueRef.Result || terminator.condition.instruction !in backendRuntime)) jump(if (known.value) terminator.whenTrue else terminator.whenFalse)
-                    else if (!supportsReturn) {
-                        // Each recursive branch owns a guard frame. A loop cannot overwrite
-                        // the caller's guard and accidentally execute its opposite branch.
-                        val condition = score(terminator.condition)
-                        commands += "data modify storage mcfpp:system ir_branch_stack prepend value {condition:0b}"
-                        commands += "execute store result storage mcfpp:system ir_branch_stack[0].condition byte 1 run scoreboard players get $condition"
-                        commands += "execute if data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
-                        commands += "execute unless data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(terminator.whenFalse).namespaceID}"
-                        commands += "data remove storage mcfpp:system ir_branch_stack[0]"
-                    }
+                    else if (!supportsReturn) guardedBranch(score(terminator.condition), terminator.whenTrue, terminator.whenFalse)
                     else {
                         val clause = branchClause ?: "if score ${score(terminator.condition)} matches 1"
                         commands += "execute $clause run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
                         jump(terminator.whenFalse)
+                    }
+                }
+                is Terminator.PresenceBranch -> {
+                    val present = terminator.whenPresent
+                    val absent = terminator.whenAbsent
+                    when {
+                        present !in destinations -> jump(absent)
+                        absent !in destinations -> jump(present)
+                        supportsReturn -> {
+                            emit(Command("execute if data").build(path(terminator.source).toCommandPart())
+                                .build("run return run function ${destinations.getValue(present).namespaceID}"))
+                            jump(absent)
+                        }
+                        else -> {
+                            val condition = temporary(bool)
+                            commands += "scoreboard players set $condition 0"
+                            emit(Command("execute if data").build(path(terminator.source).toCommandPart())
+                                .build("run scoreboard players set $condition 1"))
+                            guardedBranch(condition, present, absent)
+                        }
                     }
                 }
                 is Terminator.Return -> {

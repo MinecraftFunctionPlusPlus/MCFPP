@@ -178,6 +178,15 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                         val condition = (value(terminator.condition) as? CompilerValue.Bool)?.value ?: return null
                         if (condition) terminator.whenTrue else terminator.whenFalse
                     }
+                    is Terminator.PresenceBranch -> {
+                        val snapshot = read(Place(terminator.source.root)) as? CompilerValue.Typed ?: return null
+                        val record = snapshot.payload as? CompilerValue.Record ?: return null
+                        val name = (terminator.source.path.single() as PathSegment.Field).name
+                        val field = record.fields[name]
+                        if (field == null || field == CompilerValue.NullValue ||
+                            (field as? CompilerValue.Typed)?.payload == CompilerValue.NullValue)
+                            terminator.whenAbsent else terminator.whenPresent
+                    }
                     is Terminator.Return -> return typedValue(terminator.value?.let(::value), type)
                     Terminator.Unreachable -> return null
                 }

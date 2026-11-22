@@ -995,18 +995,8 @@ object PrimitiveCompiler {
                 return
             }
             context.returnStatement()?.let {
-                val target = function.returnType
-                val record = target is MCFPPObjectType || nominalShape(target) != null
-                val value = it.expression()?.let { node ->
-                    val previous = expectedLiteral
-                    if (record) expectedLiteral = literalToken(node)?.let { it to target }
-                    val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
-                    checkOrdinary(value)
-                    promote(value, target.typeId)
-                }
-                if (value != null && (target === MCFPPPrivateType.Void || !assignable(value, target.typeId)))
-                    invalid("Return type mismatch")
-                terminate(Terminator.Return(value)); return
+                returnValue(it.expression())
+                return
             }
             context.controlStatement()?.let {
                 val targets = loops.lastOrNull() ?: invalid("Loop control outside a loop")
@@ -1504,7 +1494,7 @@ object PrimitiveCompiler {
             }
             val target = when (selected) {
                 is ParameterMatcher.TypeSelection.Selected -> selected.function
-                is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous overload '${name.second}'")
+                is ParameterMatcher.TypeSelection.Ambiguous -> invalid(ParameterMatcher.ambiguity(name.second, selected.functions))
                 ParameterMatcher.TypeSelection.Missing -> {
                     if (!args.any { it.type == any }) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
@@ -1714,7 +1704,8 @@ object PrimitiveCompiler {
                 }
                 try { boundValue(expression(argument)) } finally { expectedLiteral = previous }
             }.toMutableList()
-            val selected = when (val selection = ParameterMatcher.selectDeclaredTypes(candidates, name, emptyList(),
+            // Frozen candidates already identify the author's declarations and may have private runtime names.
+            val selected = when (val selection = ParameterMatcher.selectDeclaredTypes(candidates, name.takeIf { frozen == null }, emptyList(),
                 arguments.map { types[it.type] ?: unsupported(Fallback.UNSUPPORTED_TYPE, context) }, receiver = container)) {
                 is ParameterMatcher.TypeSelection.Selected -> selection.function as NativeFunction
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous member '$name'")
@@ -1726,8 +1717,11 @@ object PrimitiveCompiler {
                 arguments[index] = promote(arguments[index], parameter.type.typeId)
             }
             val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.COLLECTION_OPERATION, context)
-            if (selected.javaMethod.declaringClass == top.mcfpp.mni.NBTMapData::class.java) {
-                val operation = when (selected.identifier) {
+            val method = selected.javaMethod
+            val intrinsic = method.getAnnotation(top.mcfpp.annotations.MNIFunction::class.java)
+                ?.identifier?.ifEmpty { method.name } ?: unsupported(Fallback.COLLECTION_OPERATION, context)
+            if (method.declaringClass == top.mcfpp.mni.NBTMapData::class.java) {
+                val operation = when (intrinsic) {
                     "clear" -> MapOperation.CLEAR
                     "remove" -> MapOperation.REMOVE
                     "merge" -> MapOperation.MERGE
@@ -1745,8 +1739,8 @@ object PrimitiveCompiler {
                     declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
                 return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
             }
-            if (selected.javaMethod.declaringClass in setOf(top.mcfpp.mni.NBTListData::class.java, top.mcfpp.mni.ImmutableListData::class.java)) {
-                val operation = when (selected.identifier) {
+            if (method.declaringClass in setOf(top.mcfpp.mni.NBTListData::class.java, top.mcfpp.mni.ImmutableListData::class.java)) {
+                val operation = when (intrinsic) {
                     "clear" -> ListOperation.CLEAR
                     "add" -> ListOperation.APPEND
                     "prepend" -> ListOperation.PREPEND
@@ -1772,8 +1766,8 @@ object PrimitiveCompiler {
                     declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
                 return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
             }
-            if (selected.javaMethod.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported(Fallback.COLLECTION_OPERATION, context)
-            val operation = when (selected.identifier) {
+            if (method.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported(Fallback.COLLECTION_OPERATION, context)
+            val operation = when (intrinsic) {
                 "clear" -> DictionaryOperation.CLEAR
                 "remove" -> DictionaryOperation.REMOVE
                 "merge" -> DictionaryOperation.MERGE
@@ -1800,10 +1794,34 @@ object PrimitiveCompiler {
                 null -> null
             }
 
+        private fun returnValue(syntax: Parser.ExpressionContext?) {
+            val target = function.returnType
+            val value = syntax?.let { node ->
+                val previous = expectedLiteral
+                if (target is MCFPPObjectType || nominalShape(target) != null)
+                    expectedLiteral = literalToken(node)?.let { it to target }
+                val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
+                checkOrdinary(value)
+                promote(value, target.typeId)
+            }
+            if (value != null && (target === MCFPPPrivateType.Void || !assignable(value, target.typeId)))
+                invalid("Return type mismatch")
+            terminate(Terminator.Return(value))
+        }
+
+        private fun isStatementValue(node: ParserRuleContext): Boolean {
+            val parent = node.parent as? ParserRuleContext ?: return false
+            return when (parent) {
+                is Parser.ReturnStatementContext -> parent.expression() === node
+                is Parser.FieldDeclarationContext -> parent.expression() === node
+                is Parser.BucketExpressionContext -> parent.expression() === node && isStatementValue(parent)
+                else -> parent.children?.singleOrNull() === node && isStatementValue(parent)
+            }
+        }
+
         private fun elvis(node: Parser.ElvisExpressionContext): ValueRef {
             if (node.elvisOperand().isEmpty()) return expression(node.additiveExpression())
-            val alternativeSyntax = node.elvisOperand().singleOrNull()?.additiveExpression()
-                ?: unsupported(Fallback.OPTIONAL_OPERATOR, node)
+            val alternativeSyntax = node.elvisOperand().singleOrNull() ?: unsupported(Fallback.OPTIONAL_OPERATOR, node)
             var left: ParserRuleContext = node.additiveExpression()
             while (left !is Parser.VarWithSelectorContext) {
                 left = (left.children?.singleOrNull() as? ParserRuleContext) ?: unsupported(Fallback.OPTIONAL_OPERATOR, node)
@@ -1829,12 +1847,56 @@ object PrimitiveCompiler {
                 if (declared?.accessModifier != Member.AccessModifier.PUBLIC || property != null && property.accessor !is SimpleAccessor)
                     unsupported(Fallback.OPTIONAL_OPERATOR, selection)
             }
-            val alternative = expression(alternativeSyntax) as? ValueRef.Constant ?: unsupported(Fallback.OPTIONAL_OPERATOR, alternativeSyntax)
-            if (alternative.type != field.type.typeId) unsupported(Fallback.OPTIONAL_OPERATOR, alternativeSyntax)
-            val result = nextResult++
-            val destination = memberResult(node, result, alternative.type, runtime(base))
-            instructions += Instruction.Elvis(result, location.place.field(name), alternative, destination)
-            return ValueRef.Result(alternative.type, result)
+            val source = location.place.field(name)
+            val fieldType = register(field.type).typeId
+            val origin = current
+            val before = LinkedHashMap(knowledge)
+            current = newBlock()
+            val absent = current
+            val earlyReturn = alternativeSyntax.returnExpression()
+            val alternative = if (earlyReturn == null) {
+                boundValue(expression(alternativeSyntax.additiveExpression())).also {
+                    if (it.type != fieldType && !(exploratory && it.type == any))
+                        unsupported(Fallback.OPTIONAL_OPERATOR, alternativeSyntax)
+                }
+            } else {
+                if (!isStatementValue(node)) unsupported(Fallback.OPTIONAL_OPERATOR, node)
+                returnValue(earlyReturn.expression())
+                null
+            }
+            if (alternative is ValueRef.Constant && current === absent && absent.instructions.isEmpty()) {
+                blocks.removeLast()
+                current = origin
+                val result = nextResult++
+                val destination = memberResult(node, result, fieldType, runtime(base))
+                instructions += Instruction.Elvis(result, source, alternative, destination)
+                return ValueRef.Result(fieldType, result)
+            }
+            // Values evaluated earlier in a larger expression are local to their original block.
+            if (initializerFields != null || !isStatementValue(node) || current !== absent)
+                unsupported(Fallback.OPTIONAL_OPERATOR, node)
+            val afterAbsent = knowledge
+            knowledge = LinkedHashMap(before)
+            val present = newBlock()
+            origin.terminator = Terminator.PresenceBranch(source, fieldType, present.id, absent.id)
+            if (earlyReturn != null) {
+                current = present
+                return read(Location(source), fieldType, null)
+            }
+            val nameKey = "\$elvis_${node.start.tokenIndex}"
+            val destination = Symbol(declarationIds.getOrPut(-node.start.tokenIndex - 1, SymbolId::fresh),
+                nameKey, fieldType, mutable = true).also { symbols[nameKey] = it }
+            val merge = newBlock()
+            current = present
+            write(destination, read(Location(source), fieldType, null))
+            jump(merge)
+            current = absent
+            write(destination, requireNotNull(alternative))
+            jump(merge)
+            current = merge
+            knowledge = LinkedHashMap(before.mapValues { (id, fact) -> fact.join(afterAbsent[id] ?: fact) })
+            runtimeSymbols.add(destination.id)
+            return read(destination)
         }
 
         private fun expression(node: ParserRuleContext): ValueRef {

@@ -44,6 +44,7 @@ internal object ResultLiveness {
                 val live = when (val exit = block.terminator) {
                     is Terminator.Jump -> incoming[exit.block].orEmpty()
                     is Terminator.Branch -> incoming[exit.whenTrue].orEmpty() + incoming[exit.whenFalse].orEmpty() + references(exit.condition)
+                    is Terminator.PresenceBranch -> incoming[exit.whenPresent].orEmpty() + incoming[exit.whenAbsent].orEmpty()
                     is Terminator.Return -> exit.value?.let(::references).orEmpty()
                     Terminator.Unreachable -> emptySet()
                 }.toMutableSet()

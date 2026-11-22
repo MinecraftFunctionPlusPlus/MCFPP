@@ -323,7 +323,7 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
                     if (returned.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
                 val dispatch = if (loop) 0.0 else when (block.terminator) {
                     is Terminator.Jump -> ordinary()
-                    is Terminator.Branch -> ordinary(count = 2)
+                    is Terminator.Branch, is Terminator.PresenceBranch -> ordinary(count = 2)
                     is Terminator.Return -> if (returned == null) 0.0 else ordinary()
                     else -> 0.0
                 }
