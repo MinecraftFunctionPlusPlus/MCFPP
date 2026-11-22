@@ -101,6 +101,8 @@ internal object IrTextDump {
                         is Instruction.Promote -> "%${instruction.result} = promote ${value(instruction.value)} to ${type(instruction.type)}"
                         is Instruction.Convert -> "%${instruction.result} = convert ${value(instruction.value)} to ${type(instruction.type)}"
                         is Instruction.EnumProjection -> "%${instruction.result} = enum.${instruction.field.sourceName} ${value(instruction.value)}"
+                        is Instruction.StaticRead -> "%${instruction.result} = read-static ${instruction.storage.source} ${instruction.storage.path}"
+                        is Instruction.StaticWrite -> "write-static ${instruction.storage.source} ${instruction.storage.path} = ${value(instruction.value)}"
                         is Instruction.TextStyleRead -> "%${instruction.result} = text.${instruction.style.key} ${value(instruction.value)}"
                         is Instruction.Elvis -> "%${instruction.result} = ${place(instruction.source)} ?: ${value(instruction.alternative)}"
                         is Instruction.View -> "%${instruction.result} = ${value(instruction.value)}"

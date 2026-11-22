@@ -17,6 +17,7 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.lib.NBTPath
+import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.NoStackFunction
@@ -435,6 +436,17 @@ internal class PrimitiveBackend(
         }
         emit(command)
         constants.clear()
+    }
+
+    private fun staticAddress(storage: StorageLayout.Nbt): NBTPath =
+        NBTPath(StorageSource(storage.source)).memberIndex(storage.path)
+
+    private fun readStatic(instruction: Instruction.StaticRead) {
+        val destination = path(instruction.place)
+        emit(Commands.dataSetFrom(destination, staticAddress(instruction.storage)))
+        nbtResults[instruction.result] = destination
+        initialized.add(instruction.place)
+        materializedPlaces.add(instruction.place)
     }
 
     private fun enumProjection(instruction: Instruction.EnumProjection) {
@@ -938,6 +950,7 @@ internal class PrimitiveBackend(
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
                 it is Instruction.Call && callUsesScratch(it) ||
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
+                it is Instruction.StaticRead || it is Instruction.StaticWrite ||
                 it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
@@ -1067,6 +1080,8 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.Convert -> convert(instruction)
                 is Instruction.EnumProjection -> enumProjection(instruction)
+                is Instruction.StaticRead -> readStatic(instruction)
+                is Instruction.StaticWrite -> encode(staticAddress(instruction.storage), instruction.value)
                 is Instruction.TextStyleRead -> readTextStyle(instruction)
                 is Instruction.Elvis -> elvis(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)

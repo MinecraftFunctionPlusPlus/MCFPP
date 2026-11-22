@@ -344,7 +344,8 @@ object PrimitiveCompiler {
             specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
             specialization.prototype.compiledFunctions[specialization.key] = specialization.function
         }
-        prepared.flatMap { it.lowering.staticTargets.values }.distinct().forEach(Project::prepareObjectInitializer)
+        prepared.flatMap { it.lowering.staticTargets.values + it.lowering.staticFieldOwners }
+            .distinct().forEach(Project::prepareObjectInitializer)
         top.mcfpp.optimization.OptimizationPipeline.conventions(graph, prepared.map { it.function })
         // Publish the backend's parameter locations for the whole graph before recursive
         // calls consume them. This establishes layout, not an initialized value.
@@ -611,6 +612,7 @@ object PrimitiveCompiler {
         val symbols = linkedMapOf<String, Symbol>()
         val types = PrimitiveTypes.types.toMutableMap()
         val staticTargets = linkedMapOf<SymbolId, DataTemplate>()
+        val staticFieldOwners = linkedSetOf<DataTemplate>()
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
@@ -1197,6 +1199,7 @@ object PrimitiveCompiler {
                         return
                     }
                 }
+                if (writeStaticField(target, assignment)) return
                 val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
                     ?: unsupported(Fallback.MEMBER_ACCESS, target)
                 if (target.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, target)
@@ -1854,11 +1857,63 @@ object PrimitiveCompiler {
 
         private fun staticMethod(node: Parser.VarWithSelectorContext): Pair<DataTemplate, Parser.FunctionCallContext>? {
             val call = node.selector().firstOrNull()?.`var`()?.functionCall() ?: return null
+            return staticOwner(node)?.let { it to call }
+        }
+
+        private fun staticOwner(node: Parser.VarWithSelectorContext): DataTemplate? {
             val type = staticQualifier(node) as? MCFPPDataTemplateType ?: return null
-            val owner = (type.template as? top.mcfpp.model.compound.ObjectDataTemplate ?: type.template.companionObject)
-                ?: return null
-            if (owner is GenericDataTemplate || owner is top.mcfpp.model.compound.CompiledGenericDataTemplate) return null
-            return owner to call
+            val owner = type.template as? top.mcfpp.model.compound.ObjectDataTemplate ?: type.template.companionObject
+            return owner?.takeUnless { it is GenericDataTemplate || it is top.mcfpp.model.compound.CompiledGenericDataTemplate }
+        }
+
+        private data class StaticFieldBinding(val storage: StorageLayout.Nbt, val type: TypeId)
+
+        private fun staticFieldBinding(node: Parser.VarWithSelectorContext, selected: Parser.VarWithSuffixContext,
+                                       writing: Boolean = false): StaticFieldBinding? {
+            if (StructuredBindings.isBound(selected)) return null
+            val owner = staticOwner(node) ?: return null
+            val storageOwner = owner as? top.mcfpp.model.compound.ObjectCompoundData ?: return null
+            val name = selected.Identifier().text
+            val field = owner.scope.getVar(name) ?: return null
+            val property = owner.scope.getProperty(name)
+            if (field.nullable || field.isConst || owner.deferredFields.containsKey(name) ||
+                property != null && (property.accessor !is SimpleAccessor || writing && property.mutator !is SimpleMutator)) return null
+            val declaredOwner = property?.declaredParentTemplate ?: field.declaredParentTemplate ?: owner
+            if (function.accessTo(declaredOwner) < (property?.accessModifier ?: field.accessModifier))
+                invalid("Cannot access member $name")
+            val storage = StorageLayout.Nbt("mcfpp:system", storageOwner.nbtPath.memberIndex(name).pathToCommandPart().toString())
+            staticFieldOwners.add(owner)
+            return StaticFieldBinding(storage, register(field.type).typeId)
+        }
+
+        private fun readStaticField(field: StaticFieldBinding, selected: Parser.VarWithSuffixContext): ValueRef {
+            val result = nextResult++
+            val place = memberResult(selected, result, field.type, runtime = true)
+            instructions += Instruction.StaticRead(result, field.storage, field.type, place)
+            return ValueRef.Result(field.type, result)
+        }
+
+        private fun staticField(node: Parser.VarWithSelectorContext): ValueRef? {
+            val selected = node.selector().firstOrNull()?.`var`()?.varWithSuffix() ?: return null
+            val field = staticFieldBinding(node, selected) ?: return null
+            return indexed(selected, initialValue = readStaticField(field, selected))
+        }
+
+        private fun writeStaticField(node: Parser.VarWithSelectorContext, assignment: Parser.StatementExpressionContext): Boolean {
+            val selector = node.selector().singleOrNull() ?: return false
+            if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty()) return false
+            val selected = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return false
+            val destination = staticFieldBinding(node, selected, writing = true) ?: return false
+            val operation = assignment.assignmentOperator().text
+            val previous = if (operation == "=") null else readStaticField(destination, selected)
+            val operand = boundValue(expression(assignment.expression()))
+            val result = if (previous == null) operand else binary(operation.dropLast(1), previous, operand)
+            val value = promote(result, destination.type)
+            checkOrdinary(value)
+            if (!assignable(value, destination.type))
+                invalid("Assignment type mismatch for ${selected.Identifier().text}")
+            instructions += Instruction.StaticWrite(destination.storage, destination.type, value)
+            return true
         }
 
         private fun enumMember(node: Parser.VarWithSelectorContext): ValueRef.Constant? {
@@ -2290,7 +2345,8 @@ object PrimitiveCompiler {
                 val factory = staticFactory(node)
                 val static = if (factory == null) staticMethod(node) else null
                 val leading = factory?.let { (owner, syntax) -> call(syntax, owner) }
-                    ?: static?.let { (owner, syntax) -> call(syntax, staticOwner = owner) } ?: enumMember(node)
+                    ?: static?.let { (owner, syntax) -> call(syntax, staticOwner = owner) }
+                    ?: enumMember(node) ?: staticField(node)
                 val value = leading ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->

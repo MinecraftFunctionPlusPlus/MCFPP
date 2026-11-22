@@ -296,6 +296,7 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
                 val commands = if (i.field == EnumField.DATA) 1 else 2 + 3 * descriptor.enum.members.size
                 ordinary(model.storage, commands)
             }
+            is Instruction.StaticRead, is Instruction.StaticWrite -> ordinary(model.storage)
             is Instruction.TextStyleRead, is Instruction.Elvis -> ordinary(model.storage, 2)
             is Instruction.Call -> {
                 val callee = functions[i.declaration]

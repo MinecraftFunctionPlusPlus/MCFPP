@@ -16,6 +16,8 @@ data class BasicBlock(val id: Int, val instructions: List<Instruction>, val term
 sealed interface Instruction {
     data class Declare(val symbol: Symbol) : Instruction
     data class Read(val result: Int, val place: Place, val type: TypeId, val location: Location = Location(place)) : Instruction
+    data class StaticRead(val result: Int, val storage: StorageLayout.Nbt, val type: TypeId, val place: Place) : Instruction
+    data class StaticWrite(val storage: StorageLayout.Nbt, val type: TypeId, val value: ValueRef) : Instruction
     data class Write(val place: Place, val value: ValueRef, val containerType: TypeId? = null, val location: Location = Location(place),
                      val declaration: Symbol? = null, val rebindsDeclaration: Boolean = true) : Instruction
     data class CaptureIndex(val result: Int, val value: ValueRef, val container: Location) : Instruction
@@ -392,6 +394,14 @@ object FlowAnalysis {
                         snapshots[instruction.result] = capture(place)
                     }
                 }
+                is Instruction.StaticRead -> {
+                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.type), ValueKnowledge.Unknown)
+                    values[instruction.result] = fact
+                    state.write(instruction.place, fact)
+                    origins[instruction.result] = instruction.place
+                    snapshots[instruction.result] = capture(instruction.place)
+                }
+                is Instruction.StaticWrite -> Unit
                 is Instruction.EnumProjection -> {
                     val input = (value(instruction.value).value as? ValueKnowledge.Constant)?.value
                     val descriptor = boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType

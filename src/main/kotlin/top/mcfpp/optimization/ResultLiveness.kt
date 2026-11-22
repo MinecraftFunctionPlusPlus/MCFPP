@@ -21,6 +21,8 @@ internal object ResultLiveness {
             is Instruction.Promote -> references(instruction.value)
             is Instruction.Convert -> references(instruction.value)
             is Instruction.EnumProjection -> references(instruction.value)
+            is Instruction.StaticRead -> emptySet()
+            is Instruction.StaticWrite -> references(instruction.value)
             is Instruction.TextStyleRead -> references(instruction.value)
             is Instruction.Elvis -> emptySet()
             is Instruction.View -> references(instruction.value)

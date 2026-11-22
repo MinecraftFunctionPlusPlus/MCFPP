@@ -18,6 +18,30 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun typedStaticFieldAccessObservesInitializationAndLaterWrites() {
+        MCFPPStringTest.readFromString("""
+            object data Shared { var value: int = 7 }
+            func read(): int { return Shared.value }
+            func change() { Shared.value = 9; Shared.value += 2 }
+            func main() { external observed = read() }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        val read = functions.getValue("read").single()
+        assertTrue(assertNotNull(read.typedIR).blocks.flatMap { it.instructions }.any { it is Instruction.StaticRead })
+        val change = functions.getValue("change").single()
+        assertEquals(2, assertNotNull(change.typedIR).blocks.flatMap { it.instructions }.count { it is Instruction.StaticWrite })
+        assertNotNull(main.typedIR)
+        val commands = FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() }
+        val result = main.scope.getVar("observed") as MCInt
+        val first = ScoreCommandExecutor(listOf("function default:load", "function default.test:main"), commands)
+        assertEquals(7, first.read(result))
+        val changed = ScoreCommandExecutor(listOf("function default:load", "function default.test:change",
+            "function default.test:main"), commands)
+        assertEquals(11, changed.read(result))
+    }
+
     @Test fun scoreReferenceDescriptorsUseTypedParametersAndReturns() {
         val optimization = Project.config.optimization
         try {

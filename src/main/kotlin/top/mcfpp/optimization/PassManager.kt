@@ -138,6 +138,16 @@ internal object IRVerifier {
                     "Invalid raw command interpolation"
                 }
             }
+            for (read in block.instructions.filterIsInstance<Instruction.StaticRead>()) {
+                require(read.place.path.isEmpty() && ir.declarations[read.place.root]?.declaredType == read.type) {
+                    "Invalid static field read"
+                }
+            }
+            for (write in block.instructions.filterIsInstance<Instruction.StaticWrite>()) {
+                require(write.type == write.value.type || ir.boundTypes[write.value.type]?.let { actual ->
+                    ir.boundTypes[write.type]?.let { expected -> top.mcfpp.type.TypeRelations.isSubtype(actual, expected) }
+                } == true) { "Invalid static field write" }
+            }
             for (projection in block.instructions.filterIsInstance<Instruction.EnumProjection>()) {
                 require(ir.boundTypes[projection.value.type] is top.mcfpp.type.MCFPPEnumType &&
                     projection.place.path.isEmpty() &&
