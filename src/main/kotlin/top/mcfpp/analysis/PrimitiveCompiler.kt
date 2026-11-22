@@ -93,8 +93,7 @@ object PrimitiveCompiler {
         function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !parameterType(function, it.type) || it.type is MCFPPObjectType } ||
-            function.returnType is MCFPPObjectType ||
+        function.normalParams.any { !parameterType(function, it.type) } ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) &&
             nominalShape(function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
@@ -542,6 +541,17 @@ object PrimitiveCompiler {
                 syntax.DICT() != null -> MCFPPDictType(element)
                 syntax.MAP() != null -> MCFPPMapType(element)
                 syntax.IMMUTABLE_LIST() != null -> MCFPPImmutableListType(element)
+                syntax.literalObjectType() != null -> try {
+                    TypeSyntaxResolver.resolve(context, object : TypeSyntaxContext() {
+                        override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext) =
+                            function.scope.getType(site.text)
+
+                        override fun finishNamed(type: MCFPPType, site: Parser.TypeBodyContext) =
+                            type.takeIf { site.readOnlyArgs() == null }
+                    }) ?: unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
+                } catch (_: TypeSyntaxFailure) {
+                    unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
+                }
                 syntax.text == "range" -> MCFPPBaseType.Range
                 syntax.normalType() != null -> types.values.firstOrNull { it.typeName == syntax.text }
                     ?: unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
@@ -623,13 +633,23 @@ object PrimitiveCompiler {
                 runtimeSymbols.add(symbol.id)
                 val actual = if (symbol.declaredType in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(symbol.declaredType)
                 knowledge[symbol.id] = actual
-                initialFacts.write(Place(symbol.id), ValueFacts(actual, ValueKnowledge.Unknown))
+                initializeParameter(Place(symbol.id), type)
             }
             if (initializerFields == null && function.returnType !== MCFPPPrivateType.Void) register(function.returnType)
             initializerFields?.declared?.forEach { (name, type) ->
                 val symbol = field(name, register(type).typeId)
                 val actual = if (symbol.declaredType in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(symbol.declaredType)
                 initialFacts.write(place(symbol), ValueFacts(actual, ValueKnowledge.Unknown))
+            }
+        }
+
+        private fun initializeParameter(place: Place, type: MCFPPType) {
+            val actual = if (type.typeId in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(type.typeId)
+            initialFacts.refine(place, ValueFacts(actual, ValueKnowledge.Unknown))
+            val shape = type as? MCFPPObjectType ?: nominalShape(type)
+            // Required fields are part of the parameter contract and survive copying the value.
+            for (field in shape?.fields.orEmpty()) if (!field.optional) {
+                initializeParameter(place.field(field.name), field.type)
             }
         }
         private fun field(name: String, type: TypeId): Symbol = fields.getOrPut(name) {
@@ -931,20 +951,16 @@ object PrimitiveCompiler {
             }
             context.returnStatement()?.let {
                 val target = function.returnType
-                val nominal = nominalShape(target) != null
+                val record = target is MCFPPObjectType || nominalShape(target) != null
                 val value = it.expression()?.let { node ->
                     val previous = expectedLiteral
-                    if (nominal) expectedLiteral = literalToken(node)?.let { it to target }
+                    if (record) expectedLiteral = literalToken(node)?.let { it to target }
                     val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
                     checkOrdinary(value)
                     promote(value, target.typeId)
                 }
-                if (value != null) {
-                    val compatible = nominal && types[value.type]?.let { TypeRelations.isSubtype(it, target) } == true
-                    if (target === MCFPPPrivateType.Void ||
-                        value.type != target.typeId && target.typeId !in erased && !(exploratory && value.type == any) && !compatible
-                    ) invalid("Return type mismatch")
-                }
+                if (value != null && (target === MCFPPPrivateType.Void || !assignable(value, target.typeId)))
+                    invalid("Return type mismatch")
                 terminate(Terminator.Return(value)); return
             }
             context.controlStatement()?.let {
@@ -976,7 +992,7 @@ object PrimitiveCompiler {
                 val type = declared ?: value.type
                 if (type !in types) invalid("A void expression cannot initialize a value")
                 val assigned = promote(boundValue(value), type)
-                if (assigned.type != type && type !in erased && !(exploratory && assigned.type == any)) invalid("Cannot assign ${assigned.type} to $type")
+                if (!assignable(assigned, type)) invalid("Cannot assign ${assigned.type} to $type")
                 val symbol = declare(declaration, type)
                 write(symbol, assigned)
                 return
@@ -1030,9 +1046,16 @@ object PrimitiveCompiler {
             val value = promote(if (operation == "=") boundValue(expression(source))
                 else binary(operation.dropLast(1), read(destination, type, assignment.varWithSelector()), expression(source)), type)
             checkOrdinary(value)
-            if (value.type != type && type !in erased && !(exploratory && value.type == any))
+            if (!assignable(value, type))
                 invalid("Assignment type mismatch for $name")
             return value
+        }
+
+        private fun assignable(value: ValueRef, target: TypeId): Boolean {
+            if (value.type == target || target in erased || exploratory && value.type == any) return true
+            val expected = types[target] ?: return false
+            val actual = types[value.type] ?: return false
+            return (expected is MCFPPObjectType || nominalShape(expected) != null) && TypeRelations.isSubtype(actual, expected)
         }
 
         fun runtime(value: ValueRef): Boolean = when (value) {
@@ -1311,6 +1334,8 @@ object PrimitiveCompiler {
         private fun binary(operation: String, sourceLeft: ValueRef, sourceRight: ValueRef): ValueRef {
             var left = boundValue(sourceLeft)
             var right = boundValue(sourceRight)
+            if (types[left.type] is MCFPPDataTemplateType || types[right.type] is MCFPPDataTemplateType)
+                unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (operation in setOf("/", "%") && left.type != float && right.type != float) {
@@ -1481,6 +1506,13 @@ object PrimitiveCompiler {
             val receiver = boundValue(source)
             val name = context.Identifier().text
             val declared = types[receiver.type]
+            if (declared is MCFPPObjectType) {
+                val contract = declared.fieldsByName[name] ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                if (contract.optional || !contract.readable) unsupported(Fallback.MEMBER_ACCESS, context)
+                val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                val field = location.child(PathSegment.Field(name))
+                return indexed(context, initialValue = read(field, register(contract.type).typeId, context))
+            }
             if (declared is MCFPPDataTemplateType && nominalShape(declared) != null) {
                 val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 return indexed(context, initialValue = readTemplateField(location, declared, name, context))

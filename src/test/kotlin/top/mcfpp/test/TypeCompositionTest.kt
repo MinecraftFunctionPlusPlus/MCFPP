@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -278,7 +279,9 @@ class TypeCompositionTest {
                 external result = read(point)
             }
         """)
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        for (name in listOf("read", "produce", "main")) assertNotNull(functions.getValue(name).single().typedIR)
         assertEquals(3, top.mcfpp.test.util.executePublishedFunctions(main).read(main.scope.getVar("result") as MCInt))
     }
 
