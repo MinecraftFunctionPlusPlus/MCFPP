@@ -385,6 +385,7 @@ object PrimitiveCompiler {
             }) return PrimitiveFallbackTelemetry.record(function, Fallback.CAPTURED_RUNTIME_EFFECT, context)
         for (entry in prepared) {
             entry.lowering.publishReceiver()
+            entry.lowering.publishRuntimeCaptures()
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
         }
@@ -767,6 +768,9 @@ object PrimitiveCompiler {
             boundCallback(function, parameter)?.let { parameter.identifier to it }
         }.toMap()
         private val callbackSlots = mutableMapOf<String, Symbol>()
+        private val captureScope = function.scope as? LambdaCaptureScope
+        private val runtimeCaptures = linkedMapOf<String, LambdaCaptureScope.RuntimeScalarCapture>()
+        private var newCaptureEnvironment: Symbol? = null
         private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
         private val receiver = (incomingReceiver?.type ?: instanceReceiverType)?.let { type ->
             val binding = incomingReceiver?.storageBinding
@@ -783,6 +787,15 @@ object PrimitiveCompiler {
         fun publishReceiver() {
             if (instanceReceiverType != null && incomingReceiver == null)
                 function.runInFunction { function.bindPreparedReceiver(requireNotNull(receiver)) }
+        }
+
+        fun publishRuntimeCaptures() {
+            if (runtimeCaptures.isEmpty()) return
+            val scope = requireNotNull(captureScope)
+            val name = newCaptureEnvironment?.name ?: requireNotNull(scope.environmentParameterName())
+            function.runInFunction {
+                runtimeCaptures.values.forEach { scope.bindRuntimeScalarCapture(it, name) }
+            }
         }
 
         private fun backingField(site: Parser.VarWithSuffixContext): Var<*>? {
@@ -908,7 +921,7 @@ object PrimitiveCompiler {
             return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
                 function.normalParams.filterNot { boundContextParameter(function, it.identifier) ||
                     callbacks[it.identifier]?.hasEnvironment == false }
-                    .map { symbols.getValue(it.identifier).id },
+                    .map { symbols.getValue(it.identifier).id } + listOfNotNull(newCaptureEnvironment?.id),
                 externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
                 declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
         }
@@ -1468,18 +1481,37 @@ object PrimitiveCompiler {
             return ValueRef.Constant(register(type).typeId, value)
         }
 
+        private fun runtimeCapture(name: String, site: Parser.VarWithSuffixContext): ValueRef? {
+            val scope = captureScope ?: return null
+            val capture = runtimeCaptures[name] ?: scope.runtimeScalarCapture(name) ?: return null
+            val environment = scope.environmentParameterName()?.let(symbols::getValue) ?: newCaptureEnvironment
+                ?: Symbol(declarationIds.getOrPut(Int.MIN_VALUE + 1, SymbolId::fresh), "mcfpp-captures",
+                    MCFPPNBTType.NBT.typeId, mutable = true, readonly = true).also {
+                    newCaptureEnvironment = it
+                    symbols[it.name] = it
+                    runtimeSymbols.add(it.id)
+                    initializeParameter(place(it), MCFPPNBTType.NBT)
+                }
+            runtimeCaptures.putIfAbsent(name, capture)
+            val location = location(environment).child(PathSegment.Field(capture.field))
+            val type = register(capture.source.type).typeId
+            initialFacts.refine(location.place, ValueFacts(TypeKnowledge.Exact(type), ValueKnowledge.Unknown))
+            return read(location, type, site)
+        }
+
         private fun indexed(node: Parser.VarWithSuffixContext, writing: Boolean = false, readFinal: Boolean = true, initialValue: ValueRef? = null): ValueRef {
             val name = node.Identifier().text
             if (initialValue == null && !writing && node.identifierSuffix().isEmpty())
                 readonlyConstant(node)?.let { return it }
             if (initialValue == null && !writing && node.identifierSuffix().isEmpty() && name !in visible &&
                 !StructuredBindings.isBound(node)) {
-                val capture = (function.scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)?.closedScalar(name)
+                val capture = captureScope?.closedScalar(name)
                 if (capture != null) {
                     register(capture.type)
                     readsClosedCapture = true
                     return capture
                 }
+                runtimeCapture(name, node)?.let { return it }
             }
             val backing = if (initialValue == null) backingField(node) else null
             var value = initialValue ?: backing?.let { read(backingLocation(), register(it.type).typeId, node) }

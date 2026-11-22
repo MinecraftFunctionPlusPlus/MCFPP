@@ -43,8 +43,8 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
 
     override val allVars: Collection<Var<*>> get() = vars.values + aliases.values
 
-    private fun environment(): Var<*> = incomingEnvironment ?: run {
-        val name = TempPool.getVarIdentify()
+    private fun environment(preferredName: String? = null): Var<*> = incomingEnvironment ?: run {
+        val name = preferredName ?: TempPool.getVarIdentify()
         target.appendNormalParam(MCFPPNBTType.NBT, name)
         val value = target.normalParams.last().buildVar()
         putVar(name, value)
@@ -100,6 +100,30 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         var value = constantCapture(source, symbol) ?: return null
         while (value is CompilerValue.Typed) value = value.payload
         return ValueRef.Constant(source.type.typeId, value)
+    }
+
+    internal data class RuntimeScalarCapture(val name: String, val source: Var<*>, val field: String)
+
+    internal fun environmentParameterName(): String? = incomingEnvironment?.identifier
+
+    /** Plan a read of an owned scalar capture without allocating an environment. */
+    internal fun runtimeScalarCapture(name: String): RuntimeScalarCapture? {
+        val source = aliases[name]?.symbol?.id?.let(sources::get) ?: lexicalSource(name, bindEnclosing = false) ?: return null
+        if (source.type !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String) ||
+            source.isError || !isLocalCapture(source, name) || ContextBorrowing.provenance(source).isNotEmpty()) return null
+        val symbol = source.symbol ?: return null
+        val binding = source.storageBinding ?: return null
+        if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED ||
+            !StorageAccess.hasRuntimeRepresentation(source) || constantCapture(source, symbol) != null) return null
+        return RuntimeScalarCapture(name, source, captureKey(symbol.id))
+    }
+
+    internal fun bindRuntimeScalarCapture(capture: RuntimeScalarCapture, environmentName: String) {
+        environment(environmentName)
+        val alias = boundCapture(capture.source, capture.name)
+        check(alias.storageBinding?.place?.path?.lastOrNull() == PathSegment.Field(capture.field)) {
+            "Captured scalar '${capture.name}' changed before its environment was published"
+        }
     }
 
     /** Resolve a persisted lexical D through its actual source, even after a namesake is declared. */

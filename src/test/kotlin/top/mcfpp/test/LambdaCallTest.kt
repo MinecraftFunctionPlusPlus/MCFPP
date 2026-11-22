@@ -59,7 +59,12 @@ class LambdaCallTest {
         assertTrue(ir.blocks.flatMap { it.instructions }.filterIsInstance<top.mcfpp.analysis.Instruction.Read>().any {
             it.place.path.lastOrNull() == top.mcfpp.analysis.PathSegment.Field("environment")
         })
-        export("bound-environment", mapOf("environment" to 15))
+        val callback = functions.single { it.identifier.startsWith("lambda_") }
+        val callbackIR = requireNotNull(callback.typedIR)
+        assertTrue(callbackIR.blocks.flatMap { it.instructions }.filterIsInstance<top.mcfpp.analysis.Instruction.Read>().any {
+            (it.place.path.lastOrNull() as? top.mcfpp.analysis.PathSegment.Field)?.name?.startsWith("capture_") == true
+        })
+        export("typed-environment", mapOf("environment" to 15))
     }
 
     @Test
