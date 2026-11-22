@@ -437,7 +437,7 @@ internal class PrimitiveBackend(
             command.build(instruction.text[index + 1], false)
         }
         emit(command)
-        instruction.literal?.let(::refreshWrittenRegister)
+        if (!command.isMacro) refreshWrittenRegister(command.toString())
         constants.clear()
     }
 

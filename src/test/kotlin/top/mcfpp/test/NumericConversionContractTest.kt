@@ -530,6 +530,9 @@ class NumericConversionContractTest {
                 /scoreboard players set fixture.rawobserve_func_main_a mcfpp_default 9
                 external after=a+b
                 /data modify storage fixture:rawobserve observed.second set from storage mcfpp:system stack_frame[0].a
+                /data modify storage mcfpp:system stack_frame[0].b set value ${'$'}{7}
+                external afterNbt=a+b
+                /data modify storage fixture:rawobserve observed.third set from storage mcfpp:system stack_frame[0].b
             }
         """.trimIndent(),version="26.3")
         assertEquals(0,Project.errorCount)
@@ -546,6 +549,8 @@ class NumericConversionContractTest {
         assertEquals(ByteTag(1),machine.readNbt("fixture:rawobserve","observed.flag"))
         assertEquals(IntTag(9),machine.readNbt("fixture:rawobserve","observed.second"))
         assertEquals(13,machine.read(main.scope.getVar("after") as top.mcfpp.core.lang.MCInt))
+        assertEquals(16,machine.read(main.scope.getVar("afterNbt") as top.mcfpp.core.lang.MCInt))
+        assertEquals(IntTag(7),machine.readNbt("fixture:rawobserve","observed.third"))
         assertEquals(0,machine.stackDepth)
     }
 
