@@ -171,14 +171,18 @@ object PrimitiveCompiler {
         }
     }
 
-    private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0): Fallback? {
+    private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0,
+                                      explicitStatic: Boolean = false): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
-        if (function.ownerType != OwnerType.NONE || function.caller !== MCFPPPrivateType.Void ||
+        val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
+        val types = scalarTypes + MCFPPBaseType.JsonText
+        if (function.caller != caller ||
+            function.ownerType != OwnerType.NONE && !acceptsReceiver && !(explicitStatic && staticRoutine(function)) ||
             function.contextParams.isNotEmpty() || function.readOnlyParams.size != readonlyCount ||
             function.readOnlyParams.any { it.type !in scalarTypes } ||
-            function.normalParams.any { it.type !in scalarTypes } ||
-            function.returnType !== MCFPPPrivateType.Void && function.returnType !in scalarTypes ||
+            function.normalParams.any { it.type !in types } ||
+            function.returnType !== MCFPPPrivateType.Void && function.returnType !in types ||
             EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
         ) return Fallback.NATIVE_FUNCTION
         return null
@@ -290,7 +294,9 @@ object PrimitiveCompiler {
         if (specializations.any { it.function.declarationId !in prepared })
             throw Unsupported(Fallback.GENERIC_CALL, context)
         val entries = prepared.filterKeys { it in reachable }.values.toList()
-        if (entries.any { entry -> entry.lowering.staticTargets.keys.any { it !in graph } })
+        if (entries.any { entry -> entry.lowering.staticTargets.keys.any {
+                it !in graph && entry.lowering.calls[it] !is NativeFunction
+            } })
             throw Unsupported(Fallback.MEMBER_FUNCTION, context)
         return Preparation(entries, graph, specializations)
     }
@@ -458,7 +464,7 @@ object PrimitiveCompiler {
         val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
             lowering.debugSites, lowering.debugExits)
         val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
-            FunctionInventory.all().first { it.declarationId == id }
+            requireNotNull(FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
         }
         backend.prepareLayout()
         if (valid) function.pendingBackend = { function.runInFunction { backend.generate() } }
@@ -1532,6 +1538,21 @@ object PrimitiveCompiler {
         private fun binary(operation: String, sourceLeft: ValueRef, sourceRight: ValueRef): ValueRef {
             var left = boundValue(sourceLeft)
             var right = boundValue(sourceRight)
+            val text = MCFPPBaseType.JsonText
+            if (operation == "+" && left.type == text.typeId) {
+                val rightType = types[right.type] ?: unsupported(Fallback.UNSUPPORTED_OPERATOR)
+                val operator = text.instanceData.getOperator(operation, rightType) as? NativeFunction
+                    ?: unsupported(Fallback.UNSUPPORTED_OPERATOR)
+                if (operator.javaMethod.declaringClass != top.mcfpp.mni.JsonTextData::class.java ||
+                    callSignatureFallback(operator, acceptsReceiver = true) != null)
+                    unsupported(Fallback.UNSUPPORTED_OPERATOR)
+                val result = nextResult++
+                runtimeResults.add(result)
+                calls[operator.declarationId] = operator
+                instructions += Instruction.Call(result, operator.declarationId, listOf(right), Effect.ReadsRuntime,
+                    text.typeId, receiver = left)
+                return ValueRef.Result(text.typeId, result)
+            }
             fun hasMemberOperator(value: ValueRef): Boolean = types[value.type] is MCFPPDataTemplateType || types[value.type] is MCFPPEnumType
             if (hasMemberOperator(left) || hasMemberOperator(right))
                 unsupported(Fallback.UNSUPPORTED_OPERATOR)
@@ -1578,7 +1599,12 @@ object PrimitiveCompiler {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
             // legacy body compiler before any argument expression is visited.
-            val receiverType = receiver?.let { types.getValue(it.type) as MCFPPDataTemplateType }
+            val receiverType = receiver?.let { types.getValue(it.type) }
+            val receiverMembers = when (receiverType) {
+                is MCFPPDataTemplateType -> receiverType.template.scope
+                MCFPPBaseType.JsonText -> receiverType.instanceData.scope
+                else -> null
+            }
             val boundCandidates = if (receiverType == null) StructuredBindings.functions(context.namespaceID(), function)
                 else StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
             if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
@@ -1593,7 +1619,7 @@ object PrimitiveCompiler {
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
             val functions = staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
-                ?: boundCandidates ?: receiverType?.template?.scope?.getFunctionCandidates(name.second)
+                ?: boundCandidates ?: receiverMembers?.getFunctionCandidates(name.second)
                 ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
             val factoryOwner = if (receiverType != null || staticOwner != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
                 ?.type?.let { it as? MCFPPDataTemplateType }?.template
@@ -1669,10 +1695,11 @@ object PrimitiveCompiler {
                 if (function.accessTo(owner) < target.accessModifier) invalid("Cannot access member '${target.identifier}'")
                 staticTargets[target.declarationId] = staticOwner
             }
-            val receiverDestination = receiver?.let(::writableReceiver)
-            val receiverEffect = if (receiverType != null) {
+            val receiverDestination = if (target is NativeFunction) null else receiver?.let(::writableReceiver)
+            val receiverEffect = if (receiverType != null && target !is NativeFunction) {
+                val templateType = receiverType as? MCFPPDataTemplateType ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 val owner = target.owner as? DataTemplate ?: unsupported(Fallback.MEMBER_ACCESS, context)
-                if (owner !== receiverType.template || target.isStatic || target.isEntityMember || target.returnType.typeId in erased ||
+                if (owner !== templateType.template || target.isStatic || target.isEntityMember || target.returnType.typeId in erased ||
                     target.bodyCompiled && target.typedIR?.externalRoots?.size != 1
                 ) unsupported(Fallback.MEMBER_ACCESS, context)
                 if (function.accessTo(owner) < target.accessModifier) invalid("Cannot access member '${target.identifier}'")
@@ -1680,7 +1707,7 @@ object PrimitiveCompiler {
                 if ((!exploratory || target.bodyCompiled) &&
                     (effect == Effect.Unknown || effect is Effect.Writes && receiverDestination == null))
                     unsupported(Fallback.MEMBER_ACCESS, context)
-                callReceivers[target.declarationId] = receiverType
+                callReceivers[target.declarationId] = templateType
                 effect
             } else null
             if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
@@ -1703,7 +1730,9 @@ object PrimitiveCompiler {
                     ValueRef.Constant(constant.type, constant.payload)
                 }
             } else emptyList()
-            callSignatureFallback(target, receiver != null, nativeReadonly.size)?.let { unsupported(it, context) }
+            if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId)
+                unsupported(Fallback.NATIVE_FUNCTION, context)
+            callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
             target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
@@ -1896,6 +1925,7 @@ object PrimitiveCompiler {
             }
             if (container is MCFPPDataTemplateType && receiver.type == container.typeId && nominalShape(container) != null)
                 return call(context, receiver = receiver)
+            if (container == MCFPPBaseType.JsonText) return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
                 unsupported(Fallback.MEMBER_ACCESS, context)
             }

@@ -9,8 +9,9 @@ import top.mcfpp.nbt.tags.primitive.StringTag
 
 /** Evaluate a text builder on its fresh frame when every argument and operation is known. */
 internal class LiteralTextCalls(bodies: Map<String, List<MinecraftInstruction>>, builders: Set<String>) {
-    private val field = Regex("[A-Za-z0-9_+-]+")
-    private val step = Regex("""\.([A-Za-z0-9_+-]+)|\[([0-9]*)]""")
+    private val field = Regex("[A-Za-z0-9_+\$-]+")
+    private val step = Regex("""\.([A-Za-z0-9_+$-]+)|\[([0-9]*)]""")
+    private val scoreWord = Regex("[A-Za-z0-9_+.#:\$-]+")
     private val input = listOf("storage", "mcfpp:system")
     private val literal = listOf("set", "value")
     private val capture = listOf("set", "from") + input + "stack_frame[0].return"
@@ -18,8 +19,11 @@ internal class LiteralTextCalls(bodies: Map<String, List<MinecraftInstruction>>,
     private val end = MinecraftInstruction.Frame(false)
     private val programs = bodies.filterKeys { it in builders }.mapNotNull { (name, body) ->
         val active = body.filterNot { it is MinecraftInstruction.Comment }
-        if (active.lastOrNull() != MinecraftInstruction.Opaque("return 1") || active.size > 128) return@mapNotNull null
-        val writes = active.dropLast(1).map { localWrite(it) ?: return@mapNotNull null }
+        if ((active.lastOrNull() as? MinecraftInstruction.Opaque)?.text !in setOf("return 0", "return 1") ||
+            active.size > 128) return@mapNotNull null
+        val writes = active.dropLast(1)
+        if (writes.any { localWrite(it) == null && it !is MinecraftInstruction.Execute &&
+                it !is MinecraftInstruction.ScoreSet && it !is MinecraftInstruction.ScoreOperation }) return@mapNotNull null
         name to writes
     }.toMap()
 
@@ -30,39 +34,36 @@ internal class LiteralTextCalls(bodies: Map<String, List<MinecraftInstruction>>,
             while (index < body.size) {
                 val folded = if (body[index] == start || frameSeed(body[index]) != null) fold(body, index) else null
                 if (folded == null) add(body[index++]) else {
-                    add(folded.first)
+                    addAll(folded.first)
                     index = folded.second
                 }
             }
         }
     }
 
-    private fun fold(body: List<MinecraftInstruction>, startIndex: Int): Pair<MinecraftInstruction, Int>? {
+    private fun fold(body: List<MinecraftInstruction>, startIndex: Int): Pair<List<MinecraftInstruction>, Int>? {
         var index = startIndex + 1
-        val arguments = mutableListOf<MinecraftInstruction.Data>()
-        while (arguments.size < 128) {
-            val write = localWrite(body.getOrNull(index)) ?: break
-            val target = write.target as MinecraftLocation.FrameSlot
-            if (!field.matches(target.path.drop(1)) || write.suffix.size != 3 || write.suffix.take(2) != literal) break
-            arguments.add(write)
-            index++
-        }
+        while (index - startIndex < 128 && body.getOrNull(index).let {
+                localWrite(it) != null || it is MinecraftInstruction.Execute
+            }) index++
         val call = body.getOrNull(index) as? MinecraftInstruction.Call ?: return null
         if (call.returning || call.arguments.isNotEmpty()) return null
         val writes = programs[call.target] ?: return null
         val result = body.getOrNull(index + 1) as? MinecraftInstruction.Data ?: return null
         val destination = result.target as? MinecraftLocation.FrameSlot ?: return null
         if (body.getOrNull(index + 2) != end || destination.frame != 1 ||
-            !destination.path.startsWith('.') || !field.matches(destination.path.drop(1)) ||
+            !destination.path.startsWith('.') || !validCompoundPath(destination.path) ||
             result.operation != "modify" || result.suffix != capture) return null
 
         val memory = Frame()
         val root = frameSeed(body[startIndex])?.let { memory.parse(it) as? CompoundTag ?: return null } ?: CompoundTag()
-        if (arguments.any { !memory.write(root, it) } || writes.any { !memory.write(root, it) }) return null
+        if (body.subList(startIndex + 1, index).any { !memory.run(root, it) } ||
+            writes.any { !memory.run(root, it) }) return null
         val value = root["return"] as? ListTag ?: return null
         val snbt = NbtEncoding.snbt(value)
         if (snbt.length > 16_384 || '\n' in snbt || '\r' in snbt) return null
-        return result.copy(target = destination.copy(frame = 0), suffix = literal + snbt) to index + 3
+        val replacement = result.copy(target = destination.copy(frame = 0), suffix = literal + snbt)
+        return (memory.scoreWrites + replacement) to index + 3
     }
 
     private fun frameSeed(instruction: MinecraftInstruction): String? {
@@ -79,8 +80,54 @@ internal class LiteralTextCalls(bodies: Map<String, List<MinecraftInstruction>>,
         return command.takeIf { command.operation == "modify" && target.frame == 0 && target.path.startsWith('.') }
     }
 
+    private fun validCompoundPath(path: String): Boolean =
+        path.drop(1).split('.').all(field::matches)
+
     private inner class Frame {
         private var remaining = 4096
+        private val scores = mutableMapOf<MinecraftLocation.Score, Int>()
+        // Scores can be observed outside the frame. Replay every write even after folding its reads.
+        val scoreWrites = mutableListOf<MinecraftInstruction.ScoreSet>()
+
+        fun run(root: CompoundTag, instruction: MinecraftInstruction): Boolean = when (instruction) {
+            is MinecraftInstruction.Data -> localWrite(instruction)?.let { write(root, it) } == true
+            is MinecraftInstruction.ScoreSet -> instruction.value.toIntOrNull()?.let { setScore(instruction.target, it) } == true
+            is MinecraftInstruction.ScoreOperation -> instruction.operation == "=" &&
+                scores[instruction.source]?.let { setScore(instruction.target, it) } == true
+            is MinecraftInstruction.Execute -> transferScore(root, instruction)
+            else -> false
+        }
+
+        private fun setScore(target: MinecraftLocation.Score, value: Int): Boolean {
+            if (!scoreWord.matches(target.player) || target.objective != "mcfpp_default") return false
+            scores[target] = value
+            scoreWrites.add(MinecraftInstruction.ScoreSet(target, value.toString()))
+            return true
+        }
+
+        private fun transferScore(root: CompoundTag, instruction: MinecraftInstruction.Execute): Boolean {
+            val clauses = instruction.clauses
+            return when {
+                clauses.size == 5 && clauses.take(3) == listOf("store", "result", "score") -> {
+                    val read = instruction.body as? MinecraftInstruction.Data ?: return false
+                    val slot = read.target as? MinecraftLocation.FrameSlot ?: return false
+                    if (read.operation != "get" || slot.frame != 0 || read.suffix != listOf("1")) return false
+                    val value = (resolve(root, slot.path)?.singleOrNull() as? IntTag)?.value ?: return false
+                    setScore(MinecraftLocation.Score(clauses[3], clauses[4]), value)
+                }
+                clauses.size == 7 && clauses.take(3) == listOf("store", "result", "storage") &&
+                    clauses[3] == input[1] && clauses.takeLast(2) == listOf("int", "1") -> {
+                    val path = clauses[4].takeIf { it.startsWith("stack_frame[0].") }
+                        ?.removePrefix("stack_frame[0]") ?: return false
+                    val read = (instruction.body as? MinecraftInstruction.Opaque)?.text
+                        ?.let(MinecraftLowering::tokens) ?: return false
+                    if (read.size != 5 || read.take(3) != listOf("scoreboard", "players", "get")) return false
+                    val value = scores[MinecraftLocation.Score(read[3], read[4])] ?: return false
+                    write(root, MinecraftInstruction.Data("modify", MinecraftLocation.FrameSlot(0, path), literal + value.toString()))
+                }
+                else -> false
+            }
+        }
 
         private fun charge(tag: Tag<*>, depth: Int = 0): Boolean {
             if (--remaining < 0 || depth > 64) return false

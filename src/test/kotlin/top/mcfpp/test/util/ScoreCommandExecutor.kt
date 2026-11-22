@@ -48,7 +48,8 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
     private var completedRootFrame: Map<String, Tag<*>>? = null
     private val storage = mutableMapOf<String, MutableMap<String, Tag<*>>>()
     val failedComputations = mutableListOf<String>()
-    private data class Segment(val name: String?, val index: Int?, val end: Int, val predicate: CompoundTag? = null)
+    private data class Segment(val name: String?, val index: Int?, val end: Int, val predicate: CompoundTag? = null,
+                               val allElements: Boolean = false)
     private class MissingNbt(message: String) : IllegalStateException(message)
     private fun literalTag(snbt: String): Tag<*> = top.mcfpp.backend.NbtEncoding.parse(snbt)
     private fun segments(path: String): List<Segment> {
@@ -76,8 +77,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                     }
                     check(end > cursor) { "Invalid NBT path $path" }
                     val selector = path.substring(cursor + 1, end)
-                    result += if (selector.startsWith("{")) Segment(null, null, end + 1, Tag.toNBT(selector) as CompoundTag)
-                        else Segment(null, selector.toInt(), end + 1)
+                    result += when {
+                        selector.isEmpty() -> Segment(null, null, end + 1, allElements = true)
+                        selector.startsWith("{") -> Segment(null, null, end + 1, Tag.toNBT(selector) as CompoundTag)
+                        else -> Segment(null, selector.toInt(), end + 1)
+                    }
                     cursor = end + 1
                 }
                 '"', '\'' -> {
@@ -158,6 +162,15 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
     private fun writeNbt(source: String, path: String, value: Tag<*>) {
         val (root, key) = address(source, path)
         val parts = segments(key)
+        val all = parts.firstOrNull { it.allElements }
+        if (all != null) {
+            val end = path.length - key.length + all.end
+            val start = end - 2
+            val list = readNbt(source, path.substring(0, start)) as ListTag
+            for (index in list.value.indices)
+                writeNbt(source, path.replaceRange(start, end, "[$index]"), value.copy())
+            return
+        }
         for (size in parts.size - 1 downTo 1) {
             var parent = root[key.substring(0, parts[size - 1].end)] ?: continue
             for (part in parts.drop(size).dropLast(1)) parent = element(parent, part)

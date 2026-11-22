@@ -671,7 +671,9 @@ internal class PrimitiveBackend(
     private fun callTarget(instruction: Instruction.Call) = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
 
     private fun callUsesScratch(instruction: Instruction.Call): Boolean =
-        instruction.result != null || instruction.arguments.any { it !is ValueRef.Constant } || callTarget(instruction) !is NativeFunction
+        instruction.result != null || instruction.arguments.any { it !is ValueRef.Constant } ||
+            (instruction.receiver != null && instruction.receiver !is ValueRef.Constant) ||
+            callTarget(instruction) !is NativeFunction
 
     private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?): Boolean {
         check(!instruction.provisional) { "An unresolved call cannot reach command generation" }
@@ -738,18 +740,22 @@ internal class PrimitiveBackend(
             val literal = StorageAccess.literal(parameter.type, value.value, types = types)
             readonly[parameter.identifier] = requireNotNull(StorageAccess.freezeReadonly(literal, parameter.identifier))
         }
-        val arguments = linkedMapOf<String, Var<*>>()
-        target.normalParams.zip(instruction.arguments).forEach { (parameter, value) ->
-            val adapter = parameter.type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
+        fun argument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
+            val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
             val known = constant(value)
             if (known != null && !runtime(value)) {
                 StorageAccess.initializeLiteral(adapter, known, types)
             } else {
-                adapter.nbtPath = internal("native_arg_${id}_${parameter.identifier}")
+                adapter.nbtPath = internal(name)
                 encode(adapter.nbtPath, value)
                 StorageAccess.publishNbt(adapter)
             }
-            arguments[parameter.identifier] = adapter
+            return adapter
+        }
+        val receiver = instruction.receiver?.let { argument(target.caller, it, "native_receiver_$id") }
+        val arguments = linkedMapOf<String, Var<*>>()
+        target.normalParams.zip(instruction.arguments).forEach { (parameter, value) ->
+            arguments[parameter.identifier] = argument(parameter.type, value, "native_arg_${id}_${parameter.identifier}")
         }
         val resultPath = instruction.result?.let { internal("native_result_$id") }
         val destination = destinations.getValue(blockId)
@@ -758,7 +764,7 @@ internal class PrimitiveBackend(
         destination.commands = commands
         try {
             val result = destination.runInFunction {
-                val returned = target.invokeCompleteArguments(readonly, arguments, null)
+                val returned = target.invokeCompleteArguments(readonly, arguments, receiver)
                 if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
                 returned
             }

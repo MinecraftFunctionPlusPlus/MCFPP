@@ -19,18 +19,27 @@ class TextStandardLibraryTest {
         MCFPPStringTest.readFromString("""
             import mcfpp.lang:*
             func forward(component: text): text { return component; }
+            func append(first: text, second: text): text { return first + second; }
             func main() {
                 external source: text = Text.of("typed").color("gold");
                 external result = forward(source);
+                external combined = append(source, Text.of(" tail"));
                 /data modify storage fixture:text result set from storage mcfpp:system stack_frame[0].result
+                /data modify storage fixture:text combined set from storage mcfpp:system stack_frame[0].combined
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
         assertNotNull(functions.getValue("forward").single().typedIR)
-        val machine = executePublishedFunctions(functions.getValue("main").single())
+        assertNotNull(functions.getValue("append").single().typedIR)
+        val main = functions.getValue("main").single()
+        val instructions = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+        assertTrue(instructions.filterIsInstance<top.mcfpp.analysis.Instruction.Call>().any { it.receiver != null })
+        val machine = executePublishedFunctions(main)
         assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("typed"), machine.readNbt("fixture:text", "result[0].text"))
         assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("gold"), machine.readNbt("fixture:text", "result[0].color"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("gold"), machine.readNbt("fixture:text", "combined[0].extra[0].color"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag(" tail"), machine.readNbt("fixture:text", "combined[0].extra[1].text"))
     }
 
     @Test fun interpolationReturnsTextAndEscapedMarkersRemainStrings() {
@@ -217,7 +226,8 @@ class TextStandardLibraryTest {
         assertContains(main, "scoreboard players set #points showcase 25")
         assertTrue(listOf("known", "25", "gold", "hint", "/help").all { it in main }, main)
         val dynamic = functions.getValue("dynamic").single().commands.analyzeAll().joinToString("\n")
-        assertContains(dynamic, "function default.test:label")
+        assertContains(dynamic, "default.test_func_dynamic_points mcfpp_default")
+        assertTrue("function default.test:label" in dynamic || "set string storage" in dynamic, dynamic)
     }
 
     @Test fun invalidJsonColorsAndDynamicParsingHaveSourceDiagnostics() {

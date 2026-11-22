@@ -114,8 +114,11 @@ internal object IRVerifier {
                     }
                 }
                 call.receiver?.let { receiver ->
-                    require(ir.boundTypes[receiver.type] is MCFPPDataTemplateType && call.effect != Effect.Unknown &&
-                        (call.effect is Effect.Writes) == (call.receiverDestination != null)) {
+                    val template = ir.boundTypes[receiver.type] is MCFPPDataTemplateType && call.effect != Effect.Unknown &&
+                        (call.effect is Effect.Writes) == (call.receiverDestination != null)
+                    val text = receiver.type == top.mcfpp.type.MCFPPBaseType.JsonText.typeId &&
+                        call.effect == Effect.ReadsRuntime && call.receiverDestination == null
+                    require(template || text) {
                         "Invalid instance call"
                     }
                 }
