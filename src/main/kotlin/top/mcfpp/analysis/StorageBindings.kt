@@ -1,0 +1,207 @@
+package top.mcfpp.analysis
+
+import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.command.Command
+import top.mcfpp.command.Commands
+import top.mcfpp.core.lang.*
+import top.mcfpp.core.lang.context.ContextBorrowPayload
+import top.mcfpp.core.lang.context.ContextBorrowing
+import top.mcfpp.core.lang.obj.DataTemplateObject
+import top.mcfpp.lib.NBTPath
+import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.type.*
+import top.mcfpp.util.LogProcessor
+import top.mcfpp.util.TempPool
+import top.mcfpp.analysis.StorageConversions.error
+import top.mcfpp.analysis.StorageLiterals.boundTypes
+import top.mcfpp.analysis.StorageLiterals.seedSnapshot
+import top.mcfpp.analysis.StoragePathEncoding.emit
+import top.mcfpp.analysis.StoragePathEncoding.isLocalRoot
+import top.mcfpp.analysis.StoragePathEncoding.runtimeSnapshot
+import top.mcfpp.analysis.StoragePathEncoding.scoreTag
+import top.mcfpp.analysis.StoragePathEncoding.scoreWriter
+import top.mcfpp.analysis.StoragePathEncoding.snapshotTag
+import top.mcfpp.analysis.StoragePathEncoding.writeLiteral
+import top.mcfpp.analysis.StoragePayloads.selectorProgram
+import top.mcfpp.analysis.StorageReads.constantFor
+import top.mcfpp.analysis.StorageReads.snapshot
+
+internal object StorageBindings {
+    fun declare(value: Var<*>, symbol: Symbol): StorageBinding {
+        val previous = value.storageBinding
+        check(previous == null || value.symbol?.isLiteral == true) { "Declaration already has storage" }
+        val initializer = previous?.let { constantFor(value.type, it) }
+        val borrow = if (previous == null) ContextBorrowPayload.direct(value) else ContextBorrowing.payload(previous)
+        value.symbol = symbol
+        val place = Place(symbol.id)
+        val data = StoredData(place, value.nbtPath.clone(), layout = if (borrow == null) StorageLayout.Constant else StorageLayout.CompilerOnly,
+            contextScope = symbol.contextScope)
+        data.types[value.type.typeId] = value.type
+        data.declarations[place] = symbol
+        previous?.data?.types?.let(data.types::putAll)
+        data.facts.initialize(place, ValueFacts(TypeKnowledge.Exact(value.type.typeId),
+            borrow?.let(ValueKnowledge::Borrow) ?: initializer?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown,
+            if (initializer == null && borrow == null) ValueState.UNINITIALIZED else ValueState.INITIALIZED,
+            reference = previous?.data?.facts?.read(previous.place)?.reference))
+        initializer?.let { seedSnapshot(data, place, it) }
+        EffectAnalysis.declared(place)
+        return StorageBinding(data, place, data.path).also { value.storageBinding = it }
+    }
+
+    fun updateSelector(value: top.mcfpp.core.lang.entity.SelectorVar, selector: top.mcfpp.lib.EntitySelector = value.value) {
+        updateEntityTarget(value, top.mcfpp.lib.EntityTarget.Selector(selector), preserveOperands = true)
+    }
+
+    fun updateEntityTarget(value: top.mcfpp.core.lang.entity.SelectorVar, target: top.mcfpp.lib.EntityTarget,
+                           preserveOperands: Boolean = false) {
+        val binding = ensure(value)
+        val expression = (top.mcfpp.lib.SelectorExpression.capture(target, binding.data,
+                if (preserveOperands) selectorProgram(binding) else null,
+                top.mcfpp.lib.SelectorExpression.frame(binding.path))) ?: run {
+            LogProcessor.error("Entity target operands cannot be captured in the current storage layout")
+            value.isError = true
+            return
+        }
+        binding.data.types[value.type.typeId] = value.type
+        binding.data.write(binding.place, ValueFacts(TypeKnowledge.Exact(value.type.typeId),
+            ValueKnowledge.Program(expression)))
+        EffectAnalysis.recordWrite(binding.place, contents = true)
+        value.storageReadVersion = null
+    }
+
+    val erasedTypes get() = setOf(MCFPPBaseType.Any, MCFPPBaseType.Object)
+
+    fun bindIncomingParameter(value: Var<*>): StorageBinding {
+        val binding = value.storageBinding ?: bindStoredValue(value)
+        if (value.symbol?.readonly == true) return binding
+        binding.data.types[value.type.typeId] = value.type
+        fun readableLayout(type: MCFPPType): TypeId? = RuntimeObjectLayouts.identity(binding.data.types[type.typeId] ?: type)
+        binding.data.facts.forgetDescendants(binding.place)
+        binding.data.facts.refine(binding.place, ValueFacts(if (value.type in erasedTypes) TypeKnowledge.Unknown
+            else TypeKnowledge.Exact(value.type.typeId), ValueKnowledge.Unknown, ValueState.INITIALIZED,
+            readableLayout = readableLayout(value.type)))
+        fun fields(type: MCFPPType, parent: StorageBinding, seen: Set<TypeId> = emptySet()) {
+            if (type !is MCFPPDataTemplateType) return
+            if (type.typeId in seen) return
+            for (field in type.instanceFields) {
+                val child = parent.field(field.identifier)
+                registerMember(field, child)
+                binding.data.facts.refine(child.place, ValueFacts(if (field.type in erasedTypes) TypeKnowledge.Unknown
+                    else TypeKnowledge.Exact(field.type.typeId), ValueKnowledge.Unknown, ValueState.INITIALIZED,
+                    readableLayout = readableLayout(field.type)))
+                fields(field.type, child, seen + type.typeId)
+            }
+        }
+        fields(value.type, binding)
+        return binding
+    }
+
+    fun bindStaticField(value: Var<*>) {
+        val ownerPath = value.nbtPath.clone()
+        val binding = ensure(value)
+        if (binding.place != binding.data.root || binding.path == ownerPath) return
+        val data = binding.data
+        val layout = when {
+            !value.type.hasRuntimeRepresentation -> StorageLayout.CompilerOnly
+            data.layout is StorageLayout.Scoreboard -> data.layout
+            else -> StorageLayout.Nbt(ownerPath.source.toString(), ownerPath.toCommandPart().toString())
+        }
+        val writer = if (layout is StorageLayout.Scoreboard)
+            scoreWriter(ownerPath, layout.player, layout.objective, scoreTag(value.type.typeId))
+        else (data.facts.read(data.root)?.value as? ValueKnowledge.Constant)?.value?.let { snapshotTag(it, types = data.types) }
+            ?.let(NbtEncoding::snbt)?.let { encoded ->
+                { emit(Command.buildAll("data modify", ownerPath, "set value", encoded)) }
+            }?.takeIf { layout != StorageLayout.CompilerOnly }
+        data.relocate(ownerPath, layout, writer)
+        value.storageReadVersion = null
+    }
+
+    private fun bindStoredValue(value: Var<*>): StorageBinding {
+        value.storageBinding?.let { return it }
+        value.bindDeclaration()
+        value.storageBinding?.let { return it }
+        if (value.nbtPath.pathList.isEmpty()) value.nbtPath = NBTPath.getNormalStackPath(value)
+        val incomingPath = value.nbtPath.clone()
+        val binding = declare(value, value.symbol!!)
+        if (value.type.hasRuntimeRepresentation) binding.data.allocate(incomingPath,
+            StorageLayout.Nbt(incomingPath.source.toString(), incomingPath.toCommandPart().toString()), null)
+        else binding.data.retainCompilerValue()
+        return binding
+    }
+
+    internal fun initializeTemplateReceiver(value: DataTemplateObject) {
+        val binding = ensure(value)
+        if (value.type.hasRuntimeRepresentation || (value.type as? MCFPPDataTemplateType)?.instanceFields?.any { it.type.hasRuntimeRepresentation } == true)
+            emit(Commands.dataSetValue(binding.path, CompoundTag()))
+        binding.data.write(binding.place, ValueFacts(TypeKnowledge.Exact(value.type.typeId), ValueKnowledge.Unknown))
+        binding.data.facts.forgetDescendants(binding.place)
+        for (field in (value.type as MCFPPDataTemplateType).instanceFields) {
+            val child = binding.field(field.identifier)
+            registerMember(field, child)
+            binding.data.facts.refine(child.place, ValueFacts(TypeKnowledge.Exact(field.type.typeId),
+                ValueKnowledge.Unknown, ValueState.UNINITIALIZED))
+        }
+    }
+
+    internal fun registerMember(declaration: Var<*>, binding: StorageBinding, actualDeclaration: Boolean = false) {
+        binding.data.types.putIfAbsent(declaration.type.typeId, declaration.type)
+        val viewRoot = binding.view?.takeIf { it.place != binding.place }?.place
+        val rootKnowledge = viewRoot?.let { binding.data.facts.read(it)?.type }
+        val unprovenView = rootKnowledge == TypeKnowledge.Unknown || rootKnowledge is TypeKnowledge.Candidates ||
+            rootKnowledge is TypeKnowledge.Exact && rootKnowledge.type in erasedTypes.map { it.typeId }
+        if (actualDeclaration || !unprovenView) {
+            binding.data.declarations.putIfAbsent(binding.place, Symbol(binding.place.root, declaration.identifier,
+                declaration.type.typeId, mutable = !declaration.isConst, readonly = declaration.symbol?.readonly == true))
+            if (declaration.isConst) binding.data.declarations[binding.place]?.let {
+                binding.data.declarations[binding.place] = it.copy(mutable = false)
+            }
+        }
+        val actual = (binding.data.facts.read(binding.place)?.type as? TypeKnowledge.Exact)?.type
+            ?.let(binding.data.types::get)
+        if (binding.data.layout == StorageLayout.CompilerOnly && declaration.type.hasRuntimeRepresentation &&
+            actual?.hasRuntimeRepresentation != false)
+            binding.data.registerLayout(binding.place, StorageLayout.Nbt(binding.path.source.toString(), binding.path.toCommandPart().toString()), replace = false)
+    }
+
+    fun ensure(value: Var<*>): StorageBinding {
+        if (value is top.mcfpp.core.lang.bool.PresenceBool) return ensure(value.materializePredicate())
+        value.storageBinding?.let { existing ->
+            if (existing.data.layout != StorageLayout.Constant) return existing
+            val data = existing.data
+            val rootFact = data.facts.read(data.root)
+            val rootValue = (rootFact?.value as? ValueKnowledge.Constant)?.value
+            if (!value.type.hasRuntimeRepresentation || rootValue != null && !runtimeSnapshot(rootValue, data.types)) {
+                data.retainCompilerValue()
+                data.path = NBTPath.stack.intIndex(0).memberIndex(value.symbol?.name ?: value.identifier)
+                return existing
+            }
+            val rootName = value.symbol?.name ?: value.identifier
+            val rootPath = NBTPath.stack.intIndex(0).memberIndex(rootName)
+            val frozen = rootValue?.let { snapshotTag(it, types = data.types) }
+                ?.let(NbtEncoding::snbt)
+            val localReference = value.type is MCFPPReferenceType && isLocalRoot(value, existing) &&
+                rootFact?.reference?.staticDescriptor?.complete == true
+            val writer: (() -> Unit)? = frozen?.let { encoded ->
+                { writeLiteral(rootPath, encoded, localReference) }
+            }
+            data.allocate(rootPath, StorageLayout.Nbt(rootPath.source.toString(), rootPath.toCommandPart().toString()), writer)
+            var path = rootPath
+            for (segment in existing.place.path) path = when (segment) {
+                is PathSegment.Field -> path.memberIndex(segment.name)
+                is PathSegment.Index -> path.intIndex(segment.index)
+                PathSegment.UnknownIndex -> return error(value.type, "A dynamic access requires its captured location").storageBinding ?: existing
+            }
+            return existing.copy(path = path).also { value.storageBinding = it; value.nbtPath = path.clone() }
+        }
+        if (value.identifier.isBlank()) value.identifier = TempPool.getVarIdentify()
+        val symbol = value.symbol ?: Symbol(SymbolId.fresh(), value.identifier, value.type.typeId, mutable = true)
+        declare(value, symbol)
+        return ensure(value)
+    }
+
+    internal fun seedParts(data: StoredData, parent: Place, value: Var<*>) {
+        data.types[value.type.typeId] = value.type
+        data.types.putAll(boundTypes(value))
+        snapshot(value)?.let { seedSnapshot(data, parent, it) }
+    }
+}

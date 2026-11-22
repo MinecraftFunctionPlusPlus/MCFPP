@@ -1,0 +1,225 @@
+package top.mcfpp.analysis
+
+import top.mcfpp.Project
+import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
+import top.mcfpp.analysis.PrimitiveTypes.any
+import top.mcfpp.analysis.PrimitiveTypes.float
+import top.mcfpp.analysis.PrimitiveTypes.types
+import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.debug.PrimitiveDebugSite
+import top.mcfpp.type.*
+
+private fun PrimitiveLowering.writeOptionalField(target: Parser.VarWithSelectorContext, assignment: Parser.StatementExpressionContext): Boolean {
+    if (assignment.assignmentOperator().text != "=") return false
+    val (base, field) = optionalMember(target, writing = true) ?: return false
+    read(base)
+    val destination = location(base).child(PathSegment.Field(field.name))
+    val type = register(field.type).typeId
+    val source = assignment.expression()
+    val value = if (singleExpression<Parser.ValueContext>(source)?.NULL() != null)
+        ValueRef.Constant(type, CompilerValue.NullValue)
+    else assignmentValue(assignment, destination, type, field.name)
+    instructions += Instruction.Write(destination.place, value, location = destination,
+        declaration = base, rebindsDeclaration = false, optionalField = true)
+    return true
+}
+
+internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
+    val debugSite = if (Project.config.debugInfo) PrimitiveDebugSite(context, visible.values.toList()) else null
+    val debugStarts = if (debugSite != null) blocks.associate { it.id to it.instructions.size } else emptyMap()
+    val debugTerminators = if (debugSite != null) blocks.associate { it.id to it.terminator } else emptyMap()
+    // An error in a nested statement must not erase the loop's remaining body or backedge.
+    try { lowerStatement(context) } catch (invalid: PrimitiveInvalid) {
+        diagnostics += invalid.diagnostic
+        // A later binding pass may resolve this initializer. Keep its name visible meanwhile.
+        context.fieldDeclaration()?.takeIf { invalid.recoverDeclaration }?.let { declaration ->
+            val name = declaration.Identifier().text
+            if (name !in declaredHere) declare(declaration, declaration.type()?.let(::type)?.typeId ?: any)
+        }
+    } finally {
+        if (debugSite != null) for (block in blocks) {
+            (debugStarts.getOrDefault(block.id, 0) until block.instructions.size).forEach { debugSites.putIfAbsent(block.id to it, debugSite) }
+            if (block.terminator != null && debugTerminators[block.id] !== block.terminator) debugExits.putIfAbsent(block.id, debugSite)
+        }
+    }
+}
+
+private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
+    if (current.terminator != null) current = newBlock() // Check unreachable source too.
+    context.ifStatement()?.let { conditional(it); return }
+    context.whileStatement()?.let { loop(it); return }
+    context.doWhileStatement()?.let { loop(it); return }
+    context.foreachStatement()?.let { loop(it); return }
+    context.commandBlock()?.let {
+        it.statement().forEach(::statement)
+        return
+    }
+    context.orgCommand()?.let {
+        val text = mutableListOf<String>()
+        val arguments = mutableListOf<ValueRef>()
+        val part = StringBuilder()
+        for (content in it.orgCommandContent()) {
+            val interpolation = content.orgCommandExpression()
+            if (interpolation == null) {
+                part.append(content.OrgCommandText().text)
+            } else {
+                text.add(part.toString())
+                part.clear()
+                val value = closedCommandLiteral(interpolation.expression())
+                    ?: boundValue(expression(interpolation.expression()))
+                if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any) &&
+                    !(value is ValueRef.Constant && PrimitiveTypes.closedCommandOperand(types[value.type])))
+                    unsupported(Fallback.RAW_COMMAND_INTERPOLATION, interpolation)
+                arguments.add(value)
+            }
+        }
+        text.add(part.toString().trimEnd())
+        text[0] = text[0].trimStart()
+        if (arguments.isNotEmpty() && !text[0].startsWith("say ") &&
+            !EffectAnalysis.fixedExternalScoreArgument(text, arguments) && arguments.any { it !is ValueRef.Constant })
+            unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
+        if (loops.isNotEmpty() && rawLoopControl(text, arguments, it)) return
+        val instruction = Instruction.RawCommand(text, arguments)
+        instructions += instruction
+        if (instruction.effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+        return
+    }
+    context.returnStatement()?.let {
+        returnValue(it.expression())
+        return
+    }
+    context.controlStatement()?.let {
+        val targets = loops.lastOrNull() ?: invalid("Loop control outside a loop")
+        terminate(Terminator.Jump(if (it.BREAK() != null) targets.second else targets.first)); return
+    }
+    val declaration = context.fieldDeclaration()
+    if (declaration != null) {
+        val modifier = declaration.fieldModifier()?.start?.text
+        if (modifier == "import") unsupported(Fallback.IMPORTED_LOCAL, declaration)
+        val initializer = declaration.expression()
+        if (initializer == null) {
+            if (modifier == "const") invalid("Constant '${declaration.Identifier().text}' requires a complete compile-time initializer")
+            val declared = declaration.type()?.let(::type)?.typeId ?: unsupported(Fallback.UNSUPPORTED_TYPE, declaration)
+            declare(declaration, declared)
+            return
+        }
+        val declared = declaration.type()?.let(::type)?.typeId
+        val previous = expectedLiteral
+        expectedLiteral = declared?.let { literalToken(initializer)?.let { token -> token to types.getValue(it) } }
+        val value = try { expression(initializer) } finally { expectedLiteral = previous }
+        if (modifier == "const" && types[value.type] is MCFPPObjectType) unsupported(Fallback.TEMPLATE_LITERAL, declaration)
+        checkOrdinary(boundValue(value))
+        val view = value is ValueRef.Result && value.instruction in views
+        if (view && value.type !in setOf(float, MCFPPBaseType.Range.typeId) &&
+            types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null &&
+            types[value.type]?.let(::nominalShape) == null
+        ) unsupported(Fallback.UNSUPPORTED_CAST, declaration)
+        val type = declared ?: value.type
+        if (type !in types) invalid("A void expression cannot initialize a value")
+        val assigned = promote(boundValue(value), type)
+        if (modifier == "const" && types[type] is MCFPPReferenceType && runtime(assigned))
+            unsupported(Fallback.UNSUPPORTED_CONSTRUCT, declaration)
+        if (!assignable(assigned, type)) invalid("Cannot assign ${assigned.type} to $type")
+        val symbol = declare(declaration, type)
+        write(symbol, assigned)
+        return
+    }
+    val assignment = context.statementExpression()
+    if (assignment != null) {
+        val target = assignment.varWithSelector()
+        if (target == null) { expression(assignment.expression()); return }
+        if (writeOptionalField(target, assignment)) return
+        if (receiver != null) {
+            val selected = receiverSelection(target)
+            if (selected != null) {
+                if (target.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() })
+                    unsupported(Fallback.MEMBER_ACCESS, selected)
+                val name = selected.Identifier().text
+                val type = types.getValue(receiver.declaredType) as MCFPPDataTemplateType
+                val field = storedTemplateField(type, name, selected, writing = true)
+                val destination = location(receiver).child(PathSegment.Field(name))
+                val fieldType = register(field.type).typeId
+                if (selected.identifierSuffix().isEmpty()) {
+                    val value = assignmentValue(assignment, destination, fieldType, name)
+                    instructions += Instruction.Write(destination.place, value, location = destination,
+                        declaration = receiver, rebindsDeclaration = false)
+                } else {
+                    val base = read(destination, fieldType, selected)
+                    writeIndexed(assignment, selected, receiver, base)
+                }
+                return
+            }
+        }
+        if (writeStaticField(target, assignment)) return
+        val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
+            ?: unsupported(Fallback.MEMBER_ACCESS, target)
+        if (target.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, target)
+        val backing = backingField(suffix)
+        if (backing != null) {
+            if (backing.isConst || suffix.identifierSuffix().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, suffix)
+            val destination = backingLocation()
+            val value = assignmentValue(assignment, destination, register(backing.type).typeId, "field")
+            instructions += Instruction.Write(destination.place, value, location = destination,
+                declaration = requireNotNull(receiver), rebindsDeclaration = false)
+            return
+        }
+        val symbol = lookup(suffix.Identifier().text, suffix)
+        if (suffix.identifierSuffix().isEmpty())
+            write(symbol, assignmentValue(assignment, location(symbol), symbol.declaredType, symbol.name))
+        else writeIndexed(assignment, suffix, symbol)
+        return
+    }
+    if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
+}
+
+private fun PrimitiveLowering.rawLoopControl(text: List<String>, arguments: List<ValueRef>, site: Parser.OrgCommandContext): Boolean {
+    val tokens = top.mcfpp.optimization.MinecraftLowering.tokens(text.joinToString(""))
+    if (!top.mcfpp.optimization.LoopReturns.hasReturn(tokens)) return false
+    if (arguments.isNotEmpty() ||
+        top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
+        unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+    val (advance, exit) = loops.last()
+    val destination = when (tokens.lastOrNull()) {
+        "0" -> exit
+        "1" -> advance
+        else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+    }
+    if (tokens.size == 2 && tokens[0] == "return") {
+        terminate(Terminator.Jump(destination))
+        return true
+    }
+    if (tokens.size != 10 || tokens[0] != "execute" || tokens[1] !in setOf("if", "unless") ||
+        tokens[2] != "score" || tokens[5] != "matches" || tokens[7] != "run" || tokens[8] != "return" ||
+        !Terminator.ScoreBranch.validRange(tokens[6])) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+    val next = newBlock()
+    terminate(Terminator.ScoreBranch(StorageLayout.Scoreboard(tokens[3], tokens[4]), tokens[6],
+        tokens[1] == "unless", destination, next.id))
+    current = next
+    return true
+}
+
+private fun PrimitiveLowering.writeIndexed(assignment: Parser.StatementExpressionContext, suffix: Parser.VarWithSuffixContext,
+                         declaration: Symbol, base: ValueRef? = null) {
+    val target = indexed(suffix, writing = true, readFinal = assignment.assignmentOperator().text != "=",
+        initialValue = base) as ValueRef.Result
+    val location = locations.getValue(target.instruction)
+    val value = assignmentValue(assignment, location, sourceTypes.getValue(target.instruction), suffix.Identifier().text)
+    val map = mapDestinations[target.instruction]
+    if (map != null)
+        instructions += Instruction.MapMember(MapOperation.PUT, map.receiver, map.type, map.key, value, declaration = declaration)
+    else instructions += Instruction.Write(location.place, value, parentTypes[target.instruction], location,
+        declaration = declaration, rebindsDeclaration = false)
+}
+
+private fun PrimitiveLowering.assignmentValue(
+    assignment: Parser.StatementExpressionContext, destination: Location, type: TypeId, name: String,
+): ValueRef {
+    val operation = assignment.assignmentOperator().text
+    val source = assignment.expression()
+    val value = promote(if (operation == "=") boundValue(expression(source))
+        else binary(operation.dropLast(1), read(destination, type, assignment.varWithSelector()), expression(source)), type)
+    checkOrdinary(value)
+    if (!assignable(value, type))
+        invalid("Assignment type mismatch for $name")
+    return value
+}
