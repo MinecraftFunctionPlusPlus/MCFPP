@@ -18,6 +18,35 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun nestedNominalRecordsAndListsUseTypedParametersAndReturns() {
+        MCFPPStringTest.readFromString("""
+            data Row { var number: int }
+            data Envelope {
+                var row: Row
+                var entries: list<Row>
+            }
+            func forward(input: Envelope): Envelope { return input }
+            func read(input: Envelope): int {
+                return input.row.number + input.entries[0].number
+            }
+            func main() {
+                external seed = 9
+                var input: Envelope = {row: {number: seed}, entries: [{number: 6}]}
+                var copy = forward(input)
+                external observed = read(copy)
+                /data modify storage fixture:records result set from storage mcfpp:system stack_frame[0].copy
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        for (name in listOf("forward", "main", "read")) assertNotNull(functions.getValue(name).single().typedIR)
+        val machine = execute(main)
+        assertEquals(15, machine.read(main.scope.getVar("observed") as MCInt))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(9), machine.readNbt("fixture:records", "result.row.number"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(6), machine.readNbt("fixture:records", "result.entries[0].number"))
+    }
+
     @Test fun templateLiteralsUseTheDeclaredTypeForLocalsAndFunctionReturns() {
         MCFPPStringTest.readFromString("""
             data Payload {

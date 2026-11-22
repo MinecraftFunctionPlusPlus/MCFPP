@@ -85,8 +85,8 @@ object PrimitiveCompiler {
                 StorageAccess.literal(argument.type, constant, types = argument.descriptors)
             }
             val signature = SpecializationPolicy.resolveBoundSignature(function, function.readOnlyParams, values) ?: return null
-            if (signature.normalTypes.any { !parameterType(it) } ||
-                signature.returnType != MCFPPPrivateType.Void && !parameterType(signature.returnType)) return null
+            if (!signature.normalTypes.all(::supportedType) ||
+                signature.returnType != MCFPPPrivateType.Void && !supportedType(signature.returnType)) return null
             val key = SpecializationKey(function.declarationId, signature.readonlyValues.map(SpecializationKeys::argument) +
                 List(signature.normalTypes.size) { SpecializationArgument.Unknown },
                 GenerationOptions(Project.config.version, top.mcfpp.CompileSettings.maxWhileInline,
@@ -130,13 +130,10 @@ object PrimitiveCompiler {
             !staticRoutine(function) && !emptyObjectInitializer(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !parameterType(it.type) } ||
-            function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) &&
-            nominalShape(function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
+        function.normalParams.any { !supportedType(it.type) } ||
+            function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
     }
-
-    private fun parameterType(type: MCFPPType): Boolean = supportedType(type) || nominalShape(type) != null
 
     private fun staticRoutine(function: Function): Boolean =
         function.isStatic && function.owner is top.mcfpp.model.compound.ObjectDataTemplate &&
@@ -148,12 +145,9 @@ object PrimitiveCompiler {
             function.bodyContext()?.statement()?.isEmpty() == true
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
-        if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
-            type.template is GenericDataTemplate || type.template.isEntityTemplate || !type.hasRuntimeRepresentation
+        if (type !is MCFPPDataTemplateType || type is MCFPPObjectType || !supportedType(type)
         ) return null
-        return TypeCompositions.objectShape(type)?.takeIf { shape ->
-            shape.fields.all { supportedType(it.type) && it.kind == ObjectMemberKind.VAR }
-        }
+        return TypeCompositions.objectShape(type)?.takeIf { shape -> shape.fields.all { it.kind == ObjectMemberKind.VAR } }
     }
 
     private fun incomingTemplateReceiver(function: Function): DataTemplateObject? {
@@ -599,7 +593,7 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!parameterType(type) && type !== MCFPPPrivateType.Wildcard)
+            if (!supportedType(type) && type !== MCFPPPrivateType.Wildcard)
                 unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
@@ -756,10 +750,14 @@ object PrimitiveCompiler {
         private fun initializeParameter(place: Place, type: MCFPPType) {
             val actual = if (type.typeId in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(type.typeId)
             initialFacts.refine(place, ValueFacts(actual, ValueKnowledge.Unknown))
-            val shape = type as? MCFPPObjectType ?: nominalShape(type)
             // Required fields are part of the parameter contract and survive copying the value.
-            for (field in shape?.fields.orEmpty()) if (!field.optional) {
-                initializeParameter(place.field(field.name), field.type)
+            when (type) {
+                is MCFPPObjectType -> for (field in type.fields) if (!field.optional) {
+                    initializeParameter(place.field(field.name), field.type)
+                }
+                is MCFPPDataTemplateType -> for (field in type.instanceFields) if (!field.nullable) {
+                    initializeParameter(place.field(field.identifier), field.type)
+                }
             }
         }
         private fun field(name: String, type: TypeId): Symbol = fields.getOrPut(name) {
@@ -1408,12 +1406,12 @@ object PrimitiveCompiler {
                 else -> register(MCFPPUnionType(*alternatives.toTypedArray()))
             }
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
-            if (expected != null && expected != valueType &&
-                (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)
-            ) unsupported(Fallback.TEMPLATE_LITERAL, node)
             val contextual = expected?.takeIf {
                 if (sequence) it is MCFPPListType || it is MCFPPImmutableListType else it is MCFPPDictType
             }
+            if (expected != null && expected != valueType && contextual == null &&
+                (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)
+            ) unsupported(Fallback.TEMPLATE_LITERAL, node)
             if (contextual != null) {
                 val target = (contextual as MCFPPTypeWithGeneric).generic.single()
                 for (part in parts.values) if (!(exploratory && part.type == any) &&
@@ -1442,7 +1440,7 @@ object PrimitiveCompiler {
             val nominal = (expected as? MCFPPDataTemplateType)?.takeIf { type ->
                 !type.template.isAbstract && type.template.annotations.none { it is NoInstance }
             }?.let(::nominalShape)
-            if (expected != null && nominal == null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected))
+            if (expected != null && nominal == null && dictionary == null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected))
                 unsupported(Fallback.TEMPLATE_LITERAL, node)
             val contracts = (nominal ?: expected?.let(TypeCompositions::objectShape))?.fieldsByName.orEmpty()
             val parts = entries.associate { (name, child) ->
@@ -1882,7 +1880,7 @@ object PrimitiveCompiler {
                 val field = location.child(PathSegment.Field(name))
                 return indexed(context, initialValue = read(field, register(contract.type).typeId, context))
             }
-            if (declared is MCFPPDataTemplateType && nominalShape(declared) != null) {
+            if (declared is MCFPPDataTemplateType && supportedType(declared)) {
                 val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 return indexed(context, initialValue = readTemplateField(location, declared, name, context))
             }
@@ -1931,7 +1929,8 @@ object PrimitiveCompiler {
                         register(if (name in setOf("merge", "containsKey", "remove", "clear")) MCFPPDictType(MCFPPBaseType.Any) else MCFPPListType(MCFPPBaseType.Any))
                 } else invalid("Actual type of any is unknown; use 'as' before a member call")
             }
-            if (container is MCFPPDataTemplateType && receiver.type == container.typeId && nominalShape(container) != null)
+            if (container is MCFPPDataTemplateType && container !is MCFPPObjectType &&
+                receiver.type == container.typeId && supportedType(container))
                 return call(context, receiver = receiver)
             if (container == MCFPPBaseType.JsonText) return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
@@ -2049,7 +2048,7 @@ object PrimitiveCompiler {
             val target = function.returnType
             val value = syntax?.let { node ->
                 val previous = expectedLiteral
-                if (target is MCFPPObjectType || nominalShape(target) != null)
+                if (target is MCFPPDataTemplateType)
                     expectedLiteral = literalToken(node)?.let { it to target }
                 val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
                 checkOrdinary(value)

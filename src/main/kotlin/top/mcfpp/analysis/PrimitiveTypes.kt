@@ -1,6 +1,7 @@
 package top.mcfpp.analysis
 
 import top.mcfpp.type.*
+import top.mcfpp.model.compound.GenericDataTemplate
 
 /** 标量、擦除值及集合 IR 共同支持的类型集合；分析和生成使用同一份能力判断。 */
 internal object PrimitiveTypes {
@@ -20,13 +21,26 @@ internal object PrimitiveTypes {
         MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
     fun commandArgument(type: TypeId) = type in commandTypes
 
-    fun supportedType(type: MCFPPType): Boolean = when (type) {
+    fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashSetOf())
+
+    private fun supportedType(type: MCFPPType, pending: MutableSet<TypeId>): Boolean = when (type) {
         is MCFPPEnumType -> type.hasRuntimeRepresentation
-        is MCFPPObjectType -> type.fields.all { supportedType(it.type) }
+        is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending) }
+        is MCFPPDataTemplateType -> nominalRuntimeType(type, pending)
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
-            it === MCFPPPrivateType.Wildcard || supportedType(it)
+            it === MCFPPPrivateType.Wildcard || supportedType(it, pending)
         }
-        is MCFPPUnionType -> type.types.all(::supportedType)
+        is MCFPPUnionType -> type.types.all { supportedType(it, pending) }
         else -> type.typeId in types
+    }
+
+    private fun nominalRuntimeType(type: MCFPPDataTemplateType, pending: MutableSet<TypeId>): Boolean {
+        if (!TemplateLiteralSupport.isTemplateLiteralType(type) || type.template is GenericDataTemplate ||
+            type.template.isEntityTemplate || !type.hasRuntimeRepresentation || !pending.add(type.typeId)) return false
+        return try {
+            type.instanceFields.all { supportedType(it.type, pending) }
+        } finally {
+            pending.remove(type.typeId)
+        }
     }
 }
