@@ -433,7 +433,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
 
     /** Resolves all staged libraries together, checks their dependencies and declarations, and advances to [LibraryImportState.BOUND]. */
     fun bindAll() = guarded {
-        val ambient = top.mcfpp.mni.expand.CompilerStateJournal.checkpoint()
+        val ambient = top.mcfpp.compiler.CompilationSession.currentState.checkpoint()
         try {
         check(state == LibraryImportState.OPEN) { "Import session is not open" }
         units.values.forEach { unit -> unit.model.manifest.dependencies.forEach { dependency ->
@@ -480,7 +480,7 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         val registries = changes.keys.associateWith(::publicationRegistry)
         val oldNamespaces = changes.keys.associateWith { registries.getValue(it)[it] }
         val oldMaps = changes.keys.mapNotNull { name -> oldNamespaces[name]?.let { name to NamespaceContents(it) } }.toMap()
-        val compilerJournal = top.mcfpp.mni.expand.CompilerStateJournal.checkpoint(ArrayList<Any>().apply {
+        val compilerJournal = top.mcfpp.compiler.CompilationSession.currentState.checkpoint(ArrayList<Any>().apply {
             addAll(ownedFunctions())
             units.values.forEach { unit -> addAll(unit.ownedTemplates()) }
         })

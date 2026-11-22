@@ -3,13 +3,13 @@ package top.mcfpp.util
 import top.mcfpp.compiler.CompilationSession
 
 object TempPool {
-    internal class State {
-        var varCount = 0
-        var functionCount = 0
-        var functionParam = 0
-        var anonymousTemplateCount = 0
-        var namespaceCount = 0
-    }
+    internal data class State(
+        var varCount: Int = 0,
+        var functionCount: Int = 0,
+        var functionParam: Int = 0,
+        var anonymousTemplateCount: Int = 0,
+        var namespaceCount: Int = 0,
+    )
 
     private val state get() = CompilationSession.currentState.temporaries
 

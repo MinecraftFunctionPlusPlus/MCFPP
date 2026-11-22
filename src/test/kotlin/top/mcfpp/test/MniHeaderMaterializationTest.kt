@@ -14,9 +14,9 @@ import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.mni.annotation.DataOnly
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -41,8 +41,8 @@ class MniHeaderMaterializationTest {
     private val source = SourceSpan("materialization.mcfpp", 0, 3, 1, 1, 1, 4)
     private fun parser(text: String) = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(text, source.file))))
     private fun isolated(action: (Namespace, MCFPPFile) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val current = Function.currFunction
         val file = MCFPPFile.currFile
@@ -369,9 +369,9 @@ class MniHeaderMaterializationTest {
     @Test fun privateAndDeepCheckpointsRestorePendingCompleteAndLostCanonicalModelsAndOriginAdapters() = isolated { namespace, file ->
         val prototype = prototype(namespace, file)
         prototype.annotations.add(DataOnly())
-        val before = DeclarationStateJournal.checkpoint(listOf(prototype))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(prototype))
         val header = stage(prototype, namespace, file)
-        lateinit var pending: DeclarationStateJournal
+        lateinit var pending: top.mcfpp.compiler.DeclarationSavepoint
         Project.collectingTemplateSignatures {
             assertSame(header.model, prototype.compile(listOf(argument())))
             pending = before.captureCurrent()

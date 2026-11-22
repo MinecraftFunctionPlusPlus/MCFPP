@@ -15,8 +15,8 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.FunctionStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.FunctionStateSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionTag
@@ -64,7 +64,7 @@ class MniCompilerDiagnosticRoutingTest {
 
     private fun withRouting(action: (CoreLogger, RecordingAppender, MutableList<String>, TrackingOutputStream) -> Unit) {
         Project.init()
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val oldLogger = LogProcessor.logger
         val oldLevel = LogProcessor.level
         val oldFunction = Function.currFunction
@@ -117,8 +117,8 @@ class MniCompilerDiagnosticRoutingTest {
         Project.config.name = "route_test"
         Project.config.root = java.nio.file.Paths.get("route_test")
         CompileSettings.isLib = false
-        val project = ProjectStateJournal.checkpoint()
-        val function = FunctionStateJournal.checkpoint(listOf(load))
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val function = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(load))
         try {
             LogProcessor.beginDiagnosticCapture().use { outer ->
                 LogProcessor.beginDiagnosticCapture().use { inner ->
@@ -168,7 +168,7 @@ class MniCompilerDiagnosticRoutingTest {
             val missing = MCFPPFile(root.resolve("missing.mcfpp").toString())
             val files = CompilationSession.currentState.project.files
             files.add(missing)
-            val project = ProjectStateJournal.checkpoint()
+            val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
             val capture = LogProcessor.beginDiagnosticCapture()
             try {
                 Project.indexType()
@@ -292,8 +292,8 @@ class MniCompilerDiagnosticRoutingTest {
         Project.config.root = java.nio.file.Paths.get("route_test")
         CompileSettings.isLib = true
         assertTrue(entry.parent.isEmpty())
-        val project = ProjectStateJournal.checkpoint()
-        val function = FunctionStateJournal.checkpoint(listOf(load, entry))
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val function = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(load, entry))
         try {
             for (restoreWithJournal in listOf(false, true)) {
                 function.restore()

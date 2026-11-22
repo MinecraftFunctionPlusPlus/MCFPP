@@ -28,7 +28,7 @@ import top.mcfpp.mni.api.ParamMode
 import top.mcfpp.mni.api.Ref
 import top.mcfpp.mni.api.Value
 import top.mcfpp.mni.api.kotlin
-import top.mcfpp.mni.expand.CompilerStateJournal
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -172,7 +172,7 @@ class MniDamageTest {
     }
 
     private fun isolated(action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(version = "26.3")
             Project.init()

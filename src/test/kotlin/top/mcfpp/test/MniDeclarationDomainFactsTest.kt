@@ -12,9 +12,9 @@ import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -45,8 +45,8 @@ class MniDeclarationDomainFactsTest {
         owner.scope.putProperty("value", Property.buildSimpleProperty(it))
     }
     private fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val caller = Function.currFunction
         val template = DataTemplate.currTemplate
@@ -121,7 +121,7 @@ class MniDeclarationDomainFactsTest {
     @Test fun delegatedTemplateTypeChangesInvalidateTheDomainAndJournalRestoresBothVersions() = isolated {
         val target = TypeDataTemplate(MCFPPBaseType.Int, "Time", "facts.test").apply { declarationFile = null }
         assertSame(target, target.preparationFacts().owner.value)
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val stamp = DeclarationDomainStamp.captureRoots(listOf(target), site)
         stamp.requireCurrent()
         target.typeAs = MCFPPBaseType.Bool
@@ -155,7 +155,7 @@ class MniDeclarationDomainFactsTest {
 
     @Test fun anActualFailedStageKeepsItsPoisonFactWhenCountersAreClearedAndCanBeRolledBack() = isolated {
         val target = model("Target")
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val clean = target.preparationFacts()
         target.declarationCompletionStage { LogProcessor.error("intentional domain-facts failure") }
         val failed = target.preparationFacts()
@@ -240,7 +240,7 @@ class MniDeclarationDomainFactsTest {
     @Test fun restoredEffectsAndAppliedMarkersFollowRealDeepCheckpointRestoration() = isolated {
         val target = restoredTarget()
         val beforeFacts = target.preparationFacts()
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         target.flatExtends()
         assertTrue((target.scope.getVar("value") as MCInt).isDataOnly)
         val inherited = target.scope.getVar("value")
@@ -294,7 +294,7 @@ class MniDeclarationDomainFactsTest {
             readOnlyParams.add(DataTemplateParam("int", "N", MCFPPBaseType.Int))
         }
         val beforeFacts = target.preparationFacts()
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         target.prepareHeader()
         val afterFacts = target.preparationFacts()
         assertEquals(false, scalar(beforeFacts, "generic.headerPrepared"))
@@ -315,7 +315,7 @@ class MniDeclarationDomainFactsTest {
 
     @Test fun typedBindingsWithEqualCacheSizesRemainDifferentFactsAndOldSnapshotsStayIndependent() = isolated {
         val target = prototype()
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val intSession = SignaturePreparationSession()
         val intHeader = intSession.stageHeader(target, listOf(fact("int")), site)
         intSession.stagedHeaderBatch().publishHeaders()
@@ -337,7 +337,7 @@ class MniDeclarationDomainFactsTest {
     @Test fun multipleDeepGenerationsRetainDetachedCanonicalShellsAndRestoreTheirPrivateFacts() = isolated {
         val target = prototype()
         val emptyFacts = target.preparationFacts()
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val session = SignaturePreparationSession()
         val header = session.stageHeader(target, listOf(fact("int")), site)
         session.stagedHeaderBatch().publishHeaders()
@@ -387,7 +387,7 @@ class MniDeclarationDomainFactsTest {
             val session = SignaturePreparationSession()
             val header = session.stageHeader(target, listOf(fact("int")), site)
             session.stagedHeaderBatch().publishHeaders()
-            lateinit var pending: DeclarationStateJournal
+            lateinit var pending: top.mcfpp.compiler.DeclarationSavepoint
             lateinit var pendingRaw: RawPreparationFact
             lateinit var pendingHeaderFacts: RawPreparationFact
             fun rawPhase(value: RawPreparationFact) = assertIs<RawPreparationFact.Scalar>(
@@ -400,7 +400,7 @@ class MniDeclarationDomainFactsTest {
                 pendingRaw = header.rawPreparationFacts()
                 assertEquals("COMPLETING", rawPhase(pendingRaw))
                 pendingHeaderFacts = target.preparationFacts().values.getValue("generic.headers")
-                pending = DeclarationStateJournal.checkpoint(listOf(target))
+                pending = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
             }
             assertEquals(0, Project.errorCount)
             assertTrue(header.model.hasCompletedDeclaration)

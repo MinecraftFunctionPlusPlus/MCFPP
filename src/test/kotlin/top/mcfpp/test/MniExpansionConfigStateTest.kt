@@ -92,13 +92,13 @@ class MniExpansionConfigStateTest {
 
     @Test
     fun projectJournalRestoresMacroConfigurationAcrossMultipleGenerationsByIdentity() {
-        val outer = ProjectStateJournal.checkpoint()
+        val outer = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         try {
             Project.init()
             val originalConfig = ProjectConfig(macroExpansion = MacroExpansionConfig(5, 20, true))
             Project.config = originalConfig
             val originalLimits = originalConfig.macroExpansion
-            val generationOne = ProjectStateJournal.checkpoint()
+            val generationOne = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
 
             originalConfig.macroExpansion = MacroExpansionConfig(2, 7, false)
             val generationTwo = generationOne.captureCurrent()

@@ -8,7 +8,7 @@ import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.io.info.MacroFunctionInfo
 import top.mcfpp.mni.api.Block
 import top.mcfpp.mni.api.MacroContext
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
 
 class MniNamespacePrivateStateTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val current = Function.currFunction
         try {
             Project.init()

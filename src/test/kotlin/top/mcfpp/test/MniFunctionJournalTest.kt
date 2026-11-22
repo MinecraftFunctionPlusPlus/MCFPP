@@ -8,8 +8,8 @@ import top.mcfpp.doc.AuthorTag
 import top.mcfpp.doc.Document
 import top.mcfpp.mni.annotation.NoExternalWrites
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.CompilerStateJournal
-import top.mcfpp.mni.expand.FunctionStateJournal
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.FunctionStateSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.*
@@ -46,7 +46,7 @@ class MniFunctionJournalTest {
         function.commands.add(command)
         function.commands.add(comment)
         val commands = function.commands
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         assertEquals(1, command.replace("slot" to "after"))
         command.analyze()
         command.isCompleted = true
@@ -72,7 +72,7 @@ class MniFunctionJournalTest {
         val shared = Command().build(command)
         function.commands.add(command)
         function.commands.add(shared)
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         value.identifier = "prepared"
         command.build("suffix")
         val after = before.captureCurrent()
@@ -94,7 +94,7 @@ class MniFunctionJournalTest {
         val tags = field.get(command) as MutableList<String>
         tags.add("original")
         function.commands.add(command)
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         tags.clear()
         tags.add("prepared")
         command.isCompleted = true
@@ -123,7 +123,7 @@ class MniFunctionJournalTest {
         val context = function.context
         val document = function.document.apply { tags.add(AuthorTag("before")) }
         val indices = function.excludedArgIndex.apply { add(1) }
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         function.returnType = MCFPPBaseType.Bool
         function.normalParams = arrayListOf()
         param.type = MCFPPBaseType.Bool
@@ -195,7 +195,7 @@ class MniFunctionJournalTest {
         val scope = InternalFunctionScope(parent)
         function.scope = scope
         val parents = scope.parent
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         val alias = MCInt(original)
         StorageAccess.write(alias, MCInt(19))
         parent.vars.clear()
@@ -225,7 +225,7 @@ class MniFunctionJournalTest {
         function.superFunction = callee
         val tag = FunctionTag("test", "tag").apply { functions.add(function) }
         function.tags.add(tag)
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         function.child.clear()
         function.innerFunction.clear()
         function.tags.clear()
@@ -259,7 +259,7 @@ class MniFunctionJournalTest {
         val native = NativeFunction("native", javaMethod = method)
         native.appendReadOnlyParam(MCFPPBaseType.Int, "constant")
         val param = native.readOnlyParams.single()
-        val before = FunctionStateJournal.checkpoint(listOf(native))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(native))
         native.javaMethod = FunctionJournalNative::class.java.getMethod("other")
         native.javaMethodName = "other"
         native.caller = MCFPPBaseType.Int
@@ -286,7 +286,7 @@ class MniFunctionJournalTest {
         generic.staticRefValue["reference"] = value
         val names = linkedSetOf("constant")
         generic.boundReadonlyNames = names
-        val before = FunctionStateJournal.checkpoint(listOf(generic))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(generic))
         generic.compiledFunctions.clear()
         specialized.commands.add("say prepared")
         generic.readOnlyParams.clear()
@@ -324,7 +324,7 @@ class MniFunctionJournalTest {
         FunctionJournalNative.command = command
         FunctionJournalNative.value = alias
         FunctionJournalNative.calls = 0
-        val before = FunctionStateJournal.checkpoint(listOf(function, native), listOf(alias))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function, native), listOf(alias))
         val prepared = before.prepare { assertFalse(native.invoke(emptyList(), emptyList(), null).isError) }
         assertEquals(1, FunctionJournalNative.calls)
         assertEquals("before", command.toString())
@@ -355,7 +355,7 @@ class MniFunctionJournalTest {
         val command = Command("before", "slot").also { function.commands.add(it) }
         val scope = function.scope
         Function.forcedField = scope
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         val failure = assertFailsWith<IllegalArgumentException> {
             before.prepare {
                 command.replace("slot" to "failed")
@@ -378,7 +378,7 @@ class MniFunctionJournalTest {
         val command = Command("before", "slot").also { function.commands.add(it) }
         val value = MCInt(5, "value").apply { bindDeclaration() }
         function.scope.vars["value"] = value
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         function.commands.clear()
         function.scope.vars.clear()
         command.replace("slot" to "after")
@@ -429,7 +429,7 @@ class MniFunctionJournalTest {
         val parents = function.scope.parent
         val originalParents = parents.toList()
         val indices = function.excludedArgIndex.apply { add(1) }
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         commands.clear()
         commands.add("detached after")
         parameters.clear()
@@ -477,21 +477,21 @@ class MniFunctionJournalTest {
         val unsupported = object : Command("host") {}
         function.commands.add(unsupported)
         assertFailsWith<IllegalStateException> {
-            FunctionStateJournal.checkpoint(listOf(function)).prepare { calls++ }
+            top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)).prepare { calls++ }
         }
         assertEquals(0, calls)
         function.commands.clear()
         function.scope = object : FunctionScope(null) {}
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         val unknown = UnknownFunction("unknown").apply { data = StringBuilder("mutable") }
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(unknown)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(unknown)) }
         val custom = object : Function("custom", "test", null) {}
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(custom)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(custom)) }
     }
 
     @Test fun unsupportedAfterStateStillRollsBackTheOriginalGraph() = inFunction { function ->
         val command = Command("before", "slot").also { function.commands.add(it) }
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         var calls = 0
         assertFailsWith<IllegalStateException> {
             before.prepare {
@@ -519,7 +519,7 @@ class MniFunctionJournalTest {
                 return listOf("host").iterator()
             }
         }
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, sizeReads)
         assertEquals(0, iterations)
     }
@@ -535,7 +535,7 @@ class MniFunctionJournalTest {
                 }
         }
         function.normalParams.add(parameter)
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, entryReads)
     }
 
@@ -560,7 +560,7 @@ class MniFunctionJournalTest {
         }
         tag.functions.add(function)
         function.tags.add(tag)
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, sizeReads)
         assertEquals(0, arrayReads)
         assertEquals(0, iterations)
@@ -574,7 +574,7 @@ class MniFunctionJournalTest {
         val contents = linkedSetOf(first)
         val effect = Effect.Writes(places, contents)
         function.runtimeEffect = effect
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         places.clear()
         places.add(changed)
         contents.clear()
@@ -604,7 +604,7 @@ class MniFunctionJournalTest {
         val alias = Effect.Writes(shared, shared)
         function.runtimeEffect = original
         other.runtimeEffect = alias
-        val before = FunctionStateJournal.checkpoint(listOf(function, other))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function, other))
         shared.clear()
         shared.add(changed)
         function.runtimeEffect = Effect.Pure
@@ -636,7 +636,7 @@ class MniFunctionJournalTest {
         val original = Effect.Writes(places, contents)
         val replacement = Effect.Writes(linkedSetOf(changed), linkedSetOf(changed))
         function.runtimeEffect = original
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         assertFailsWith<IllegalArgumentException> {
             before.prepare {
                 places.clear()
@@ -689,7 +689,7 @@ class MniFunctionJournalTest {
             }
         }
         function.runtimeEffect = Effect.Writes(places)
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, callbacks)
     }
 
@@ -706,7 +706,7 @@ class MniFunctionJournalTest {
             }
         }
         function.runtimeEffect = Effect.Writes(emptySet(), contents)
-        assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, callbacks)
     }
 
@@ -723,14 +723,14 @@ class MniFunctionJournalTest {
         @Suppress("UNCHECKED_CAST")
         val falselyTyped = contents as Set<Place>
         function.runtimeEffect = Effect.Writes(emptySet(), falselyTyped)
-        val failure = assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        val failure = assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertTrue(failure.message.orEmpty().contains("Place"))
         assertEquals(0, hashes)
     }
 
     @Test fun erasedPlacePathIsRejectedBeforeCheckpointOrRollbackCanCallHostCode() = inFunction { function ->
         function.runtimeEffect = Effect.Pure
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         var callbacks = 0
         val host = object {
             override fun hashCode(): Int {
@@ -753,7 +753,7 @@ class MniFunctionJournalTest {
         // Constructing this fixture hashes its Place; journal operations must never do so.
         callbacks = 0
         function.runtimeEffect = effect
-        val failure = assertFailsWith<IllegalStateException> { FunctionStateJournal.checkpoint(listOf(function)) }
+        val failure = assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
         assertTrue(failure.message.orEmpty().contains("path segments"))
         assertEquals(0, callbacks)
         assertFailsWith<IllegalStateException> { before.captureCurrent() }
@@ -769,7 +769,7 @@ class MniFunctionJournalTest {
         function.child.add(nested)
         nested.registerFrameExit()
         val original = function.frameExits.single()
-        val before = FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         nested.commands.add("say prepared")
         nested.registerFrameExit()
         function.assignReturnVar(MCInt(7))
@@ -805,7 +805,7 @@ class MniFunctionJournalTest {
     @Test fun noOpRestorePreservesRawOwnerStateWhenThePublicGetterIsDerived() = inFunction { function ->
         val (owner, functions) = ownedFunctions(function)
         val domain = DeclarationDomainStamp.captureRoots(functions, ownerSource)
-        val before = FunctionStateJournal.checkpoint(functions)
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(functions)
         repeat(2) {
             before.restore()
             functions.forEach {
@@ -830,7 +830,7 @@ class MniFunctionJournalTest {
     @Test fun ownerIdentityAndRawStateSurviveThreeGenerationsForOrdinaryAndNativeFunctions() = inFunction { function ->
         val (owner, functions) = ownedFunctions(function)
         val original = DeclarationDomainStamp.captureRoots(functions, ownerSource)
-        val before = FunctionStateJournal.checkpoint(functions)
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(functions)
         functions.forEach { it.ownerType = Function.Companion.OwnerType.TEMPLATE }
         val prepared = DeclarationDomainStamp.captureRoots(functions, ownerSource)
         val after = before.captureCurrent()
@@ -873,7 +873,7 @@ class MniFunctionJournalTest {
         val (owner, functions) = ownedFunctions(function)
         val original = DeclarationDomainStamp.captureRoots(functions, ownerSource)
         val capability = original.forCompletion()
-        val before = CompilerStateJournal.checkpointDomains(listOf(capability))
+        val before = CompilationSession.currentState.checkpointDomains(listOf(capability))
         var calls = 0
         lateinit var revision: DeclarationDomainStamp
         val commit = before.prepare {
@@ -905,7 +905,7 @@ class MniFunctionJournalTest {
     @Test fun failedFullDomainPreparationRestoresRawOwnerStateAndItsOriginalRevision() = inFunction { function ->
         val (owner, functions) = ownedFunctions(function)
         val original = DeclarationDomainStamp.captureRoots(functions, ownerSource)
-        val before = CompilerStateJournal.checkpointDomains(listOf(original.forCompletion()))
+        val before = CompilationSession.currentState.checkpointDomains(listOf(original.forCompletion()))
         var calls = 0
         val failure = assertFailsWith<IllegalArgumentException> {
             before.prepare {

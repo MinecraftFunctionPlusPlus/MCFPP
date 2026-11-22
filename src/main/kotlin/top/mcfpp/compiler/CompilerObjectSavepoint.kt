@@ -1,5 +1,6 @@
-package top.mcfpp.mni.expand
+package top.mcfpp.compiler
 
+import top.mcfpp.mni.expand.PreparedCompilerCommit
 import top.mcfpp.analysis.EffectAnalysis
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageCheckpoint
@@ -32,11 +33,13 @@ import java.util.IdentityHashMap
  * retained as opaque immutable references: their compiler writes are journaled through enrolled
  * objects, but arbitrary captured host objects are outside this capability.
  */
-internal class CompilerObjectJournal private constructor(
+internal class CompilerObjectSavepoint private constructor(
+    private val owner: CompilerState,
     private val enrolled: List<Any>,
     private val restores: List<() -> Unit>,
     private val scopes: List<Pair<CompoundDataScope, CompoundDataScope.JournalSnapshot>>,
-    private val functions: FunctionStateJournal,
+    private val ownedScopes: List<CompoundDataScope.JournalSnapshot>,
+    private val functions: FunctionStateSavepoint,
     private val storage: StorageCheckpoint,
     private val effects: EffectAnalysis.JournalSnapshot,
     private val scores: List<Pair<Var<*>, MCFPPEntityType.ScoresStateCheckpoint>>,
@@ -46,57 +49,42 @@ internal class CompilerObjectJournal private constructor(
     val elements: List<Any> = Collections.unmodifiableList(ArrayList(elements))
 
     fun restore() {
+        owner.requireActive()
         scores.forEach { it.second.restore() }
         restores.forEach { it() }
-        scopes.forEach { it.second.restore() }
+        ownedScopes.forEach { it.restore() }
         functions.restore()
         storage.restore()
         effects.restore()
     }
 
     /** Detached published caches, members, accessors and frames remain enrollment roots. */
-    fun captureCurrent(): CompilerObjectJournal = capture(enrolled, scopes, functions, storage, effects, scores)
+    fun captureCurrent(): CompilerObjectSavepoint = capture(owner, enrolled, scopes, functions, storage, effects, scores)
 
     internal fun captureCurrent(
         values: Iterable<Var<*>>, functions: Iterable<Function>, collector: StorageCheckpointCollector? = null,
-        scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null
-    ): CompilerObjectJournal = capture(enrolled + rootList(values) + rootList(functions), scopes, this.functions, storage, effects, scores, collector, scopeSnapshots)
+        scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null,
+        capturedCollections: Set<Any> = emptySet(),
+    ): CompilerObjectSavepoint = capture(owner, enrolled + rootList(values) + rootList(functions),
+        scopes, this.functions, storage, effects, scores, collector, scopeSnapshots, capturedCollections)
 
     /** Legacy preparation runs once. Applying its captured result does not invoke native code. */
-    fun prepare(action: () -> Unit): PreparedCompilerCommit {
-        val caller = Function.currFunction
-        val forced = Function.forcedField
-        var failure: Throwable? = null
-        val after: CompilerObjectJournal
-        try {
+    fun prepare(action: () -> Unit): PreparedCompilerCommit =
+        prepareCheckpoint(owner, ::restore, preserveFunctionCursor = true) {
             action()
-            after = captureCurrent()
-        } catch (problem: Throwable) {
-            failure = problem
-            throw problem
-        } finally {
-            try {
-                restore()
-            } catch (rollback: Throwable) {
-                if (failure != null) failure.addSuppressed(rollback) else throw rollback
-            } finally {
-                Function.currFunction = caller
-                Function.forcedField = forced
-            }
+            captureCurrent()::restore
         }
-        return object : PreparedCompilerCommit {
-            override fun apply() = after.restore()
-            override fun rollback() = restore()
-        }
-    }
 
     companion object {
         fun checkpoint(
             values: Iterable<Var<*>> = emptyList(),
             functions: Iterable<Function> = emptyList(),
             collector: StorageCheckpointCollector? = null,
-            scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null
-        ): CompilerObjectJournal = capture(rootList(values) + rootList(functions), emptyList(), null, null, null, emptyList(), collector, scopeSnapshots)
+            scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null,
+            capturedCollections: Set<Any> = emptySet(),
+        ): CompilerObjectSavepoint =
+            capture(CompilationSession.currentState, rootList(values) + rootList(functions), emptyList(),
+                null, null, null, emptyList(), collector, scopeSnapshots, capturedCollections)
 
         private fun <T> rootList(values: Iterable<T>): List<T> {
             check(
@@ -114,15 +102,18 @@ internal class CompilerObjectJournal private constructor(
         }
 
         private fun capture(
+            owner: CompilerState,
             roots: List<Any>,
             retainedScopes: List<Pair<CompoundDataScope, CompoundDataScope.JournalSnapshot>>,
-            retainedFunctions: FunctionStateJournal?,
+            retainedFunctions: FunctionStateSavepoint?,
             retainedStorage: StorageCheckpoint?,
             retainedEffects: EffectAnalysis.JournalSnapshot?,
             retainedScores: List<Pair<Var<*>, MCFPPEntityType.ScoresStateCheckpoint>>,
             collector: StorageCheckpointCollector? = null,
-            scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null
-        ): CompilerObjectJournal {
+            scopeSnapshots: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>? = null,
+            capturedCollections: Set<Any> = emptySet(),
+        ): CompilerObjectSavepoint {
+            owner.requireActive()
             val effects = retainedEffects?.captureCurrent() ?: EffectAnalysis.checkpointActualEffects()
             val pending = ArrayDeque<Any>().apply {
                 addAll(roots)
@@ -132,6 +123,7 @@ internal class CompilerObjectJournal private constructor(
             val enrolled = arrayListOf<Any>()
             val restores = arrayListOf<() -> Unit>()
             val scopes = arrayListOf<Pair<CompoundDataScope, CompoundDataScope.JournalSnapshot>>()
+            val ownedScopes = arrayListOf<CompoundDataScope.JournalSnapshot>()
             val oldScopes = IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>().apply {
                 retainedScopes.forEach { (scope, snapshot) -> put(scope, snapshot) }
             }
@@ -212,6 +204,7 @@ internal class CompilerObjectJournal private constructor(
                         // object-only or detached scope still takes its own complete snapshot.
                         val snapshot = scopeSnapshots?.get(value) ?: oldScopes[value]?.captureCurrent() ?: value.checkpointRelations()
                         scopes.add(value to snapshot)
+                        if (scopeSnapshots?.containsKey(value) != true) ownedScopes.add(snapshot)
                         snapshot.elements.variables.forEach(::enqueue)
                         snapshot.elements.properties.forEach(::enqueue)
                         snapshot.elements.functions.forEach(::enqueue)
@@ -325,15 +318,16 @@ internal class CompilerObjectJournal private constructor(
             }
             // Preflight the reachable adapter/accessor graph above before invoking deeper capabilities.
             val storageCollector = collector ?: StorageCheckpointCollector()
-            val functionStates = retainedFunctions?.captureCurrent(functions, values, storageCollector)
-                ?: FunctionStateJournal.checkpoint(functions, values, storageCollector)
+            val functionStates = retainedFunctions?.captureCurrent(functions, values, storageCollector, capturedCollections)
+                ?: FunctionStateSavepoint.checkpoint(functions, values, storageCollector, capturedCollections)
             val storageRoots = values + properties
             val enrolledStorage = retainedStorage?.captureCurrent(storageRoots, storageCollector)
                 ?: StorageAccess.checkpointGraph(storageRoots, storageCollector)
             val storageStates = if (collector == null) storageCollector.checkpoint() else enrolledStorage
             val published = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
             val elements = (enrolled + declarationRoots).filter { published.add(it) }
-            return CompilerObjectJournal(enrolled, restores, scopes, functionStates, storageStates, effects, scores, elements)
+            return CompilerObjectSavepoint(owner, enrolled, restores, scopes, ownedScopes, functionStates,
+                storageStates, effects, scores, elements)
         }
 
         private val supportedFunctionScopes = setOf<Class<*>>(

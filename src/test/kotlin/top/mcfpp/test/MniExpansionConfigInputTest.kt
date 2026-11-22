@@ -66,7 +66,7 @@ class MniExpansionConfigInputTest {
         // Initialize the production INIT listener before saving stageProcessor relationships;
         // restoring a pre-initialization snapshot would otherwise remove the singleton's hook.
         ExpansionEnvironment(Types())
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val oldFunction = Function.currFunction
         val oldFile = MCFPPFile.currFile
         val oldLogger = LogProcessor.logger

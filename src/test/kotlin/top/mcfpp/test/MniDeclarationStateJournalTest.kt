@@ -21,9 +21,9 @@ import top.mcfpp.io.info.InheritedPropertyOwnerInfo
 import top.mcfpp.lib.EntitySelector
 import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.mni.annotation.Name
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
@@ -53,8 +53,8 @@ import kotlin.test.assertTrue
 
 class MniDeclarationStateJournalTest {
     private inline fun isolated(action: (Function) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val current = Function.currFunction
         val forced = Function.forcedField
         val ignore = CompileSettings.ignoreStdLib
@@ -104,7 +104,7 @@ class MniDeclarationStateJournalTest {
         second.commonType = b
         val parents = first.parent
         val typeParents = a.parentType
-        val before = DeclarationStateJournal.checkpoint(listOf(first))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(first))
         first.identifier = "changed"
         first.parent = arrayListOf()
         parents.clear()
@@ -134,7 +134,7 @@ class MniDeclarationStateJournalTest {
         val union = MCFPPUnionType(outer, MCFPPBaseType.Int)
         val original = union.types
         val identity = outer.typeId
-        val before = DeclarationStateJournal.checkpoint(listOf(union))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(union))
         inner.generic[0] = MCFPPBaseType.Bool
         leaf.identifier = "Detached"
         union.types = arrayOf(MCFPPBaseType.String)
@@ -169,7 +169,7 @@ class MniDeclarationStateJournalTest {
         val residual = MCFPPIntersectionType(listOf(shape, MCFPPGenericParamType("T", arrayListOf())))
         val shell = shape.rawTemplateDeclaration()
         assertTrue(shell.scope.allVars.isEmpty())
-        val before = DeclarationStateJournal.checkpoint(listOf(shape, literal, residual, MCFPPNeverType))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(shape, literal, residual, MCFPPNeverType))
         shape.buildUnConcrete("value")
         val originalField = shell.scope.getVar("items")!!
         originalField.nullable = true
@@ -193,7 +193,7 @@ class MniDeclarationStateJournalTest {
         annotation.parents.add(parent)
         parent.parents.add(annotation)
         owner.annotations.add(annotation)
-        val before = DeclarationStateJournal.checkpoint(listOf(owner))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
         owner.annotations.clear()
         annotation.params[0] = "after"
         parent.params[0] = "parent_after"
@@ -231,7 +231,7 @@ class MniDeclarationStateJournalTest {
         val property = Property("custom", FunctionAccessor(function), null).apply { declaredParentTemplate = owner }
         owner.scope.putProperty("custom", property, true)
         val original = owner.scope
-        val before = DeclarationStateJournal.checkpoint(listOf(owner))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
         owner.scope = CompoundDataScope(arrayListOf())
         value.isFinal = true
         annotation.params[0] = "after"
@@ -308,7 +308,7 @@ class MniDeclarationStateJournalTest {
         }
         val pending = Name("pending").apply { params.add("pending_before") }
         target.pendingFieldAnnotations["value"] = arrayListOf(pending)
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val ownedEffect = before.elements.filterIsInstance<DataTemplate.CompletedInheritedField>().single()
         assertNotSame(effects.single().field, ownedEffect.field)
         target.pendingFieldAnnotations.clear()
@@ -340,7 +340,7 @@ class MniDeclarationStateJournalTest {
         val value = field(first)
         val boundKey = key(generic, 1)
         generic.compiledTemplates[boundKey] = first
-        val before = DeclarationStateJournal.checkpoint(listOf(generic))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(generic))
         generic.compiledTemplates.clear()
         generic.index = 7
         parameter.identifier = "Changed"
@@ -376,7 +376,7 @@ class MniDeclarationStateJournalTest {
         }
         constructor.normalParams.add(parameter)
         owner.constructors.add(constructor)
-        val before = DeclarationStateJournal.checkpoint(listOf(owner))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
         owner.constructors.clear()
         parameter.identifier = "changed"
         parameter.hasDefault = false
@@ -403,7 +403,7 @@ class MniDeclarationStateJournalTest {
         val generic = generic()
         val parameter = DataTemplateParam("type", "T")
         generic.readOnlyParams.add(parameter)
-        val before = DeclarationStateJournal.checkpoint(listOf(generic))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(generic))
         generic.prepareHeader()
         assertSame(MCFPPConcreteType.Type, parameter.type)
         val after = before.captureCurrent()
@@ -434,8 +434,8 @@ class MniDeclarationStateJournalTest {
         namespace.scope.genericTemplate[key] = generic
         val function = Function("plus", "deep.test", null)
         owner.scope.operators["+"] = hashMapOf(outer to function)
-        val registry = NamespaceStateJournal.checkpoint()
-        val before = DeclarationStateJournal.checkpoint(listOf(owner, generic, outer))
+        val registry = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner, generic, outer))
         val oldIdentity = outer.typeId
         leaf.identifier = "AfterLeaf"
         inner.generic[0] = MCFPPBaseType.Bool
@@ -460,7 +460,7 @@ class MniDeclarationStateJournalTest {
 
     @Test fun aliasStateIsCapturedWithoutResolvingAndResolvedTargetsRemainDeepRoots() = isolated { _ ->
         val alias = MCFPPTypeAliasType(parser("int").type())
-        val before = DeclarationStateJournal.checkpoint(listOf(alias))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(alias))
         assertNull(alias.cachedTarget)
         assertSame(MCFPPBaseType.Int, alias.resolve(SimpleLibScope()))
         val after = before.captureCurrent()
@@ -476,7 +476,7 @@ class MniDeclarationStateJournalTest {
         val unresolved = UnsolvedTemplate("Input", "deep.test", false, false)
         val instance = DataTemplateObject(unresolved, "instance")
         val type = assertIsTemplate(instance.type)
-        val before = DeclarationStateJournal.checkpoint(listOf(instance))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(instance))
         assertFailsWith<UninitializedPropertyAccessException> { unresolved.info }
         assertNull(instance.journalInstanceField())
         val info = DataTemplateInfo.from(model("Input"))
@@ -501,7 +501,7 @@ class MniDeclarationStateJournalTest {
         val caller = owner.getType()
         function.caller = caller
         owner.scope.addFunction(function, true)
-        val before = DeclarationStateJournal.checkpoint(listOf(caller))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(caller))
         owner.identifier = "changed"
         function.returnType = MCFPPBaseType.Bool
         before.restore()
@@ -516,7 +516,7 @@ class MniDeclarationStateJournalTest {
             val identity = TypeId.Specialized(TypeId.Declaration("template", "deep.test", "Owner"), listOf(CompilerValue.Integral(1)))
             val owner = InheritedPropertyOwnerInfo(identity, objectOwner).reference()
             val value = field(owner as DataTemplate)
-            val before = DeclarationStateJournal.checkpoint(listOf(owner))
+            val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
             value.isFinal = true
             owner.namespace = "changed"
             val after = before.captureCurrent()
@@ -539,7 +539,7 @@ class MniDeclarationStateJournalTest {
         assertEquals(listOf("minecraft:pig"), selector.types)
         val store = assertNotNull(value.storageBinding).data
         assertSame(selector, store.types[identity])
-        val before = DeclarationStateJournal.checkpoint(listOf(value))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(value))
         entities[0] = "minecraft:cow"
         val after = before.captureCurrent()
         repeat(2) {
@@ -565,7 +565,7 @@ class MniDeclarationStateJournalTest {
         for (objectOwner in listOf(false, true)) {
             val owner = InheritedPropertyOwnerInfo(identity, objectOwner).reference() as DataTemplate
             val member = field(owner)
-            val before = DeclarationStateJournal.checkpoint(listOf(owner))
+            val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
             member.isFinal = true
             val after = before.captureCurrent()
             repeat(2) {
@@ -595,7 +595,7 @@ class MniDeclarationStateJournalTest {
         val scores = kotlin.test.assertIs<NBTDictionary>(declaration.scope.getVar("scores"))
         val slot = MCFPPEntityType.checkpointScores(scores)
         try {
-            val before = DeclarationStateJournal.checkpoint(listOf(instance, scores))
+            val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(instance, scores))
             val selectedSlot = scores as SelectorVar.SelectorParamMap
             selectedSlot.selector = selected
             val after = before.captureCurrent()
@@ -619,7 +619,7 @@ class MniDeclarationStateJournalTest {
         function.scope.vars["alias"] = alias
         val originalBinding = value.storageBinding
         var calls = 0
-        val prepared = DeclarationStateJournal.checkpoint(listOf(owner, function)).prepare {
+        val prepared = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner, function)).prepare {
             calls++
             StorageAccess.write(alias, MCInt(9))
             assertEquals(9, (StorageAccess.read(value) as MCInt).value)
@@ -652,7 +652,7 @@ class MniDeclarationStateJournalTest {
         owner.annotations.add(annotation)
         val commands = function.commands.toList()
         val failure = assertFailsWith<IllegalArgumentException> {
-            DeclarationStateJournal.checkpoint(listOf(owner, function)).prepare {
+            top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner, function)).prepare {
                 StorageAccess.write(value, MCInt(8))
                 assertEquals(8, (StorageAccess.read(value) as MCInt).value)
                 owner.identifier = "failed"
@@ -694,7 +694,7 @@ class MniDeclarationStateJournalTest {
 
     @Test fun detachedCommandListsArePreflightedBeforeLowerJournalsReadTheirNewMacroAdapters() = isolated { function ->
         val original = function.commands
-        val before = DeclarationStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(function))
         function.commands = CommandList()
         val unknown = UnknownAdapter()
         original.add(Command("say").buildMacro(unknown))
@@ -708,7 +708,7 @@ class MniDeclarationStateJournalTest {
 
     @Test fun detachedFunctionContextsArePreflightedBeforeLowerJournalsReadTheirNewCaller() = isolated { function ->
         val original = function.context
-        val before = DeclarationStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(function))
         function.context = FunctionContext()
         val unknown = UnknownAdapter()
         original.caller = unknown
@@ -723,7 +723,7 @@ class MniDeclarationStateJournalTest {
     @Test fun detachedFunctionContainersPreserveTheirNewRelationsAcrossThreeGenerations() = isolated { function ->
         val originalCommands = function.commands
         val originalContext = function.context
-        val before = DeclarationStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(function))
         val replacementCommands = CommandList()
         val replacementContext = FunctionContext()
         function.commands = replacementCommands
@@ -774,10 +774,10 @@ class MniDeclarationStateJournalTest {
         val original = owner.scope
         val external = SimpleLibScope()
         original.parent.add(external)
-        val before = DeclarationStateJournal.checkpoint(listOf(owner))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
         val unknown = UnknownScope()
         original.parent.add(unknown)
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(owner)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner)) }
         assertEquals(0, unknown.callbacks)
         owner.scope = CompoundDataScope(arrayListOf())
         assertFailsWith<IllegalStateException> { before.captureCurrent() }
@@ -796,7 +796,7 @@ class MniDeclarationStateJournalTest {
         val nested = MCFPPListType(MCFPPListType(unknown))
         owner.scope.operators["+"] = hashMapOf(nested to Function("plus", "deep.test", null))
         unknown.callbacks = 0
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(owner)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner)) }
         assertEquals(0, unknown.callbacks)
     }
 
@@ -815,12 +815,12 @@ class MniDeclarationStateJournalTest {
     @Test fun unknownDeclarationsBehindOwnedTypeReferencesAreRejectedWithoutHostCalls() = isolated { _ ->
         val unknown = UnknownDeclaration()
         val type = MCFPPDataTemplateType(model("Known"), arrayListOf())
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(unknown)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(unknown)) }
         assertEquals(0, unknown.callbacks)
         val unknownType = UnknownType()
         type.parentType = arrayListOf(unknownType)
         unknownType.callbacks = 0
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(type)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(type)) }
         assertEquals(0, unknownType.callbacks)
     }
 
@@ -831,7 +831,7 @@ class MniDeclarationStateJournalTest {
         val value = field(owner)
         owner.parentID.add("ParentInput")
         value.annotations = owner.parentID as ArrayList<Annotation>
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(owner)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner)) }
     }
 
     private class HostList : ArrayList<MCFPPType>() {
@@ -850,7 +850,7 @@ class MniDeclarationStateJournalTest {
         val type = MCFPPType()
         val list = HostList()
         type.parentType = list
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(type)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(type)) }
         assertEquals(0, list.callbacks)
     }
 
@@ -875,7 +875,7 @@ class MniDeclarationStateJournalTest {
         val owner = model("Owner")
         val annotation = UnknownAnnotation()
         owner.pendingDeclarationAnnotations.add(annotation)
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(owner)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner)) }
         assertEquals(0, annotation.callbacks)
     }
 
@@ -893,14 +893,14 @@ class MniDeclarationStateJournalTest {
         val key = HostKey()
         (function.scope.fieldVarSet as MutableSet<Any>).add(key)
         key.callbacks = 0
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(function)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(function)) }
         assertEquals(0, key.callbacks)
     }
 
     @Test fun borrowedUnmodifiableViewsAreRejectedInsteadOfPretendingTheirBackingStateIsImmutable() = isolated { _ ->
         val backing = arrayListOf("minecraft:pig")
         val selector = MCFPPEntityType(types = Collections.unmodifiableList(backing))
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(selector)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(selector)) }
         assertEquals("minecraft:pig", backing.single())
     }
 

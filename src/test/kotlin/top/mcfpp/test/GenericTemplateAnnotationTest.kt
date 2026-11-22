@@ -19,8 +19,8 @@ import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
@@ -236,8 +236,8 @@ class GenericTemplateAnnotationTest {
     private fun isolated(action: (Path) -> Unit) {
         // ParentProbe is intentionally unregistered, so restore global registrations directly
         // instead of using CompilerStateJournal's declaration-state walk.
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val output = Files.createTempDirectory("mcfpp-generic-annotations-")
         val config = Project.config

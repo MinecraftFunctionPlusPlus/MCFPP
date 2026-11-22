@@ -72,8 +72,8 @@ class MniDeclarationPreparationCompletionTest {
     private fun parser(text: String) = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(text, source.file))))
 
     private fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val function = Function.currFunction
         val nullFunction = Function.nullFunction
         val extraFunction = Function.extraFunction

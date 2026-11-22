@@ -385,7 +385,7 @@ object Project {
         classLoader = Thread.currentThread().contextClassLoader
         files.clear()
         // Invalidate expansions from the previous initialization directly. A transactional
-        // ProjectStateJournal may restore stageProcessor's callback lists, so relying on one
+        // A project savepoint may restore stageProcessor's callback lists, so relying on one
         // lazily installed INIT callback would allow stale sessions to survive a later init.
         invalidateExpansionSessions()
         // Processor demand and metadata policy belong to one compilation unit too.
@@ -678,22 +678,26 @@ object Project {
         fun restore() = restoreSlots()
     }
 
-    internal fun journalState(): JournalState {
-        val declarations = templateDeclarations.journalState()
-        val tick = projectTickSlot
-        val load = projectLoadSlot
-        val init = projectInitSlot
-        val expansionBudget = macroExpansionBudgetSlot
-        val savedLogger = logger
+    internal fun journalState(): JournalState = declarationRelationships(state)
+
+    internal fun declarationRelationships(owner: State): JournalState {
+        val declarations = owner.templateDeclarations.journalState()
+        val tick = owner.projectTick
+        val load = owner.projectLoad
+        val init = owner.projectInit
+        val expansionBudget = owner.macroExpansionBudget
+        val savedLogger = owner.logger
         return JournalState(declarations.anonymous, declarations.pending, declarations.signatureDepth,
             declarations.completing, declarations.headers, declarations.invalidHeaders, declarations.boundParents,
-            declarations.ready, preparedObjectInitializers,
-            objectInitializerBodies, objectInitializerDependencies, activeObjectInitializers, files,
+            declarations.ready, owner.preparedObjectInitializers, owner.objectInitializerBodies,
+            owner.objectInitializerDependencies, owner.activeObjectInitializers, owner.files,
             listOfNotNull(tick, load, init), expansionBudget) {
             declarations.restore()
-            projectTickSlot = tick; projectLoadSlot = load; projectInitSlot = init
-            macroExpansionBudgetSlot = expansionBudget
-            logger = savedLogger
+            owner.projectTick = tick
+            owner.projectLoad = load
+            owner.projectInit = init
+            owner.macroExpansionBudget = expansionBudget
+            owner.logger = savedLogger
         }
     }
 

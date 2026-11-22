@@ -1,4 +1,4 @@
-package top.mcfpp.mni.expand
+package top.mcfpp.compiler
 
 import top.mcfpp.analysis.Effect
 import top.mcfpp.analysis.EffectAnalysis
@@ -9,6 +9,7 @@ import top.mcfpp.analysis.StoredData
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.Var
 import top.mcfpp.doc.*
+import top.mcfpp.mni.expand.PreparedCompilerCommit
 import top.mcfpp.model.Generic
 import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
@@ -25,64 +26,52 @@ import java.util.IdentityHashMap
  * AST and typed IR are compiler inputs: replacement is saved, arbitrary host edits inside
  * those input graphs are outside this capability.
  */
-internal class FunctionStateJournal private constructor(
+internal class FunctionStateSavepoint private constructor(
+    private val owner: CompilerState,
     private val enrolled: List<Any>,
     private val restores: List<() -> Unit>,
     private val storage: StorageCheckpoint,
     private val effects: EffectAnalysis.EffectGraphSnapshot
 ) {
     fun restore() {
+        owner.requireActive()
         restores.forEach { it() }
         storage.restore()
         effects.restore()
     }
 
     /** Retains detached before-state objects as well as newly reachable after-state objects. */
-    fun captureCurrent(): FunctionStateJournal = capture(enrolled, storage, effects)
+    fun captureCurrent(): FunctionStateSavepoint = capture(owner, enrolled, storage, effects)
 
     internal fun captureCurrent(
-        functions: Iterable<Function>, values: Iterable<Var<*>>, collector: StorageCheckpointCollector? = null
-    ): FunctionStateJournal = capture(enrolled + functions + values, storage, effects, collector)
+        functions: Iterable<Function>, values: Iterable<Var<*>>, collector: StorageCheckpointCollector?,
+        capturedCollections: Set<Any>,
+    ): FunctionStateSavepoint =
+        capture(owner, enrolled + functions + values, storage, effects, collector, capturedCollections)
 
     /** Executes preparation once, then leaves the compiler at the before-state even on failure. */
-    fun prepare(action: () -> Unit): PreparedCompilerCommit {
-        val caller = Function.currFunction
-        val forcedScope = Function.forcedField
-        var failure: Throwable? = null
-        val after: FunctionStateJournal
-        try {
+    fun prepare(action: () -> Unit): PreparedCompilerCommit =
+        prepareCheckpoint(owner, ::restore, preserveFunctionCursor = true) {
             action()
-            after = captureCurrent()
-        } catch (problem: Throwable) {
-            failure = problem
-            throw problem
-        } finally {
-            try {
-                restore()
-            } catch (rollbackFailure: Throwable) {
-                if (failure != null) failure.addSuppressed(rollbackFailure) else throw rollbackFailure
-            } finally {
-                Function.currFunction = caller
-                Function.forcedField = forcedScope
-            }
+            captureCurrent()::restore
         }
-        return object : PreparedCompilerCommit {
-            override fun apply() = after.restore()
-            override fun rollback() = restore()
-        }
-    }
 
     companion object {
         fun checkpoint(
-            functions: Iterable<Function>, values: Iterable<Var<*>> = emptyList(), collector: StorageCheckpointCollector? = null
-        ): FunctionStateJournal = capture(functions.toList() + values.toList(), null, collector = collector)
+            functions: Iterable<Function>, values: Iterable<Var<*>> = emptyList(),
+            collector: StorageCheckpointCollector? = null, capturedCollections: Set<Any> = emptySet(),
+        ): FunctionStateSavepoint = capture(CompilationSession.currentState, functions.toList() + values.toList(),
+            null, collector = collector, capturedCollections = capturedCollections)
 
         private fun capture(
+            owner: CompilerState,
             roots: Iterable<Any>,
             retainedStorage: StorageCheckpoint?,
             retainedEffects: EffectAnalysis.EffectGraphSnapshot? = null,
-            collector: StorageCheckpointCollector? = null
-        ): FunctionStateJournal {
+            collector: StorageCheckpointCollector? = null,
+            capturedCollections: Set<Any> = emptySet(),
+        ): FunctionStateSavepoint {
+            owner.requireActive()
             val pending = ArrayDeque<Any>().apply { roots.forEach(::addLast) }
             val seen = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
             val enrolled = arrayListOf<Any>()
@@ -227,26 +216,7 @@ internal class FunctionStateJournal private constructor(
                         map(value.types)
                         set(value.fieldVarSet)
                         set(value.fieldTypeSet)
-                        val parentItems = parents.toList()
-                        val vars = LinkedHashMap(value.vars)
-                        val types = HashMap(value.types)
-                        val fields = value.fieldVarSet.toSet()
-                        val typeFields = value.fieldTypeSet.toSet()
-                        restores += {
-                            value.parent = parents
-                            parents.clear()
-                            parents.addAll(parentItems)
-                            value.vars.clear()
-                            value.vars.putAll(vars)
-                            value.types.clear()
-                            value.types.putAll(types)
-                            value.fieldVarSet.clear()
-                            value.fieldVarSet.addAll(fields)
-                            value.fieldTypeSet.clear()
-                            value.fieldTypeSet.addAll(typeFields)
-                        }
-                        vars.values.forEach(::enqueue)
-                        parentItems.filterIsInstance<FunctionScope>().forEach(::enqueue)
+                        restores += { value.parent = parents }
                     }
                     is FunctionParam -> {
                         val type = value.type
@@ -266,7 +236,6 @@ internal class FunctionStateJournal private constructor(
                         ) {
                             "Function journal cannot capture parameter type map ${defaultTypes.javaClass.name}"
                         }
-                        val entries = LinkedHashMap(defaultTypes)
                         val context = value.defaultContext
                         if (defaultTypes is HashMap<*, *>) {
                             @Suppress("UNCHECKED_CAST")
@@ -280,13 +249,6 @@ internal class FunctionStateJournal private constructor(
                             value.typeName = typeName
                             value.defaultValue = defaultValue
                             value.defaultTypes = defaultTypes
-                            if (defaultTypes is HashMap<*, *>) {
-                                @Suppress("UNCHECKED_CAST")
-                                (defaultTypes as MutableMap<top.mcfpp.type.TypeId, top.mcfpp.type.MCFPPType>).apply {
-                                    clear()
-                                    putAll(entries)
-                                }
-                            }
                             value.defaultContext = context
                         }
                         enqueue(value.function)
@@ -296,15 +258,11 @@ internal class FunctionStateJournal private constructor(
                         val name = value.identifier
                         val functions = value.functions
                         list(functions)
-                        val saved = functions.toList()
                         restores += {
                             value.namespace = namespace
                             value.identifier = name
                             value.functions = functions
-                            functions.clear()
-                            functions.addAll(saved)
                         }
-                        saved.forEach(::enqueue)
                     }
                     is FunctionContext -> {
                         val caller = value.caller
@@ -324,32 +282,23 @@ internal class FunctionStateJournal private constructor(
                             "Function journal cannot capture list ${value.items.javaClass.name}"
                         }
                         val saved = value.items.toList()
-                        restores += {
-                            value.items.clear()
-                            value.items.addAll(saved)
-                        }
+                        if (value.items !in capturedCollections) restores += listRestoration(value.items, saved)
                         saved.forEach(::follow)
                     }
                     is MapRoot -> {
                         check(value.items.javaClass == HashMap::class.java || value.items.javaClass == LinkedHashMap::class.java) {
                             "Function journal cannot capture map ${value.items.javaClass.name}"
                         }
-                        val saved = LinkedHashMap(value.items)
-                        restores += {
-                            value.items.clear()
-                            value.items.putAll(saved)
-                        }
-                        saved.values.forEach(::follow)
+                        val saved = value.items.entries.map { it.key to it.value }
+                        if (value.items !in capturedCollections) restores += mapRestoration(value.items, saved)
+                        saved.forEach { (_, entry) -> follow(entry) }
                     }
                     is SetRoot -> {
                         check(value.items.javaClass == HashSet::class.java || value.items.javaClass == LinkedHashSet::class.java) {
                             "Function journal cannot capture set ${value.items.javaClass.name}"
                         }
                         val saved = value.items.toList()
-                        restores += {
-                            value.items.clear()
-                            value.items.addAll(saved)
-                        }
+                        if (value.items !in capturedCollections) restores += setRestoration(value.items, saved)
                         saved.forEach(::follow)
                     }
                     else -> error("Function journal cannot capture ${value.javaClass.name}")
@@ -358,7 +307,7 @@ internal class FunctionStateJournal private constructor(
             val storageRoots = values + stores
             val savedStorage = retainedStorage?.captureCurrent(storageRoots, collector) ?: StorageAccess.checkpointGraph(storageRoots, collector)
             val savedEffects = retainedEffects?.captureCurrent(runtimeEffects) ?: EffectAnalysis.checkpointEffectGraph(runtimeEffects)
-            return FunctionStateJournal(enrolled, restores, savedStorage, savedEffects)
+            return FunctionStateSavepoint(owner, enrolled, restores, savedStorage, savedEffects)
         }
 
         private class ListRoot(val items: MutableList<Any?>)

@@ -77,6 +77,7 @@ class CompilerLifecycleAuditTest {
             assertEquals(0, Project.errorCount)
             val sessionConfig = Project.config
             val library = requireNotNull(Project.libraryImportSession)
+            val outer = CompilationSession.currentState.checkpoint()
             val failure = assertFailsWith<IllegalStateException> {
                 CompilationSession.runIsolated { nested ->
                     nested.configure(ProjectConfig(name = "nested"))
@@ -84,6 +85,8 @@ class CompilerLifecycleAuditTest {
                     Project.readProject()
                     assertEquals("nested", Project.config.name)
                     assertNotSame(library, Project.libraryImportSession)
+                    assertFailsWith<IllegalStateException> { outer.restore() }
+                    assertEquals("nested", Project.config.name)
                     error("Nested compilation failed")
                 }
             }

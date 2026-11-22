@@ -13,9 +13,9 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.annotation.DataOnly
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -67,8 +67,8 @@ class MniTemplateCompletionProofTest {
     }
 
     private fun isolated(action: (Namespace, MCFPPFile) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val current = Function.currFunction
         val forcedField = Function.forcedField
@@ -382,7 +382,7 @@ class MniTemplateCompletionProofTest {
         function.normalParams.add(parameter)
         Project.registerTemplateContract(target)
         assertTrue(target.hasCompletedDeclaration)
-        val before = DeclarationStateJournal.checkpoint(listOf(target))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         parameter.defaultContext = parser("[missing]").value()
         Project.registerTemplateContract(target)
         assertFalse(target.hasCompletedDeclaration)
@@ -410,10 +410,10 @@ class MniTemplateCompletionProofTest {
     @Test fun deepCheckpointRetainsProofForLostActualGenericInstancesAcrossGenerations() = isolated { namespace, file ->
         val prototype = generic(namespace, file, DataOnly())
         lateinit var instance: CompiledGenericDataTemplate
-        lateinit var before: DeclarationStateJournal
+        lateinit var before: top.mcfpp.compiler.DeclarationSavepoint
         Project.collectingTemplateSignatures {
             instance = assertNotNull(prototype.compile(listOf(MCFPPTypeVar(MCFPPBaseType.Int, "T"))))
-            before = DeclarationStateJournal.checkpoint(listOf(prototype))
+            before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(prototype))
             assertFalse(instance.hasCompletedDeclaration)
         }
         val after = before.captureCurrent()
@@ -422,7 +422,7 @@ class MniTemplateCompletionProofTest {
         val property = assertNotNull(instance.scope.getProperty("value"))
         assertTrue(field.isDataOnly)
         prototype.compiledTemplates.clear()
-        lateinit var lost: DeclarationStateJournal
+        lateinit var lost: top.mcfpp.compiler.DeclarationSavepoint
         Project.collectingTemplateSignatures {
             Project.registerTemplateContract(instance)
             lost = after.captureCurrent()

@@ -4,8 +4,10 @@ import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.command.TargetCapabilities
 import top.mcfpp.compiler.CompilationPipeline
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.CompilerSavepoint
+import top.mcfpp.compiler.CompilerState
 import top.mcfpp.io.DatapackCreator
-import top.mcfpp.mni.expand.CompilerStateJournal
 import top.mcfpp.util.LogLevel
 import top.mcfpp.util.LogProcessor
 import java.nio.file.Files
@@ -26,9 +28,9 @@ class PlaygroundCompilerKernel private constructor(
     private var closed = false
     private var started = false
     private var nextRequest = 0L
-    private var baseline: CompilerStateJournal? = null
+    internal val state = CompilerState()
+    private var baseline: CompilerSavepoint? = null
     private var restoreImports: (() -> Unit)? = null
-    private var settings: CompilerHostSettings? = null
 
     private fun configuration(root: Path) = ProjectConfig(
         version = minecraftVersion, rootNamespace = namespace, name = "playground", root = root,
@@ -36,7 +38,6 @@ class PlaygroundCompilerKernel private constructor(
     )
 
     private fun prepare() {
-        settings = CompilerHostSettings()
         started = true
         CompilerHostSettings.applyDefaults(LogLevel.ERROR)
         Project.config = configuration(directory.resolve("library"))
@@ -45,7 +46,7 @@ class PlaygroundCompilerKernel private constructor(
         check(Project.errorCount == 0) { "Unable to prepare the built-in standard library" }
         // Capture private caches first: stable native metadata can enroll additional type views.
         restoreImports = requireNotNull(Project.libraryImportSession).checkpointForReuse()
-        baseline = CompilerStateJournal.checkpoint()
+        baseline = state.checkpoint()
     }
 
     /** Keep the deep model and its auxiliary directories at the same baseline generation. */
@@ -55,7 +56,10 @@ class PlaygroundCompilerKernel private constructor(
     }
 
     @Synchronized
-    private fun compile(source: String): Map<String, Any> {
+    private fun compile(source: String): Map<String, Any> =
+        CompilationSession.withState(state) { compileInState(source) }
+
+    private fun compileInState(source: String): Map<String, Any> {
         check(!closed) { "The playground compiler kernel is closed" }
         val startedAt = System.nanoTime()
         var preparationNanos = 0L
@@ -149,16 +153,16 @@ class PlaygroundCompilerKernel private constructor(
     }
 
     /** Exposes only counts internally, so regression checks can detect index retention. */
-    internal fun retainedStateCounts(): List<Int> = Project.libraryImportSession?.retainedStateCounts().orEmpty()
+    @Synchronized
+    internal fun retainedStateCounts(): List<Int> = state.project.libraryImportSession?.retainedStateCounts().orEmpty()
 
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
-        try { if (started) Project.closeCompilation() }
+        try { if (started) CompilationSession.withState(state) { Project.closeCompilation() } }
         finally {
             baseline = null; restoreImports = null
-            settings?.restore(); settings = null
             LibraryCompilerSession.release(this)
         }
     }

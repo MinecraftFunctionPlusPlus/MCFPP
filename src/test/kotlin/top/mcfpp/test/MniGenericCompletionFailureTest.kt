@@ -13,9 +13,9 @@ import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.CompiledGenericDataTemplate
 import top.mcfpp.model.compound.DataTemplate
@@ -54,8 +54,8 @@ class MniGenericCompletionFailureTest {
     private fun argument() = MCFPPTypeVar(MCFPPBaseType.Int, "T")
 
     private fun isolated(action: (Namespace, MCFPPFile) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val caller = Function.currFunction
         val forced = Function.forcedField
@@ -254,7 +254,7 @@ class MniGenericCompletionFailureTest {
 
     @Test fun realHeaderFailureAndRetryStateRestoreInBothDirectionsThroughTheDeepCheckpoint() = isolated { namespace, file ->
         val prototype = generic(namespace, file).apply { parentID.add("DefinitelyMissingParent") }
-        val before = DeclarationStateJournal.checkpoint(listOf(prototype))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(prototype))
         prototype.prepareHeader()
         assertTrue(Project.errorCount > 0)
         assertTrue(prototype.hasDeclarationCompletionFailure)

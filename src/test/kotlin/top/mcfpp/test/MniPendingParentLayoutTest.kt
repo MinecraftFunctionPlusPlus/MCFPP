@@ -5,9 +5,9 @@ import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Member.AccessModifier
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
@@ -24,8 +24,8 @@ import kotlin.test.Test
 /** Direct restored-layout tests use compiler builtins and do not read bundled libraries. */
 class MniPendingParentLayoutTest {
     private fun isolated(action: (Namespace) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val config = Project.config
         val ignoreStdLib = CompileSettings.ignoreStdLib
@@ -181,8 +181,8 @@ class MniPendingParentLayoutTest {
         val child = declaration(namespace, "Child")
         child.deferParentTypes(listOf(root.inheritanceIdentity))
         restoreEffect(child, root.inheritanceIdentity)
-        val before = DeclarationStateJournal.checkpoint(listOf(child, root))
-        val projectBefore = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(child, root))
+        val projectBefore = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         child.flatExtends()
         assertUnlaid(child)
         complete(child)

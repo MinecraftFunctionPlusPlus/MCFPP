@@ -1,7 +1,7 @@
 package top.mcfpp.test
 
 import top.mcfpp.Project
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.NamespaceScope
@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 class MniFileScopePrivateStateTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val current = Function.currFunction
         try {
             Project.init()

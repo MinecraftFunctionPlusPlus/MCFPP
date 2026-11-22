@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
@@ -297,7 +298,7 @@ internal class GeneratedDeclarationCompiler internal constructor(
                 roots += it.function
             }
             metadata.forEach { roots += it.template }
-            return CompilerStateJournal.checkpoint(roots).prepare { publish() }
+            return CompilationSession.currentState.checkpoint(roots).prepare { publish() }
         }
 
         override fun generation(): (() -> Unit)? = { publish() }

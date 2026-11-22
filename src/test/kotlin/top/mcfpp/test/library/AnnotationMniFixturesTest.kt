@@ -7,7 +7,7 @@ import top.mcfpp.library.format.LibraryModelCodec
 import top.mcfpp.library.format.NativeCodec
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.*
-import top.mcfpp.mni.expand.CompilerStateJournal
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.test.MniAnnotationDeclarationStateTest
@@ -161,7 +161,7 @@ class AnnotationMniFixturesTest {
                     declarationFile = null; namespace.scope.addTemplate(identifier, this, false)
                     pendingDeclarationAnnotations.add(restored)
                 }
-                val prepared = CompilerStateJournal.checkpoint().prepare { Project.registerTemplateContract(target) }
+                val prepared = CompilationSession.currentState.checkpoint().prepare { Project.registerTemplateContract(target) }
                 assertEquals(1, Generate.observed); assertEquals(4, restored.applications)
                 assertNull(target.scope.getVar("restored"))
                 repeat(2) {

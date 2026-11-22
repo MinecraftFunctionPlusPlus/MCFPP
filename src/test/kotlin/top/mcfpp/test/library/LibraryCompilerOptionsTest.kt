@@ -11,7 +11,7 @@ import top.mcfpp.LibraryPublicationConfig
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.compile
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.parseCompilerArgs
 import top.mcfpp.util.LogLevel
 import top.mcfpp.util.LogProcessor
@@ -129,7 +129,7 @@ class LibraryCompilerOptionsTest {
         val original = LibraryPublicationConfig("fixture:original", "1.0.0", "main")
         val replacement = LibraryPublicationConfig("fixture:replacement", "2.0.0", "other")
         Project.config.library = original
-        val checkpoint = ProjectStateJournal.checkpoint()
+        val checkpoint = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val prepared = checkpoint.prepare { Project.config.library = replacement }
         assertSame(original, Project.config.library)
         prepared.apply()
@@ -137,7 +137,7 @@ class LibraryCompilerOptionsTest {
         prepared.rollback()
         assertSame(original, Project.config.library)
         Project.config.library = null
-        val empty = ProjectStateJournal.checkpoint()
+        val empty = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.config.library = replacement
         empty.restore()
         assertNull(Project.config.library)

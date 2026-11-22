@@ -3,8 +3,8 @@ package top.mcfpp.test
 import top.mcfpp.Project
 import top.mcfpp.annotations.MNIOperator
 import top.mcfpp.mni.NativeCallContext
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
@@ -20,8 +20,8 @@ import kotlin.test.assertTrue
 
 class MniCompoundTypeDeclarationShapeTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         try {
             Project.init()

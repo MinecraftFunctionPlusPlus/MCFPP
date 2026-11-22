@@ -10,9 +10,9 @@ import top.mcfpp.core.lang.nbt.NBTDictionary
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.lib.EntitySelector
 import top.mcfpp.lib.NBTPath
-import top.mcfpp.mni.expand.CompilerObjectJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.CompilerObjectSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.primitive.StringTag
@@ -33,8 +33,8 @@ import kotlin.test.assertTrue
 
 class MniSelectorScoresJournalTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         val forced = Function.forcedField
         val ignoreStdLib = CompileSettings.ignoreStdLib
@@ -140,14 +140,14 @@ class MniSelectorScoresJournalTest {
         receiver(scores).selector = selected
         assertFalse(before.elements.any { it === selected })
         assertFailsWith<UnsupportedOperationException> { (before.elements as MutableList<Any>).clear() }
-        val journal = CompilerObjectJournal.checkpoint(listOf(scores))
+        val journal = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores))
         assertTrue(journal.elements.any { it === selected })
         assertFailsWith<UnsupportedOperationException> { (journal.elements as MutableList<Any>).clear() }
     }
 
     @Test fun objectJournalCanApplyAndUndoAnInitiallyUnboundMember() = isolated {
         val scores = fresh()
-        val before = CompilerObjectJournal.checkpoint(listOf(scores))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores))
         val selected = selector("selected")
         receiver(scores).selector = selected
         val after = before.captureCurrent()
@@ -168,7 +168,7 @@ class MniSelectorScoresJournalTest {
         val secondType = second.type
         val thirdType = third.type
         first.type = secondType
-        val before = CompilerObjectJournal.checkpoint(listOf(first))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(first))
         first.type = thirdType
         second.identifier = "detached_second"
         val after = before.captureCurrent()
@@ -192,7 +192,7 @@ class MniSelectorScoresJournalTest {
         val third = selector("third")
         val original = program(first)
         receiver(scores).selector = first
-        val before = CompilerObjectJournal.checkpoint(listOf(scores))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores))
         receiver(scores).selector = second
         tagged(first, "detached_first")
         tagged(second, "selected_second")
@@ -236,7 +236,7 @@ class MniSelectorScoresJournalTest {
         receiver(scores).selector = first
         val original = program(first)
         val secondOriginal = program(second)
-        val before = CompilerObjectJournal.checkpoint(listOf(scores, second))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores, second))
         val failure = assertFailsWith<IllegalArgumentException> {
             before.prepare {
                 tagged(first, "failed_write")
@@ -259,7 +259,7 @@ class MniSelectorScoresJournalTest {
         val original = program(first)
         val secondOriginal = program(second)
         var calls = 0
-        val prepared = CompilerObjectJournal.checkpoint(listOf(scores, second)).prepare {
+        val prepared = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores, second)).prepare {
             calls++
             tagged(first, "prepared_first")
             tagged(second, "prepared_second")
@@ -291,7 +291,7 @@ class MniSelectorScoresJournalTest {
         val indexed = scores.getByIndex(MCString(StringTag("points")))
         assertSame(selected, indexed.caller)
         assertSame(scores, MCFPPEntityType.scoresTypeOwner(scores.type))
-        CompilerObjectJournal.checkpoint(listOf(scores, indexed)).restore()
+        top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores, indexed)).restore()
     }
 
     @Test fun actualAllEntityDeclarationPublishesTheSameOwnedScoresAdapter() = isolated {
@@ -306,7 +306,7 @@ class MniSelectorScoresJournalTest {
         val scores = assertIs<NBTDictionary>(declaration.scope.getVar("scores"))
         assertSame(MCFPPEntityType.data.scope.getVar("scores"), scores)
         assertTrue(MCFPPEntityType.isOwnedScores(scores))
-        val before = CompilerObjectJournal.checkpoint(listOf(data, scores))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(data, scores))
         assertNull(data.journalInstanceField(), "Capturing the declaration member must not materialize an object cache")
         receiver(scores).selector = selected
         val after = before.captureCurrent()
@@ -322,7 +322,7 @@ class MniSelectorScoresJournalTest {
         unknown.callbacks = 0
         assertFalse(MCFPPEntityType.isOwnedScores(unknown))
         assertFailsWith<IllegalStateException> { MCFPPEntityType.checkpointScores(unknown) }
-        assertFailsWith<IllegalStateException> { CompilerObjectJournal.checkpoint(listOf(unknown)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(unknown)) }
         assertEquals(0, unknown.callbacks)
         val type = UnknownType()
         repeat(3) { assertNull(MCFPPEntityType.scoresTypeOwner(type)) }
@@ -340,7 +340,7 @@ class MniSelectorScoresJournalTest {
         raw.captureCurrent()
         assertTrue(raw.elements.any { it === unknown })
         assertEquals(0, unknown.callbacks)
-        assertFailsWith<IllegalStateException> { CompilerObjectJournal.checkpoint(listOf(scores)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(scores)) }
         assertEquals(0, unknown.callbacks)
     }
 

@@ -3,6 +3,7 @@ package top.mcfpp.compiler
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
+import top.mcfpp.analysis.DeclarationDomainStamp
 import top.mcfpp.analysis.EffectAnalysis
 import top.mcfpp.analysis.ExpressionReturns
 import top.mcfpp.backend.ReferenceAccessHelpers
@@ -23,7 +24,7 @@ import java.util.IdentityHashMap
 /** Mutable state owned by one compiler invocation or by the thread's compatibility context. */
 internal class CompilerState {
     val project = Project.State()
-    val settings = CompileSettings.State()
+    var settings = CompileSettings.State()
     val globalScope = GlobalScope.State()
     var currentFile: MCFPPFile? = null
     var currentTemplate: DataTemplate? = null
@@ -33,7 +34,7 @@ internal class CompilerState {
     val declarationProcessors = TemplateProcessorRunner.State()
     val expansionEpoch = ExpansionEpoch()
     var nativeDirectory: PreparedNativeDirectory? = null
-    val temporaries = TempPool.State()
+    var temporaries = TempPool.State()
     val diagnostics = LogProcessor.State()
     val libraryMetadata = LibraryMetadata.State()
     val builtins = BuiltinDeclarations()
@@ -41,4 +42,16 @@ internal class CompilerState {
     val expressionReturns = ExpressionReturns.State()
     val scheduler = SchedulerRuntime()
     val structuredContexts = IdentityHashMap<ParserRuleContext, ProjectedSyntax>()
+
+    fun checkpoint(additionalRoots: List<Any> = emptyList()): CompilerSavepoint =
+        CompilerSavepoint.capture(this, additionalRoots)
+
+    fun checkpointDomains(
+        domains: List<DeclarationDomainStamp.CompletionCapability>,
+        additionalRoots: List<Any> = emptyList(),
+    ): CompilerSavepoint = CompilerSavepoint.capture(this, domains, additionalRoots)
+
+    fun requireActive() {
+        check(CompilationSession.currentState === this) { "This compiler state is outside its active session" }
+    }
 }

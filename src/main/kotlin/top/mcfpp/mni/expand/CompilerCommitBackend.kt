@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
@@ -17,7 +18,7 @@ import top.mcfpp.util.LogProcessor
 /**
  * Production transaction backend for expansion-owned compiler artifacts.
  *
- * Standalone preparation executes exactly one [CompilerStateJournal.prepare]: helper
+ * Standalone preparation takes one compiler savepoint: helper
  * definitions, resources, generated names, diagnostics and all enlisted participant domains are
  * written while that single outer journal is open, the cumulative after state is captured, and the
  * original before state is restored in `finally`. Applying the returned mutation restores the one
@@ -44,7 +45,7 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
     override fun prepare(changes: CompilerChanges, participants: List<CompilerJournalParticipant>): PreparedCompilerCommit {
         val generate = generation(changes, participants)
         // Discover new helper/resource roots in the cumulative after snapshot.
-        return CompilerStateJournal.checkpoint().prepare(generate)
+        return CompilationSession.currentState.checkpoint().prepare(generate)
     }
 
     override fun commitEnclosed(changes: CompilerChanges, participants: List<CompilerJournalParticipant>, requireOpen: () -> Unit): Boolean {

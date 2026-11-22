@@ -15,9 +15,9 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.annotation.DataOnly
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -215,11 +215,11 @@ class MniGenericHeaderStateTest {
 
     @Test fun preparedHeadersComposeWithDeepStateAcrossCompletePendingAndMultipleLostShellGenerations() = isolatedCompiler { namespace, file ->
         val declaration = actualPrototype(namespace, file, DataOnly())
-        val before = DeclarationStateJournal.checkpoint(listOf(declaration))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(declaration))
         val argument = fact("int")
         val session = SignaturePreparationSession()
         lateinit var header: PreparedTemplateReservation
-        lateinit var pending: DeclarationStateJournal
+        lateinit var pending: top.mcfpp.compiler.DeclarationSavepoint
         lateinit var field: MCInt
         lateinit var property: top.mcfpp.model.property.Property
         Project.collectingTemplateSignatures {
@@ -506,8 +506,8 @@ class MniGenericHeaderStateTest {
     }
 
     private fun isolatedCompiler(action: (Namespace, MCFPPFile) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val current = Function.currFunction
         val forced = Function.forcedField

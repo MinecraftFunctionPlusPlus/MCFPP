@@ -2,6 +2,7 @@
 
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
@@ -29,7 +30,7 @@ import top.mcfpp.antlr.mcfppParser as P
 
 class MniProjectedNativeCallTest {
     private fun isolated(action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(version = "26.3")
             Project.init()

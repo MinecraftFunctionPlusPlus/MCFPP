@@ -112,8 +112,8 @@ class MniTemplateProcessorTest {
         configure: (Namespace) -> Unit,
         verify: (Namespace) -> Unit
     ) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val config = Project.config
         val callerFile = MCFPPFile.currFile
         val callerFunction = Function.currFunction

@@ -13,8 +13,8 @@ import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -456,8 +456,8 @@ class MniHeaderTypeAdmissionTest {
     }
 
     private fun withCompiler(program: String, action: (MCFPPFile) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val current = Function.currFunction
         val currentFile = MCFPPFile.currFile

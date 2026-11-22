@@ -17,8 +17,8 @@ import top.mcfpp.command.CommandList
 import top.mcfpp.command.Comment
 import top.mcfpp.command.CommentLevel
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.FunctionStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.FunctionStateSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.util.LogLevel
@@ -64,7 +64,7 @@ class MniDiagnosticBufferTest {
         val oldFunction = Function.currFunction
         val oldForced = Function.forcedField
         val oldFile = MCFPPFile.currFile
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val logger = LogManager.getLogger("mni.diagnostic.buffer.tests") as org.apache.logging.log4j.core.Logger
         val level = logger.level
         val additive = logger.isAdditive
@@ -226,8 +226,8 @@ class MniDiagnosticBufferTest {
 
     @Test fun afterStateIsCapturedBeforeSealAndPublicationCannotDoubleCountOrAppendComments() = withProbe {
         context()
-        val beforeProject = ProjectStateJournal.checkpoint()
-        val beforeFunction = FunctionStateJournal.checkpoint(listOf(function))
+        val beforeProject = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val beforeFunction = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         val commands = function.commands
         val capture = LogProcessor.beginDiagnosticCapture()
         function.commands.add(Command("say before"))
@@ -260,8 +260,8 @@ class MniDiagnosticBufferTest {
     @Test fun failedPreparationComposesWithRealJournalsWithoutLeakingCommentsOrFlags() = withProbe {
         val parser = context()
         val file = MCFPPFile.currFile!!
-        val project = ProjectStateJournal.checkpoint()
-        val functions = FunctionStateJournal.checkpoint(listOf(function))
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val functions = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         var calls = 0
         val failure = IllegalStateException("prepare failed")
         val caught = assertFailsWith<IllegalStateException> {
@@ -417,8 +417,8 @@ class MniDiagnosticBufferTest {
         LogProcessor.beginDiagnosticCapture().use { outer ->
             LogProcessor.info("outer before")
             function.commands.add(Command("say before"))
-            val beforeProject = ProjectStateJournal.checkpoint()
-            val beforeFunction = FunctionStateJournal.checkpoint(listOf(function))
+            val beforeProject = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+            val beforeFunction = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
             val inner = LogProcessor.beginDiagnosticCapture()
             LogProcessor.warn("inner warning")
             LogProcessor.error("inner error")
@@ -459,15 +459,15 @@ class MniDiagnosticBufferTest {
 
     @Test fun nestedStagedApplyIsStillInvisibleWhenTheOuterCompilerTransactionFails() = withProbe {
         context()
-        val rootProject = ProjectStateJournal.checkpoint()
-        val rootFunction = FunctionStateJournal.checkpoint(listOf(function))
+        val rootProject = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val rootFunction = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         val failure = IllegalStateException("outer prepare failed")
         val actual = assertFailsWith<IllegalStateException> {
             LogProcessor.beginDiagnosticCapture().use { outer ->
                 try {
                     LogProcessor.warn("outer warning")
-                    val innerProject = ProjectStateJournal.checkpoint()
-                    val innerFunction = FunctionStateJournal.checkpoint(listOf(function))
+                    val innerProject = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+                    val innerFunction = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
                     val inner = LogProcessor.beginDiagnosticCapture()
                     LogProcessor.warn("inner warning")
                     LogProcessor.error("inner error")

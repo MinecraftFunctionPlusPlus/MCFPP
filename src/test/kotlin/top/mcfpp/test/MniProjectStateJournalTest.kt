@@ -7,8 +7,8 @@ import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.FunctionStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.FunctionStateSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.ObjectDataTemplate
 import top.mcfpp.model.function.DataTemplateConstructor
@@ -22,7 +22,7 @@ import kotlin.test.Test
 
 class MniProjectStateJournalTest {
     private inline fun isolated(action: () -> Unit) {
-        val original = ProjectStateJournal.checkpoint()
+        val original = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val caller = Function.currFunction
         val forced = Function.forcedField
         try {
@@ -59,7 +59,7 @@ class MniProjectStateJournalTest {
         MCFPPFile.currFile = file
         Project.currNamespace = "before"
         Project.compileStage = Project.CompileStage.COMPILE
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         contexts.clear()
         constants.clear()
         macros.clear()
@@ -120,7 +120,7 @@ class MniProjectStateJournalTest {
         module.resourceSnapshot = resources
         Project.modules.add(module)
         val packages = module.packages
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         includes.clear()
         includes.add("changed")
         config.includes = arrayListOf("replacement")
@@ -165,7 +165,7 @@ class MniProjectStateJournalTest {
         val uuid = Project.config.tempItemEntityUUID
         val array = uuid.uuidNBT.value
         val contents = array.clone()
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         array[0] = 7
         uuid.uuidNBT.value = intArrayOf(1, 2, 3, 4)
         val replacement = uuid.uuidNBT.value
@@ -191,7 +191,7 @@ class MniProjectStateJournalTest {
             provides = dependencies
         }
         Project.modules.add(Module("module").apply { base.add(pack) })
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         namespaces[0] = "prepared.namespace"
         backing[0] = "prepared.base"
         (dependencies as MutableList<String>)[1] = "prepared.other"
@@ -223,7 +223,7 @@ class MniProjectStateJournalTest {
     @Test fun signatureCollectionDepthPendingAndAnonymousRootsSurviveNestedRestoration() = isolated {
         val anonymous = DataTemplate("Anonymous", "journal")
         Project.collectingTemplateSignatures {
-            val before = ProjectStateJournal.checkpoint()
+            val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
             assertEquals(1, Project.journalState().signatureDepth)
             Project.registerAnonymousTemplate(anonymous)
             val after = before.captureCurrent()
@@ -241,7 +241,7 @@ class MniProjectStateJournalTest {
     }
 
     @Test fun declarationReadinessAndHeaderSetReferencesAreRestoredWithoutCompletingAgain() = isolated {
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val oldHeaders = Project.journalState().headers
         Project.completeTemplateDeclarations()
         assertTrue(Project.templateDeclarationsReady)
@@ -260,7 +260,7 @@ class MniProjectStateJournalTest {
         val tick = runCatching { Project.projectTick }.getOrNull()
         val load = runCatching { Project.projectLoad }.getOrNull()
         val init = runCatching { Project.projectInit }.getOrNull()
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val replacement = Function("replacement", "journal", null)
         Project.projectTick = replacement
         Project.projectLoad = replacement
@@ -286,7 +286,7 @@ class MniProjectStateJournalTest {
         outer.constructors.add(
             ProbeConstructor(outer) {
                 assertSame(outer, Project.journalState().activeObjects.single())
-                val before = ProjectStateJournal.checkpoint()
+                val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
                 Project.prepareObjectInitializer(inner)
                 val dependencies = assertNotNull(Project.journalState().initializerDependencies[outer])
                 val innerBody = assertNotNull(Project.journalState().initializerBodies[inner])
@@ -319,7 +319,7 @@ class MniProjectStateJournalTest {
         val file = MCFPPFile()
         state.initializerDependencies[owner] = deps
         state.sourceFiles.add(file)
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         state.initializerDependencies.clear()
         deps.clear()
         state.sourceFiles.clear()
@@ -355,7 +355,7 @@ class MniProjectStateJournalTest {
             TempPool.anonymousTemplateCount,
             TempPool.namespaceCount
         )
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         assertFailsWith<IllegalArgumentException> {
             before.prepare {
                 TempPool.getVarIdentify()
@@ -390,7 +390,7 @@ class MniProjectStateJournalTest {
     @Test fun successfulPreparationRunsOnceAndAppliesCapturedNamesWithoutReexecution() = isolated {
         var calls = 0
         var name = ""
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val count = TempPool.functionCount
         val prepared = before.prepare {
             calls++
@@ -417,9 +417,9 @@ class MniProjectStateJournalTest {
         val runtime = Function("afterInit", "journal", null)
         Project.projectTick = runtime
         Project.constants["value"] = value
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val storage = StorageAccess.checkpoint(before.elements.filterIsInstance<Var<*>>())
-        val functions = FunctionStateJournal.checkpoint(
+        val functions = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(
             before.elements.filterIsInstance<Function>().filter { it === runtime }
         )
         Project.init()
@@ -478,7 +478,7 @@ class MniProjectStateJournalTest {
                 return super.toArray()
             }
         }
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.modules = unknown
         assertFailsWith<IllegalStateException> { before.captureCurrent() }
         assertEquals(0, calls)
@@ -501,10 +501,10 @@ class MniProjectStateJournalTest {
                 return "host"
             }
         }
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.constants[host] = MCInt(1)
         calls = 0
-        assertFailsWith<IllegalStateException> { ProjectStateJournal.checkpoint() }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.ProjectSavepoint.checkpoint() }
         assertEquals(0, calls)
         before.restore()
 
@@ -521,7 +521,7 @@ class MniProjectStateJournalTest {
 
     @Test fun unknownConfigAndNestedStringContainersAreRejectedBeforeCallbacks() = isolated {
         var calls = 0
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.config = object : ProjectConfig() {
             override fun hashCode(): Int {
                 calls++

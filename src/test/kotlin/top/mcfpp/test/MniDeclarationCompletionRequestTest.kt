@@ -12,7 +12,7 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.annotation.DataOnly
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.DeclarationStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
@@ -254,7 +254,7 @@ class MniDeclarationCompletionRequestTest {
         model.scope.putVar("health", field)
         val work = pending(target(file, "Box<int>"))
         val shell = work.staged.headers.single()
-        val before = DeclarationStateJournal.checkpoint(listOf(model, head))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(model, head))
         field.nullable = true
         stale(work.staged)
         val after = before.captureCurrent()

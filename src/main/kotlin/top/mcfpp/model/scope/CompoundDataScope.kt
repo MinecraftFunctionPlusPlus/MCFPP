@@ -1,5 +1,8 @@
 package top.mcfpp.model.scope
 
+import top.mcfpp.analysis.requireCompilerIdentity
+import top.mcfpp.compiler.listRestoration
+import top.mcfpp.compiler.mapRestoration
 import org.jetbrains.annotations.Nullable
 import top.mcfpp.core.lang.OnScoreboard
 import top.mcfpp.core.lang.Var
@@ -240,15 +243,17 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                             MapKind.FUNCTION -> value is Function
                         }) { "Compound scope journal found an invalid ${node.kind} registration" }
                     }
-                    relations.add(RawPreparationFact.row(RawPreparationFact.scalar("map.${node.kind.name}"),
-                        RawPreparationFact.identity(node.table), RawPreparationFact.unordered(entries.map { (key, value) ->
-                            RawPreparationFact.row(if (node.kind == MapKind.FUNCTION) RawPreparationFact.identity(key)
-                                else RawPreparationFact.scalar(key), RawPreparationFact.identity(value))
-                        })))
+                    if (preparationOnly) {
+                        relations.add(RawPreparationFact.row(RawPreparationFact.scalar("map.${node.kind.name}"),
+                            RawPreparationFact.identity(node.table), RawPreparationFact.unordered(entries.map { (key, value) ->
+                                RawPreparationFact.row(if (node.kind == MapKind.FUNCTION) RawPreparationFact.identity(key)
+                                    else RawPreparationFact.scalar(key), RawPreparationFact.identity(value))
+                            })))
+                    }
                     if (!preparationOnly && node.kind == MapKind.FUNCTION) keyPreflights += {
                         entries.forEach { (key, _) -> (key as MCFPPType?)?.let { journalHashType(it, arrayListOf()) } }
                     }
-                    if (!preparationOnly && saveState) restores += { table.clear(); entries.forEach { (key, value) -> table[key] = value } }
+                    if (!preparationOnly && saveState) restores += mapRestoration(table, entries)
                     for ((_, value) in entries) when (node.kind) {
                         MapKind.VARIABLE -> savedVariables.add(value as Var<*>)
                         MapKind.TYPE -> savedTypes.add(value as MCFPPType)
@@ -273,15 +278,12 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                         ListKind.FUNCTIONS -> value is Function
                         ListKind.ORIGINS -> value is FieldOrigin
                     } }) { "Compound scope journal found an invalid ${node.kind} list element" }
-                    relations.add(RawPreparationFact.row(RawPreparationFact.scalar("list.${node.kind.name}"),
-                        RawPreparationFact.identity(node.items), RawPreparationFact.sequence(items.map { RawPreparationFact.identity(it) })))
+                    if (preparationOnly) {
+                        relations.add(RawPreparationFact.row(RawPreparationFact.scalar("list.${node.kind.name}"),
+                            RawPreparationFact.identity(node.items), RawPreparationFact.sequence(items.map { RawPreparationFact.identity(it) })))
+                    }
                     if (!preparationOnly && saveState && (mutable || fixed)) {
-                        @Suppress("UNCHECKED_CAST")
-                        val list = node.items as MutableList<Any?>
-                        restores += {
-                            if (mutable) { list.clear(); list.addAll(items) }
-                            else items.forEachIndexed { index, value -> list[index] = value }
-                        }
+                        restores += listRestoration(node.items, items, fixedSize = fixed)
                     }
                     for (value in items) when (node.kind) {
                         ListKind.PARENTS -> (value as IScope?)?.let(savedParents::add)
@@ -344,7 +346,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                 check((entities as List<*>).all { it is String }) { "Compound scope journal found an invalid entity identity" }
             }
             // Only exact compiler classes can reach this getter; their nested dependencies were checked above.
-            if (inspectIdentity) journalHashIdentity(type.typeId)
+            if (inspectIdentity) requireCompilerIdentity(type.typeId)
         } finally { active.remove(type) }
     }
 
@@ -352,36 +354,6 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
         check(items.javaClass == java.util.ArrayList::class.java || items.javaClass == journalFixedList ||
             items.javaClass in journalHashImmutableLists) {
             "Compound scope journal cannot inspect identity list ${items.javaClass.name}"
-        }
-    }
-
-    private fun journalHashIdentity(value: Any?) {
-        // These sealed payload constructors own defensive copies; inspect erased members before hashing them.
-        when (value) {
-            is TypeId.Builtin, is TypeId.Declaration, is TypeId.Opaque -> Unit
-            is TypeId.Applied -> {
-                journalHashIdentity(value.constructor)
-                (value.arguments as List<*>).forEach { check(it is TypeId); journalHashIdentity(it) }
-            }
-            is TypeId.Specialized -> {
-                journalHashIdentity(value.constructor)
-                (value.arguments as List<*>).forEach { check(it is top.mcfpp.analysis.CompilerValue); journalHashIdentity(it) }
-            }
-            is TypeId.Union -> (value.alternatives as Set<*>).forEach { check(it is TypeId); journalHashIdentity(it) }
-            is TypeId.Selector -> check(value.entities == null || (value.entities as List<*>).all { it is String })
-            top.mcfpp.analysis.CompilerValue.NullValue, is top.mcfpp.analysis.CompilerValue.Integral,
-            is top.mcfpp.analysis.CompilerValue.FloatBits, is top.mcfpp.analysis.CompilerValue.DoubleBits,
-            is top.mcfpp.analysis.CompilerValue.Bool, is top.mcfpp.analysis.CompilerValue.Text,
-            is top.mcfpp.analysis.CompilerValue.Nbt -> Unit
-            is top.mcfpp.analysis.CompilerValue.TypeValue -> journalHashIdentity(value.id)
-            is top.mcfpp.analysis.CompilerValue.Typed -> { journalHashIdentity(value.type); journalHashIdentity(value.payload) }
-            is top.mcfpp.analysis.CompilerValue.Sequence -> (value.elements as List<*>).forEach {
-                check(it is top.mcfpp.analysis.CompilerValue); journalHashIdentity(it)
-            }
-            is top.mcfpp.analysis.CompilerValue.Record -> (value.fields as Map<*, *>).forEach { (key, item) ->
-                check(key is String && item is top.mcfpp.analysis.CompilerValue); journalHashIdentity(item)
-            }
-            else -> error("Compound scope journal cannot hash an unsupported identity payload")
         }
     }
 

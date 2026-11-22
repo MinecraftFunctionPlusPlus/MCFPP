@@ -81,7 +81,7 @@ internal class InstanceLease(private val environment: ExpansionEnvironment, priv
 
 /**
  * Project.init advances this epoch directly instead of relying on a mutable stage-callback list.
- * ProjectStateJournal can restore callback lists transactionally, which must not be able to remove
+ * A project savepoint can restore callback lists, which must not remove
  * the lifecycle hook after it has been installed once.
  */
 internal class ExpansionEpoch {

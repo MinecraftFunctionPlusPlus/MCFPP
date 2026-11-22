@@ -1,5 +1,7 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.CompilerSavepoint
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompletionTarget
 import top.mcfpp.analysis.DeclarationCompletionRequest
@@ -58,7 +60,7 @@ internal class CompilerDeclarationPreparation {
             )
         }
         var restoreReservations: List<() -> Unit> = emptyList()
-        var journal: CompilerStateJournal? = null
+        var journal: CompilerSavepoint? = null
         try {
             batch.requireOpen()
             check(requests.size == batch.requests.size && requests.indices.all { requests[it] === batch.requests[it] }) {
@@ -66,7 +68,7 @@ internal class CompilerDeclarationPreparation {
             }
             val capabilities = batch.domainStamps().map { it.forCompletion() }
             check(capabilities.isNotEmpty()) { "Declaration completion requires its original declaration domains" }
-            val before = CompilerStateJournal.checkpointDomains(
+            val before = CompilationSession.currentState.checkpointDomains(
                 capabilities,
                 batch.headers.flatMap { listOf(it.prototype, it.model) }
             )

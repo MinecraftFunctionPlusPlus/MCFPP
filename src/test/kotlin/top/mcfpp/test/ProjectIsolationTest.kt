@@ -15,8 +15,8 @@ import top.mcfpp.model.function.FunctionTag
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.mni.expand.FunctionStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
+import top.mcfpp.compiler.FunctionStateSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.type.MCFPPBaseType
 import java.nio.file.Path
@@ -85,8 +85,8 @@ class ProjectIsolationTest {
             val firstCallers = builtin.parent.toList()
             assertTrue(firstCallers.isNotEmpty())
             assertTrue(firstCallers.all { caller -> caller.child.any { it === builtin } })
-            val namespaces = NamespaceStateJournal.checkpoint()
-            val functions = FunctionStateJournal.checkpoint(firstCallers + builtin)
+            val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
+            val functions = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(firstCallers + builtin)
 
             Project.init()
 

@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.Token
@@ -120,8 +121,8 @@ class MniCompletionDomainJournalTest {
     }
 
     private fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val function = Function.currFunction
         val nullFunction = Function.nullFunction
         val extraFunction = Function.extraFunction
@@ -151,7 +152,7 @@ class MniCompletionDomainJournalTest {
 
     @Test fun mixedRealPreparationEnrollsTheReadyCandidateCallerIndependentTypeAndTheirFiles() = isolated {
         val f = fixture()
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities())
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities())
         val originalReadyNamespace = f.readyFile.namespace
         val failure = IllegalArgumentException("abort whole domain")
         assertSame(
@@ -189,7 +190,7 @@ class MniCompletionDomainJournalTest {
 
     @Test fun refreshedStampChecksTheSameFullOriginalDomainAndKeepsTheOldVersionIndependent() = isolated {
         val f = fixture()
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities())
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities())
         val original = f.work.staged.domainStamps().first()
         val capability = original.forCompletion()
         f.ready.identifier = "ready_after"
@@ -212,7 +213,7 @@ class MniCompletionDomainJournalTest {
     @Test fun successfulPrepareAppliesAllDomainStateOnceAndReturnsAUsableFullRevision() = isolated {
         val f = fixture()
         val capabilities = f.capabilities()
-        val before = CompilerStateJournal.checkpointDomains(capabilities)
+        val before = CompilationSession.currentState.checkpointDomains(capabilities)
         var runs = 0
         lateinit var revision: List<DeclarationDomainStamp>
         fun requireRevision(phase: String) {
@@ -259,7 +260,7 @@ class MniCompletionDomainJournalTest {
         val original = f.readyFile
         val originalNamespace = original.namespace
         val later = MCFPPFile(Namespace("completion.later"))
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities())
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities())
         f.ready.declarationFile = later
         original.syntaxError = true
         original.unsolvedImports["old.after"] = "*"
@@ -305,14 +306,14 @@ class MniCompletionDomainJournalTest {
         val actual = assertNotNull(f.explicit).bound.descriptors.values.filterIsInstance<MCFPPListType>().single()
         assertTrue(f.ready.normalParams.none { it.type === actual })
         val capabilities = f.capabilities()
-        val before = CompilerStateJournal.checkpointDomains(capabilities)
+        val before = CompilationSession.currentState.checkpointDomains(capabilities)
         actual.generic[0] = MCFPPBaseType.Bool
         val refreshed = capabilities.map { it.refresh() }
         // The batch also includes narrower request stamps. The complete aggregate must reject
         // this independent input drift, even when a request-only component is still current.
         assertFailsWith<PreparationFactFailure> { f.work.staged.adoptForCompletion() }
         assertFalse(f.work.staged.consumed)
-        assertFailsWith<PreparationFactFailure> { CompilerStateJournal.checkpointDomains(capabilities) }
+        assertFailsWith<PreparationFactFailure> { CompilationSession.currentState.checkpointDomains(capabilities) }
         val after = before.captureCurrent()
         repeat(2) {
             before.restore()
@@ -340,7 +341,7 @@ class MniCompletionDomainJournalTest {
             readOnlyParams.add(DataTemplateParam("type", "T", MCFPPConcreteType.Type))
         }
         val f = fixture(configure = { it.genericTemplate[key] = prototype })
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities())
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities())
         val inner = assertIs<MCFPPDictType>(keyType.generic.single())
         inner.generic[0] = MCFPPBaseType.Bool
         val after = before.captureCurrent()
@@ -369,7 +370,7 @@ class MniCompletionDomainJournalTest {
         val fact = PreparedExpressionFact.readonly(DeclarationLexicalSnapshot.capture(f.readyFile, f.readyFile.namespace.identifier), expr)
         val reservation = SignaturePreparationSession().stageHeader(prototype, listOf(fact), source)
         val model = reservation.model
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities(), listOf(prototype, model))
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities(), listOf(prototype, model))
         val commit = before.prepare {
             model.isFinal = true
             model.scope.putVar("generated", MCInt(6, "generated"), true)
@@ -398,8 +399,8 @@ class MniCompletionDomainJournalTest {
 
     @Test fun oldAdditionalRootRoleGateIsStillEnforcedWhenDomainsAreSupplied() = isolated {
         val f = fixture()
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpointDomains(f.capabilities(), listOf(MCInt(2))) }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(listOf(MCInt(2))) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpointDomains(f.capabilities(), listOf(MCInt(2))) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(listOf(MCInt(2))) }
         assertEquals(0, Project.errorCount)
     }
 
@@ -415,7 +416,7 @@ class MniCompletionDomainJournalTest {
                 return super.iterator()
             }
         }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpointDomains(unknown) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpointDomains(unknown) }
         val host = object {
             override fun hashCode(): Int {
                 callbacks++
@@ -428,7 +429,7 @@ class MniCompletionDomainJournalTest {
         }
         @Suppress("UNCHECKED_CAST")
         val erased = arrayListOf(host) as List<DeclarationDomainStamp.CompletionCapability>
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpointDomains(erased) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpointDomains(erased) }
         assertEquals(0, callbacks)
     }
 
@@ -446,7 +447,7 @@ class MniCompletionDomainJournalTest {
         val original = inner.generic.single()
         inner.generic[0] = unknown
         try {
-            assertFailsWith<PreparationFactFailure> { CompilerStateJournal.checkpointDomains(capabilities) }
+            assertFailsWith<PreparationFactFailure> { CompilationSession.currentState.checkpointDomains(capabilities) }
             assertEquals(0, callbacks)
             assertEquals(0, Project.errorCount)
         } finally {
@@ -478,7 +479,7 @@ class MniCompletionDomainJournalTest {
 
     @Test fun alreadyEnrolledLostFilesPreflightNewUnknownCommandsBeforeAdapterGetters() = isolated {
         val f = fixture()
-        val before = CompilerStateJournal.checkpointDomains(f.capabilities())
+        val before = CompilationSession.currentState.checkpointDomains(f.capabilities())
         var callbacks = 0
         val unknown = object : MCInt("host") {
             override var type: MCFPPType
@@ -502,7 +503,7 @@ class MniCompletionDomainJournalTest {
         val capabilities = f.capabilities()
         f.ready.identifier = "stale"
         var runs = 0
-        assertFailsWith<PreparationFactFailure> { CompilerStateJournal.checkpointDomains(capabilities).prepare { runs++ } }
+        assertFailsWith<PreparationFactFailure> { CompilationSession.currentState.checkpointDomains(capabilities).prepare { runs++ } }
         assertEquals(0, runs)
         assertEquals("stale", f.ready.identifier)
         assertEquals(0, Project.errorCount)
@@ -511,7 +512,7 @@ class MniCompletionDomainJournalTest {
     @Test fun originalFormalAndTypeRootsRemainInTheRevisionAfterBeingRemovedFromTheFunction() = isolated {
         val f = fixture()
         val capabilities = f.capabilities()
-        val before = CompilerStateJournal.checkpointDomains(capabilities)
+        val before = CompilationSession.currentState.checkpointDomains(capabilities)
         val formal = f.ready.normalParams.single()
         f.ready.normalParams.clear()
         // The batch stamp keeps every lexical root, including the ready declaration's

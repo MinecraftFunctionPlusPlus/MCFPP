@@ -1,5 +1,7 @@
-package top.mcfpp.mni.expand
+package top.mcfpp.compiler
 
+import top.mcfpp.analysis.visitCompilerIdentityChildren
+import top.mcfpp.mni.expand.PreparedCompilerCommit
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.EffectAnalysis
 import top.mcfpp.analysis.SpecializationArgument
@@ -45,16 +47,18 @@ import java.util.IdentityHashMap
  * only after every enrolled declaration and type has regained its identity. No type resolution,
  * getType(), instanceData/objectData materialization, annotation execution or native call occurs here.
  */
-internal class DeclarationStateJournal private constructor(
+internal class DeclarationSavepoint private constructor(
+    private val owner: CompilerState,
     private val roots: List<Root>,
     private val restores: List<() -> Unit>,
     private val templates: IdentityHashMap<DataTemplate, DataTemplate.DeclarationStateCheckpoint>,
     private val scopes: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>,
-    private val objects: CompilerObjectJournal,
+    private val objects: CompilerObjectSavepoint,
     private val storage: StorageCheckpoint,
     val elements: List<Any>
 ) {
     fun restore() {
+        owner.requireActive()
         // Includes raw type slots, mutable generic arguments, unions and declaration names.
         // Template and object checkpoints also restore scope maps, so they must run second.
         restores.forEach { it() }
@@ -64,34 +68,13 @@ internal class DeclarationStateJournal private constructor(
         storage.restore()
     }
 
-    fun captureCurrent(): DeclarationStateJournal = capture(roots, templates, scopes, objects, storage)
+    fun captureCurrent(): DeclarationSavepoint = Capture(owner, this).finish()
 
-    fun prepare(action: () -> Unit): PreparedCompilerCommit {
-        val caller = Function.currFunction
-        val forced = Function.forcedField
-        var failure: Throwable? = null
-        val after: DeclarationStateJournal
-        try {
+    fun prepare(action: () -> Unit): PreparedCompilerCommit =
+        prepareCheckpoint(owner, ::restore, preserveFunctionCursor = true) {
             action()
-            after = captureCurrent()
-        } catch (problem: Throwable) {
-            failure = problem
-            throw problem
-        } finally {
-            try {
-                restore()
-            } catch (rollback: Throwable) {
-                if (failure != null) failure.addSuppressed(rollback) else throw rollback
-            } finally {
-                Function.currFunction = caller
-                Function.forcedField = forced
-            }
+            captureCurrent()::restore
         }
-        return object : PreparedCompilerCommit {
-            override fun apply() = after.restore()
-            override fun rollback() = restore()
-        }
-    }
 
     private class Root(val identity: Any, val role: Role, val read: (Capture) -> Unit)
     private enum class Role {
@@ -101,7 +84,7 @@ internal class DeclarationStateJournal private constructor(
     }
 
     companion object {
-        fun checkpoint(elements: Iterable<Any>): DeclarationStateJournal {
+        fun checkpoint(elements: Iterable<Any>): DeclarationSavepoint {
             check(
                 elements.javaClass in lists ||
                     elements.javaClass == fixedList ||
@@ -110,41 +93,7 @@ internal class DeclarationStateJournal private constructor(
             ) {
                 "Declaration journal cannot traverse roots ${elements.javaClass.name}"
             }
-            return capture(
-                elements.map { value -> Root(value, Role.OBJECT) { it.enqueue(value) } },
-                IdentityHashMap(),
-                IdentityHashMap(),
-                null,
-                null
-            )
-        }
-
-        private fun capture(
-            roots: List<Root>,
-            oldTemplates: IdentityHashMap<DataTemplate, DataTemplate.DeclarationStateCheckpoint>,
-            oldScopes: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>,
-            oldObjects: CompilerObjectJournal?,
-            oldStorage: StorageCheckpoint?
-        ): DeclarationStateJournal {
-            val capture = Capture(oldTemplates, oldScopes)
-            roots.forEach { it.read(capture) }
-            EffectAnalysis.checkpointActualEffects().functions.forEach(capture::enqueue)
-            capture.walk()
-            // The complete metadata graph is preflighted before lower-level journals read/hash it.
-            val storageCollector = StorageCheckpointCollector()
-            val objectStates = oldObjects?.captureCurrent(capture.variables, capture.functions, storageCollector, capture.scopes)
-                ?: CompilerObjectJournal.checkpoint(capture.variables, capture.functions, storageCollector, capture.scopes)
-            oldStorage?.captureCurrent(capture.storageRoots, storageCollector)
-                ?: StorageAccess.checkpointGraph(capture.storageRoots, storageCollector)
-            return DeclarationStateJournal(
-                capture.roots.toList(),
-                capture.restores.toList(),
-                capture.templates,
-                capture.scopes,
-                objectStates,
-                storageCollector.checkpoint(),
-                Collections.unmodifiableList(capture.elements.toList())
-            )
+            return Capture(CompilationSession.currentState).apply { elements.forEach(::enqueue) }.finish()
         }
 
         private val lists = setOf<Class<*>>(ArrayList::class.java, java.util.LinkedList::class.java, CommandList::class.java)
@@ -256,23 +205,47 @@ internal class DeclarationStateJournal private constructor(
         )
     }
 
-    private class Capture(
-        val oldTemplates: IdentityHashMap<DataTemplate, DataTemplate.DeclarationStateCheckpoint>,
-        val oldScopes: IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>
+    internal class Capture(
+        private val owner: CompilerState,
+        private val previous: DeclarationSavepoint? = null,
     ) {
-        val roots = arrayListOf<Root>()
-        val elements = arrayListOf<Any>()
-        val restores = arrayListOf<() -> Unit>()
-        val templates = IdentityHashMap<DataTemplate, DataTemplate.DeclarationStateCheckpoint>()
-        val scopes = IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>()
-        val variables = arrayListOf<Var<*>>()
-        val functions = arrayListOf<Function>()
-        val storageRoots = arrayListOf<Any>()
+        private val roots = arrayListOf<Root>()
+        private val elements = arrayListOf<Any>()
+        private val restores = arrayListOf<() -> Unit>()
+        private val templates = IdentityHashMap<DataTemplate, DataTemplate.DeclarationStateCheckpoint>()
+        private val scopes = IdentityHashMap<CompoundDataScope, CompoundDataScope.JournalSnapshot>()
+        private val variables = arrayListOf<Var<*>>()
+        private val functions = arrayListOf<Function>()
+        private val storageRoots = arrayListOf<Any>()
         private val pending = ArrayDeque<Any>()
         private val seen = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         private val containers = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         private val roles = IdentityHashMap<Any, MutableSet<Pair<Role, Role?>>>()
         private val annotationStates = IdentityHashMap<Annotation, Annotation.DeclarationStateCheckpoint>()
+        private var nextElement = 0
+
+        init {
+            owner.requireActive()
+            previous?.roots?.forEach { it.read(this) }
+            EffectAnalysis.checkpointActualEffects().functions.forEach(::enqueue)
+        }
+
+        fun visitNewRoots(visit: (Any) -> Unit) {
+            walk()
+            while (nextElement < elements.size) visit(elements[nextElement++])
+        }
+
+        fun finish(): DeclarationSavepoint {
+            walk()
+            // Preflight the complete metadata graph before hashing mutable registration keys.
+            val collector = StorageCheckpointCollector()
+            val objects = previous?.objects?.captureCurrent(variables, functions, collector, scopes, containers)
+                ?: CompilerObjectSavepoint.checkpoint(variables, functions, collector, scopes, containers)
+            previous?.storage?.captureCurrent(storageRoots, collector)
+                ?: StorageAccess.checkpointGraph(storageRoots, collector)
+            return DeclarationSavepoint(owner, roots.toList(), restores.toList(), templates, scopes, objects,
+                collector.checkpoint(), Collections.unmodifiableList(elements.toList()))
+        }
 
         fun enqueue(value: Any?) {
             if (value != null) pending.addLast(value)
@@ -309,16 +282,8 @@ internal class DeclarationStateJournal private constructor(
             val contents = target.toList()
             contents.forEach { check(accepts(it, kind)) { "Declaration journal found an invalid $kind list element" } }
             roots.add(Root(target, kind) { it.list(target, kind) })
-            if (containers.add(target)) {
-                if (shape in lists || shape == fixedList) {
-                    @Suppress("UNCHECKED_CAST")
-                    val mutable = target as MutableList<Any?>
-                    if (shape in lists) restores.add {
-                        mutable.clear()
-                        mutable.addAll(contents)
-                    }
-                    else restores.add { contents.forEachIndexed { index, item -> mutable[index] = item } }
-                }
+            if (containers.add(target) && shape !in immutableLists) {
+                restores.add(listRestoration(target, contents, fixedSize = shape == fixedList))
             }
             contents.forEach(::enqueue)
         }
@@ -340,12 +305,7 @@ internal class DeclarationStateJournal private constructor(
             }
             roots.add(Root(target, kind) { it.map(target, kind, items) })
             if (containers.add(target) && target.javaClass in maps) {
-                @Suppress("UNCHECKED_CAST")
-                val mutable = target as MutableMap<Any?, Any?>
-                restores.add {
-                    mutable.clear()
-                    contents.forEach { (key, value) -> mutable[key] = value }
-                }
+                restores.add(mapRestoration(target, contents))
             }
             contents.forEach { (_, value) -> if (kind == Role.FUNCTION_MAP) list(value as List<*>, Role.FUNCTIONS) else enqueue(value) }
         }
@@ -359,16 +319,11 @@ internal class DeclarationStateJournal private constructor(
             contents.forEach { check(accepts(it, kind)) { "Declaration journal found an invalid $kind set element" } }
             roots.add(Root(target, kind) { it.set(target, kind) })
             if (containers.add(target) && target.javaClass in sets) {
-                @Suppress("UNCHECKED_CAST")
-                val mutable = target as MutableSet<Any?>
-                restores.add {
-                    mutable.clear()
-                    mutable.addAll(contents)
-                }
+                restores.add(setRestoration(target, contents))
             }
         }
 
-        fun walk() {
+        private fun walk() {
             while (pending.isNotEmpty()) {
                 val value = pending.removeFirst()
                 if (!seen.add(value)) continue
@@ -390,7 +345,7 @@ internal class DeclarationStateJournal private constructor(
                     }
                     is CompoundDataScope -> {
                         check(value.javaClass == CompoundDataScope::class.java) { "Declaration journal cannot capture scope ${value.javaClass.name}" }
-                        val snapshot = oldScopes[value]?.captureCurrent() ?: value.checkpointRelations()
+                        val snapshot = previous?.scopes?.get(value)?.captureCurrent() ?: value.checkpointRelations()
                         scopes[value] = snapshot
                         val items = snapshot.elements
                         items.variables.forEach(::enqueue)
@@ -525,7 +480,7 @@ internal class DeclarationStateJournal private constructor(
                     is MacroFunctionInfo -> Unit // Immutable/raw library input, owned by its registration journal.
                     is Namespace -> check(value.javaClass == Namespace::class.java)
                     is Class<*> -> check(Annotation::class.java.isAssignableFrom(value))
-                    // Environment scope registries are composed by NamespaceStateJournal. Do not
+                    // Environment scope registries are restored by NamespaceSavepoint. Do not
                     // perform lookups, resolve imports, materialize file namespaces or walk GlobalScope.
                     is SimpleLibScope -> check(value.javaClass in setOf<Class<*>>(SimpleLibScope::class.java, NamespaceScope::class.java, FileScope::class.java))
                     is IScope -> check(value === GlobalScope) { "Declaration journal cannot capture scope ${value.javaClass.name}" }
@@ -569,7 +524,7 @@ internal class DeclarationStateJournal private constructor(
             enqueue(common)
             enqueue(document)
             if (value is DataTemplate) {
-                val snapshot = oldTemplates[value]?.captureCurrent() ?: value.checkpointDeclarationState()
+                val snapshot = previous?.templates?.get(value)?.captureCurrent() ?: value.checkpointDeclarationState()
                 templates[value] = snapshot
                 snapshot.elements.forEach { item ->
                     when (item) {
@@ -763,51 +718,7 @@ internal class DeclarationStateJournal private constructor(
             }
         }
 
-        private fun identity(value: Any?) {
-            when (value) {
-                is TypeId.Builtin, is TypeId.Declaration, is TypeId.Opaque,
-                CompilerValue.NullValue, is CompilerValue.Integral, is CompilerValue.FloatBits,
-                is CompilerValue.DoubleBits, is CompilerValue.Bool, is CompilerValue.Text, is CompilerValue.Nbt -> Unit
-                is TypeId.Applied -> {
-                    enqueue(value.constructor)
-                    identityList(value.arguments, true)
-                }
-                is TypeId.Specialized -> {
-                    enqueue(value.constructor)
-                    identityList(value.arguments, false)
-                }
-                is TypeId.Union -> (value.alternatives as Set<*>).forEach {
-                    check(it is TypeId)
-                    enqueue(it)
-                }
-                is TypeId.Selector -> value.entities?.let { entities ->
-                    // The sealed identity owns a defensive copy. Unlike a borrowed declaration
-                    // field view, this list has no external mutable backing to restore.
-                    (entities as List<*>).forEach {
-                        check(it is String) { "Declaration journal found an invalid selector identity entity" }
-                    }
-                }
-                is CompilerValue.TypeValue -> enqueue(value.id)
-                is CompilerValue.Typed -> {
-                    enqueue(value.type)
-                    enqueue(value.payload)
-                }
-                is CompilerValue.Sequence -> identityList(value.elements, false)
-                is CompilerValue.Record -> (value.fields as Map<*, *>).forEach { (key, item) ->
-                    check(key is String && item is CompilerValue)
-                    enqueue(item)
-                }
-                else -> error("Declaration journal cannot capture an unsupported identity payload")
-            }
-        }
-
-        private fun identityList(items: List<*>, types: Boolean) {
-            // These sealed constructors own defensive copies; erased members are still checked.
-            items.forEach {
-                check(if (types) it is TypeId else it is CompilerValue)
-                enqueue(it)
-            }
-        }
+        private fun identity(value: Any?) = visitCompilerIdentityChildren(value, ::enqueue)
 
         private fun tag(value: Tag<*>) {
             when (value) {

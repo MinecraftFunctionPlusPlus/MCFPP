@@ -40,6 +40,7 @@ object GlobalScope : FieldContainer, IScope {
         var functionTags = HashMap<String, FunctionTag>()
         var scoreboards = HashMap<String, SbObject>()
         val defaultScoreboards = HashMap<String, SbObject>()
+        var parent = ArrayList<IScope?>()
         val tickTag = FunctionTag(FunctionTag.MINECRAFT, "tick")
         val loadTag = FunctionTag(FunctionTag.MINECRAFT, "load")
     }
@@ -424,5 +425,7 @@ object GlobalScope : FieldContainer, IScope {
         }
     }
 
-    override var parent: ArrayList<IScope?> = ArrayList()
+    override var parent: ArrayList<IScope?>
+        get() = state.parent
+        set(value) { state.parent = value }
 }

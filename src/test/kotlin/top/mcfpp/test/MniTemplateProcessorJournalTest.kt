@@ -78,8 +78,8 @@ class MniTemplateProcessorJournalTest {
     }
 
     private inline fun isolated(action: (Namespace) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         try {
             Project.init()
@@ -149,7 +149,7 @@ class MniTemplateProcessorJournalTest {
     }
 
     /** Compose the actual journals, restoring deep state before registration relationships. */
-    private class Combined(val namespace: NamespaceStateJournal, val deep: DeclarationStateJournal) {
+    private class Combined(val namespace: top.mcfpp.model.scope.NamespaceSavepoint, val deep: top.mcfpp.compiler.DeclarationSavepoint) {
         fun restore() {
             deep.restore()
             namespace.restore()
@@ -158,7 +158,7 @@ class MniTemplateProcessorJournalTest {
             val current = namespace.captureCurrent()
             return Combined(
                 current,
-                DeclarationStateJournal.checkpoint(
+                top.mcfpp.compiler.DeclarationSavepoint.checkpoint(
                     ArrayList<Any>().apply {
                         addAll(current.elements)
                         addAll(deep.elements)
@@ -168,14 +168,14 @@ class MniTemplateProcessorJournalTest {
         }
         companion object {
             fun checkpoint(): Combined {
-                val namespace = NamespaceStateJournal.checkpoint()
-                return Combined(namespace, DeclarationStateJournal.checkpoint(namespace.elements))
+                val namespace = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
+                return Combined(namespace, top.mcfpp.compiler.DeclarationSavepoint.checkpoint(namespace.elements))
             }
         }
     }
 
     @Test fun actualRegistrationsAndOrderedRequestsRestoreBothDirectionsWithoutExecution() = isolated { namespace ->
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val late = record(namespace, "Late", fileOrder = 1).single()
         val early = record(namespace, "Early", repeated = true)
         early.first().target.annotations.add(Marker())
@@ -224,7 +224,7 @@ class MniTemplateProcessorJournalTest {
 
     @Test fun lostRequestsKeepAllInputRootsAcrossNamespaceRemovalResetAndMoreThanTwoGenerations() = isolated { namespace ->
         val first = record(namespace, "First").single()
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val second = record(namespace, "Second", 1).single()
         val after = before.captureCurrent()
         before.restore()
@@ -306,7 +306,7 @@ class MniTemplateProcessorJournalTest {
         val (value, property) = field(first.target)
         val before = Combined.checkpoint()
         lateinit var second: TemplateProcessorRequest
-        lateinit var afterRegistrations: NamespaceStateJournal
+        lateinit var afterRegistrations: top.mcfpp.model.scope.NamespaceSavepoint
         val commit = try {
             before.deep.prepare {
                 value.identifier = "prepared"
@@ -367,7 +367,7 @@ class MniTemplateProcessorJournalTest {
 
     @Test fun erasedArgumentPayloadIsRejectedBeforeUnknownHashEqualityOrDisplay() = isolated { namespace ->
         val request = record(namespace, "First").single()
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         @Suppress("UNCHECKED_CAST")
         val erased = listOf(Unknown()) as List<CompilerValue>
         assertFailsWith<IllegalArgumentException> { CompilerValue.Sequence(erased) }
@@ -391,7 +391,7 @@ class MniTemplateProcessorJournalTest {
 
     @Test fun erasedRawRequestFailsClosedWithoutCallingAnUnknownHostObject() = isolated { namespace ->
         val request = record(namespace, "First").single()
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val unknown = Unknown()
         inputs(namespace)[0] = unknown
         assertFails { before.captureCurrent() }

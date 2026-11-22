@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.tree.ParseTree
@@ -572,7 +573,7 @@ class MniSourceBodyBindingTest {
     }
 
     @Test fun bindingRealStatementsLeavesCompilerCommandsStorageScopesCallgraphAndAmbientContextUntouched() {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.init()
             val current = Function("source_body_purity", "fixture.source", null)

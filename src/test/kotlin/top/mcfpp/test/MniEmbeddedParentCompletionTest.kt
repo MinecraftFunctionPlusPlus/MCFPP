@@ -9,9 +9,9 @@ import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.CompiledGenericDataTemplate
@@ -28,8 +28,8 @@ import kotlin.test.Test
 
 class MniEmbeddedParentCompletionTest {
     private fun isolated(source: String, action: (Namespace) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val current = Function.currFunction
         val forced = Function.forcedField
@@ -185,8 +185,8 @@ class MniEmbeddedParentCompletionTest {
         val child = target(namespace)
         val ids = listOf(healthy.inheritanceIdentity, closed.inheritanceIdentity)
         child.deferParentTypes(ids)
-        val before = DeclarationStateJournal.checkpoint(listOf(child, healthy, closed))
-        val projectBefore = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(child, healthy, closed))
+        val projectBefore = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.registerTemplateContract(child)
         assertTrue(Project.errorCount > 0)
         assertTrue(child.parent.isEmpty())
@@ -216,8 +216,8 @@ class MniEmbeddedParentCompletionTest {
         val missing = TypeId.Declaration("template", "later.provider", "Arrived")
         val ids = listOf(healthy.inheritanceIdentity, missing)
         child.deferParentTypes(ids)
-        val before = DeclarationStateJournal.checkpoint(listOf(child, healthy))
-        val projectBefore = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(child, healthy))
+        val projectBefore = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.registerTemplateContract(child)
         assertTrue(Project.errorCount > 0)
         val failed = before.captureCurrent()
@@ -342,7 +342,7 @@ class MniEmbeddedParentCompletionTest {
         val lost = target(namespace, "Lost")
         lost.deferParentTypes(listOf(ints))
         owner.extends(lost)
-        val before = DeclarationStateJournal.checkpoint(listOf(owner))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(owner))
         owner.parent.clear()
         owner.scope.parent.clear()
         namespace.scope.template.remove(lost.identifier)
@@ -372,8 +372,8 @@ class MniEmbeddedParentCompletionTest {
         val id = identity(prototype, MCFPPTypeVar(MCFPPBaseType.Int, "T"))
         val child = target(namespace)
         child.deferParentTypes(listOf(id))
-        val before = DeclarationStateJournal.checkpoint(listOf(child, prototype))
-        val projectBefore = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(child, prototype))
+        val projectBefore = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         Project.registerTemplateContract(child)
         val canonical = assertIs<CompiledGenericDataTemplate>(child.parent.single())
         val field = assertIs<MCInt>(child.scope.getVar("item"))

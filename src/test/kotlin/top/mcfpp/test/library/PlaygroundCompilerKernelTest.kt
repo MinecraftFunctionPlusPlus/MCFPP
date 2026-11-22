@@ -4,10 +4,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import top.mcfpp.api.library.LibraryCompilerApi
 import top.mcfpp.api.library.PlaygroundCompilerApi
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.library.api.PlaygroundCompilerKernel
 import top.mcfpp.model.scope.GlobalScope
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Executors
 import kotlin.test.*
 
 class PlaygroundCompilerKernelTest {
@@ -36,7 +38,9 @@ class PlaygroundCompilerKernelTest {
             val first = files(successful(kernel))
             val retained = kernel.retainedStateCounts()
             assertTrue(retained.isNotEmpty())
-            assertEquals(first, files(successful(kernel)))
+            Executors.newSingleThreadExecutor().use { worker ->
+                assertEquals(first, worker.submit<Map<String, String>> { files(successful(kernel)) }.get())
+            }
             assertEquals(retained, kernel.retainedStateCounts())
             val modified = files(successful(kernel, example.replace("values.add(30)", "values.add(30)\nvalues.add(40)")))
             val message = modified.getValue("data/playground/function/main.mcfunction").lineSequence()
@@ -97,7 +101,13 @@ class PlaygroundCompilerKernelTest {
     }
 
     @Test fun `unused standard members stay deferred and used inherited layouts reset`() {
-        PlaygroundCompilerApi.openKernel(root.resolve("kernel"), "1.21.8", "playground").use { kernel ->
+        (PlaygroundCompilerApi.openKernel(root.resolve("kernel"), "1.21.8", "playground") as PlaygroundCompilerKernel).use { kernel ->
+            assertUnusedMembersStayDeferred(kernel)
+        }
+    }
+
+    private fun assertUnusedMembersStayDeferred(kernel: PlaygroundCompilerKernel) =
+        CompilationSession.withState(kernel.state) {
             successful(kernel, "func main() { print(1) }")
             val templates = (GlobalScope.stdNamespaces.values + GlobalScope.libNamespaces.values)
                 .flatMap { it.scope.template.values }
@@ -130,5 +140,4 @@ class PlaygroundCompilerKernelTest {
             assertEquals(first, files(successful(kernel, source)))
             assertTrue(commandResult.hasDeferredLibraryMembers)
         }
-    }
 }

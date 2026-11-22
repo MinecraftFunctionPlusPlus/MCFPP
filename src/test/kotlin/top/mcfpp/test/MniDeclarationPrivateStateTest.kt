@@ -12,7 +12,7 @@ import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.info.DeclarationEnvironmentInfo
 import top.mcfpp.mni.NativeCallContext
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.CompiledGenericDataTemplate
 import top.mcfpp.model.compound.DataTemplate
@@ -40,7 +40,7 @@ import kotlin.test.assertTrue
 
 class MniDeclarationPrivateStateTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val current = Function.currFunction
         try {
             Project.init()

@@ -39,6 +39,17 @@ class CompilationSession private constructor(
         private val threadState = ThreadLocal.withInitial(::CompilerState)
         internal val currentState: CompilerState get() = threadState.get()
 
+        /** Binds the state of an externally serialized compiler instance for one call. */
+        internal fun <T> withState(state: CompilerState, block: () -> T): T {
+            val caller = currentState
+            threadState.set(state)
+            return try {
+                block()
+            } finally {
+                threadState.set(caller)
+            }
+        }
+
         fun open(logLevel: LogLevel = LogLevel.INFO): CompilationSession {
             val previous = currentState
             val state = CompilerState().also { it.diagnostics.level = logLevel }

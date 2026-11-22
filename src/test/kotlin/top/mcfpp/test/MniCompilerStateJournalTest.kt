@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
@@ -94,8 +95,8 @@ class MniCompilerStateJournalTest {
     }
 
     private fun isolated(action: Probe.() -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         val forced = Function.forcedField
         val template = DataTemplate.currTemplate
@@ -234,7 +235,7 @@ class MniCompilerStateJournalTest {
             TempPool.varCount += 7
             LogProcessor.warn("native warning")
         }
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val prepared = before.prepare {
             assertFalse(native.invoke(emptyList(), emptyList(), null).isError)
             assertEquals(0, Project.errorCount)
@@ -287,7 +288,7 @@ class MniCompilerStateJournalTest {
             owner.isFinal = true
             LogProcessor.error("discarded native error")
         }
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val caught = assertFailsWith<IllegalArgumentException> {
             before.prepare {
                 native.invoke(emptyList(), emptyList(), null)
@@ -327,7 +328,7 @@ class MniCompilerStateJournalTest {
             LogProcessor.warn("cumulative warning")
         }
         lateinit var retained: CompilerEnclosingPreparation
-        val commit = CompilerStateJournal.checkpoint().prepareCumulative { enclosing ->
+        val commit = CompilationSession.currentState.checkpoint().prepareCumulative { enclosing ->
             retained = enclosing
             enclosing.generate { assertFalse(native.invoke(emptyList(), emptyList(), null).isError) }
             assertEquals(1, calls)
@@ -357,7 +358,7 @@ class MniCompilerStateJournalTest {
         val value = variable(5)
         val failure = IllegalArgumentException("partial cumulative generation")
         val caught = assertFailsWith<IllegalArgumentException> {
-            CompilerStateJournal.checkpoint().prepareCumulative { enclosing ->
+            CompilationSession.currentState.checkpoint().prepareCumulative { enclosing ->
                 assertSame(failure, assertFailsWith<IllegalArgumentException> {
                     enclosing.generate {
                         StorageAccess.write(value, MCInt(91))
@@ -378,9 +379,9 @@ class MniCompilerStateJournalTest {
     @Test fun nestedSuccessfulPreparationPublishesAtApplyPositionExactlyOnce() = isolated {
         val value = variable()
         val owner = model("Owner").also { namespace.scope.addTemplate(it.identifier, it, true) }
-        val outer = CompilerStateJournal.checkpoint().prepare {
+        val outer = CompilationSession.currentState.checkpoint().prepare {
             LogProcessor.info("outer before")
-            val inner = CompilerStateJournal.checkpoint().prepare {
+            val inner = CompilationSession.currentState.checkpoint().prepare {
                 StorageAccess.write(value, MCInt(7))
                 owner.isFinal = true
                 LogProcessor.warn("inner warning")
@@ -418,12 +419,12 @@ class MniCompilerStateJournalTest {
     @Test fun caughtNestedFailureDoesNotEraseOuterMutationsOrPublishItsDiagnostics() = isolated {
         val value = variable()
         val owner = model("Owner").also { namespace.scope.addTemplate(it.identifier, it, true) }
-        val outer = CompilerStateJournal.checkpoint().prepare {
+        val outer = CompilationSession.currentState.checkpoint().prepare {
             StorageAccess.write(value, MCInt(5))
             owner.isFinal = true
             LogProcessor.warn("outer survives")
             val caught = assertFailsWith<IllegalStateException> {
-                CompilerStateJournal.checkpoint().prepare {
+                CompilationSession.currentState.checkpoint().prepare {
                     StorageAccess.write(value, MCInt(19))
                     owner.isFinal = false
                     LogProcessor.error("inner discarded")
@@ -451,9 +452,9 @@ class MniCompilerStateJournalTest {
         val owner = model("Owner").also { namespace.scope.addTemplate(it.identifier, it, true) }
         val original = function.commands
         assertFailsWith<IllegalArgumentException> {
-            CompilerStateJournal.checkpoint().prepare {
+            CompilationSession.currentState.checkpoint().prepare {
                 LogProcessor.warn("outer warning")
-                val inner = CompilerStateJournal.checkpoint().prepare {
+                val inner = CompilationSession.currentState.checkpoint().prepare {
                     StorageAccess.write(value, MCInt(11))
                     owner.isFinal = true
                     function.commands.add(Command("say inner"))
@@ -486,7 +487,7 @@ class MniCompilerStateJournalTest {
         val owner = model("Operators").also { namespace.scope.addTemplate(it.identifier, it, true) }
         val operator = Function("plus", namespace.identifier, null)
         owner.scope.operators["+"] = hashMapOf(outer to operator)
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val identity = outer.typeId
         leaf.identifier = "Changed"
         inner.generic[0] = MCFPPBaseType.Bool
@@ -512,7 +513,7 @@ class MniCompilerStateJournalTest {
         originalImports["before"] = "Type"
         Project.journalState().sourceFiles.add(first)
         first.topFunction.commands.add(Command("say before"))
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         Project.init()
         val secondNamespace = Namespace("after").also { GlobalScope.localNamespaces[it.identifier] = it }
         first.namespace = secondNamespace
@@ -565,7 +566,7 @@ class MniCompilerStateJournalTest {
         }
         val method = Function("method", namespace.identifier, null).apply { declarationFile = source }
         owner.scope.addFunction(method, true)
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         owner.declarationFile = replacement
         method.declarationFile = replacement
         source.syntaxError = true
@@ -618,7 +619,7 @@ class MniCompilerStateJournalTest {
             listOf(CompilerValue.Typed(TypeId.Builtin("int"), CompilerValue.Integral(1))),
             TemplateProcessorSourceOrder(0, declaration.start.tokenIndex, 0)
         )
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         emptyRegistry.restore()
         GlobalScope.localNamespaces.clear()
         source.syntaxError = true
@@ -646,7 +647,7 @@ class MniCompilerStateJournalTest {
         val source = MCFPPFile()
         Project.trees[source] = ParserRuleContext()
         assertFailsWith<UninitializedPropertyAccessException> { source.field.namespaceField }
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         source.field.namespaceField = namespace.scope
         source.field.importedNamespaceField["self"] = namespace.scope
         val after = before.captureCurrent()
@@ -664,7 +665,7 @@ class MniCompilerStateJournalTest {
     @Test fun parserSyntaxDiagnosticsAreCapturedWithTheirAfterFileStateAndPublishedOnce() = isolated {
         val source = file()
         MCFPPFile.currFile = source
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val prepared = before.prepare {
             val parser = parse("data Broken {")
             parser.removeErrorListeners()
@@ -696,7 +697,7 @@ class MniCompilerStateJournalTest {
         MCFPPFile.currFile = source
         val failure = IllegalStateException("syntax preparation rejected")
         val caught = assertFailsWith<IllegalStateException> {
-            CompilerStateJournal.checkpoint().prepare {
+            CompilationSession.currentState.checkpoint().prepare {
                 val parser = parse("data Broken {")
                 parser.removeErrorListeners()
                 parser.addErrorListener(MCFPPErrorListener())
@@ -730,7 +731,7 @@ class MniCompilerStateJournalTest {
         val extraFunction = Function.extraFunction
         val afterNull = Function("new_null", namespace.identifier, null)
         val afterExtra = Function("new_extra", namespace.identifier, null)
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val prepared = before.prepare {
             DataTemplate.currTemplate = replacement
             owner.isFinal = true
@@ -796,7 +797,7 @@ class MniCompilerStateJournalTest {
         val parent = top.mcfpp.model.scope.FunctionScope(null).apply { vars["external"] = value }
         function.scope = top.mcfpp.model.scope.FunctionScope(parent)
         EffectAnalysis.withActualEffects(function) {
-            val before = CompilerStateJournal.checkpoint()
+            val before = CompilationSession.currentState.checkpoint()
             assertFailsWith<IllegalStateException> {
                 before.prepare {
                     StorageAccess.write(value, MCInt(9))
@@ -820,7 +821,7 @@ class MniCompilerStateJournalTest {
                 set(value) {}
         }
         val original = function.commands
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         function.commands = CommandList()
         original.add(Command("say").buildMacro(unknown))
         assertFailsWith<IllegalStateException> { before.captureCurrent() }
@@ -853,7 +854,7 @@ class MniCompilerStateJournalTest {
         imports[unknown] = "Type"
         callbacks = 0
         try {
-            val rejected = assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint() }
+            val rejected = assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint() }
             assertTrue(rejected.message!!.contains("string import names"))
             assertEquals(0, callbacks)
         } finally {
@@ -869,7 +870,7 @@ class MniCompilerStateJournalTest {
         source.unsolvedImports["original.import"] = "Member"
         val originalMacros = originalNamespace.journalMacroDeclarations
         val marker = MacroFunctionInfo(Processor::class.java.name, "expand", emptyList(), "void", "marker", emptyList(), "void")
-        val before = CompilerStateJournal.checkpoint(listOf(detached.call, detached.owner))
+        val before = CompilationSession.currentState.checkpoint(listOf(detached.call, detached.owner))
         val failure = IllegalStateException("abort detached completion")
         val caught = assertFailsWith<IllegalStateException> {
             before.prepare {
@@ -912,7 +913,7 @@ class MniCompilerStateJournalTest {
         val secondNamespace = Namespace("completion.second")
         val second = file(secondNamespace)
         val roots = arrayListOf<Any>(detached.call, detached.owner)
-        val before = CompilerStateJournal.checkpoint(roots)
+        val before = CompilationSession.currentState.checkpoint(roots)
         roots.clear() // The caller's list is not the journal's enrollment authority.
         detached.call.declarationFile = second
         detached.owner.declarationFile = second
@@ -971,7 +972,7 @@ class MniCompilerStateJournalTest {
     @Test fun successfulDetachedPreparationRestoresAndAppliesActualFileAndDeepStateOnce() = isolated {
         val detached = detachedCompletion()
         val source = detached.source
-        val before = CompilerStateJournal.checkpoint(listOf(detached.call))
+        val before = CompilationSession.currentState.checkpoint(listOf(detached.call))
         var executions = 0
         val prepared = before.prepare {
             executions++
@@ -1018,7 +1019,7 @@ class MniCompilerStateJournalTest {
                 }
                 set(value) {}
         }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(listOf(detached)) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(listOf(detached)) }
         assertEquals(0, getters)
         assertEquals(0, Project.errorCount)
         assertTrue(events.isEmpty())
@@ -1036,7 +1037,7 @@ class MniCompilerStateJournalTest {
                 return super.iterator()
             }
         }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(unknownList) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(unknownList) }
         val host = object {
             override fun hashCode(): Int {
                 callbacks++
@@ -1047,8 +1048,8 @@ class MniCompilerStateJournalTest {
                 return "host"
             }
         }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(listOf(host)) }
-        assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(listOf(MCInt(3))) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(listOf(host)) }
+        assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(listOf(MCInt(3))) }
         assertEquals(0, callbacks)
         assertEquals(0, Project.errorCount)
     }
@@ -1071,7 +1072,7 @@ class MniCompilerStateJournalTest {
         imports[host] = "Member"
         callbacks = 0
         try {
-            val failure = assertFailsWith<IllegalStateException> { CompilerStateJournal.checkpoint(listOf(detached.call)) }
+            val failure = assertFailsWith<IllegalStateException> { CompilationSession.currentState.checkpoint(listOf(detached.call)) }
             assertTrue(failure.message.orEmpty().contains("string import names"))
             assertEquals(0, callbacks)
         } finally {

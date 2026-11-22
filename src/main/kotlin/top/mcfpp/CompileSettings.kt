@@ -3,14 +3,14 @@ package top.mcfpp
 import top.mcfpp.compiler.CompilationSession
 
 object CompileSettings {
-    internal class State {
-        var isDebug = false
-        var ignoreStdLib = false
-        var isLib = false
-        var maxWhileInline = 32
-        var printAll = false
-        var foldIRConstants = true
-    }
+    internal data class State(
+        var isDebug: Boolean = false,
+        var ignoreStdLib: Boolean = false,
+        var isLib: Boolean = false,
+        var maxWhileInline: Int = 32,
+        var printAll: Boolean = false,
+        var foldIRConstants: Boolean = true,
+    )
 
     private val state get() = CompilationSession.currentState.settings
 

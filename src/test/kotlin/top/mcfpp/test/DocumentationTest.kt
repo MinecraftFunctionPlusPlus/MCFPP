@@ -240,7 +240,7 @@ class DocumentationTest {
         val function = top.mcfpp.model.function.Function("documented", "docs", null).apply { this.document = document }
         val copy = top.mcfpp.model.function.Function(function)
         assertNotSame(document, copy.document)
-        val before = top.mcfpp.mni.expand.FunctionStateJournal.checkpoint(listOf(function))
+        val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         document.tags.clear()
         function.document = Document("replacement")
         before.restore()
@@ -248,7 +248,7 @@ class DocumentationTest {
         assertEquals(5, function.document.tags.size)
         assertEquals(5, copy.document.tags.size)
         val template = top.mcfpp.model.compound.DataTemplate("Documented", "docs").apply { this.document = document.copy() }
-        val declaration = top.mcfpp.mni.expand.DeclarationStateJournal.checkpoint(arrayListOf(template))
+        val declaration = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(arrayListOf(template))
         template.document.tags.clear()
         template.document = Document("replacement")
         declaration.restore()

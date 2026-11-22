@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
 import org.antlr.v4.runtime.CharStreams
@@ -30,7 +31,7 @@ import top.mcfpp.antlr.mcfppParser as P
 
 class MniRuntimeStringTest {
     private fun isolated(action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(version = "26.3")
             Project.init()

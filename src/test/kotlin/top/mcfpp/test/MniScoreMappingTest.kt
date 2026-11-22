@@ -27,8 +27,8 @@ import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.mni.api.TemplateProcessor
 import top.mcfpp.mni.api.TemplateView
 import top.mcfpp.mni.api.TypeRef
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.mni.expand.TemplateProcessorRunner
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.FieldAnnotation
@@ -238,8 +238,8 @@ class MniScoreMappingTest {
     }
 
     private fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val config = Project.config
         val callerFile = MCFPPFile.currFile
         val callerFunction = Function.currFunction

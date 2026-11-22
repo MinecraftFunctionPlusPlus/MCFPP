@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
@@ -126,7 +127,7 @@ internal object MacroCallPipeline {
             // Source preparation completes declarations before expansion starts. The outer
             // savepoint covers that phase together with session completion, so a rejected or
             // failed macro call restores the complete original compiler state.
-            CompilerStateJournal.checkpoint()
+            CompilationSession.currentState.checkpoint()
         } catch (failure: Throwable) {
             return unexpected(syntax, caller, failure)
         }
@@ -152,7 +153,7 @@ internal object MacroCallPipeline {
             prepared.apply()
             result
         } catch (failure: Throwable) {
-            // CompilerStateJournal.apply restores the after snapshot before publishing logs. If
+            // Applying the commit restores the after snapshot before publishing logs. If
             // publication fails, the already-visible after state must be rolled back to before.
             try {
                 prepared.rollback()

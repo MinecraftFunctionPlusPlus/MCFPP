@@ -1,8 +1,8 @@
 package top.mcfpp.test
 
 import top.mcfpp.Project
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.type.TypeId
 import kotlin.test.Test
@@ -11,8 +11,8 @@ import kotlin.test.assertSame
 
 class MniAnonymousTemplateRegistryTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         try {
             Project.init()
             action()
@@ -43,7 +43,7 @@ class MniAnonymousTemplateRegistryTest {
 
     @Test
     fun lookupReflectsProjectInitializationAndJournalRestoration() = isolated {
-        val before = ProjectStateJournal.checkpoint()
+        val before = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val template = anonymous("Journaled", "registry.journal")
         Project.registerAnonymousTemplate(template)
         val after = before.captureCurrent()

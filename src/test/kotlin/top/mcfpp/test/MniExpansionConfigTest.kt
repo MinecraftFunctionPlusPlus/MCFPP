@@ -10,8 +10,8 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.Origin
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.CompilerStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -66,7 +66,7 @@ class MniExpansionConfigTest {
     }
 
     private fun isolated(config: ProjectConfig = ProjectConfig(version = "26.3"), action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = config
             Project.init()
@@ -193,7 +193,7 @@ class MniExpansionConfigTest {
 
     @Test
     fun repeatedInitIsolatesCountsAndProjectJournalRestoresTheBudgetOwner() {
-        val outer = CompilerStateJournal.checkpoint()
+        val outer = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(
                 version = "26.3",
@@ -206,7 +206,7 @@ class MniExpansionConfigTest {
             first.allocate(1, Origin(span()))
             assertEquals(1L, first.usedNodes)
 
-            val generation = ProjectStateJournal.checkpoint()
+            val generation = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
             Project.config.macroExpansion = MacroExpansionConfig(maxDepth = 3, maxNodes = 11, dump = true)
             Project.init()
             val second = Project.macroExpansionBudget()

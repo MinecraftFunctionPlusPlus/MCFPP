@@ -10,7 +10,7 @@ import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.*
 import top.mcfpp.mni.expand.CodeArena
-import top.mcfpp.mni.expand.CompilerStateJournal
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.mni.expand.ExpansionDiagnostic
 import top.mcfpp.mni.expand.ExpansionDiagnostics
 import top.mcfpp.mni.expand.ExpansionFailure
@@ -71,7 +71,7 @@ class MniExpansionDiagnosticsTest {
     }
 
     private fun isolated(config: ProjectConfig = ProjectConfig(version = "26.3"), action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = config
             Project.init()

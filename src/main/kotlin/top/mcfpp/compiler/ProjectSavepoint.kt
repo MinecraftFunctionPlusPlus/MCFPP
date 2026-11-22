@@ -1,17 +1,18 @@
-package top.mcfpp.mni.expand
+package top.mcfpp.compiler
 
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.requireCompilerIdentity
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
+import top.mcfpp.mni.expand.PreparedCompilerCommit
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.collection.IntArrayTag
 import top.mcfpp.type.TypeId
 import top.mcfpp.util.MCUUID
 import top.mcfpp.util.Module
-import top.mcfpp.util.TempPool
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -21,49 +22,39 @@ import java.util.IdentityHashMap
  * ASTs, token streams, callbacks, paths and class loaders are retained input/service references;
  * this capability never executes them or promises to restore edits inside those host objects.
  */
-internal class ProjectStateJournal private constructor(
+internal class ProjectSavepoint private constructor(
+    private val owner: CompilerState,
     private val retained: List<Root>,
     private val restores: List<() -> Unit>,
     val elements: List<Any>
 ) {
     fun restore() {
+        owner.requireActive()
         restores.forEach { it() }
     }
-    fun captureCurrent(): ProjectStateJournal = capture(retained)
+    fun captureCurrent(): ProjectSavepoint = capture(owner, retained)
 
-    fun prepare(action: () -> Unit): PreparedCompilerCommit {
-        var failure: Throwable? = null
-        val after: ProjectStateJournal
-        try {
+    fun prepare(action: () -> Unit): PreparedCompilerCommit =
+        prepareCheckpoint(owner, ::restore) {
             action()
-            after = captureCurrent()
-        } catch (problem: Throwable) {
-            failure = problem
-            throw problem
-        } finally {
-            try {
-                restore()
-            } catch (rollback: Throwable) {
-                if (failure != null) failure.addSuppressed(rollback) else throw rollback
-            }
+            captureCurrent()::restore
         }
-        return object : PreparedCompilerCommit {
-            override fun apply() = after.restore()
-            override fun rollback() = restore()
-        }
-    }
 
     private class Root(val target: Any, val read: (Capture) -> Unit)
     private enum class Items { STRING, MODULE, PACKAGE, TEMPLATE, FILE, CONTEXT, CALLBACK }
     private enum class Keys { CONSTANT, FILE, STRING, PACKAGE, OBJECT_BODY, OBJECT_DEPENDENCY }
 
     companion object {
-        fun checkpoint(): ProjectStateJournal = capture(emptyList())
-        private fun capture(retained: List<Root>): ProjectStateJournal {
+        fun checkpoint(owner: CompilerState = CompilationSession.currentState): ProjectSavepoint =
+            capture(owner, emptyList())
+
+        private fun capture(owner: CompilerState, retained: List<Root>): ProjectSavepoint {
+            owner.requireActive()
             val capture = Capture()
-            capture.project()
+            capture.project(owner)
             retained.forEach { it.read(capture) }
-            return ProjectStateJournal(
+            return ProjectSavepoint(
+                owner,
                 capture.retained.toList(),
                 capture.restores.toList(),
                 Collections.unmodifiableList(capture.elements.toList())
@@ -101,8 +92,9 @@ internal class ProjectStateJournal private constructor(
             }
         }
 
-        fun project() {
-            val state = Project.journalState()
+        fun project(owner: CompilerState) {
+            val project = owner.project
+            val state = Project.declarationRelationships(project)
             // The state also owns the compilation-unit budget slot. Restoring the owner keeps
             // already consumed node/depth allocations; only a newer Project.init replaces it.
             restores.add { state.restore() }
@@ -117,52 +109,42 @@ internal class ProjectStateJournal private constructor(
             list(state.activeObjects, Items.TEMPLATE)
             list(state.sourceFiles, Items.FILE)
             state.entryFunctions.forEach(::publish)
-            publish(Project.mcfppSystemTick)
+            publish(project.systemTick)
 
-            val config = Project.config
-            val modules = Project.modules
-            val trees = Project.trees
-            val tokens = Project.tokens
-            val currentFile = MCFPPFile.currFile
-            val namespace = Project.currNamespace
-            val stage = Project.compileStage
-            val loader = Project.classLoader
-            val errors = Project.errorCount
-            val warnings = Project.warningCount
-            val processors = Project.stageProcessor.copyOf()
-            val counts = intArrayOf(
-                TempPool.varCount,
-                TempPool.functionCount,
-                TempPool.functionParam,
-                TempPool.anonymousTemplateCount,
-                TempPool.namespaceCount
-            )
+            val config = project.config
+            val modules = project.modules
+            val trees = project.trees
+            val tokens = project.tokens
+            val currentFile = owner.currentFile
+            val namespace = project.currNamespace
+            val stage = project.compileStage
+            val loader = project.classLoader
+            val errors = project.errorCount
+            val warnings = project.warningCount
+            val processors = project.stageProcessor.copyOf()
+            val names = owner.temporaries.copy()
             restores.add {
-                Project.config = config
-                Project.modules = modules
-                Project.trees = trees
-                Project.tokens = tokens
-                MCFPPFile.currFile = currentFile
-                Project.currNamespace = namespace
-                Project.compileStage = stage
-                Project.classLoader = loader
-                Project.errorCount = errors
-                Project.warningCount = warnings
-                processors.forEachIndexed { index, callbacks -> Project.stageProcessor[index] = callbacks }
-                TempPool.varCount = counts[0]
-                TempPool.functionCount = counts[1]
-                TempPool.functionParam = counts[2]
-                TempPool.anonymousTemplateCount = counts[3]
-                TempPool.namespaceCount = counts[4]
+                project.config = config
+                project.modules = modules
+                project.trees = trees
+                project.tokens = tokens
+                owner.currentFile = currentFile
+                project.currNamespace = namespace
+                project.compileStage = stage
+                project.classLoader = loader
+                project.errorCount = errors
+                project.warningCount = warnings
+                processors.copyInto(project.stageProcessor)
+                owner.temporaries = names.copy()
             }
             this.config(config)
             list(modules, Items.MODULE)
             map(trees, Keys.FILE)
             map(tokens, Keys.FILE)
             publish(currentFile)
-            list(Project.ctx, Items.CONTEXT)
-            map(Project.constants, Keys.CONSTANT)
-            map(Project.macroFunction, Keys.STRING)
+            list(project.ctx, Items.CONTEXT)
+            map(project.constants, Keys.CONSTANT)
+            map(project.macroFunction, Keys.STRING)
             processors.forEach { list(it, Items.CALLBACK) }
         }
 
@@ -203,17 +185,8 @@ internal class ProjectStateJournal private constructor(
             val items = target.toList()
             items.forEach { item(it, kind) }
             retain(target, { it.list(target, kind) }) {
-                if (target.javaClass == fixedSizeListClass) {
-                    @Suppress("UNCHECKED_CAST")
-                    val mutable = target as MutableList<Any?>
-                    restores.add { items.forEachIndexed { index, value -> mutable[index] = value } }
-                } else if (target.javaClass.name !in immutableLists) {
-                    @Suppress("UNCHECKED_CAST")
-                    val mutable = target as MutableList<Any?>
-                    restores.add {
-                        mutable.clear()
-                        mutable.addAll(items)
-                    }
+                if (target.javaClass.name !in immutableLists) {
+                    restores.add(listRestoration(target, items, fixedSize = target.javaClass == fixedSizeListClass))
                 }
                 items.forEach { follow(it, kind) }
             }
@@ -242,12 +215,7 @@ internal class ProjectStateJournal private constructor(
                 }
             }
             retain(target, { it.map(target, kind) }) {
-                @Suppress("UNCHECKED_CAST")
-                val mutable = target as MutableMap<Any?, Any?>
-                restores.add {
-                    mutable.clear()
-                    entries.forEach { (key, value) -> mutable[key] = value }
-                }
+                restores.add(mapRestoration(target, entries))
                 entries.forEach { (key, value) ->
                     publish(key)
                     publish(value)
@@ -265,12 +233,7 @@ internal class ProjectStateJournal private constructor(
             val items = target.toList()
             check(items.all { it is DataTemplate }) { "Project journal requires template initializer elements" }
             retain(target, { it.objectSet(target) }) {
-                @Suppress("UNCHECKED_CAST")
-                val mutable = target as MutableSet<Any?>
-                restores.add {
-                    mutable.clear()
-                    mutable.addAll(items)
-                }
+                restores.add(setRestoration(target, items))
                 items.forEach(::publish)
             }
         }
@@ -289,12 +252,7 @@ internal class ProjectStateJournal private constructor(
             }
             retain(target, { it.typeSet(target) }) {
                 if (target.javaClass == HashSet::class.java || target.javaClass == LinkedHashSet::class.java) {
-                    @Suppress("UNCHECKED_CAST")
-                    val mutable = target as MutableSet<Any?>
-                    restores.add {
-                        mutable.clear()
-                        mutable.addAll(items)
-                    }
+                    restores.add(setRestoration(target, items))
                 }
             }
         }
@@ -415,45 +373,7 @@ internal class ProjectStateJournal private constructor(
                     safeKey(value.first)
                     safeKey(value.second)
                 }
-                is TypeId -> when (value) {
-                    is TypeId.Builtin, is TypeId.Declaration, is TypeId.Opaque -> Unit
-                    is TypeId.Applied -> {
-                        safeKey(value.constructor)
-                        (value.arguments as List<*>).forEach {
-                            check(it is TypeId)
-                            safeKey(it)
-                        }
-                    }
-                    is TypeId.Specialized -> {
-                        safeKey(value.constructor)
-                        (value.arguments as List<*>).forEach {
-                            check(it is CompilerValue)
-                            safeKey(it)
-                        }
-                    }
-                    is TypeId.Union -> (value.alternatives as Set<*>).forEach {
-                        check(it is TypeId)
-                        safeKey(it)
-                    }
-                    is TypeId.Selector -> check(value.entities == null || (value.entities as List<*>).all { it is String })
-                }
-                is CompilerValue -> when (value) {
-                    CompilerValue.NullValue, is CompilerValue.Integral, is CompilerValue.FloatBits,
-                    is CompilerValue.DoubleBits, is CompilerValue.Bool, is CompilerValue.Text, is CompilerValue.Nbt -> Unit
-                    is CompilerValue.TypeValue -> safeKey(value.id)
-                    is CompilerValue.Typed -> {
-                        safeKey(value.type)
-                        safeKey(value.payload)
-                    }
-                    is CompilerValue.Sequence -> (value.elements as List<*>).forEach {
-                        check(it is CompilerValue)
-                        safeKey(it)
-                    }
-                    is CompilerValue.Record -> (value.fields as Map<*, *>).forEach { (key, item) ->
-                        check(key is String && item is CompilerValue)
-                        safeKey(item)
-                    }
-                }
+                is TypeId, is CompilerValue -> requireCompilerIdentity(value)
                 else -> error("Project journal cannot hash an unsupported constant/header key")
             }
         }

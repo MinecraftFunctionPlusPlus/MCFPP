@@ -7,10 +7,10 @@ import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.annotation.Name
-import top.mcfpp.mni.expand.CompilerStateJournal
-import top.mcfpp.mni.expand.DeclarationStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.annotation.DataTemplateAnnotation
@@ -34,8 +34,8 @@ import kotlin.test.assertTrue
 
 class MniAnnotationDeclarationStateTest {
     private fun isolated(action: (Namespace) -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val base = DataTemplate.baseDataTemplate.checkpointDeclarationState()
         val function = Function.currFunction
         val forced = Function.forcedField
@@ -78,7 +78,7 @@ class MniAnnotationDeclarationStateTest {
         val annotation = annotation()
         assertEquals(1, Generate.constructed)
         val facts = annotation.preparationFacts()
-        val before = DeclarationStateJournal.checkpoint(listOf(annotation))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
         assertEquals(facts, annotation.preparationFacts())
         facts.hashCode()
         before.captureCurrent().restore()
@@ -90,7 +90,7 @@ class MniAnnotationDeclarationStateTest {
     @Test fun realDeclarationBarrierExecutesRegisteredExtensionOnceAndGeneratesAField() = isolated { namespace ->
         val annotation = annotation()
         val target = target(namespace, annotation)
-        DeclarationStateJournal.checkpoint(listOf(target))
+        top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         assertEquals(0, Generate.observed)
         Project.registerTemplateContract(target)
         assertTrue(target.hasCompletedDeclaration)
@@ -105,7 +105,7 @@ class MniAnnotationDeclarationStateTest {
     @Test fun successfulPrepareAppliesActualAfterStateWithoutExecutingAnnotationAgain() = isolated { namespace ->
         val annotation = annotation()
         val target = target(namespace, annotation)
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         val prepared = before.prepare { Project.registerTemplateContract(target) }
         assertEquals(1, Generate.observed)
         assertEquals(0, annotation.applications)
@@ -126,7 +126,7 @@ class MniAnnotationDeclarationStateTest {
     @Test fun failedRealBarrierRestoresPayloadMembersAndAllowsACleanRetry() = isolated { namespace ->
         val annotation = annotation()
         val target = target(namespace, annotation)
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         assertFailsWith<IllegalStateException> {
             before.prepare {
                 annotation.fail = true
@@ -175,7 +175,7 @@ class MniAnnotationDeclarationStateTest {
         val declaration = DataTemplate("Owned", "annotation.state").apply { declarationFile = null }
         val payload = arrayListOf<Any>(declaration)
         annotation.payload = payload
-        val before = DeclarationStateJournal.checkpoint(listOf(annotation))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
         annotation.payload = null
         declaration.identifier = "after"
         payload.clear()
@@ -221,7 +221,7 @@ class MniAnnotationDeclarationStateTest {
 
     @Test fun revokedRegistrationRejectsNewCaptureButRetainedCheckpointStillRestores() = isolated { namespace ->
         val annotation = annotation()
-        val before = DeclarationStateJournal.checkpoint(listOf(annotation))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
         namespace.scope.annotations.remove("Generate")
         annotation.fieldName = "after"
         assertFalse(annotation.hasDeclarationStateSupport())
@@ -243,7 +243,7 @@ class MniAnnotationDeclarationStateTest {
                 return 0
             }
         }
-        assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(unknown)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(unknown)) }
         assertEquals(0, Generate.callbacks)
     }
 
@@ -266,7 +266,7 @@ class MniAnnotationDeclarationStateTest {
         for (payload in listOf(host, { Generate.callbacks++ })) {
             annotation.payload = payload
             assertFailsWith<IllegalStateException> { annotation.preparationFacts() }
-            assertFailsWith<IllegalStateException> { DeclarationStateJournal.checkpoint(listOf(annotation)) }
+            assertFailsWith<IllegalStateException> { top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation)) }
         }
         assertEquals(0, Generate.callbacks)
     }
@@ -293,7 +293,7 @@ class MniAnnotationDeclarationStateTest {
         val annotation = annotation()
         val payload = arrayListOf<Any>()
         annotation.payload = payload
-        val before = DeclarationStateJournal.checkpoint(listOf(annotation))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
         annotation.payload = null
         payload.add(object : MCFPPType(arrayListOf()) {
             override val typeId: TypeId get() {
@@ -318,7 +318,7 @@ class MniAnnotationDeclarationStateTest {
         val annotation = Name("original")
         annotation.parents.add(Name("parent"))
         annotation.params.add("int")
-        val before = DeclarationStateJournal.checkpoint(listOf(annotation))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
         val field = Name::class.java.getDeclaredField("name").apply { isAccessible = true }
         field.set(annotation, "changed")
         annotation.parents.clear()

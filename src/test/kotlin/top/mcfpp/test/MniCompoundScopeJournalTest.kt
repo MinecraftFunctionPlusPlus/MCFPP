@@ -4,8 +4,8 @@ import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.MCInt
-import top.mcfpp.mni.expand.CompoundScopeJournal
-import top.mcfpp.mni.expand.FunctionStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
+import top.mcfpp.compiler.FunctionStateSavepoint
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
@@ -46,7 +46,7 @@ class MniCompoundScopeJournalTest {
         scope.putProperty("property.alias", property)
         scope.putProperty("second.property.alias", property)
         val symbol = value.symbol
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = scope.checkpointRelations()
         scope.removeVar("actual.alias")
         scope.removeVar("second.alias")
         scope.putVar("new", MCInt(9, "unrelated"))
@@ -79,7 +79,7 @@ class MniCompoundScopeJournalTest {
         val operatorEntries = hashMapOf<MCFPPType?, Function>(null to original, MCFPPBaseType.Int to original)
         val functions = scope.functions.apply { put("actual.method.alias", overloads) }
         val operators = scope.operators.apply { put("actual.operator.alias", operatorEntries) }
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = scope.checkpointRelations()
         overloads.clear()
         overloads.add(changed)
         operatorEntries.clear()
@@ -126,7 +126,7 @@ class MniCompoundScopeJournalTest {
         scope.fieldOrigins["actual.origin.alias"] = origins
         scope.fieldOrigins["fixed"] = fixed
         scope.fieldOrigins["immutable"] = listOf(original)
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = scope.checkpointRelations()
         origins.clear()
         origins.add(changed)
         fixed[0] = changed
@@ -163,7 +163,7 @@ class MniCompoundScopeJournalTest {
         parent.parent.add(scope)
         val parents = scope.parent
         val parentParents = parent.parent
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = DeclarationSavepoint.checkpoint(listOf(scope))
         parents.clear()
         scope.parent = arrayListOf(null)
         parent.parent.clear()
@@ -195,7 +195,7 @@ class MniCompoundScopeJournalTest {
         val symbol = value.symbol
         val path = value.nbtPath
         val commands = function.commands.size
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = scope.checkpointRelations()
         val after = before.captureCurrent()
         before.restore()
         after.restore()
@@ -215,8 +215,8 @@ class MniCompoundScopeJournalTest {
         val member = Function("member", "test", null)
         member.commands.add("say before")
         scope.functions["method.alias"] = arrayListOf(member)
-        val structural = CompoundScopeJournal.checkpoint(listOf(scope))
-        val functions = FunctionStateJournal.checkpoint(listOf(function) + structural.elements.functions, structural.elements.variables)
+        val structural = scope.checkpointRelations()
+        val functions = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function) + structural.elements.functions, structural.elements.variables)
         val properties = StorageAccess.checkpointGraph(structural.elements.properties)
         scope.removeVar("actual.alias")
         scope.functions.clear()
@@ -257,7 +257,7 @@ class MniCompoundScopeJournalTest {
         val second = Function("equal", "test", null)
         assertEquals(first, second)
         scope.functions["alias"] = arrayListOf(first, second, first)
-        val before = CompoundScopeJournal.checkpoint(listOf(scope))
+        val before = scope.checkpointRelations()
         assertEquals(2, before.elements.functions.size)
         assertSame(first, before.elements.functions[0])
         assertSame(second, before.elements.functions[1])
@@ -280,7 +280,7 @@ class MniCompoundScopeJournalTest {
                     return super.entries
                 }
         }
-        assertFailsWith<IllegalStateException> { CompoundScopeJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertEquals(0, entryReads)
     }
 
@@ -293,7 +293,7 @@ class MniCompoundScopeJournalTest {
                     return super.entries
                 }
         }
-        assertFailsWith<IllegalStateException> { CompoundScopeJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertEquals(0, reads)
     }
 
@@ -313,7 +313,7 @@ class MniCompoundScopeJournalTest {
                 return super.iterator()
             }
         }
-        assertFailsWith<IllegalStateException> { CompoundScopeJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertEquals(0, reads)
         scope.functions.clear()
         scope.parent = object : ArrayList<IScope?>() {
@@ -330,7 +330,7 @@ class MniCompoundScopeJournalTest {
                 return super.iterator()
             }
         }
-        assertFailsWith<IllegalStateException> { CompoundScopeJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertEquals(0, reads)
     }
 
@@ -346,7 +346,7 @@ class MniCompoundScopeJournalTest {
                 error("Host list was read")
             }
         }
-        assertFailsWith<IllegalStateException> { CompoundScopeJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertEquals(0, reads)
     }
 

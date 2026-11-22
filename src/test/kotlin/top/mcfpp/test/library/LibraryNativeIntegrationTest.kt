@@ -264,7 +264,7 @@ class LibraryNativeIntegrationTest {
                     declarationFile = file; annotations.addAll(listOf(pending, completed)); pendingDeclarationAnnotations.add(pending)
                 }
                 file.namespace.scope.template[target.identifier] = target
-                DeclarationStateJournal.checkpoint(listOf(target))
+                top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
                 repeat(2) { Project.registerTemplateContract(target); Project.completeTemplateDeclarations() }
                 assertEquals(1, pending.applications); assertEquals(1, parent.applications); assertEquals(1, completed.applications)
                 assertEquals(beforeActions + 2, annotationActions); assertTrue(target.hasCompletedDeclaration)

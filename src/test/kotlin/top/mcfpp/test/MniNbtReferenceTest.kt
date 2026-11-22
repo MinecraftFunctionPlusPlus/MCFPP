@@ -38,7 +38,8 @@ import top.mcfpp.mni.api.StmtNode
 import top.mcfpp.mni.api.Value
 import top.mcfpp.mni.api.kotlin
 import top.mcfpp.mni.expand.CompilerBridge
-import top.mcfpp.mni.expand.CompilerStateJournal
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.CompilerSavepoint
 import top.mcfpp.mni.expand.ExpansionFailure
 import top.mcfpp.mni.expand.MacroArgumentBinder
 import top.mcfpp.mni.expand.SourceProjectionEnvironment
@@ -113,7 +114,7 @@ class MniNbtReferenceTest {
     }
 
     private class Compiled(
-        private val journal: CompilerStateJournal,
+        private val journal: CompilerSavepoint,
         val main: Function,
         val errors: Int
     ) : AutoCloseable {
@@ -154,7 +155,7 @@ class MniNbtReferenceTest {
      * compiler helper, only split so namespace macro declarations can be registered first.
      */
     private fun compile(source: String): Compiled {
-        val journal = CompilerStateJournal.checkpoint()
+        val journal = CompilationSession.currentState.checkpoint()
         try {
             val configuration = ConfigurationSource(
                 Project::class.java.classLoader.getResourceAsStream("log4j2.xml")

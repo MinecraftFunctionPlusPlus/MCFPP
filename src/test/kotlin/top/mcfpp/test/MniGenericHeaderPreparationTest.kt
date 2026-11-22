@@ -13,7 +13,7 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.DeclarationStateJournal
+import top.mcfpp.compiler.DeclarationSavepoint
 import top.mcfpp.model.Member.AccessModifier
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
@@ -370,7 +370,7 @@ class MniGenericHeaderPreparationTest {
         val file = file()
         val node = prototype(file, "data Node<T>{var values:list<T>;var next:Node<T>;}")
         val work = work(file)
-        val before = DeclarationStateJournal.checkpoint(listOf(node))
+        val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(node))
         val result = assertIs<HeaderReadResult.LocalHeaders>(work.read())
         val record = result.headers.single()
         result.staged.publishHeaders()

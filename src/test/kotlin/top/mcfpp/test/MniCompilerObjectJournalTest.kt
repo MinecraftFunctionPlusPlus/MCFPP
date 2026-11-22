@@ -9,7 +9,7 @@ import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.core.lang.obj.TypeDataTemplateObject
 import top.mcfpp.lib.*
 import top.mcfpp.mni.annotation.NoExternalWrites
-import top.mcfpp.mni.expand.CompilerObjectJournal
+import top.mcfpp.compiler.CompilerObjectSavepoint
 import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
@@ -50,7 +50,7 @@ class MniCompilerObjectJournalTest {
     @Test fun lazyCaptureDoesNotConstructFieldsOrAllocateStorage() = inFunction { function ->
         val value = DataTemplateObject(schema(), "object")
         val commands = function.commands.size
-        val before = CompilerObjectJournal.checkpoint(listOf(value))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value))
         assertNull(value.journalInstanceField())
         assertNull(value.storageBinding)
         assertNull(value.symbol)
@@ -76,7 +76,7 @@ class MniCompilerObjectJournalTest {
         cache.putVar("real.alias", field)
         cache.putProperty("property.alias", property)
         val symbol = field.symbol
-        val before = CompilerObjectJournal.checkpoint(listOf(value))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value))
         cache.removeVar("field")
         cache.removeVar("real.alias")
         cache.removeProperty("field")
@@ -126,7 +126,7 @@ class MniCompilerObjectJournalTest {
         }
         val outerCache = outer.instanceField
         val field = assertIs<MCInt>(shared.getVar("field"))
-        val before = CompilerObjectJournal.checkpoint(listOf(child))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(child))
         outerCache.removeVar("first")
         outerCache.removeVar("second")
         child.parent = null
@@ -156,7 +156,7 @@ class MniCompilerObjectJournalTest {
         val commands = function.commands
         val originalCommands = commands.toList()
         val originalText = originalCommands.map { it.toString() }
-        val before = CompilerObjectJournal.checkpoint(listOf(value), listOf(function))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value), listOf(function))
         assertNull(value.storageBinding)
         assertNull(value.symbol)
         assertSame(commands, function.commands)
@@ -182,7 +182,7 @@ class MniCompilerObjectJournalTest {
         val mutator = NativeMutator(native)
         val property = Property("custom", accessor, mutator).apply { parent = value }
         value.instanceField.putProperty("custom.alias", property)
-        val before = CompilerObjectJournal.checkpoint(listOf(value))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value))
         accessor.function = replacement
         mutator.function = changedNative
         getter.commands.add("say detached")
@@ -222,7 +222,7 @@ class MniCompilerObjectJournalTest {
         val closureProperty = Property("closure", SimpleAccessor(), anonymous).apply { parent = value }
         value.instanceField.putProperty("closure", closureProperty)
         value.instanceField.putProperty("native", Property("native", NativeAccessor(native), FunctionMutator(setter)))
-        val before = CompilerObjectJournal.checkpoint(listOf(value))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value))
         assertEquals(0, calls)
         val prepared = before.prepare {
             closureProperty.setter(value, field, MCInt(14))
@@ -250,7 +250,7 @@ class MniCompilerObjectJournalTest {
         val root = MCInt(2, "root").apply { sbObject = SbObject("journalDisplay", "dummy", display) }
         val command = Command("say").buildMacro(root)
         function.commands.add(command)
-        val before = CompilerObjectJournal.checkpoint(functions = listOf(function))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(functions = listOf(function))
         value.instanceField.removeVar("field")
         value.instanceField = CompoundDataScope(arrayListOf(null))
         StorageAccess.write(field, MCInt(17))
@@ -276,7 +276,7 @@ class MniCompilerObjectJournalTest {
         }
         ObjectJournalNative.calls = 0
         EffectAnalysis.withActualEffects(function) {
-            val before = CompilerObjectJournal.checkpoint(listOf(value), listOf(function, native))
+            val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value), listOf(function, native))
             val failure = assertFailsWith<IllegalArgumentException> {
                 before.prepare {
                     assertFalse(native.invoke(emptyList(), emptyList(), null).isError)
@@ -310,7 +310,7 @@ class MniCompilerObjectJournalTest {
             cache.putVar("alias", field)
         }
         EffectAnalysis.withActualEffects(function) {
-            val prepared = CompilerObjectJournal.checkpoint(listOf(value), listOf(function, native)).prepare {
+            val prepared = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value), listOf(function, native)).prepare {
                 assertFalse(native.invoke(emptyList(), emptyList(), null).isError)
             }
             assertEquals(1, ObjectJournalNative.calls)
@@ -342,7 +342,7 @@ class MniCompilerObjectJournalTest {
         val parent = FunctionScope(null).apply { vars["external"] = external }
         function.scope = FunctionScope(parent)
         EffectAnalysis.withActualEffects(function) {
-            val before = CompilerObjectJournal.checkpoint()
+            val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint()
             assertFailsWith<IllegalStateException> {
                 before.prepare {
                     StorageAccess.write(external, MCInt(11))
@@ -361,7 +361,7 @@ class MniCompilerObjectJournalTest {
         val parent = FunctionScope(null).apply { vars["external"] = external }
         function.scope = FunctionScope(parent).apply { vars["local"] = local }
         EffectAnalysis.withActualEffects(function) {
-            val prepared = CompilerObjectJournal.checkpoint().prepare {
+            val prepared = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint().prepare {
                 StorageAccess.write(external, MCInt(11))
                 StorageAccess.write(local, MCInt(13))
             }
@@ -381,7 +381,7 @@ class MniCompilerObjectJournalTest {
         val leaked = MCInt(5, "notInScope").apply { bindDeclaration() }
         val place = StorageAccess.ensure(leaked).place
         EffectAnalysis.withActualEffects(function) {
-            val before = CompilerObjectJournal.checkpoint(listOf(leaked))
+            val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(leaked))
             before.prepare {
                 EffectAnalysis.declared(place)
                 StorageAccess.write(leaked, MCInt(7))
@@ -397,7 +397,7 @@ class MniCompilerObjectJournalTest {
         EffectAnalysis.withActualEffects(outer) {
             EffectAnalysis.recordEffect(Effect.ReadsRuntime)
             EffectAnalysis.withActualEffects(inner) {
-                val before = CompilerObjectJournal.checkpoint()
+                val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint()
                 assertFailsWith<IllegalArgumentException> {
                     before.prepare {
                         EffectAnalysis.recordEffect(Effect.Unknown)
@@ -424,11 +424,11 @@ class MniCompilerObjectJournalTest {
                 vars["second"] = second
             }
         )
-        lateinit var before: CompilerObjectJournal
+        lateinit var before: top.mcfpp.compiler.CompilerObjectSavepoint
         EffectAnalysis.withActualEffects(function) {
             StorageAccess.write(first, MCInt(3))
             StorageAccess.write(second, MCInt(4))
-            before = CompilerObjectJournal.checkpoint()
+            before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint()
             function.bodyCompiled = true
         }
         val published = assertIs<Effect.Writes>(function.runtimeEffect)
@@ -461,7 +461,7 @@ class MniCompilerObjectJournalTest {
         val contents = linkedSetOf(first)
         val effect = Effect.Writes(places, contents)
         function.runtimeEffect = effect
-        val before = CompilerObjectJournal.checkpoint(functions = listOf(function))
+        val before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(functions = listOf(function))
         places.clear()
         places.add(changed)
         contents.clear()
@@ -493,10 +493,10 @@ class MniCompilerObjectJournalTest {
             }
         )
         val originals = setOf(StorageAccess.ensure(first).place, StorageAccess.ensure(second).place)
-        lateinit var before: CompilerObjectJournal
+        lateinit var before: top.mcfpp.compiler.CompilerObjectSavepoint
         EffectAnalysis.withActualEffects(function) {
             EffectAnalysis.recordEffect(Effect.Writes(originals, originals))
-            before = CompilerObjectJournal.checkpoint()
+            before = top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint()
             function.bodyCompiled = true
         }
         val published = assertIs<Effect.Writes>(function.runtimeEffect)
@@ -544,7 +544,7 @@ class MniCompilerObjectJournalTest {
         }
         value.instanceField.putProperty("unknown", Property("unknown", accessor, SimpleMutator()))
         val failure = assertFailsWith<IllegalStateException> {
-            CompilerObjectJournal.checkpoint(listOf(value)).prepare { callbacks++ }
+            top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value)).prepare { callbacks++ }
         }
         assertTrue(failure.message.orEmpty().contains("accessor"))
         assertEquals(0, callbacks)
@@ -563,7 +563,7 @@ class MniCompilerObjectJournalTest {
                 }
         }
         reads = 0
-        assertFailsWith<IllegalStateException> { CompilerObjectJournal.checkpoint(listOf(value)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value)) }
         assertEquals(0, reads)
     }
 
@@ -585,7 +585,7 @@ class MniCompilerObjectJournalTest {
         }
         roots.add(MCInt(1))
         reads = 0
-        assertFailsWith<IllegalStateException> { CompilerObjectJournal.checkpoint(roots) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(roots) }
         assertEquals(0, reads)
     }
 
@@ -606,7 +606,7 @@ class MniCompilerObjectJournalTest {
                 return super.toArray()
             }
         }
-        assertFailsWith<IllegalStateException> { CompilerObjectJournal.checkpoint(listOf(value)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.compiler.CompilerObjectSavepoint.checkpoint(listOf(value)) }
         assertEquals(0, reads)
     }
 }

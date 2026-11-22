@@ -9,10 +9,10 @@ import top.mcfpp.io.KryoManager
 import top.mcfpp.io.info.DataTemplateInfo
 import top.mcfpp.io.info.FieldInfo
 import top.mcfpp.io.info.VarInfo
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.DeclarationStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.DeclarationSavepoint
 import top.mcfpp.mni.api.SourceSpan
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.ObjectDataTemplate
@@ -28,8 +28,8 @@ import kotlin.test.Test
 
 class MniUnsolvedDeclarationPrivateStateTest {
     private fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val namespaces = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         try {
             Project.init()
@@ -228,7 +228,7 @@ class MniUnsolvedDeclarationPrivateStateTest {
         objectPending.preparationFacts()
         val domain = DeclarationDomainStamp.captureRoots(listOf(pending, objectPending), SourceSpan.unknown())
         domain.requireCurrent()
-        val declarationBefore = DeclarationStateJournal.checkpoint(listOf(pending, objectPending))
+        val declarationBefore = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(pending, objectPending))
         val before = pending.checkpointUnsolvedState()
         val objectBefore = objectPending.checkpointUnsolvedState()
         pending.info = objectInput

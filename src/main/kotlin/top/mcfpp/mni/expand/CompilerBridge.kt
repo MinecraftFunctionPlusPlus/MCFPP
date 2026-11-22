@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.command.Command
@@ -44,7 +45,7 @@ internal class CompilerBridge(val bindings: CompilerSourceBindings) {
                 // production backend proves once before opening the one outer journal.
                 bindings.requireCurrent()
                 val roots = proofRoots()
-                return CompilerStateJournal.checkpoint(roots).prepare { emitter.generate(foldClosedResult = true) }
+                return CompilationSession.currentState.checkpoint(roots).prepare { emitter.generate(foldClosedResult = true) }
             }
             override fun generation(): (() -> Unit)? = {
                 proofRoots()

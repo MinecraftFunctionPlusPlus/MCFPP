@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.compiler.CompilationSession
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
@@ -33,7 +34,7 @@ private fun productionSpan(offset: Int = 0) = SourceSpan("production.mcfpp", off
 
 class MniProductionCommitTest {
     private fun isolated(action: () -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(version = "26.3")
             Project.init()
@@ -184,7 +185,7 @@ class MniProductionCommitTest {
             val functions = f.namespace.scope.functions.mapValues { it.value.toList() }
             val failure = IllegalStateException("after real enclosed emission")
             val caught = assertFailsWith<IllegalStateException> {
-                CompilerStateJournal.checkpoint().prepareCumulative { enclosing ->
+                CompilationSession.currentState.checkpoint().prepareCumulative { enclosing ->
                     val transaction = CompilerTransaction(CompilerCommitBackend(enclosing).attach(f.bindings))
                     transaction.enlist(participant)
                     transaction.enlist(object : CompilerJournalParticipant {

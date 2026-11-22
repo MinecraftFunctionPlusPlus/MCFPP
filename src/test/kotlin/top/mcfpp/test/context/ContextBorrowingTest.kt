@@ -1,5 +1,6 @@
 package top.mcfpp.test.context
 
+import top.mcfpp.compiler.CompilationSession
 import com.esotericsoftware.kryo.io.Input
 import com.esotericsoftware.kryo.io.Output
 import org.antlr.v4.runtime.CharStreams
@@ -72,7 +73,7 @@ class ContextBorrowingTest {
     }
 
     private fun isolated(action: Fixture.() -> Unit) {
-        val before = CompilerStateJournal.checkpoint()
+        val before = CompilationSession.currentState.checkpoint()
         try {
             Project.config = ProjectConfig(version = "26.3")
             Project.init()

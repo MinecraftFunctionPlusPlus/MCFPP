@@ -1,20 +1,28 @@
-package top.mcfpp.mni.expand
+package top.mcfpp.model.scope
 
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.requireCompilerIdentity
+import top.mcfpp.compiler.listRestoration
+import top.mcfpp.compiler.mapRestoration
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageCheckpoint
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.CompilerState
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.io.info.MacroFunctionInfo
 import top.mcfpp.lib.SbObject
+import top.mcfpp.mni.expand.TemplateProcessorRegistration
+import top.mcfpp.mni.expand.TemplateProcessorRegistry
+import top.mcfpp.mni.expand.TemplateProcessorRequest
+import top.mcfpp.mni.expand.TemplateProcessorSourceOrder
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
 import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionTag
-import top.mcfpp.model.scope.*
 import top.mcfpp.type.*
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -25,7 +33,8 @@ import top.mcfpp.antlr.mcfppParser as P
  * object, function and storage journals; publishing them does not restore their internals.
  * Function tags and scoreboard metadata are included here because they are registry objects.
  */
-internal class NamespaceStateJournal private constructor(
+internal class NamespaceSavepoint private constructor(
+    private val owner: CompilerState,
     private val retained: List<Root>,
     private val restores: List<() -> Unit>,
     private val keyRestores: List<() -> Unit>,
@@ -36,43 +45,22 @@ internal class NamespaceStateJournal private constructor(
     private val processors: IdentityHashMap<TemplateProcessorRegistry, TemplateProcessorRegistry.RawCheckpoint>
 ) {
     fun restore() {
+        owner.requireActive()
         // Mutable generic keys must regain their old hash before their owning maps are rebuilt.
         keyRestores.forEach { it() }
         restores.forEach { it() }
         storage.restore()
     }
 
-    fun captureCurrent(): NamespaceStateJournal = capture(retained, retainedStorage = storage, previousProcessors = processors)
+    fun captureCurrent(): NamespaceSavepoint = Capture(owner, this).finish()
 
     private class Root(val target: Any, val read: (Capture) -> Unit)
     private enum class Items { FUNCTION, ENUM, OBJECT, SCOPE, FILE, TYPE, MACRO }
     private enum class Entries { NAMESPACE, TAG, SCORE, VARIABLE, FUNCTIONS, TEMPLATE, GENERIC, ALIAS, ANNOTATION, SCOPE }
 
     companion object {
-        fun checkpoint(scopes: List<SimpleLibScope> = emptyList()): NamespaceStateJournal = capture(emptyList(), scopes)
-
-        private fun capture(
-            retained: List<Root>,
-            scopes: List<SimpleLibScope> = emptyList(),
-            retainedStorage: StorageCheckpoint? = null,
-            previousProcessors: IdentityHashMap<TemplateProcessorRegistry, TemplateProcessorRegistry.RawCheckpoint> = IdentityHashMap()
-        ): NamespaceStateJournal {
-            val capture = Capture(previousProcessors)
-            capture.global()
-            capture.list(scopes, Items.SCOPE)
-            retained.forEach { it.read(capture) }
-            val elements = Collections.unmodifiableList(capture.elements.toList())
-            return NamespaceStateJournal(
-                capture.retained.toList(),
-                capture.restores.toList(),
-                capture.keyRestores.toList(),
-                retainedStorage?.captureCurrent(elements.filterIsInstance<SbObject>())
-                    ?: StorageAccess.checkpointGraph(elements.filterIsInstance<SbObject>()),
-                elements,
-                Collections.unmodifiableList(ArrayList(capture.sourceFiles)),
-                capture.processors
-            )
-        }
+        fun checkpoint(scopes: List<SimpleLibScope> = emptyList()): NamespaceSavepoint =
+            Capture(CompilationSession.currentState).apply { enroll(scopes) }.finish()
 
         private val mapClasses = setOf<Class<*>>(HashMap::class.java, LinkedHashMap::class.java)
         private val fixedList = java.util.Arrays.asList("").javaClass
@@ -122,16 +110,41 @@ internal class NamespaceStateJournal private constructor(
         )
     }
 
-    private class Capture(private val previousProcessors: IdentityHashMap<TemplateProcessorRegistry, TemplateProcessorRegistry.RawCheckpoint>) {
-        val retained = arrayListOf<Root>()
-        val restores = arrayListOf<() -> Unit>()
-        val keyRestores = arrayListOf<() -> Unit>()
-        val elements = arrayListOf<Any>()
-        val sourceFiles = arrayListOf<MCFPPFile>()
-        val processors = IdentityHashMap<TemplateProcessorRegistry, TemplateProcessorRegistry.RawCheckpoint>()
+    /** Collects every registry and detached scope once during one compiler savepoint. */
+    internal class Capture(private val owner: CompilerState, private val previous: NamespaceSavepoint? = null) {
+        private val retained = arrayListOf<Root>()
+        private val restores = arrayListOf<() -> Unit>()
+        private val keyRestores = arrayListOf<() -> Unit>()
+        private val publishedElements = arrayListOf<Any>()
+        private val publishedSourceFiles = arrayListOf<MCFPPFile>()
+        private val processors = IdentityHashMap<TemplateProcessorRegistry, TemplateProcessorRegistry.RawCheckpoint>()
         private val seen = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         private val published = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         private val publishedFiles = Collections.newSetFromMap(IdentityHashMap<MCFPPFile, Boolean>())
+        private var nextElement = 0
+        private var nextFile = 0
+
+        init {
+            owner.requireActive()
+            global(owner.globalScope)
+            previous?.retained?.forEach { it.read(this) }
+        }
+
+        fun enroll(target: SimpleLibScope) = scope(target)
+        fun enroll(target: Namespace) = namespace(target)
+        fun enroll(scopes: List<SimpleLibScope>) = list(scopes, Items.SCOPE)
+
+        fun visitNewRoots(visit: (Any) -> Unit) {
+            while (nextElement < publishedElements.size) visit(publishedElements[nextElement++])
+            while (nextFile < publishedSourceFiles.size) visit(publishedSourceFiles[nextFile++])
+        }
+
+        fun finish(): NamespaceSavepoint {
+            val scores = publishedElements.filterIsInstance<SbObject>()
+            return NamespaceSavepoint(owner, retained.toList(), restores.toList(), keyRestores.toList(),
+                previous?.storage?.captureCurrent(scores) ?: StorageAccess.checkpointGraph(scores),
+                java.util.List.copyOf(publishedElements), java.util.List.copyOf(publishedSourceFiles), processors)
+        }
 
         private fun retain(target: Any, read: (Capture) -> Unit, snapshot: () -> Unit) {
             if (!seen.add(target)) return
@@ -140,7 +153,7 @@ internal class NamespaceStateJournal private constructor(
         }
 
         private fun publish(value: Any) {
-            if (published.add(value)) elements.add(value)
+            if (published.add(value)) publishedElements.add(value)
             retain(value, { it.follow(value) }) { }
         }
 
@@ -154,18 +167,18 @@ internal class NamespaceStateJournal private constructor(
             }
         }
 
-        fun global() {
-            map(GlobalScope.localNamespaces, Entries.NAMESPACE)
-            map(GlobalScope.importedLibNamespaces, Entries.NAMESPACE)
-            map(GlobalScope.libNamespaces, Entries.NAMESPACE)
-            map(GlobalScope.stdNamespaces, Entries.NAMESPACE)
-            val tags = GlobalScope.functionTags
-            val scores = GlobalScope.scoreboards
-            val parents = GlobalScope.parent
+        private fun global(global: GlobalScope.State) {
+            map(global.localNamespaces, Entries.NAMESPACE)
+            map(global.importedLibNamespaces, Entries.NAMESPACE)
+            map(global.libNamespaces, Entries.NAMESPACE)
+            map(global.stdNamespaces, Entries.NAMESPACE)
+            val tags = global.functionTags
+            val scores = global.scoreboards
+            val parents = global.parent
             restores.add {
-                GlobalScope.functionTags = tags
-                GlobalScope.scoreboards = scores
-                GlobalScope.parent = parents
+                global.functionTags = tags
+                global.scoreboards = scores
+                global.parent = parents
             }
             map(tags, Entries.TAG)
             map(scores, Entries.SCORE)
@@ -174,7 +187,7 @@ internal class NamespaceStateJournal private constructor(
 
         private fun namespace(target: Namespace) {
             check(target.javaClass == Namespace::class.java) { "Namespace journal cannot capture namespace ${target.javaClass.name}" }
-            if (published.add(target)) elements.add(target)
+            if (published.add(target)) publishedElements.add(target)
             retain(target, { it.namespace(target) }) {
                 processorRegistry(target.templateProcessors)
                 list(target.journalMacroDeclarations, Items.MACRO)
@@ -185,7 +198,7 @@ internal class NamespaceStateJournal private constructor(
         /** Raw request records own their lists. Validate all roles before publishing or restoring. */
         private fun processorRegistry(registry: TemplateProcessorRegistry) {
             check(registry.javaClass == TemplateProcessorRegistry::class.java)
-            val snapshot = previousProcessors[registry]?.captureCurrent() ?: registry.checkpoint()
+            val snapshot = previous?.processors?.get(registry)?.captureCurrent() ?: registry.checkpoint()
             check(snapshot.javaClass == TemplateProcessorRegistry.RawCheckpoint::class.java)
             fun owned(values: List<*>): List<*> {
                 check(values.javaClass == ownedList) { "Namespace journal found an unsupported processor snapshot list" }
@@ -222,7 +235,7 @@ internal class NamespaceStateJournal private constructor(
                 check(value.order.file >= 0 && value.order.declaration >= 0 && value.order.annotation >= 0)
                 owned(value.arguments).forEach { argument ->
                     check(argument is CompilerValue.Typed) { "Processor arguments require complete typed compiler values" }
-                    safeIdentity(argument)
+                    requireCompilerIdentity(argument)
                 }
             }
             owned(snapshot.requests).forEach { request ->
@@ -240,7 +253,7 @@ internal class NamespaceStateJournal private constructor(
                 publish(request.target.scope)
                 request.arguments.forEach(::publish)
                 val file = request.sourceFile
-                if (publishedFiles.add(file)) sourceFiles.add(file)
+                if (publishedFiles.add(file)) publishedSourceFiles.add(file)
                 scope(file.field)
                 publish(file.topFunction)
             }
@@ -248,7 +261,7 @@ internal class NamespaceStateJournal private constructor(
 
         private fun scope(target: SimpleLibScope) {
             check(target.javaClass in scopeClasses) { "Namespace journal cannot capture scope ${target.javaClass.name}" }
-            if (published.add(target)) elements.add(target)
+            if (published.add(target)) publishedElements.add(target)
             retain(target, { it.scope(target) }) {
                 val functions = target.functions
                 val templates = target.template
@@ -293,7 +306,7 @@ internal class NamespaceStateJournal private constructor(
         }
 
         private fun tag(target: FunctionTag) {
-            if (published.add(target)) elements.add(target)
+            if (published.add(target)) publishedElements.add(target)
             retain(target, { it.tag(target) }) {
                 val namespace = target.namespace
                 val identifier = target.identifier
@@ -318,7 +331,7 @@ internal class NamespaceStateJournal private constructor(
             }
         }
 
-        fun list(target: List<*>, kind: Items) {
+        private fun list(target: List<*>, kind: Items) {
             checkList(target)
             target.forEach { item ->
                 check(
@@ -335,30 +348,12 @@ internal class NamespaceStateJournal private constructor(
             }
             retain(target, { it.list(target, kind) }) {
                 val values = target.toList()
-                val restore = listRestore(target, values)
-                if (kind == Items.TYPE) keyRestores.add(restore) else restores.add(restore)
+                if (target.javaClass !in immutableLists) {
+                    val restore = listRestoration(target, values, fixedSize = target.javaClass == fixedList)
+                    if (kind == Items.TYPE) keyRestores.add(restore) else restores.add(restore)
+                }
                 values.forEach(::follow)
             }
-        }
-
-        @Suppress("UNCHECKED_CAST")
-        private fun listRestore(target: List<*>, values: List<Any?>): () -> Unit = when {
-            target.javaClass == fixedList -> (
-                {
-                    val mutable = target as MutableList<Any?>
-                    values.indices.forEach { mutable[it] = values[it] }
-                }
-                )
-            target.javaClass in immutableLists -> ({ })
-            else -> (
-                {
-                    (target as MutableList<Any?>).apply {
-                        clear()
-                        addAll(values)
-                    }
-                    Unit
-                }
-                )
         }
 
         private fun map(target: MutableMap<*, *>, kind: Entries) {
@@ -393,14 +388,12 @@ internal class NamespaceStateJournal private constructor(
                 key to value
             }
             retain(target, { it.map(target, kind) }) {
+                val restore = mapRestoration(target, values)
                 restores.add {
                     if (kind == Entries.GENERIC) values.forEach { (key, _) ->
                         ((key as Pair<*, *>).second as List<*>).forEach { safeType(it as MCFPPType) }
                     }
-                    @Suppress("UNCHECKED_CAST")
-                    val mutable = target as MutableMap<Any?, Any?>
-                    mutable.clear()
-                    values.forEach { (key, value) -> mutable[key] = value }
+                    restore()
                 }
                 values.forEach { (key, value) ->
                     if (kind == Entries.GENERIC) list((key as Pair<*, *>).second as List<*>, Items.TYPE)
@@ -435,54 +428,9 @@ internal class NamespaceStateJournal private constructor(
                     checkList(it)
                     check((it as List<*>).all { item -> item is String })
                 }
-                safeIdentity(type.typeId)
+                requireCompilerIdentity(type.typeId)
             } finally {
                 active.remove(type)
-            }
-        }
-
-        private fun safeIdentity(value: Any?) {
-            when (value) {
-                is TypeId -> when (value) {
-                    is TypeId.Builtin, is TypeId.Declaration, is TypeId.Opaque -> Unit
-                    is TypeId.Applied -> {
-                        safeIdentity(value.constructor)
-                        (value.arguments as List<*>).forEach {
-                            check(it is TypeId)
-                            safeIdentity(it)
-                        }
-                    }
-                    is TypeId.Specialized -> {
-                        safeIdentity(value.constructor)
-                        (value.arguments as List<*>).forEach {
-                            check(it is CompilerValue)
-                            safeIdentity(it)
-                        }
-                    }
-                    is TypeId.Union -> (value.alternatives as Set<*>).forEach {
-                        check(it is TypeId)
-                        safeIdentity(it)
-                    }
-                    is TypeId.Selector -> check(value.entities == null || (value.entities as List<*>).all { it is String })
-                }
-                is CompilerValue -> when (value) {
-                    CompilerValue.NullValue, is CompilerValue.Integral, is CompilerValue.FloatBits, is CompilerValue.DoubleBits,
-                    is CompilerValue.Bool, is CompilerValue.Text, is CompilerValue.Nbt -> Unit
-                    is CompilerValue.TypeValue -> safeIdentity(value.id)
-                    is CompilerValue.Typed -> {
-                        safeIdentity(value.type)
-                        safeIdentity(value.payload)
-                    }
-                    is CompilerValue.Sequence -> (value.elements as List<*>).forEach {
-                        check(it is CompilerValue)
-                        safeIdentity(it)
-                    }
-                    is CompilerValue.Record -> (value.fields as Map<*, *>).forEach { (key, item) ->
-                        check(key is String && item is CompilerValue)
-                        safeIdentity(item)
-                    }
-                }
-                else -> error("Namespace journal cannot hash an unsupported type identity")
             }
         }
     }

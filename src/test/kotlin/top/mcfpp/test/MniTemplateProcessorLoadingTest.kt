@@ -9,8 +9,8 @@ import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.*
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.DataTemplateAnnotation
 import top.mcfpp.model.compound.DataTemplate
@@ -106,8 +106,8 @@ class MniTemplateProcessorLoadingTest {
     }
 
     private inline fun fixture(jars: List<String> = emptyList(), action: () -> Unit) {
-        val namespaces = NamespaceStateJournal.checkpoint()
-        val project = ProjectStateJournal.checkpoint()
+        val namespaces = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val config = Project.config
         val loader = Project.classLoader
         val current = Function.currFunction

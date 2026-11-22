@@ -10,9 +10,9 @@ import top.mcfpp.lib.PlainChatComponent
 import top.mcfpp.lib.SbObject
 import top.mcfpp.mni.api.Block
 import top.mcfpp.mni.api.MacroContext
-import top.mcfpp.mni.expand.FunctionStateJournal
-import top.mcfpp.mni.expand.NamespaceStateJournal
-import top.mcfpp.mni.expand.ProjectStateJournal
+import top.mcfpp.compiler.FunctionStateSavepoint
+import top.mcfpp.model.scope.NamespaceSavepoint
+import top.mcfpp.compiler.ProjectSavepoint
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
@@ -44,8 +44,8 @@ import kotlin.test.assertTrue
 
 class MniNamespaceStateJournalTest {
     private inline fun isolated(action: () -> Unit) {
-        val project = ProjectStateJournal.checkpoint()
-        val registrations = NamespaceStateJournal.checkpoint()
+        val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
+        val registrations = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val caller = Function.currFunction
         try {
             Project.init()
@@ -83,7 +83,7 @@ class MniNamespaceStateJournalTest {
         val old = Namespace("different.identifier")
         val parents = GlobalScope.parent
         tables.forEachIndexed { index, table -> table["actual.alias.$index"] = old }
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val replacement = Namespace("different.identifier")
         GlobalScope.parent = arrayListOf(replacement.scope)
         val replacementParents = GlobalScope.parent
@@ -122,7 +122,7 @@ class MniNamespaceStateJournalTest {
         val published = Function("published", "journal", null)
         val bucket = arrayListOf(first)
         val map = namespace.scope.functions.also { it["actual.key"] = bucket }
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         bucket.clear()
         bucket.add(detached)
         namespace.scope.functions = hashMapOf("new.key" to arrayListOf(published))
@@ -164,7 +164,7 @@ class MniNamespaceStateJournalTest {
         scope.vars["v.alias"] = value
         scope.annotations["a.alias"] = top.mcfpp.mni.annotation.Tick::class.java
         scope.journalTypeAliases["type.alias"] = alias
-        val before = NamespaceStateJournal.checkpoint(listOf(scope))
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope))
         scope.template.clear()
         scope.genericTemplate.clear()
         scope.objects.clear()
@@ -196,7 +196,7 @@ class MniNamespaceStateJournalTest {
 
     @Test fun uninitializedFilesAndBothImportTablesFollowTheReversibleNamespaceSlot() = isolated {
         val file = FileScope()
-        val before = NamespaceStateJournal.checkpoint(listOf(file))
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(file))
         val assigned = NamespaceScope("assigned")
         val imported = NamespaceScope("imported")
         val wildcard = NamespaceScope("wildcard")
@@ -226,7 +226,7 @@ class MniNamespaceStateJournalTest {
         val file = FileScope().also { it.namespaceField = namespace.scope }
         val originalFiles = namespace.scope.journalFileFields.also { it.add(file) }
         val originalParents = file.parent.also { it.add(namespace.scope) }
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         val second = FileScope().also { it.namespaceField = namespace.scope }
         namespace.scope.journalFileFields = arrayListOf(second)
         val secondFiles = namespace.scope.journalFileFields
@@ -263,7 +263,7 @@ class MniNamespaceStateJournalTest {
         val key = "real.generic.alias" to parameters
         val declaration = generic()
         val original = scope.genericTemplate.also { it[key] = declaration }
-        val before = NamespaceStateJournal.checkpoint(listOf(scope))
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope))
         parameters[0] = MCFPPBaseType.Float
         parameters.removeAt(1)
         scope.genericTemplate = hashMapOf("replacement" to listOf(MCFPPBaseType.String) to generic("After"))
@@ -291,7 +291,7 @@ class MniNamespaceStateJournalTest {
         val arguments = listOf(shape, literal, intersection, MCFPPNeverType)
         val declaration = generic()
         scope.genericTemplate["composition" to arguments] = declaration
-        val before = NamespaceStateJournal.checkpoint(listOf(scope))
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope))
         assertTrue(shape.rawTemplateDeclaration().scope.allVars.isEmpty())
         scope.genericTemplate.clear()
         before.restore()
@@ -307,7 +307,7 @@ class MniNamespaceStateJournalTest {
         val key = "fixed" to parameters
         val declaration = generic()
         scope.genericTemplate[key] = declaration
-        val before = NamespaceStateJournal.checkpoint(listOf(scope))
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope))
         backing[0] = MCFPPBaseType.Float
         alias[1] = MCFPPBaseType.String
         val after = before.captureCurrent()
@@ -333,7 +333,7 @@ class MniNamespaceStateJournalTest {
         val function = Function("first", "journal", null)
         val functions = tag.functions.also { it.add(function) }
         val tags = GlobalScope.functionTags.also { it["actual.tag.alias"] = tag }
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         tag.namespace = "after"
         tag.identifier = "changed"
         functions.clear()
@@ -365,7 +365,7 @@ class MniNamespaceStateJournalTest {
         val display = ListChatComponent().also { it.components.add(text) }
         val scoreboard = SbObject("journal_score", "dummy", display)
         val scores = GlobalScope.scoreboards
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         scoreboard.name = "after"
         scoreboard.criterion = "trigger"
         text.value = "changed"
@@ -402,7 +402,7 @@ class MniNamespaceStateJournalTest {
             }
         }
         namespace.scope.journalTypeAliases["actual.alias"] = alias
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         namespace.journalMacroDeclarations.clear()
         namespace.journalMacroDeclarations.add(descriptor("after"))
         namespace.scope.journalTypeAliases = hashMapOf()
@@ -424,9 +424,9 @@ class MniNamespaceStateJournalTest {
         val function = Function("member", "journal", null)
         val command = Command("say before").also { function.commands.add(it) }
         namespace.scope.functions["actual.alias"] = arrayListOf(function)
-        val before = NamespaceStateJournal.checkpoint()
+        val before = top.mcfpp.model.scope.NamespaceSavepoint.checkpoint()
         assertTrue(before.elements.any { it === function })
-        val deepBefore = FunctionStateJournal.checkpoint(listOf(function))
+        val deepBefore = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         function.commands.clear()
         function.commands.add("say after")
         namespace.scope.functions.clear()
@@ -479,7 +479,7 @@ class MniNamespaceStateJournalTest {
     @Test fun unknownGlobalMapsAreRejectedBeforeEntriesOrSizeCallbacks() = isolated {
         val probe = Probe()
         GlobalScope.scoreboards = HostMap(probe)
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint() }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint() }
         assertEquals(0, probe.calls)
     }
 
@@ -487,7 +487,7 @@ class MniNamespaceStateJournalTest {
         val probe = Probe()
         val scope = SimpleLibScope()
         scope.functions["host"] = HostList(probe)
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope)) }
         assertEquals(0, probe.calls)
         val host = object : SimpleLibScope() {
             override fun getType(key: String): MCFPPType? {
@@ -495,7 +495,7 @@ class MniNamespaceStateJournalTest {
                 error("host resolution")
             }
         }
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(host)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(host)) }
         assertEquals(0, probe.calls)
     }
 
@@ -505,7 +505,7 @@ class MniNamespaceStateJournalTest {
         val scope = SimpleLibScope()
         scope.genericTemplate[key] = generic()
         probe.calls = 0
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope)) }
         assertEquals(0, probe.calls)
     }
 
@@ -522,7 +522,7 @@ class MniNamespaceStateJournalTest {
         val erased = scope.genericTemplate as MutableMap<Any?, Any?>
         erased["erased" to arrayListOf(host)] = generic()
         probe.calls = 0
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope)) }
         assertEquals(0, probe.calls)
         scope.genericTemplate.clear()
         val type = object : MCFPPType() {
@@ -533,13 +533,13 @@ class MniNamespaceStateJournalTest {
         }
         scope.genericTemplate["type" to arrayListOf(type)] = generic()
         probe.calls = 0
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope)) }
         assertEquals(0, probe.calls)
         scope.genericTemplate.clear()
         val nested = MCFPPListType(type)
         scope.genericTemplate["nested" to listOf(nested)] = generic()
         probe.calls = 0
-        assertFailsWith<IllegalStateException> { NamespaceStateJournal.checkpoint(listOf(scope)) }
+        assertFailsWith<IllegalStateException> { top.mcfpp.model.scope.NamespaceSavepoint.checkpoint(listOf(scope)) }
         assertEquals(0, probe.calls)
     }
 }
