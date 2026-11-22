@@ -25,6 +25,7 @@ import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.lib.NBTPath
+import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.Generic
 import top.mcfpp.model.Member
@@ -1319,7 +1320,17 @@ object PrimitiveCompiler {
             if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
-            val candidateFunctions = boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
+            val functions = boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
+            val factoryOwner = (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
+                ?.type?.let { it as? MCFPPDataTemplateType }?.template
+                ?: if (boundCandidates == null && functions.isEmpty()) GlobalScope.getTemplate(name.first, name.second) else null
+            val factoryCandidates = factoryOwner?.takeIf { template ->
+                !template.isAbstract && template.annotations.none { it is NoInstance } &&
+                    nominalShape(template.getType()) != null
+            }?.scope?.functions?.get("new")?.filterIsInstance<TemplateFactory>()?.takeIf { it.isNotEmpty() }
+            if (factoryCandidates != null && context.arguments().normalArgs().callArgumentList() != null)
+                unsupported(Fallback.CONTEXT_PARAMETER, context)
+            val candidateFunctions = factoryCandidates ?: functions
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
             if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
                     candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
@@ -1339,8 +1350,8 @@ object PrimitiveCompiler {
             }
             var provisional = false
             var provisionalType: TypeId? = null
-            val selected = if (boundCandidates != null) ParameterMatcher.selectTypes(boundCandidates,
-                boundCandidates.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
+            val selected = if (factoryCandidates != null || boundCandidates != null) ParameterMatcher.selectTypes(candidateFunctions,
+                candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
                 else GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             val target = when (selected) {
                 is ParameterMatcher.TypeSelection.Selected -> selected.function
@@ -1349,7 +1360,7 @@ object PrimitiveCompiler {
                     if (!args.any { it.type == any }) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
                     // A draft records possibilities; only the fixed-point binding may select a concrete overload.
-                    val candidates = (boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)).filter {
+                    val candidates = candidateFunctions.filter {
                         (callSignatureFallback(it) == null || conversion(it)) && args.size <= it.normalParams.size &&
                             it.normalParams.drop(args.size).all { parameter -> parameter.hasDefault }
                     }.distinctBy { it.declarationId }
@@ -1360,6 +1371,8 @@ object PrimitiveCompiler {
                     candidates.first()
                 }
             }
+            if (target is TemplateFactory && function.accessTo(target.template) < target.accessModifier)
+                invalid("Cannot access factory '${target.template.identifier}.new'")
             if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
             if (conversion(target)) {
                 val value = args.single()

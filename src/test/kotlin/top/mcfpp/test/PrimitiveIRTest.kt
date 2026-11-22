@@ -17,6 +17,29 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun callingATemplateFactoryUsesTheTypedCallAndReturnSlots() {
+        MCFPPStringTest.readFromString("""
+            data Counter {
+                var count: int
+                new(count: int) { return { count } }
+            }
+            func main() {
+                external count = 9
+                var counter = Counter(count)
+                /data modify storage fixture:factories counter set from storage mcfpp:system stack_frame[0].counter
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val main = scope.functions.getValue("main").single()
+        val target = scope.template.getValue("Counter").scope.functions.getValue("new").single()
+        val call = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.Call>().single()
+        assertEquals(target.declarationId, call.declaration)
+        val machine = execute(main)
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(9), machine.readNbt("fixture:factories", "counter.count"))
+    }
+
     @Test fun aFreshRecordTemplateViewPreservesItsPayloadAndLexicalScopes() {
         MCFPPStringTest.readFromString("""
             data Payload { var values: list<int>; }
