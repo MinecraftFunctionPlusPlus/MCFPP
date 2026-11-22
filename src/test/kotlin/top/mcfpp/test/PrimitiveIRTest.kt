@@ -54,6 +54,8 @@ class PrimitiveIRTest {
             func main() {
                 external holder = "player"
                 external value = forward(make(holder))
+                /scoreboard objectives add points dummy
+                value.set(37)
                 /data modify storage fixture:ref value set from storage mcfpp:system stack_frame[0].value
             }
             """.trimIndent(), version = "26.3")
@@ -67,7 +69,8 @@ class PrimitiveIRTest {
         val commands = main.commands.analyzeAll()
         assertTrue(commands.any { it == "function default.test:make_string" })
         assertTrue(commands.any { it == "function default.test:forward__score_ref" })
-        val machine = execute(main)
+        val machine = executePublishedFunctions(main)
+        assertEquals(37, machine.values["player points"])
         assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("score_holder"), machine.readNbt("fixture:ref", "value.kind"))
         assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("player"), machine.readNbt("fixture:ref", "value.holder"))
         assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("points"), machine.readNbt("fixture:ref", "value.objective"))

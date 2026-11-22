@@ -1252,11 +1252,17 @@ open class Function : Member, FieldContainer, WithDocument {
         return Project.errorCount == errors
     }
 
-    /** Match the actual current this, rather than another object with the same nominal type. */
-    private fun sharesParentReceiver(receiver: DataTemplateObject): Boolean {
-        var frame = currFunction
+    /** Follow only lexical wrappers that share their parent's runtime frame. */
+    private fun enclosingFrame(): Function {
+        var frame = this
         while (frame is NoStackFunction || frame is InternalFunction)
             frame = frame.parent.singleOrNull() ?: break
+        return frame
+    }
+
+    /** Match the actual current this, rather than another object with the same nominal type. */
+    private fun sharesParentReceiver(receiver: DataTemplateObject): Boolean {
+        val frame = currFunction.enclosingFrame()
         val current = (frame.constructedReceiver ?: frame.scope.getVar("this") as? DataTemplateObject)?.storageBinding
         val actual = receiver.storageBinding
         if (current == null || actual == null || current.data !== actual.data || current.place != actual.place) return false
@@ -1418,12 +1424,7 @@ open class Function : Member, FieldContainer, WithDocument {
         }
         if (receiver != null && this !is DataTemplateConstructor &&
             (!top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(receiver) || sharesParentReceiver(receiver))) {
-            // Expressions introduce lexical wrappers without a receiver or a runtime frame.
-            // Only unwrap those wrappers: following general call-graph parents could grant
-            // partial-receiver access to an unrelated invocation.
-            var callerFrame = currFunction
-            while (callerFrame is NoStackFunction || callerFrame is InternalFunction)
-                callerFrame = callerFrame.parent.singleOrNull() ?: break
+            val callerFrame = currFunction.enclosingFrame()
             val currentReceiver = callerFrame.constructedReceiver
                 ?: callerFrame.scope.getVar("this") as? DataTemplateObject
             val constructing = currentReceiver?.storageBinding
@@ -1449,8 +1450,8 @@ open class Function : Member, FieldContainer, WithDocument {
         val previous = if (reentryKey != null) active?.put(reentryKey, body) else null
         try {
             compileBody(body, ast)
-            // MNI can bind a new body when invoked from an already emitted function.
-            if (body.pendingBackend != null && currFunction.minecraftIR != null)
+            // MNI can bind a new body in a projected block of an already emitted frame.
+            if (body.pendingBackend != null && currFunction.enclosingFrame().minecraftIR != null)
                 top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
         } finally {
             if (reentryKey != null && active != null) {

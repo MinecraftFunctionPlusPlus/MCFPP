@@ -184,6 +184,7 @@ object PrimitiveCompiler {
     private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0,
                                       explicitStatic: Boolean = false): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
+        if (scoreReferenceWrite(function) && acceptsReceiver && readonlyCount == 0) return null
         if (literalTeleport(function) && !acceptsReceiver && readonlyCount == 0 &&
             function.contextParams.isEmpty() && supportedType(function.returnType)) return null
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
@@ -205,6 +206,10 @@ object PrimitiveCompiler {
 
     private fun conversion(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
+
+    private fun scoreReferenceWrite(function: Function) = function is NativeFunction &&
+        function.caller == MCFPPScoreRefType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+        function.javaMethod.name == "set"
 
     private fun literalTeleport(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
@@ -1661,7 +1666,7 @@ object PrimitiveCompiler {
             val receiverType = receiver?.let { types.getValue(it.type) }
             val receiverMembers = when (receiverType) {
                 is MCFPPDataTemplateType -> receiverType.template.scope
-                MCFPPBaseType.JsonText -> receiverType.instanceData.scope
+                MCFPPBaseType.JsonText, MCFPPScoreRefType -> receiverType.instanceData.scope
                 else -> null
             }
             val boundCandidates = when {
@@ -1796,7 +1801,8 @@ object PrimitiveCompiler {
                     ValueRef.Constant(constant.type, constant.payload)
                 }
             } else emptyList()
-            if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId)
+            if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId &&
+                !scoreReferenceWrite(target))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
             if (literalTeleport(target)) {
@@ -2066,7 +2072,8 @@ object PrimitiveCompiler {
             if (container is MCFPPDataTemplateType && container !is MCFPPObjectType &&
                 receiver.type == container.typeId && supportedType(container))
                 return call(context, receiver = receiver)
-            if (container == MCFPPBaseType.JsonText) return call(context, receiver = receiver)
+            if (container == MCFPPBaseType.JsonText || container == MCFPPScoreRefType)
+                return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
                 unsupported(Fallback.MEMBER_ACCESS, context)
             }
@@ -2376,6 +2383,8 @@ object PrimitiveCompiler {
                 val value = leading ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->
+                    if (selector.memberKeyword()?.text == "set" && receiver.type == MCFPPScoreRefType.typeId)
+                        return@fold member(receiver, KeywordMemberCalls.call(selector) ?: unsupported(Fallback.MEMBER_ACCESS, selector))
                     val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
                     if (selected.functionCall() != null) member(receiver, selected.functionCall())
                     else projection(receiver, selected.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, selected))

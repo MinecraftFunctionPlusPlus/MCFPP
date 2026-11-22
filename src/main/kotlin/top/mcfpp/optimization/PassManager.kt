@@ -118,7 +118,10 @@ internal object IRVerifier {
                         (call.effect is Effect.Writes) == (call.receiverDestination != null)
                     val text = receiver.type == top.mcfpp.type.MCFPPBaseType.JsonText.typeId &&
                         call.effect == Effect.ReadsRuntime && call.receiverDestination == null
-                    require(template || text) {
+                    val scoreReferenceWrite = receiver.type == top.mcfpp.type.MCFPPScoreRefType.typeId &&
+                        call.effect == Effect.Unknown && call.receiverDestination == null && call.result == null &&
+                        call.arguments.singleOrNull()?.type == top.mcfpp.type.MCFPPBaseType.Int.typeId
+                    require(template || text || scoreReferenceWrite) {
                         "Invalid instance call"
                     }
                 }

@@ -802,6 +802,7 @@ internal class PrimitiveBackend(
         } finally {
             destination.commands = previousCommands
         }
+        if (instruction.effect == Effect.Unknown) constants.clear()
         if (resultPath != null) bindCallResult(instruction, resultPath)
         return true
     }
