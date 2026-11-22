@@ -123,7 +123,7 @@ object PrimitiveCompiler {
 
     private fun callSignatureFallback(function: Function): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function)
-        val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float)
+        val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         if (function.ownerType != OwnerType.NONE || function.caller !== MCFPPPrivateType.Void ||
             function.contextParams.isNotEmpty() || function.readOnlyParams.isNotEmpty() ||
             function.normalParams.any { it.type !in scalarTypes } ||
@@ -1386,7 +1386,7 @@ object PrimitiveCompiler {
                     catch (_: DeclarationBinding.Failure) { null }
                 } ?: parameter.defaultVar?.let(StorageAccess::snapshot)) as? CompilerValue.Typed
                     ?: unsupported(Fallback.DEFAULT_ARGUMENT, context)
-                if (constant.type !in setOf(int, bool, float)) unsupported(Fallback.DEFAULT_ARGUMENT, context)
+                if (!PrimitiveTypes.commandArgument(constant.type)) unsupported(Fallback.DEFAULT_ARGUMENT, context)
                 args += ValueRef.Constant(constant.type, constant.payload)
             }
             target.normalParams.forEachIndexed { index, parameter ->

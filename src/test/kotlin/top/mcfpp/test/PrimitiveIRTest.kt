@@ -17,6 +17,29 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun stringDefaultsAndNativeCallsShareTheTypedCallingConvention() {
+        MCFPPStringTest.readFromString("""
+            func report(message: string = "ready"): string {
+                print(message)
+                return message
+            }
+            func main() {
+                var result = report()
+                /data modify storage fixture:strings result set from storage mcfpp:system stack_frame[0].result
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val report = functions.getValue("report").single()
+        assertTrue(assertNotNull(report.typedIR).blocks.any { block -> block.instructions.any { it is Instruction.Call } })
+        assertTrue(report.commands.analyzeAll().any { it.startsWith("tellraw @a ") })
+        val main = functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val machine = execute(main)
+        assertEquals(listOf("ready"), machine.messages)
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("ready"), machine.readNbt("fixture:strings", "result"))
+    }
+
     @Test fun callingATemplateFactoryUsesTheTypedCallAndReturnSlots() {
         MCFPPStringTest.readFromString("""
             data Counter {

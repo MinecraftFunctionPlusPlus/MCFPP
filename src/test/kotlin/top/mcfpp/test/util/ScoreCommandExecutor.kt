@@ -751,7 +751,9 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             }
             if (command.startsWith("say ")) { messages.add(command.removePrefix("say ")); return@command false }
             if (command.startsWith("tellraw @a ")) {
-                messages.add(literalCommandText(command.removePrefix("tellraw @a ")))
+                messages.add(literalCommandText(command.removePrefix("tellraw @a ")) { source, path ->
+                    (readNbt(source, path) as StringTag).value
+                })
                 return@command false
             }
             if (command.startsWith("say ")) {
