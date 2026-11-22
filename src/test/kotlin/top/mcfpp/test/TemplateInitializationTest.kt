@@ -16,6 +16,7 @@ import top.mcfpp.model.compound.UnsolvedTemplate
 import top.mcfpp.model.compound.UnsolvedObjectTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.primitive.IntTag
@@ -177,6 +178,9 @@ class TemplateInitializationTest {
             func main(){}
         """, output)
         val original = GlobalScope.localNamespaces.getValue("fixture.defaults").scope.functions.getValue("add").single()
+        // Keep a runtime call so this fixture also exercises specialization export.
+        val optimization = Project.config.optimization
+        Project.config.optimization = optimization.copy(disabledPasses = optimization.disabledPasses + PassIds.INLINE)
         val main = consume("""
             import fixture.defaults:*
             func seed(): int { return 9; }

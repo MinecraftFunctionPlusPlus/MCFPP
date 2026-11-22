@@ -127,7 +127,7 @@ object PrimitiveCompiler {
     private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
         function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory &&
-            !staticRoutine(function) -> Fallback.MEMBER_FUNCTION
+            !staticRoutine(function) && !emptyObjectInitializer(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
         function.normalParams.any { !parameterType(it.type) } ||
@@ -141,6 +141,11 @@ object PrimitiveCompiler {
     private fun staticRoutine(function: Function): Boolean =
         function.isStatic && function.owner is top.mcfpp.model.compound.ObjectDataTemplate &&
             function !is DataTemplateConstructor && !function.initializesReceiver
+
+    private fun emptyObjectInitializer(function: Function): Boolean =
+        function is DataTemplateConstructor && function.data is top.mcfpp.model.compound.ObjectCompoundData &&
+            function.data.preInit.isEmpty() && function.data.scope.allVars.isEmpty() &&
+            function.bodyContext()?.statement()?.isEmpty() == true
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
         if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
@@ -1605,8 +1610,11 @@ object PrimitiveCompiler {
                 MCFPPBaseType.JsonText -> receiverType.instanceData.scope
                 else -> null
             }
-            val boundCandidates = if (receiverType == null) StructuredBindings.functions(context.namespaceID(), function)
-                else StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
+            val boundCandidates = when {
+                staticOwner != null -> StructuredBindings.staticMemberFunctions(context.namespaceID(), staticOwner, function)
+                receiverType == null -> StructuredBindings.functions(context.namespaceID(), function)
+                else -> StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
+            }
             if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
                 MacroCallPipeline.isPotentialMacro(context, function))
                 unsupported(Fallback.MACRO_CALL, context)
@@ -1618,8 +1626,8 @@ object PrimitiveCompiler {
             }
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
-            val functions = staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
-                ?: boundCandidates ?: receiverMembers?.getFunctionCandidates(name.second)
+            val functions = boundCandidates ?: staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
+                ?: receiverMembers?.getFunctionCandidates(name.second)
                 ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
             val factoryOwner = if (receiverType != null || staticOwner != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
                 ?.type?.let { it as? MCFPPDataTemplateType }?.template
@@ -1660,7 +1668,8 @@ object PrimitiveCompiler {
                     args.map(::argumentType), receiver = receiverType)
                 factoryCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
                     candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
-                staticOwner != null -> ParameterMatcher.selectTypes(candidateFunctions, name.second, args.map(::argumentType))
+                staticOwner != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
+                    name.second.takeIf { boundCandidates == null }, emptyList(), args.map(::argumentType))
                 boundCandidates != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, null, emptyList(), args.map(::argumentType))
                 else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             }
@@ -1813,7 +1822,6 @@ object PrimitiveCompiler {
 
         private fun staticMethod(node: Parser.VarWithSelectorContext): Pair<DataTemplate, Parser.FunctionCallContext>? {
             val call = node.selector().firstOrNull()?.`var`()?.functionCall() ?: return null
-            if (StructuredBindings.memberCandidates(call.namespaceID()) != null) return null
             val type = staticQualifier(node) as? MCFPPDataTemplateType ?: return null
             val owner = (type.template as? top.mcfpp.model.compound.ObjectDataTemplate ?: type.template.companionObject)
                 ?: return null

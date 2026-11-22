@@ -2321,9 +2321,12 @@ class LibraryImportSession(private val compatibility: LibraryCompatibility = Lib
         }
         override fun memberFunctions(candidates: List<DeclarationReference>, receiverType: MCFPPType, frame: Function): List<Function> =
             frozenMembers(candidates, receiverType, frame, false)
-        private fun frozenMembers(candidates: List<DeclarationReference>, receiverType: MCFPPType, frame: Function, static: Boolean): List<Function> {
+        override fun staticMemberFunctions(candidates: List<DeclarationReference>, owner: DataTemplate, frame: Function): List<Function> =
+            frozenMembers(candidates, owner.getType(), frame, true, owner)
+        private fun frozenMembers(candidates: List<DeclarationReference>, receiverType: MCFPPType, frame: Function,
+                                  static: Boolean, exactOwner: CompoundData? = null): List<Function> {
             repository.requireOpen()
-            val receiverOwner = if (static) receiverType.objectData else receiverType.instanceData
+            val receiverOwner = exactOwner ?: if (static) receiverType.objectData else receiverType.instanceData
             return candidates.map { reference ->
                 val (unit, id) = resolve(this, reference)
                 val record = unit.model.declarations.declaration(id) as? FunctionDeclaration ?: error("Frozen member candidate is not D2")

@@ -35,6 +35,8 @@ internal interface StructuredSessionBindings : ProjectionBindings {
             (declaration(reference) as? StructuredNameBinding.Functions)?.candidates
                 ?: throw DeclarationBinding.Failure("LIB_BODY_UNSUPPORTED: Member candidate is not an ordinary callable declaration")
         }
+    fun staticMemberFunctions(candidates: List<DeclarationReference>, owner: top.mcfpp.model.compound.DataTemplate,
+                              frame: Function): List<Function> = memberFunctions(candidates, owner.getType(), frame)
     fun boundType(reference: TypeRef, frame: Function): MCFPPType? = type(reference) as? MCFPPType
     fun dependentType(syntax: TypeSyntax, frame: Function): MCFPPType? = null
     fun dependentType(type: MCFPPType, frame: Function): MCFPPType? = null
@@ -124,6 +126,13 @@ internal object StructuredBindings {
         val session = provider(site) as? StructuredSessionBindings
             ?: throw DeclarationBinding.Failure("LIB_BODY_UNSUPPORTED: Frozen member has no author directory")
         return checkedMembers(session.memberFunctions(candidates, receiverType, StructuredBindings.frame(frame)), receiverType, frame)
+    }
+
+    fun staticMemberFunctions(site: ParserRuleContext, owner: top.mcfpp.model.compound.DataTemplate, frame: Function): List<Function>? {
+        val candidates = memberCandidates(site) ?: return null
+        val session = provider(site) as? StructuredSessionBindings
+            ?: throw DeclarationBinding.Failure("LIB_BODY_UNSUPPORTED: Frozen static member has no author directory")
+        return checkedMembers(session.staticMemberFunctions(candidates, owner, StructuredBindings.frame(frame)), owner.getType(), frame)
     }
 
     private fun checkedMembers(candidates: List<Function>, receiverType: MCFPPType, frame: Function): List<Function> {
