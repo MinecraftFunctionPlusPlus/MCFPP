@@ -45,6 +45,7 @@ internal object ResultLiveness {
                     is Terminator.Jump -> incoming[exit.block].orEmpty()
                     is Terminator.Branch -> incoming[exit.whenTrue].orEmpty() + incoming[exit.whenFalse].orEmpty() + references(exit.condition)
                     is Terminator.PresenceBranch -> incoming[exit.whenPresent].orEmpty() + incoming[exit.whenAbsent].orEmpty()
+                    is Terminator.ScoreBranch -> incoming[exit.whenTrue].orEmpty() + incoming[exit.whenFalse].orEmpty()
                     is Terminator.Return -> exit.value?.let(::references).orEmpty()
                     Terminator.Unreachable -> emptySet()
                 }.toMutableSet()

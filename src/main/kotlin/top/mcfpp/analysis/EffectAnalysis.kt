@@ -239,10 +239,11 @@ object EffectAnalysis {
                 val id = pending.removeFirst()
                 queued.remove(id)
                 val ir = functions.getValue(id)
-                var effect: Effect = Effect.Pure
                 val bound = bind(ir, functions, effects)
                 val reachable = FlowAnalysis.analyze(bound, evaluator = PrimitiveEvaluation::binary).entries.keys
-                for (block in bound.blocks.filter { it.id in reachable }) for (instruction in block.instructions) {
+                val blocks = bound.blocks.filter { it.id in reachable }
+                var effect: Effect = if (blocks.any { it.terminator is Terminator.ScoreBranch }) Effect.ReadsRuntime else Effect.Pure
+                for (block in blocks) for (instruction in block.instructions) {
                     val observed = when (instruction) {
                         is Instruction.RawCommand -> instruction.effect
                         is Instruction.Write -> Effect.Writes(setOf(instruction.place))

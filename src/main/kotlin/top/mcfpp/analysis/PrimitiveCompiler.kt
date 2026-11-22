@@ -899,6 +899,11 @@ object PrimitiveCompiler {
                 last = bound(range.num2)
             } else {
                 val source = boundValue(expression(context.expression()))
+                val collection = types[source.type]
+                if (collection is MCFPPListType || collection is MCFPPImmutableListType) {
+                    listIteration(context, source, (collection as MCFPPTypeWithGeneric).generic.single())
+                    return
+                }
                 if (source.type != MCFPPBaseType.Range.typeId && !(exploratory && source.type == any)) {
                     unsupported(Fallback.UNSUPPORTED_TYPE, context)
                 }
@@ -947,6 +952,40 @@ object PrimitiveCompiler {
             write(index, binary("+", read(index), ValueRef.Constant(int, CompilerValue.Integral(1))))
             // The step guard guarantees that the incremented index is within the range.
             jump(body)
+            current = exit
+        }
+
+        private fun listIteration(context: Parser.ForeachStatementContext, source: ValueRef, element: MCFPPType) {
+            if (!runtime(source) || element == MCFPPPrivateType.Wildcard || element.typeId in erased)
+                unsupported(Fallback.UNSUPPORTED_TYPE, context)
+            val elementType = register(element).typeId
+            val name = context.Identifier().text
+            val iteratorName = "\$foreach_${context.start.tokenIndex}_source"
+            val iterator = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh),
+                iteratorName, source.type, mutable = true, forceRuntime = true).also { symbols[iteratorName] = it }
+            val item = Symbol(declarationIds.getOrPut(-context.Identifier().symbol.tokenIndex - 1, SymbolId::fresh),
+                name, elementType, mutable = true).also { symbols["\$foreach_${context.start.tokenIndex}_value"] = it }
+            top.mcfpp.model.function.StructuredBodyContexts.declaration(context)?.let { semanticLocals[it] = item }
+            // The source expression is evaluated once. Iteration consumes its own snapshot.
+            write(iterator, source)
+            val container = location(iterator)
+            val head = container.child(PathSegment.Index(0))
+            val header = newBlock()
+            val body = newBlock()
+            val advance = newBlock()
+            val exit = newBlock()
+            jump(header)
+            current = header
+            terminate(Terminator.PresenceBranch(head.place, elementType, body.id, exit.id))
+            current = body
+            write(item, read(head, elementType, null))
+            loops.addLast(advance.id to exit.id)
+            try { scoped(context.block(), mapOf(name to item)) } finally { loops.removeLast() }
+            jump(advance)
+            current = advance
+            instructions += Instruction.ListMember(ListOperation.REMOVE_AT, container, source.type,
+                index = ValueRef.Constant(int, CompilerValue.Integral(0)), knownIndex = 0, declaration = iterator)
+            jump(header)
             current = exit
         }
         private var nextResult = 0
@@ -1047,6 +1086,7 @@ object PrimitiveCompiler {
                 }
                 text.add(part.toString().trimEnd())
                 text[0] = text[0].trimStart()
+                if (loops.isNotEmpty() && rawLoopControl(text, arguments, it)) return
                 instructions += Instruction.RawCommand(text, arguments)
                 knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
                 return
@@ -1133,6 +1173,32 @@ object PrimitiveCompiler {
                 return
             }
             if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
+        }
+
+        private fun rawLoopControl(text: List<String>, arguments: List<ValueRef>, site: Parser.OrgCommandContext): Boolean {
+            val tokens = top.mcfpp.optimization.MinecraftLowering.tokens(text.joinToString(""))
+            if (!top.mcfpp.optimization.LoopReturns.hasReturn(tokens)) return false
+            if (arguments.isNotEmpty() ||
+                top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
+                unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+            val (advance, exit) = loops.last()
+            val destination = when (tokens.lastOrNull()) {
+                "0" -> exit
+                "1" -> advance
+                else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+            }
+            if (tokens.size == 2 && tokens[0] == "return") {
+                terminate(Terminator.Jump(destination))
+                return true
+            }
+            if (tokens.size != 10 || tokens[0] != "execute" || tokens[1] !in setOf("if", "unless") ||
+                tokens[2] != "score" || tokens[5] != "matches" || tokens[7] != "run" || tokens[8] != "return" ||
+                !Terminator.ScoreBranch.validRange(tokens[6])) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, site)
+            val next = newBlock()
+            terminate(Terminator.ScoreBranch(StorageLayout.Scoreboard(tokens[3], tokens[4]), tokens[6],
+                tokens[1] == "unless", destination, next.id))
+            current = next
+            return true
         }
 
         private fun writeIndexed(assignment: Parser.StatementExpressionContext, suffix: Parser.VarWithSuffixContext,

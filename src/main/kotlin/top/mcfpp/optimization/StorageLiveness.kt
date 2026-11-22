@@ -41,6 +41,7 @@ internal object StorageLiveness {
             for (block in ir.blocks.asReversed()) {
                 val live = block.terminator.successors().flatMap { entries[it].orEmpty() }.toMutableSet()
                 (block.terminator as? Terminator.PresenceBranch)?.source?.let(live::add)
+                if (block.terminator is Terminator.ScoreBranch) live.addAll(ir.declarations.keys.map(::Place))
                 for ((index, instruction) in block.instructions.withIndex().reversed()) {
                     if (record(instruction)) points[block.id to index] = live.toSet()
                     when (instruction) {

@@ -150,9 +150,13 @@ internal object IRVerifier {
                 }
             }
             (block.terminator as? Terminator.PresenceBranch)?.let { branch ->
-                val field = optionalField(branch.source)
-                require(field?.optional == true && field.readable && field.type.typeId == branch.type &&
-                    branch.whenPresent != branch.whenAbsent) { "Invalid optional field branch" }
+                val testedType = if (branch.source.path.singleOrNull() == PathSegment.Index(0)) {
+                    val owner = ir.declarations[branch.source.root]?.declaredType?.let(ir.boundTypes::get)
+                    (owner as? top.mcfpp.type.MCFPPTypeWithGeneric)
+                        ?.takeIf { it is top.mcfpp.type.MCFPPListType || it is top.mcfpp.type.MCFPPImmutableListType }
+                        ?.generic?.singleOrNull()?.typeId
+                } else optionalField(branch.source)?.takeIf { it.optional && it.readable }?.type?.typeId
+                require(testedType == branch.type && branch.whenPresent != branch.whenAbsent) { "Invalid storage presence branch" }
             }
             for (construction in block.instructions.filterIsInstance<Instruction.Construct>()) {
                 val type = ir.boundTypes[construction.type] as? MCFPPDataTemplateType ?: continue
@@ -168,6 +172,9 @@ internal object IRVerifier {
                 else -> emptySet()
             }
             require(exitUses.all { it in defined }) { "Missing optimized terminator value" }
+            (block.terminator as? Terminator.ScoreBranch)?.let {
+                require(Terminator.ScoreBranch.validRange(it.range)) { "Invalid scoreboard branch range" }
+            }
         }
     }
 }

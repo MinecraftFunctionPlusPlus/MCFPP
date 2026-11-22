@@ -71,6 +71,19 @@ sealed interface Terminator {
     data class Jump(val block: Int) : Terminator
     data class Branch(val condition: ValueRef, val whenTrue: Int, val whenFalse: Int) : Terminator
     data class PresenceBranch(val source: Place, val type: TypeId, val whenPresent: Int, val whenAbsent: Int) : Terminator
+    data class ScoreBranch(val score: StorageLayout.Scoreboard, val range: String, val negated: Boolean,
+                           val whenTrue: Int, val whenFalse: Int) : Terminator {
+        internal val clause: String
+            get() = "${if (negated) "unless" else "if"} score ${score.player} ${score.objective} matches $range"
+
+        internal companion object {
+            fun validRange(range: String): Boolean {
+                val bounds = range.split("..", limit = 2)
+                return bounds.any { it.isNotEmpty() } &&
+                    bounds.all { it.toIntOrNull() != null || bounds.size == 2 && it.isEmpty() }
+            }
+        }
+    }
     data class Return(val value: ValueRef?) : Terminator
     object Unreachable : Terminator
 }
@@ -421,6 +434,7 @@ object FlowAnalysis {
             exits[id] = state
             val successors = when (val terminator = block.terminator) {
                 is Terminator.Jump -> listOf(terminator.block to state)
+                is Terminator.ScoreBranch -> listOf(terminator.whenTrue to state, terminator.whenFalse to state)
                 is Terminator.Branch -> when (if (canFoldBranch(terminator.condition)) (value(terminator.condition).value as? ValueKnowledge.Constant)?.value else null) {
                     CompilerValue.Bool(true) -> listOf(terminator.whenTrue to state)
                     CompilerValue.Bool(false) -> listOf(terminator.whenFalse to state)
@@ -431,14 +445,14 @@ object FlowAnalysis {
                     val root = state.read(Place(terminator.source.root))
                     val snapshot = (root?.value as? ValueKnowledge.Constant)?.value
                     val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
-                    val name = (terminator.source.path.single() as PathSegment.Field).name
-                    val constant = (field?.value as? ValueKnowledge.Constant)?.value ?: record?.fields?.get(name)
+                    val name = (terminator.source.path.single() as? PathSegment.Field)?.name
+                    val constant = (field?.value as? ValueKnowledge.Constant)?.value ?: name?.let { record?.fields?.get(it) }
                     val known = when {
                         !foldIntrinsics || symbols[terminator.source.root]?.forceRuntime == true -> Presence.Unknown
                         field?.presence == Presence.Absent -> Presence.Absent
                         constant == CompilerValue.NullValue || (constant as? CompilerValue.Typed)?.payload == CompilerValue.NullValue -> Presence.Absent
                         field?.presence == Presence.Present || constant != null -> Presence.Present
-                        record != null -> Presence.Absent
+                        record != null && name != null -> Presence.Absent
                         else -> Presence.Unknown
                     }
                     buildList {

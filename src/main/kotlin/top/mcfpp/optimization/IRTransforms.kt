@@ -49,6 +49,7 @@ internal open class IRTransform {
         is Terminator.Jump -> t.copy(block = block(t.block))
         is Terminator.Branch -> t.copy(condition = ref(t.condition), whenTrue = block(t.whenTrue), whenFalse = block(t.whenFalse))
         is Terminator.PresenceBranch -> t.copy(source = place(t.source), whenPresent = block(t.whenPresent), whenAbsent = block(t.whenAbsent))
+        is Terminator.ScoreBranch -> t.copy(whenTrue = block(t.whenTrue), whenFalse = block(t.whenFalse))
         is Terminator.Return -> t.copy(value = t.value?.let(::ref))
         Terminator.Unreachable -> t
     }
@@ -101,6 +102,7 @@ internal fun Terminator.successors(): List<Int> = when (this) {
     is Terminator.Jump -> listOf(block)
     is Terminator.Branch -> listOf(whenTrue, whenFalse)
     is Terminator.PresenceBranch -> listOf(whenPresent, whenAbsent)
+    is Terminator.ScoreBranch -> listOf(whenTrue, whenFalse)
     else -> emptyList()
 }
 

@@ -106,7 +106,7 @@ internal object LoopReturns {
     private fun canMove(line: String, owner: String) =
         !line.trimStart().startsWith('$') && '\n' !in line && '\r' !in line && owner !in line
 
-    private fun hasReturn(tokens: List<String>): Boolean = when (tokens.firstOrNull()) {
+    internal fun hasReturn(tokens: List<String>): Boolean = when (tokens.firstOrNull()) {
         "return" -> true
         "execute" -> executeReturnSites(tokens).isNotEmpty()
         else -> false

@@ -2,6 +2,7 @@ package top.mcfpp.test
 
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
+import top.mcfpp.analysis.Terminator
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -160,14 +161,14 @@ class LoopIRTest {
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val helpers = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
-        val loops = helpers.filter { it.identifier.startsWith("loop_header_") }.map { it.commands.analyzeAll() }
-        val exitChecks = loops.map { body ->
-            body.filter { "matches 0 run return 0" in it || "matches 2 run return 2" in it }
-                .map { if ("matches 0" in it) 0 else 2 }
-        }
-        assertEquals(listOf(emptyList(), listOf(0), listOf(2)), exitChecks.sortedBy { it.firstOrNull() ?: -1 }, loops.toString())
-        assertTrue(loops.any { body -> body.any { it.startsWith("function default.test:loop_body_") } })
-        assertTrue(helpers.none { it.identifier.startsWith("loop_step_") })
+        val stop = assertNotNull(helpers.single { it.identifier == "stopWithCommand" }.typedIR)
+        val condition = stop.blocks.map { it.terminator }.filterIsInstance<Terminator.ScoreBranch>().single()
+        assertEquals("if score run mcfpp_default matches 1", condition.clause)
+        for (name in listOf("skipSecond", "returnSecond"))
+            assertNotNull(helpers.single { it.identifier == name }.typedIR)
+        val commands = helpers.flatMap { it.commands.analyzeAll() }
+        assertTrue(commands.any { it.startsWith("execute if score run mcfpp_default matches 1 run return run function") })
+        assertTrue(commands.none { "matches 0 run return 0" in it || "matches 2 run return 2" in it })
         val main = helpers.single { it.identifier == "main" }
         val machine = execute(main)
         assertEquals(8, machine.read(main.scope.getVar("normal") as MCInt))
@@ -186,9 +187,16 @@ class LoopIRTest {
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
-        val header = functions.single { it.identifier.startsWith("loop_header_") }.commands.analyzeAll()
+        val total = functions.single { it.identifier == "total" }
+        val headerFunction = functions.single { function ->
+            function.parent.singleOrNull() === total && function.commands.analyzeAll().any {
+                it.startsWith("execute unless data") && "[0] run return run function " in it
+            }
+        }
+        val header = headerFunction.commands.analyzeAll()
         assertTrue(header.any { it.startsWith("data remove storage") && it.endsWith("[0]") }, header.toString())
-        assertTrue(functions.none { it.identifier.startsWith("loop_body_") })
+        assertTrue(header.any { " += " in it }, header.toString())
+        assertTrue(header.last() == "return run function ${headerFunction.namespaceID}", header.toString())
         val main = functions.single { it.identifier == "main" }
         assertEquals(6, execute(main).read(main.scope.getVar("result") as MCInt))
     }

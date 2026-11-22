@@ -29,6 +29,7 @@ import top.mcfpp.optimization.RuntimeValues
 import top.mcfpp.command.CommandTag
 import top.mcfpp.optimization.references
 import top.mcfpp.optimization.resultReferences
+import top.mcfpp.optimization.successors
 import top.mcfpp.type.*
 import top.mcfpp.util.TempPool
 
@@ -819,8 +820,9 @@ internal class PrimitiveBackend(
             val symbol = bindings.symbols[parameter.identifier] ?: continue
             if (symbol.declaredType == int || symbol.declaredType == bool) scorePlaces.add(Place(symbol.id))
         }
-        if (reachable.any { block -> block.instructions.any { it is Instruction.RawCommand || it is Instruction.Call && it.effect == Effect.Unknown } }) {
-            // Raw commands can observe any physical register and have unknown writes.
+        if (reachable.any { block -> block.terminator is Terminator.ScoreBranch ||
+                block.instructions.any { it is Instruction.RawCommand || it is Instruction.Call && it.effect == Effect.Unknown } }) {
+            // Source commands can observe physical registers.
             storagePlaces.addAll(symbols.values.map { Place(it.id) })
         }
         // Values read without a full constant, and values crossing a conditional write,
@@ -845,6 +847,7 @@ internal class PrimitiveBackend(
 
     fun generate() {
         val reachable = ir.blocks.filter { it.id in facts.entries }
+        val supportsReturn = top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun == true
         if (top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionMacros != true &&
             reachable.any { block ->
                 blockId = block.id
@@ -881,7 +884,20 @@ internal class PrimitiveBackend(
             helperScope!!.addFunction(destination, false)
         }
         val hasControlFlow = ir.blocks.size > 1
-        val supportsReturn = top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.functionReturnRun == true
+        val inlineLoopBodies = if (supportsReturn && !Project.config.debugInfo &&
+            Project.config.optimization.enabled(PassIds.CONTROL)) {
+            val blocks = reachable.associateBy { it.id }
+            val predecessors = reachable.flatMap { it.terminator.successors() }.groupingBy { it }.eachCount()
+            reachable.mapNotNull { header ->
+                val condition = header.terminator as? Terminator.PresenceBranch ?: return@mapNotNull null
+                if (condition.source.path.singleOrNull() != PathSegment.Index(0) || condition.whenAbsent !in blocks)
+                    return@mapNotNull null
+                val body = blocks[condition.whenPresent] ?: return@mapNotNull null
+                if (body.id == header.id || predecessors[body.id] != 1 || body.terminator != Terminator.Jump(header.id) ||
+                    body.instructions.any { it is Instruction.RawCommand }) return@mapNotNull null
+                header.id to body.id
+            }.toMap()
+        } else emptyMap()
         val exits = mutableListOf<Function.FrameExit>()
         var scratchInitialization: Int? = null
         scratchReferenced = false
@@ -1175,6 +1191,8 @@ internal class PrimitiveBackend(
                     when {
                         present !in destinations -> jump(absent)
                         absent !in destinations -> jump(present)
+                        block.id in inlineLoopBodies -> emit(Command("execute unless data").build(path(terminator.source).toCommandPart())
+                            .build("run return run function ${destinations.getValue(absent).namespaceID}"))
                         supportsReturn -> {
                             emit(Command("execute if data").build(path(terminator.source).toCommandPart())
                                 .build("run return run function ${destinations.getValue(present).namespaceID}"))
@@ -1188,6 +1206,11 @@ internal class PrimitiveBackend(
                             guardedBranch(condition, present, absent)
                         }
                     }
+                }
+                is Terminator.ScoreBranch -> {
+                    check(supportsReturn) { "Raw scoreboard loop control requires function return commands" }
+                    commands += "execute ${terminator.clause} run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
+                    jump(terminator.whenFalse)
                 }
                 is Terminator.Return -> {
                     terminator.value?.let { value ->
@@ -1223,6 +1246,11 @@ internal class PrimitiveBackend(
                 }
                 Function.addCommand(command)
             } }
+        }
+        for ((header, body) in inlineLoopBodies) {
+            val absorbed = destinations.getValue(body)
+            destinations.getValue(header).commands.addAll(absorbed.commands)
+            requireNotNull(helperScope).removeFunction(absorbed)
         }
         // Use the generated addresses across every block, including macro arguments. A raw
         // observer may address the scratch compound even when the typed body does not use it.

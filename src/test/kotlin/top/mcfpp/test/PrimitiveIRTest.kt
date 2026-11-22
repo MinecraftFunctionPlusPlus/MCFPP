@@ -231,6 +231,32 @@ class PrimitiveIRTest {
         assertEquals(0, machine.stackDepth)
     }
 
+    @Test fun foreachTraversesACopyAndContinuesOrBreaksWithoutChangingIterationOrder() {
+        for (version in listOf("1.20.1", "26.3")) {
+            MCFPPStringTest.readFromString("""
+                func main() {
+                    external items: list<int> = [1, 2, 3, 4];
+                    external sum = 0;
+                    for (item: items) {
+                        if (item == 2) continue;
+                        if (item == 4) break;
+                        if (item == 1) { items[2] = 99; }
+                        sum += item;
+                    }
+                    external changed = items[2];
+                }
+            """.trimIndent(), version = version)
+            assertEquals(0, Project.errorCount, version)
+            val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+            val ir = assertNotNull(main.typedIR)
+            assertTrue(ir.blocks.any { it.terminator is top.mcfpp.analysis.Terminator.PresenceBranch })
+            val machine = executePublishedFunctions(main)
+            assertEquals(4, machine.read(main.scope.getVar("sum") as MCInt), version)
+            assertEquals(99, machine.read(main.scope.getVar("changed") as MCInt), version)
+            assertEquals(0, machine.stackDepth)
+        }
+    }
+
     @Test fun indexedReceiverFieldsReadAndWriteThroughTheSameCapturedIndex() {
         MCFPPStringTest.readFromString("""
             data Gauge {

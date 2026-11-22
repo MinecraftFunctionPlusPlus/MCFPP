@@ -317,6 +317,7 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
             for (block in current.blocks.asReversed()) {
                 val live = block.terminator.successors().flatMap { incoming[it].orEmpty() }.toMutableSet().apply {
                     if (block.terminator is Terminator.Return) addAll(observable.map(::Place))
+                    if (block.terminator is Terminator.ScoreBranch) addAll(current.declarations.keys.map(::Place))
                     (block.terminator as? Terminator.PresenceBranch)?.source?.let(::add)
                 }
                 val instructions = mutableListOf<Instruction>()
