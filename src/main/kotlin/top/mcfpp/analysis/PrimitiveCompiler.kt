@@ -164,11 +164,12 @@ object PrimitiveCompiler {
         }
     }
 
-    private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? {
+    private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         if (function.ownerType != OwnerType.NONE || function.caller !== MCFPPPrivateType.Void ||
-            function.contextParams.isNotEmpty() || function.readOnlyParams.isNotEmpty() ||
+            function.contextParams.isNotEmpty() || function.readOnlyParams.size != readonlyCount ||
+            function.readOnlyParams.any { it.type !in scalarTypes } ||
             function.normalParams.any { it.type !in scalarTypes } ||
             function.returnType !== MCFPPPrivateType.Void && function.returnType !in scalarTypes ||
             EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
@@ -1550,9 +1551,11 @@ object PrimitiveCompiler {
                 else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             }
             val target = when (selected) {
-                is ParameterMatcher.TypeSelection.Selected -> if (readonlyArgs == null) selected.function else {
-                    val prototype = selected.function as? GenericFunction ?: unsupported(Fallback.GENERIC_CALL, context)
-                    genericBodies.bind(prototype, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
+                is ParameterMatcher.TypeSelection.Selected -> when (val declaration = selected.function) {
+                    is GenericFunction -> if (readonlyArgs == null) declaration else
+                        genericBodies.bind(declaration, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
+                    is NativeFunction -> declaration
+                    else -> declaration.also { if (readonlyArgs != null) unsupported(Fallback.GENERIC_CALL, context) }
                 }
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid(ParameterMatcher.ambiguity(name.second, selected.functions))
                 ParameterMatcher.TypeSelection.Missing -> {
@@ -1598,7 +1601,16 @@ object PrimitiveCompiler {
                 instructions += Instruction.Convert(result, value, type, place)
                 return ValueRef.Result(type, result)
             }
-            callSignatureFallback(target, receiver != null)?.let { unsupported(it, context) }
+            val nativeReadonly = if (target is NativeFunction && readonlyArgs != null) {
+                if (target.readOnlyParams.size != readonlyArgs.size) unsupported(Fallback.DEFAULT_ARGUMENT, context)
+                target.readOnlyParams.zip(readonlyArgs).map { (parameter, argument) ->
+                    val constant = argument.constant as CompilerValue.Typed
+                    if (constant.type != parameter.type.typeId) unsupported(Fallback.GENERIC_CALL, context)
+                    register(parameter.type)
+                    ValueRef.Constant(constant.type, constant.payload)
+                }
+            } else emptyList()
+            callSignatureFallback(target, receiver != null, nativeReadonly.size)?.let { unsupported(it, context) }
             target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
@@ -1628,7 +1640,7 @@ object PrimitiveCompiler {
             val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
             val writeback = receiverDestination?.takeIf { exploratory || receiverEffect is Effect.Writes }
             instructions += Instruction.Call(result, target.declarationId, args, effect, type,
-                provisional, resultPlace, receiver, writeback)
+                provisional, resultPlace, receiver, writeback, nativeReadonly)
             if (writeback != null && receiverEffect is Effect.Writes) runtimeSymbols.add(writeback.root)
             if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null

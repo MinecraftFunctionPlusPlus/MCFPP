@@ -676,6 +676,7 @@ internal class PrimitiveBackend(
         check(!instruction.provisional) { "An unresolved call cannot reach command generation" }
         val target = callTarget(instruction)
         if (target is NativeFunction) return callNative(instruction, target)
+        check(instruction.nativeReadonly.isEmpty()) { "An ordinary call cannot carry native readonly arguments" }
         if (target.typedIR == null && target.hasBody && !target.bodyCompiled && !target.bodyBeingCompiled)
             target.compileBody()
         if (target.backendValid == false) return false
@@ -729,6 +730,13 @@ internal class PrimitiveBackend(
 
     private fun callNative(instruction: Instruction.Call, target: NativeFunction): Boolean {
         val id = callNumber++
+        check(target.readOnlyParams.size == instruction.nativeReadonly.size)
+        val readonly = linkedMapOf<String, Var<*>>()
+        target.readOnlyParams.zip(instruction.nativeReadonly).forEach { (parameter, value) ->
+            check(parameter.type.typeId == value.type)
+            val literal = StorageAccess.literal(parameter.type, value.value, types = types)
+            readonly[parameter.identifier] = requireNotNull(StorageAccess.freezeReadonly(literal, parameter.identifier))
+        }
         val arguments = linkedMapOf<String, Var<*>>()
         target.normalParams.zip(instruction.arguments).forEach { (parameter, value) ->
             val adapter = parameter.type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
@@ -749,7 +757,7 @@ internal class PrimitiveBackend(
         destination.commands = commands
         try {
             val result = destination.runInFunction {
-                val returned = target.invokeCompleteArguments(linkedMapOf(), arguments, null)
+                val returned = target.invokeCompleteArguments(readonly, arguments, null)
                 if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
                 returned
             }

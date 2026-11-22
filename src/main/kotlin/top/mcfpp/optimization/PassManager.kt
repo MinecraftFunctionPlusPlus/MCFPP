@@ -107,6 +107,12 @@ internal object IRVerifier {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
             for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
+                if (call.nativeReadonly.isNotEmpty()) {
+                    require(call.receiver == null && call.effect == Effect.ReadsRuntime &&
+                        call.nativeReadonly.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {
+                        "Invalid readonly native call"
+                    }
+                }
                 call.receiver?.let { receiver ->
                     require(ir.boundTypes[receiver.type] is MCFPPDataTemplateType && call.effect != Effect.Unknown &&
                         (call.effect is Effect.Writes) == (call.receiverDestination != null)) {

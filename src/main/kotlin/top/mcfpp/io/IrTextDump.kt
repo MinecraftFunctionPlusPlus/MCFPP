@@ -105,6 +105,8 @@ internal object IrTextDump {
                         is Instruction.View -> "%${instruction.result} = ${value(instruction.value)}"
                         is Instruction.Construct -> "%${instruction.result} = construct ${type(instruction.type)} at ${place(instruction.place)} ${instruction.parts.entries.joinToString { "${it.key}=${value(it.value)}" }}"
                         is Instruction.Call -> result(instruction.result) + "call ${functions[instruction.declaration] ?: symbol(instruction.declaration)}(${instruction.arguments.joinToString(transform = ::value)})" +
+                            instruction.nativeReadonly.takeIf { it.isNotEmpty() }
+                                ?.joinToString(prefix = " readonly=<", postfix = ">", transform = ::value).orEmpty() +
                             instruction.receiver?.let { " receiver=${value(it)}" }.orEmpty() +
                             instruction.receiverDestination?.let { " writeback=${place(it)}" }.orEmpty() + " effect=${instruction.effect.javaClass.simpleName}"
                         is Instruction.RawCommand -> "command " + buildString {
