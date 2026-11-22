@@ -24,6 +24,28 @@ class EntityContextTeleportTest {
     private val exampleNamespace = "example.entitycontext"
 
     @Test
+    fun literalTeleportOperandsAndResultUseTypedIr() = compile(source = """
+        namespace example.entitycontext
+        import mcfpp.minecraft.std:*
+        func main() {
+            var moved = tp(@a, 1 2 3)
+            if (moved.result == 2 && moved.success) {
+                /say moved
+            }
+        }
+    """.trimIndent()) { main, functions ->
+        assertNotNull(main.typedIR)
+        val entities = listOf("Alice", "Bob").map { name ->
+            ContextEntity(name, "minecraft:player", position = originalPosition, rotation = originalRotation)
+        }
+        val machine = execute(main, functions, entities, "Alice")
+        assertEquals(listOf("Alice", "Bob"), machine.teleports.map { it.target })
+        assertEquals(List(2) { ContextPosition(1.0, 2.0, 3.0) }, machine.teleports.map { it.to })
+        assertEquals(listOf("moved"), machine.messages)
+        assertCleanFrame(machine)
+    }
+
+    @Test
     fun originalExampleExportsAndTeleportsOnlyDirectPassengers() = compile(
         artifact = Path.of("build/entity-context/final-example")) { main, functions ->
         val initial = tree()
@@ -121,7 +143,8 @@ class EntityContextTeleportTest {
         assertEquals(1, machine.stackDepth)
     }
 
-    private fun compile(entry: String = "main", artifact: Path? = null, action: (Function, Map<String, List<String>>) -> Unit) {
+    private fun compile(entry: String = "main", artifact: Path? = null, source: String? = null,
+                        action: (Function, Map<String, List<String>>) -> Unit) {
         val config = Project.config
         val ignored = CompileSettings.ignoreStdLib
         val debug = CompileSettings.isDebug
@@ -129,7 +152,7 @@ class EntityContextTeleportTest {
         try {
             Project.config = ProjectConfig().apply { includes = arrayListOf() }
             CompileSettings.ignoreStdLib = false
-            val program = Files.readString(example)
+            val program = source ?: Files.readString(example)
             MCFPPStringTest.readFromString(program, version = "26.3")
             assertEquals(0, Project.errorCount, "The shipped example must compile with the actual bundled standard library")
             val main = GlobalScope.localNamespaces.getValue(exampleNamespace).scope.functions.getValue(entry).single()

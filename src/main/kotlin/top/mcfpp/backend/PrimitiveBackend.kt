@@ -766,6 +766,11 @@ internal class PrimitiveBackend(
             readonly[parameter.identifier] = requireNotNull(StorageAccess.freezeReadonly(literal, parameter.identifier))
         }
         fun argument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
+            if (type == MCFPPBaseType.Pos3 || type is top.mcfpp.type.MCFPPEntityType) {
+                check(value is ValueRef.Constant) { "A compile-time command operand requires a complete snapshot" }
+                val snapshot = CompilerValue.Typed(type.typeId, value.value)
+                return requireNotNull(StorageAccess.restore(type, snapshot, name, types))
+            }
             val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
             val known = constant(value)
             if (known != null && !runtime(value)) {

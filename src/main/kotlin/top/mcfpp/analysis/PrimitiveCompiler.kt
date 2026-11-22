@@ -127,7 +127,7 @@ object PrimitiveCompiler {
     private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
         function.actualCallBody && function.normalParams.any { parameter ->
-            function.scope.vars[parameter.identifier]?.let { value ->
+            !boundContextParameter(function, parameter.identifier) && function.scope.vars[parameter.identifier]?.let { value ->
                 top.mcfpp.core.lang.context.ContextBorrowing.provenance(value).isNotEmpty()
             } == true
         } -> Fallback.CONTEXT_PARAMETER
@@ -184,6 +184,8 @@ object PrimitiveCompiler {
     private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0,
                                       explicitStatic: Boolean = false): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
+        if (literalTeleport(function) && !acceptsReceiver && readonlyCount == 0 &&
+            function.contextParams.isEmpty() && supportedType(function.returnType)) return null
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
         val types = scalarTypes + MCFPPBaseType.JsonText
@@ -203,6 +205,10 @@ object PrimitiveCompiler {
 
     private fun conversion(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
+
+    private fun literalTeleport(function: Function) = function is NativeFunction &&
+        function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
+        function.javaMethod.name == "teleportEntitiesToPosition"
 
     private fun lower(context: Parser.CurlBlockContext, lowering: Lowering): List<String> {
         context.statement().forEach(lowering::statement)
@@ -1634,6 +1640,19 @@ object PrimitiveCompiler {
             }
         }
 
+        private fun teleportOperand(argument: Parser.ExpressionContext, index: Int): ValueRef.Constant? {
+            var syntax: ParserRuleContext = argument
+            while (syntax !is Parser.ValueContext) {
+                syntax = syntax.children?.singleOrNull() as? ParserRuleContext ?: return null
+            }
+            val expectedLiteral = if (index == 0) syntax.TargetSelector() != null else syntax.coordinate() != null
+            if (!expectedLiteral) return null
+            val bound = DeclarationBinding(function, emptyMap()).value(syntax)
+            val constant = bound.constant as? CompilerValue.Typed ?: return null
+            types[bound.type.typeId] = bound.type
+            return ValueRef.Constant(constant.type, constant.payload)
+        }
+
         private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null,
                          staticOwner: DataTemplate? = null): ValueRef {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
@@ -1680,7 +1699,10 @@ object PrimitiveCompiler {
             if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
                     candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
                 }) unsupported(Fallback.UNSUPPORTED_CALL, context)
+            val hasTeleportCandidate = rawArgs.size == 2 && candidateFunctions.any(::literalTeleport)
             val args = rawArgs.mapIndexed { index, argument ->
+                if (hasTeleportCandidate)
+                    teleportOperand(argument, index)?.let { return@mapIndexed it }
                 val targets = candidateFunctions.filter { candidate ->
                     rawArgs.size <= candidate.normalParams.size && candidate.normalParams.drop(rawArgs.size).all { it.hasDefault }
                 }.mapNotNull { it.normalParams.getOrNull(index)?.type }.distinctBy { it.typeId }
@@ -1777,7 +1799,11 @@ object PrimitiveCompiler {
             if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId)
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
-            target.normalParams.forEach { register(it.type) }
+            if (literalTeleport(target)) {
+                if (args.size != 2 || args.any { it !is ValueRef.Constant } ||
+                    types[args[0].type] !is MCFPPEntityType || args[1].type != MCFPPBaseType.Pos3.typeId)
+                    unsupported(Fallback.NATIVE_FUNCTION, context)
+            } else target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
                 val constant = (parameter.defaultSyntax()?.let {
