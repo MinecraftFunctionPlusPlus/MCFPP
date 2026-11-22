@@ -46,9 +46,11 @@ class PrimitiveIRTest {
                 var count: int
                 new(count: int) { return { count } }
             }
+            func readCounter(counter: Counter): int { return counter.count }
             func main() {
                 external count = 9
                 var counter = Counter(count)
+                external observed = readCounter(counter)
                 /data modify storage fixture:factories counter set from storage mcfpp:system stack_frame[0].counter
             }
         """.trimIndent(), version = "26.3")
@@ -56,11 +58,13 @@ class PrimitiveIRTest {
         val scope = GlobalScope.localNamespaces.getValue("default.test").scope
         val main = scope.functions.getValue("main").single()
         val target = scope.template.getValue("Counter").scope.functions.getValue("new").single()
-        val call = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
-            .filterIsInstance<Instruction.Call>().single()
-        assertEquals(target.declarationId, call.declaration)
+        val readCounter = scope.functions.getValue("readCounter").single()
+        assertNotNull(readCounter.typedIR)
+        val calls = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>()
+        assertEquals(listOf(target.declarationId, readCounter.declarationId), calls.map { it.declaration })
         val machine = execute(main)
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(9), machine.readNbt("fixture:factories", "counter.count"))
+        assertEquals(9, machine.read(main.scope.getVar("observed") as MCInt))
     }
 
     @Test fun aFreshRecordTemplateViewPreservesItsPayloadAndLexicalScopes() {

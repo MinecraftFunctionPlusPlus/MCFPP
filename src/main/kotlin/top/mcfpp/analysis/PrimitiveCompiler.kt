@@ -29,6 +29,7 @@ import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.Generic
 import top.mcfpp.model.Member
+import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
@@ -96,7 +97,7 @@ object PrimitiveCompiler {
     }
 
     private fun parameterType(function: Function, type: MCFPPType): Boolean =
-        supportedType(type) || function is TemplateFactory && runtimeEnum(type)
+        supportedType(type) || function is TemplateFactory && runtimeEnum(type) || nominalShape(type) != null
 
     private fun runtimeEnum(type: MCFPPType): Boolean = type is MCFPPEnumType && type.hasRuntimeRepresentation
 
@@ -106,7 +107,9 @@ object PrimitiveCompiler {
     }
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
-        if (!TemplateLiteralSupport.isTemplateLiteralType(type) || !type.hasRuntimeRepresentation) return null
+        if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
+            type.template is GenericDataTemplate || type.template.isEntityTemplate || !type.hasRuntimeRepresentation
+        ) return null
         return TypeCompositions.objectShape(type)?.takeIf { shape ->
             shape.fields.all { (supportedType(it.type) || runtimeEnum(it.type)) && it.kind == ObjectMemberKind.VAR }
         }
@@ -510,7 +513,7 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard && nominalShape(type) == null)
+            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard)
                 unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
@@ -662,15 +665,10 @@ object PrimitiveCompiler {
             if (initializerFields == null) {
                 val owner = requireNotNull(receiver)
                 val type = types.getValue(owner.declaredType) as MCFPPDataTemplateType
-                val field = type.instanceFields.firstOrNull { it.identifier == name }
-                    ?: unsupported(Fallback.MEMBER_ACCESS, selected)
-                val accessor = type.template.scope.getProperty(name)
-                if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC ||
-                    accessor != null && accessor.accessor !is SimpleAccessor ||
-                    selected.identifierSuffix().isNotEmpty() ||
+                if (selected.identifierSuffix().isNotEmpty() ||
                     node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }
                 ) unsupported(Fallback.MEMBER_ACCESS, selected)
-                return read(Location(place(owner).field(name)), register(field.type).typeId, selected)
+                return readTemplateField(location(owner), type, name, selected)
             }
             val symbol = fields[name] ?: if (name in initializerFields.expressions)
                 invalid("Cannot infer field '$name' before its initializer is evaluated (forward or self reference)") else unsupported(Fallback.MEMBER_ACCESS, node)
@@ -1424,6 +1422,11 @@ object PrimitiveCompiler {
         private fun projection(source: ValueRef, context: Parser.VarWithSuffixContext): ValueRef {
             val receiver = boundValue(source)
             val name = context.Identifier().text
+            val declared = types[receiver.type]
+            if (declared is MCFPPDataTemplateType && nominalShape(declared) != null) {
+                val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                return indexed(context, initialValue = readTemplateField(location, declared, name, context))
+            }
             if (name !in setOf("keys", "keyValueSet")) unsupported(Fallback.MEMBER_ACCESS, context)
             val container = if (receiver.type == any) {
                 if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a map projection")
@@ -1437,6 +1440,16 @@ object PrimitiveCompiler {
             val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
             instructions += Instruction.MapProjection(result, place, location, type, dictionary)
             return indexed(context, initialValue = ValueRef.Result(type, result))
+        }
+
+        private fun readTemplateField(location: Location, type: MCFPPDataTemplateType, name: String, site: ParserRuleContext): ValueRef {
+            val field = type.instanceFields.firstOrNull { it.identifier == name }
+                ?: unsupported(Fallback.MEMBER_ACCESS, site)
+            val property = type.template.scope.getProperty(name)
+            if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC ||
+                property != null && property.accessor !is SimpleAccessor
+            ) unsupported(Fallback.MEMBER_ACCESS, site)
+            return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site)
         }
         private fun member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
             val receiver = boundValue(source)
