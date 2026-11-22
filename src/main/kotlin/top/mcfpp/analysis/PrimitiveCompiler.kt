@@ -24,6 +24,7 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.debug.PrimitiveDebugSite
+import top.mcfpp.io.FunctionInventory
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.mni.expand.MacroCallPipeline
@@ -93,7 +94,7 @@ object PrimitiveCompiler {
         function.normalParams.any { !parameterType(function, it.type) || it.type is MCFPPObjectType } ||
             function.returnType is MCFPPObjectType ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) &&
-            factoryShape(function, function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
+            nominalShape(function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
     }
 
@@ -101,11 +102,6 @@ object PrimitiveCompiler {
         supportedType(type) || function is TemplateFactory && runtimeEnum(type) || nominalShape(type) != null
 
     private fun runtimeEnum(type: MCFPPType): Boolean = type is MCFPPEnumType && type.hasRuntimeRepresentation
-
-    private fun factoryShape(function: Function, type: MCFPPType): MCFPPObjectType? {
-        if (function !is TemplateFactory || type != function.returnType) return null
-        return nominalShape(type)
-    }
 
     private fun nominalShape(type: MCFPPType): MCFPPObjectType? {
         if (type !is MCFPPDataTemplateType || !TemplateLiteralSupport.isTemplateLiteralType(type) ||
@@ -389,7 +385,7 @@ object PrimitiveCompiler {
         val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
             lowering.debugSites, lowering.debugExits)
         val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
-            functions().first { it.declarationId == id }
+            FunctionInventory.all().first { it.declarationId == id }
         }
         backend.prepareLayout()
         if (valid) function.pendingBackend = { function.runInFunction { backend.generate() } }
@@ -932,16 +928,21 @@ object PrimitiveCompiler {
                 return
             }
             context.returnStatement()?.let {
+                val target = function.returnType
+                val nominal = nominalShape(target) != null
                 val value = it.expression()?.let { node ->
                     val previous = expectedLiteral
-                    if (function is TemplateFactory) expectedLiteral = literalToken(node)?.let { it to function.returnType }
+                    if (nominal) expectedLiteral = literalToken(node)?.let { it to target }
                     val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
                     checkOrdinary(value)
-                    promote(value, function.returnType.typeId)
+                    promote(value, target.typeId)
                 }
-                if (function.returnType === MCFPPPrivateType.Void && value != null ||
-                    value != null && value.type != function.returnType.typeId && function.returnType.typeId !in erased &&
-                    !(exploratory && value.type == any)) invalid("Return type mismatch")
+                if (value != null) {
+                    val compatible = nominal && types[value.type]?.let { TypeRelations.isSubtype(it, target) } == true
+                    if (target === MCFPPPrivateType.Void ||
+                        value.type != target.typeId && target.typeId !in erased && !(exploratory && value.type == any) && !compatible
+                    ) invalid("Return type mismatch")
+                }
                 terminate(Terminator.Return(value)); return
             }
             context.controlStatement()?.let {
@@ -1204,10 +1205,12 @@ object PrimitiveCompiler {
         private fun objectLiteral(node: ParserRuleContext, entries: List<Pair<String, ParserRuleContext>>): ValueRef {
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
             val dictionary = expected as? MCFPPDictType
-            val factory = expected?.let { factoryShape(function, it) }
-            if (expected != null && factory == null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected))
+            val nominal = (expected as? MCFPPDataTemplateType)?.takeIf { type ->
+                !type.template.isAbstract && type.template.annotations.none { it is NoInstance }
+            }?.let(::nominalShape)
+            if (expected != null && nominal == null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected))
                 unsupported(Fallback.TEMPLATE_LITERAL, node)
-            val contracts = (factory ?: expected?.let(TypeCompositions::objectShape))?.fieldsByName.orEmpty()
+            val contracts = (nominal ?: expected?.let(TypeCompositions::objectShape))?.fieldsByName.orEmpty()
             val parts = entries.associate { (name, child) ->
                 val previous = expectedLiteral
                 val target = dictionary?.generic?.single() ?: contracts[name]?.type
@@ -1226,14 +1229,14 @@ object PrimitiveCompiler {
                 PathSegment.Field(name) as PathSegment to assigned
             }
             val descriptor = when {
-                factory != null -> {
-                    val missing = factory.fields.filter { !it.optional && PathSegment.Field(it.name) !in parts }
+                nominal != null -> {
+                    val missing = nominal.fields.filter { !it.optional && PathSegment.Field(it.name) !in parts }
                     if (missing.isNotEmpty())
-                        invalid("Missing required fields ${missing.joinToString { it.name }} for '${expected!!.typeName}'")
+                        invalid("Missing required fields ${missing.joinToString { it.name }} for '${expected.typeName}'")
                     for ((name, contract) in contracts) {
                         val part = parts[PathSegment.Field(name)] ?: continue
                         val actual = types[part.type] ?: invalid("A void expression cannot initialize an object field")
-                        if (!(exploratory && part.type == any) && !TypeRelations.isSubtype(actual, contract.type))
+                        if (!(exploratory && part.type == any) && TypeRelations.resolveImplicitConversion(actual, contract.type) == null)
                             invalid("Field '$name' expects '${contract.type.typeName}', found '${actual.typeName}'")
                     }
                     expected

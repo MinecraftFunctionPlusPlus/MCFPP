@@ -17,6 +17,34 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun templateLiteralsUseTheDeclaredTypeForLocalsAndFunctionReturns() {
+        MCFPPStringTest.readFromString("""
+            data Payload {
+                var label: string
+                var values: list<int>?
+            }
+            func make(label: string): Payload { return {label} }
+            func main() {
+                var seed: Payload = {label: "seed", values: [2, 9]}
+                var result = make(seed.label)
+                /data modify storage fixture:templates result set from storage mcfpp:system stack_frame[0].result
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val templateType = scope.template.getValue("Payload").getType().typeId
+        val main = scope.functions.getValue("main").single()
+        for (function in listOf(main, scope.functions.getValue("make").single())) {
+            val record = assertNotNull(function.typedIR).blocks.flatMap { it.instructions }
+                .filterIsInstance<Instruction.Construct>().single { it.type == templateType }
+            assertTrue(record.parts.isNotEmpty())
+        }
+        val machine = execute(main)
+        val record = machine.readNbt("fixture:templates", "result") as top.mcfpp.nbt.tags.CompoundTag
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("seed"), record["label"])
+        assertEquals(null, record["values"])
+    }
+
     @Test fun stringDefaultsAndNativeCallsShareTheTypedCallingConvention() {
         MCFPPStringTest.readFromString("""
             func report(message: string = "ready"): string {

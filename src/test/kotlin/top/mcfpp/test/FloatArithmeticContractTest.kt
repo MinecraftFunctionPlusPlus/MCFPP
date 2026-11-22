@@ -73,7 +73,7 @@ class FloatArithmeticContractTest {
                 val entry = GlobalScope.localNamespaces.values.flatMap { it.scope.functions.values.flatten() }.single { it.identifier == "main" }
                 val observe = if (ir) (if (fresh) GlobalScope.libNamespaces else GlobalScope.localNamespaces).getValue("fixture.floats").scope.functions.getValue("observe").single()
                     else (entry.scope.getVar("box") as DataTemplateObject).templateType.scope.functions.getValue("observe").single()
-                if (ir) assertNotNull(observe.typedIR) else assertNull(observe.typedIR)
+                assertNotNull(observe.typedIR)
                 assertTrue(observe.compiledFunctions.isEmpty())
                 if (version != "26.3") assertTrue(Project.modules.single { it.id == "stdlib" }
                     .packages.entries.single { it.key.id == "math.float" }.value)

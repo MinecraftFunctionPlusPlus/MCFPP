@@ -433,7 +433,7 @@ class NumericConversionContractTest {
             val entry=GlobalScope.localNamespaces.values.flatMap {it.scope.functions.values.flatten()}.single {it.identifier=="main"}
             val observe=if(ir) (if(fresh)GlobalScope.libNamespaces else GlobalScope.localNamespaces).getValue("fixture.floatbounds").scope.functions.getValue("observe").single()
                 else (entry.scope.getVar("box") as DataTemplateObject).templateType.scope.functions.getValue("observe").single()
-            if(ir) assertNotNull(observe.typedIR) else assertNull(observe.typedIR)
+            assertNotNull(observe.typedIR)
             val machine=execute(output.resolve("float-bounds-$ir-$fold-$fresh"),entry.namespaceID.toString())
             assertEquals(6,machine.failedComputations.size,"Each of the two invalid inputs fails all three actual from_float commands")
             assertTrue(machine.failedComputations.all {it.contains("compute default integer")&&it.contains("minecraft:from_float")})

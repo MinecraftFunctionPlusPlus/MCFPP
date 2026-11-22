@@ -41,6 +41,7 @@ internal object FunctionInventory {
                 return
             }
             value.scope.forEachFunction(::function)
+            value.scope.operators.values.forEach { overloads -> overloads.values.forEach(::function) }
             if (value is DataTemplate) {
                 value.constructors.forEach(::function)
                 value.companionObject?.let(::compound)

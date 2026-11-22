@@ -185,7 +185,7 @@ class ConstructorExecutionTest {
                 /say unreachable
             }
         """)
-        assertNull(main.typedIR)
+        assertNotNull(main.typedIR)
         assertNull(GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("choose").single().typedIR)
         val machine = execute(main)
         assertEquals(310, machine.read(main.scope.getVar("result") as MCInt))

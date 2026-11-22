@@ -956,6 +956,7 @@ open class Function : Member, FieldContainer, WithDocument {
         // Imported and forward-declared bodies are lowered once before selecting a call path.
         if (hasBody && !bodyCompiled && !bodyBeingCompiled)
             compileBody(this)
+        if (backendValid == false) return UnknownVar("return").apply { type = returnType; isError = true }
         val callEffect = LambdaCollections.frameLocalEffect(this, completed)
             ?: top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
         val protectedValues = listOfNotNull(caller as? Var<*>) +

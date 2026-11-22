@@ -65,9 +65,9 @@ internal class AutomaticInlining(
         val blocks = callee.blocks.associate { it.id to nextBlock++ }
         val continuation = nextBlock
         val results = callee.blocks.flatMap { it.instructions }.mapNotNull { it.resultId() }.associateWith { nextResult++ }
+        var nextLocal = caller.declarations.size
         val symbols = callee.declarations.filterKeys { it !in callee.externalRoots }.mapValues { (_, symbol) ->
-            val id = SymbolId.fresh()
-            symbol.copy(id = id, name = "\$inline_${id.value}_${symbol.name}")
+            symbol.copy(id = SymbolId.fresh(), name = "\$inline_${nextLocal++}_${symbol.name}")
         }
         val rewrite = object : IRTransform() {
             override fun symbol(value: SymbolId) = symbols[value]?.id ?: value

@@ -488,7 +488,7 @@ class NativeTemplateCommandContractTest {
 }
 
 object NativeRegistrationContractHelper {
-    @JvmStatic @MNIFunction fun legacyFree() {}
+    @JvmStatic @NoExternalWrites @MNIFunction fun legacyFree() {}
     @JvmStatic @NoExternalWrites @MNIFunction(returnType = "int")
     fun legacyResult(result: ValueWrapper<MCInt>) { result.set(MCInt(7)) }
 
@@ -508,5 +508,5 @@ object NativeRegistrationContractHelper {
         error("An invalid host signature must be rejected before invocation")
     }
 
-    @JvmStatic @MNIFunction fun valid(@Suppress("UNUSED_PARAMETER") context: NativeCallContext) {}
+    @JvmStatic @NoExternalWrites @MNIFunction fun valid(@Suppress("UNUSED_PARAMETER") context: NativeCallContext) {}
 }

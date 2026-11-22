@@ -1,6 +1,7 @@
 package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
+import top.mcfpp.io.FunctionInventory
 import top.mcfpp.type.MCFPPBaseType
 
 internal class ConstantPropagation : FunctionPass {
@@ -124,13 +125,30 @@ internal class ConstantScalarCalls : FunctionPass {
         instructions.forEach { collect.instruction(if (it is Instruction.Call) it.copy(resultPlace = null) else it) }
         ir.blocks.forEach { collect.terminator(it.terminator) }
         val evaluator = ScalarCallEvaluator(context.module::get)
+        val available by lazy { FunctionInventory.all().associateBy { it.declarationId } }
+        val valueFacts by lazy { context.flow(ir).values.entries.associate { it.key.second to it.value } }
         return substituteBlocks(ir) { instruction ->
             val call = instruction as? Instruction.Call ?: return@substituteBlocks null
-            if (call.result == null || call.provisional || call.effect != Effect.Pure ||
+            if (call.result == null || call.provisional ||
                 call.resultPlace?.root in observed) return@substituteBlocks null
             val type = call.returnType ?: return@substituteBlocks null
-            val inputs = call.arguments.map { (it as? ValueRef.Constant)?.value ?: return@substituteBlocks null }
-            evaluator.evaluate(call.declaration, inputs, type)?.let { ValueRef.Constant(type, it) }
+            val inputs = call.arguments.map { argument ->
+                when (argument) {
+                    is ValueRef.Constant -> argument.value
+                    is ValueRef.Result -> if (argument.instruction in ir.runtimeValues) null
+                        else (valueFacts[argument.instruction]?.takeIf { it.state == ValueState.INITIALIZED }?.value
+                            as? ValueKnowledge.Constant)?.value
+                    else -> null
+                } ?: return@substituteBlocks null
+            }
+            val result = if (call.declaration in context.module) {
+                if (call.effect != Effect.Pure) return@substituteBlocks null
+                evaluator.evaluate(call.declaration, inputs, type)
+            } else {
+                val target = available[call.declaration] ?: return@substituteBlocks null
+                ClosedCallEvaluator.foldKnown(target, inputs)
+            }
+            result?.let { ValueRef.Constant(type, it) }
         }
     }
 }

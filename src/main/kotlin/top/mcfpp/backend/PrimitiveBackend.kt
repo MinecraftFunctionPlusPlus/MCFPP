@@ -637,12 +637,16 @@ internal class PrimitiveBackend(
 
     private fun callTarget(instruction: Instruction.Call) = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
 
+    private fun callUsesScratch(instruction: Instruction.Call): Boolean =
+        instruction.result != null || instruction.arguments.any { it !is ValueRef.Constant } || callTarget(instruction) !is NativeFunction
+
     private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?): Boolean {
         check(!instruction.provisional) { "An unresolved call cannot reach command generation" }
         val target = callTarget(instruction)
         if (target is NativeFunction) return callNative(instruction, target)
         if (target.typedIR == null && target.hasBody && !target.bodyCompiled && !target.bodyBeingCompiled)
             target.compileBody()
+        if (target.backendValid == false) return false
         function.recordCall(target)
         if (target.optimizedScalar) {
             callScalar(instruction, target, block, position, immediateArgument)
@@ -843,7 +847,8 @@ internal class PrimitiveBackend(
             constants.clear() // Literals must be initialized on every reachable entry.
             initialized.clear()
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
-            if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any { it is Instruction.Call ||
+            if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
+                it is Instruction.Call && callUsesScratch(it) ||
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
@@ -1072,7 +1077,10 @@ internal class PrimitiveBackend(
                     }
                 }
                 is Instruction.Call -> {
-                    if (!call(instruction, block, position, immediateArgument)) return
+                    if (!call(instruction, block, position, immediateArgument)) {
+                        function.backendValid = false
+                        return
+                    }
                     immediateArgument = null
                 }
                 else -> error("Unsupported primitive instruction")

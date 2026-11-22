@@ -386,6 +386,7 @@ class MniProjectedMemberCallTest {
         }
 
         fun execute(prepared: PreparedMember, initial: List<String> = emptyList()): ScoreCommandExecutor {
+            top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
             val functions = linkedMapOf<String, List<String>>()
             val visited = Collections.newSetFromMap(IdentityHashMap<Function, Boolean>())
             fun collect(function: Function) {

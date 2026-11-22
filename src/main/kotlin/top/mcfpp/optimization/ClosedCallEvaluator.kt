@@ -34,6 +34,14 @@ internal object ClosedCallEvaluator {
         return StorageAccess.literal(function.returnType, preserveListElementTypes(function.returnType, result))
     }
 
+    /** IR callers already have independent argument snapshots and need no temporary Var adapters. */
+    fun foldKnown(function: Function, arguments: List<CompilerValue>): CompilerValue? {
+        if (!canEvaluate(function) || function.typedIR != null || function.ownerType != Function.Companion.OwnerType.NONE ||
+            function.normalParams.size != arguments.size
+        ) return null
+        return Evaluation().invokeKnown(function, arguments)?.let { preserveListElementTypes(function.returnType, it) }
+    }
+
     private fun preserveListElementTypes(type: MCFPPType, value: CompilerValue): CompilerValue {
         val sequence = value as? CompilerValue.Sequence ?: return value
         val element = when (type) {
@@ -60,11 +68,18 @@ internal object ClosedCallEvaluator {
         private val emittedCalls = java.util.IdentityHashMap<Function, Set<String>>()
         private lateinit var lexical: Function
 
-        fun invoke(function: Function, arguments: Map<String, Var<*>>, receiver: DataTemplateObject?): CompilerValue? = try {
+        fun invoke(function: Function, arguments: Map<String, Var<*>>, receiver: DataTemplateObject?): CompilerValue? =
+            invoke(function, receiver) { _, name, type -> snapshot(type, arguments[name] ?: unsupported()) }
+
+        fun invokeKnown(function: Function, arguments: List<CompilerValue>): CompilerValue? =
+            invoke(function, null) { index, _, type -> normalize(type, arguments[index]) }
+
+        private fun invoke(
+            function: Function, receiver: DataTemplateObject?, argument: (Int, String, MCFPPType) -> CompilerValue,
+        ): CompilerValue? = try {
             val locals = linkedMapOf<String, CompilerValue>()
-            for (parameter in function.normalParams) {
-                val argument = arguments[parameter.identifier] ?: unsupported()
-                locals[parameter.identifier] = snapshot(parameter.type, argument)
+            for ((index, parameter) in function.normalParams.withIndex()) {
+                locals[parameter.identifier] = argument(index, parameter.identifier, parameter.type)
             }
             receiver?.let { bindReceiver(function, snapshot(it.type, it), locals) }
             lexical = function
