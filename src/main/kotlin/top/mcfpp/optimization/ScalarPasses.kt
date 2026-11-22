@@ -132,8 +132,9 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
             if (call.result == null || call.provisional ||
                 call.resultPlace?.root in observed) return@substituteBlocks null
             val type = call.returnType ?: return@substituteBlocks null
+            val text = type == MCFPPBaseType.JsonText.typeId
             if (beforeInlining && context.module[call.declaration]?.boundTypes?.get(type) !is top.mcfpp.type.MCFPPDataTemplateType &&
-                type != MCFPPBaseType.String.typeId) return@substituteBlocks null
+                type != MCFPPBaseType.String.typeId && !text) return@substituteBlocks null
             fun known(argument: ValueRef): CompilerValue? = when (argument) {
                 is ValueRef.Constant -> argument.value
                 is ValueRef.Result -> if (argument.instruction in ir.runtimeValues) null
@@ -144,7 +145,7 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
             val inputs = call.arguments.map { known(it) ?: return@substituteBlocks null }
             val callee = context.module[call.declaration]
             val result = if (callee != null) {
-                if (call.effect != Effect.Pure) return@substituteBlocks null
+                if (call.effect != Effect.Pure && !(text && call.effect == Effect.ReadsRuntime)) return@substituteBlocks null
                 val receiver = call.receiver?.let { argument ->
                     val root = callee.externalRoots.singleOrNull() ?: return@substituteBlocks null
                     val value = known(argument) ?: return@substituteBlocks null

@@ -14,10 +14,13 @@ import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.nbt.MCString
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.mni.NativeCallContext
+import top.mcfpp.mni.JsonTextData
+import top.mcfpp.mni.TextData
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
+import top.mcfpp.nbt.tags.primitive.ByteTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.LogProcessor
@@ -30,8 +33,9 @@ object StandardTextOperations {
     } == true
 
     private fun copy(tag: Tag<*>): Tag<*> = NbtEncoding.parse(NbtEncoding.snbt(tag))
-    private fun literal(root: Tag<*>): JsonText = StorageAccess.literal(MCFPPBaseType.JsonText,
-        CompilerValue.Nbt(NbtEncoding.snbt(if (root is ListTag) root else ListTag().apply { add(root) }))) as JsonText
+    private fun snapshot(root: Tag<*>): CompilerValue.Nbt =
+        CompilerValue.Nbt(NbtEncoding.snbt(if (root is ListTag) root else ListTag().apply { add(root) }))
+    private fun literal(root: Tag<*>): JsonText = StorageAccess.literal(MCFPPBaseType.JsonText, snapshot(root)) as JsonText
     private fun leaf(value: String = "") = CompoundTag("type" to StringTag("text"), "text" to StringTag(value))
     fun plain(value: String): JsonText = literal(leaf(value))
     fun empty(): JsonText = plain("")
@@ -39,6 +43,55 @@ object StandardTextOperations {
     private fun field(result: JsonText, name: String) = StorageAccess.ensure(result).path.intIndex(0).memberIndex(name)
     private fun payload(value: CompilerValue?): CompilerValue? = if (value is CompilerValue.Typed) payload(value.payload) else value
     private fun knownString(value: Var<*>) = (payload(StorageAccess.snapshot(value)) as? CompilerValue.Text)?.value
+    private fun scalarText(value: CompilerValue?): String? = when (val known = payload(value)) {
+        is CompilerValue.Text -> known.value
+        is CompilerValue.Integral -> known.value.toString()
+        is CompilerValue.Bool -> known.value.toString()
+        else -> null
+    }
+
+    /** Only these native builders reduce to closed text without running a provider. */
+    internal fun foldKnown(method: java.lang.reflect.Method, receiver: CompilerValue?,
+                           arguments: List<CompilerValue>): CompilerValue? {
+        if (method.declaringClass == TextData::class.java && receiver == null) {
+            return when (method.name) {
+                "empty" -> if (arguments.isEmpty()) snapshot(leaf()) else null
+                "ofString", "ofInt", "ofBool" -> scalarText(arguments.singleOrNull())?.let { snapshot(leaf(it)) }
+                else -> null
+            }
+        }
+        if (method.declaringClass != JsonTextData::class.java) return null
+        val source = closedText(receiver) ?: return null
+        val argument = arguments.singleOrNull()
+        val result = when (method.name) {
+            "color" -> {
+                val color = (payload(argument) as? CompilerValue.Text)?.value ?: return null
+                if (!validColor(color) || color.startsWith("#") && beforeMinecraft116()) return null
+                styled(source, "color", StringTag(color))
+            }
+            "bold", "italic", "underlined", "strikethrough", "obfuscated" ->
+                if (arguments.isEmpty()) styled(source, method.name, ByteTag(1)) else return null
+            "boldValue", "italicValue", "underlinedValue", "strikethroughValue", "obfuscatedValue" -> {
+                val flag = (payload(argument) as? CompilerValue.Bool)?.value ?: return null
+                styled(source, method.name.removeSuffix("Value"), ByteTag(if (flag) 1 else 0))
+            }
+            "append", "plusText" -> joined(source, closedText(argument) ?: return null)
+            "hover" -> styled(source, hoverProperty(), textEvent("show_text", hoverValueKey(), closedText(argument) ?: return null))
+            "suggestCommand", "runCommand" -> {
+                val command = (payload(argument) as? CompilerValue.Text)?.value ?: return null
+                if (!validClickCommand(command)) return null
+                val action = if (method.name == "suggestCommand") "suggest_command" else "run_command"
+                styled(source, clickProperty(), textEvent(action, clickValueKey(action), StringTag(command)))
+            }
+            else -> return null
+        }
+        return snapshot(result)
+    }
+
+    private fun closedText(value: CompilerValue?): ListTag? {
+        val nbt = payload(value) as? CompilerValue.Nbt ?: return null
+        return (NbtEncoding.parse(nbt.snbt) as? ListTag)?.takeIf { it.all { child -> child is CompoundTag } }
+    }
 
     fun json(tag: Tag<*>): String {
         val flags = setOf("bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret", "plain")
@@ -58,13 +111,7 @@ object StandardTextOperations {
 
     fun of(context: NativeCallContext) = context.withArguments { args ->
         val value = args[0]
-        val known = payload(StorageAccess.snapshot(value))
-        val text = when (known) {
-            is CompilerValue.Text -> known.value
-            is CompilerValue.Integral -> known.value.toString()
-            is CompilerValue.Bool -> known.value.toString()
-            else -> null
-        }
+        val text = scalarText(StorageAccess.snapshot(value))
         if (text != null) { context.publishResult(literal(leaf(text))); return@withArguments }
         val result = empty()
         StorageAccess.materialize(result)
@@ -127,7 +174,7 @@ object StandardTextOperations {
                 return@withAdapters
             }
         }
-        if (key == "font" && listOf("1.13", "1.14", "1.15").any { Project.config.version.startsWith(it) }) {
+        if (key == "font" && beforeMinecraft116()) {
             LogProcessor.error("text.font requires Minecraft 1.16 or newer"); return@withAdapters
         }
         context.publishResult(withField(receiver as JsonText, key, value))
@@ -170,18 +217,13 @@ object StandardTextOperations {
             LogProcessor.error("text.color requires a compile-time Minecraft color name or #RRGGBB")
             return empty().apply { isError = true }
         }
-        if ((key == "font" || key == "color" && knownString(value)?.startsWith("#") == true) &&
-            listOf("1.13", "1.14", "1.15").any { Project.config.version.startsWith(it) }) {
+        if ((key == "font" || key == "color" && knownString(value)?.startsWith("#") == true) && beforeMinecraft116()) {
             LogProcessor.error("Custom fonts and RGB text colors require Minecraft 1.16 or newer")
             return empty().apply { isError = true }
         }
         val original = StorageAccess.constantEncoding(source) as? ListTag
         val encoded = StorageAccess.constantEncoding(value)
-        if (original != null && encoded != null) {
-            val result = copy(original) as ListTag
-            result.forEach { (it as CompoundTag).put(key, copy(encoded)) }
-            return literal(result)
-        }
+        if (original != null && encoded != null) return literal(styled(original, key, encoded))
         val result = StorageAccess.capture(source) as JsonText
         StorageAccess.materialize(result)
         StorageAccess.encodeTo( StorageAccess.ensure(result).path.iteratorIndex().memberIndex(key), value)
@@ -189,14 +231,24 @@ object StandardTextOperations {
         return result
     }
 
+    private fun styled(original: ListTag, key: String, encoded: Tag<*>): ListTag = (copy(original) as ListTag).apply {
+        forEach { (it as CompoundTag).put(key, copy(encoded)) }
+    }
+
+    private fun beforeMinecraft116() = listOf("1.13", "1.14", "1.15").any { Project.config.version.startsWith(it) }
+    private fun clickProperty() = if (modernEvents) "click_event" else "clickEvent"
+    private fun clickValueKey(action: String) = if (!modernEvents) "value" else when (action) {
+        "open_url" -> "url"
+        "run_command", "suggest_command" -> "command"
+        "change_page" -> "page"
+        else -> "value"
+    }
+    private fun validClickCommand(value: String) = value.none { it.code < 32 || it == '\u007f' || it == '\u00a7' }
+    private fun textEvent(action: String, key: String, value: Tag<*>) = CompoundTag("action" to StringTag(action), key to value)
+
     fun click(context: NativeCallContext, action: String) = context.withAdapters { receiver, args ->
-        val property = if (modernEvents) "click_event" else "clickEvent"
-        val valueKey = if (!modernEvents) "value" else when (action) {
-            "open_url" -> "url"
-            "run_command", "suggest_command" -> "command"
-            "change_page" -> "page"
-            else -> "value"
-        }
+        val property = clickProperty()
+        val valueKey = clickValueKey(action)
         knownString(args[0])?.let { value ->
             if (action == "open_url") {
                 val uri = runCatching { java.net.URI(value) }.getOrNull()
@@ -204,7 +256,7 @@ object StandardTextOperations {
                     LogProcessor.error("text.openUrl requires an http or https URL"); return@withAdapters
                 }
             }
-            if (action in setOf("run_command", "suggest_command") && value.any { it.code < 32 || it == '\u007f' || it == '\u00a7' }) {
+            if (action in setOf("run_command", "suggest_command") && !validClickCommand(value)) {
                 LogProcessor.error("Text click commands cannot contain control or formatting characters"); return@withAdapters
             }
         }
@@ -219,7 +271,7 @@ object StandardTextOperations {
         StorageAccess.constantEncoding(args[0])?.let { argument ->
             val tag = if (action == "change_page" && !modernEvents) StringTag((payload(StorageAccess.snapshot(args[0])) as CompilerValue.Integral).value.toString()) else argument
             val event = StorageAccess.literal(top.mcfpp.type.MCFPPNBTType.NBT, CompilerValue.Nbt(NbtEncoding.snbt(
-                CompoundTag("action" to StringTag(action), valueKey to tag))))
+                textEvent(action, valueKey, tag))))
             context.publishResult(withField(receiver as JsonText, property, event))
             return@withAdapters
         }
@@ -236,13 +288,15 @@ object StandardTextOperations {
         context.publishResult(withField(receiver as JsonText, property, event))
     }
 
+    private fun hoverProperty() = if (modernEvents) "hover_event" else "hoverEvent"
+    private fun hoverValueKey() = if (modernEvents || beforeMinecraft116()) "value" else "contents"
+
     fun hover(context: NativeCallContext) = context.withAdapters { receiver, args ->
-        val property = if (modernEvents) "hover_event" else "hoverEvent"
-        val valueKey = if (modernEvents || Project.config.version.startsWith("1.13") || Project.config.version.startsWith("1.14") ||
-            Project.config.version.startsWith("1.15")) "value" else "contents"
+        val property = hoverProperty()
+        val valueKey = hoverValueKey()
         StorageAccess.constantEncoding(args[0])?.let { argument ->
             val event = StorageAccess.literal(top.mcfpp.type.MCFPPNBTType.NBT, CompilerValue.Nbt(NbtEncoding.snbt(
-                CompoundTag("action" to StringTag("show_text"), valueKey to argument))))
+                textEvent("show_text", valueKey, argument))))
             context.publishResult(withField(receiver as JsonText, property, event)); return@withAdapters
         }
         val event = StorageAccess.literal(top.mcfpp.type.MCFPPNBTType.NBT, CompilerValue.Nbt("{action:\"show_text\"}"))
@@ -252,14 +306,18 @@ object StandardTextOperations {
         context.publishResult(withField(receiver as JsonText, property, event))
     }
 
-    fun concatenate(left: JsonText, right: JsonText): JsonText {
-        val first = StorageAccess.constantEncoding(left) as? ListTag
-        val second = StorageAccess.constantEncoding(right) as? ListTag
+    private fun joined(first: ListTag?, second: ListTag?): CompoundTag {
         val extra = ListTag().apply {
             first?.forEach { add(copy(it)) }
             second?.forEach { add(copy(it)) }
         }
-        val result = literal(CompoundTag("type" to StringTag("text"), "text" to StringTag(""), "extra" to extra))
+        return CompoundTag("type" to StringTag("text"), "text" to StringTag(""), "extra" to extra)
+    }
+
+    fun concatenate(left: JsonText, right: JsonText): JsonText {
+        val first = StorageAccess.constantEncoding(left) as? ListTag
+        val second = StorageAccess.constantEncoding(right) as? ListTag
+        val result = literal(joined(first, second))
         if (first != null && second != null) return result
         StorageAccess.materialize(result)
         fun insert(part: JsonText, operation: String) {

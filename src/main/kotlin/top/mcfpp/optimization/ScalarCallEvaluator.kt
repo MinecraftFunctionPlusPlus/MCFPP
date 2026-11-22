@@ -1,7 +1,10 @@
 package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
+import top.mcfpp.backend.StandardTextOperations
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.io.FunctionInventory
+import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.MCFPPObjectType
@@ -14,12 +17,14 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
     private val bool = MCFPPBaseType.Bool.typeId
     private val float = MCFPPBaseType.Float.typeId
     private val string = MCFPPBaseType.String.typeId
+    private val text = MCFPPBaseType.JsonText.typeId
     private val floats = FloatProviders.enabled
     private val arithmetic = setOf("+", "-", "*", "/", "%")
     private data class Body(val ir: TypedIR, val blocks: Map<Int, BasicBlock>)
     private data class Call(val declaration: SymbolId, val arguments: List<CompilerValue>, val type: TypeId,
                             val receiver: Pair<SymbolId, CompilerValue>?)
     private val bodies = hashMapOf<SymbolId, Body?>()
+    private val nativeMethods = hashMapOf<SymbolId, java.lang.reflect.Method?>()
 
     fun evaluate(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId,
                  receiver: Pair<SymbolId, CompilerValue>? = null): CompilerValue? =
@@ -41,6 +46,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
         supported(type) -> scalar(value, type)
         value is CompilerValue.Typed -> value.takeIf { it.type == type }
         value is CompilerValue.Text && type == string -> CompilerValue.Typed(type, value)
+        value is CompilerValue.Nbt && type == text -> CompilerValue.Typed(type, value)
         else -> null
     }
 
@@ -57,7 +63,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                 resolve(declaration)?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
             } ?: return null
             val ir = body.ir
-            if (!supported(type) && type != string && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
+            if (!supported(type) && type != string && type != text && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
             if (ir.parameters.size != arguments.size || ir.externalRoots != setOfNotNull(receiver?.first)) return null
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
@@ -159,15 +165,24 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                                 instruction.alternative.type) ?: return null
                         }
                         is Instruction.Call -> {
-                            if (instruction.effect != Effect.Pure || instruction.provisional || instruction.result == null) return null
+                            if (instruction.provisional || instruction.result == null) return null
                             val returnType = instruction.returnType ?: return null
+                            if (instruction.effect != Effect.Pure &&
+                                !(returnType == text && instruction.effect == Effect.ReadsRuntime)) return null
                             val arguments = instruction.arguments.map { value(it) ?: return null }
-                            val receiver = instruction.receiver?.let { argument ->
-                                val root = resolve(instruction.declaration)?.externalRoots?.singleOrNull() ?: return null
-                                val input = value(argument) ?: return null
-                                root to input
+                            val receiverValue = instruction.receiver?.let { value(it) ?: return null }
+                            val callee = resolve(instruction.declaration)
+                            val result = if (returnType == text && callee == null && instruction.nativeReadonly.isEmpty()) {
+                                val method = nativeMethods.getOrPut(instruction.declaration) {
+                                    (FunctionInventory.boundTarget(instruction.declaration) as? NativeFunction)?.javaMethod
+                                } ?: return null
+                                StandardTextOperations.foldKnown(method, receiverValue, arguments) ?: return null
+                            } else {
+                                val receiver = receiverValue?.let { input ->
+                                    (callee?.externalRoots?.singleOrNull() ?: return null) to input
+                                }
+                                invoke(instruction.declaration, arguments, returnType, receiver) ?: return null
                             }
-                            val result = invoke(instruction.declaration, arguments, returnType, receiver) ?: return null
                             results[instruction.result] = result
                             instruction.resultPlace?.let {
                                 val symbol = local(it) ?: return null
