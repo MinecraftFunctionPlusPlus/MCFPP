@@ -137,6 +137,8 @@ class IntersectionTemplateCompletionTest {
             val keep = GlobalScope.localNamespaces.getValue(consumerNamespace(loaded)).scope.functions.getValue("keep").single()
             assertEquals(union.typeId, keep.normalParams.single().type.typeId)
             assertEquals(union.typeId, keep.returnType.typeId)
+            assertNotNull(keep.typedIR)
+            assertNotNull(entry.typedIR)
             assertEquals(8, execute(entry).read(assertIs<MCInt>(entry.scope.getVar("result"))))
         }
     }

@@ -27,6 +27,7 @@ import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.Void
 import top.mcfpp.core.lang.obj.DataTemplateObject
+import top.mcfpp.core.lang.obj.StaticMemberView
 import top.mcfpp.doc.Document
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.io.info.DeclarationEnvironmentInfo
@@ -981,13 +982,15 @@ open class Function : Member, FieldContainer, WithDocument {
         val observed = if (callEffect != top.mcfpp.analysis.Effect.Pure && callEffect != top.mcfpp.analysis.Effect.ReadsRuntime)
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope) + top.mcfpp.analysis.StorageAccess.callGlobals() else emptyList()
         top.mcfpp.analysis.StorageAccess.flush(observed)
-        val result = when(caller){
-            is DataTemplateObject -> invoke(normalParams.map { completed.getValue(it.identifier) }, caller)
+        // A typed static routine has no receiver slot. Use its selected runtime convention.
+        val runtimeReceiver = caller.takeUnless { it is StaticMemberView && isStatic && typedIR != null }
+        val result = when(runtimeReceiver){
+            is DataTemplateObject -> invoke(normalParams.map { completed.getValue(it.identifier) }, runtimeReceiver)
             is MCFPPType, null -> {
                 val arguments = normalParams.map { completed.getValue(it.identifier) }
                 if (returnDestination == null) invoke(arguments) else invokeRuntime(arguments, returnDestination)
             }
-            is Var<*> -> invoke(normalParams.map { completed.getValue(it.identifier) }, caller)
+            is Var<*> -> invoke(normalParams.map { completed.getValue(it.identifier) }, runtimeReceiver)
             else -> returnVar
         }
         top.mcfpp.analysis.StorageAccess.applyEffect(observed, callEffect)

@@ -752,6 +752,14 @@ object PrimitiveCompiler {
             initialFacts.refine(place, ValueFacts(actual, ValueKnowledge.Unknown))
             // Required fields are part of the parameter contract and survive copying the value.
             when (type) {
+                is MCFPPUnionType -> {
+                    val alternatives = type.types.map { TypeCompositions.objectShape(it) ?: return }
+                    for (field in alternatives.first().fields) {
+                        val required = alternatives.mapNotNull { it.fieldsByName[field.name]?.takeUnless { member -> member.optional } }
+                        if (required.size == alternatives.size)
+                            initializeParameter(place.field(field.name), TypeCompositions.union(required.map { it.type }))
+                    }
+                }
                 is MCFPPObjectType -> for (field in type.fields) if (!field.optional) {
                     initializeParameter(place.field(field.name), field.type)
                 }
@@ -1883,6 +1891,17 @@ object PrimitiveCompiler {
             if (declared is MCFPPDataTemplateType && supportedType(declared)) {
                 val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 return indexed(context, initialValue = readTemplateField(location, declared, name, context))
+            }
+            if (declared is MCFPPUnionType && declared.types.all { it is MCFPPDataTemplateType }) {
+                val members = declared.types.map { alternative ->
+                    if (alternative is MCFPPObjectType) {
+                        alternative.fieldsByName[name]?.takeIf { !it.optional && it.readable }?.type
+                            ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                    } else storedTemplateField(alternative as MCFPPDataTemplateType, name, context).type
+                }
+                val type = register(TypeCompositions.union(members)).typeId
+                val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                return indexed(context, initialValue = read(location.child(PathSegment.Field(name)), type, context))
             }
             if (name !in setOf("keys", "keyValueSet")) unsupported(Fallback.MEMBER_ACCESS, context)
             val container = if (receiver.type == any) {
