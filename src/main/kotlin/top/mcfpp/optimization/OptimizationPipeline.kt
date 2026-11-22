@@ -138,7 +138,13 @@ internal object OptimizationPipeline {
             if (invalid.isNotEmpty()) do {
                 var changed = false
                 for (function in functions) if (function.declarationId !in invalid && function.typedIR?.blocks?.any { block ->
-                    block.instructions.any { it is Instruction.Call && it.declaration in invalid }
+                    block.instructions.any {
+                        when (it) {
+                            is Instruction.Call -> it.declaration in invalid
+                            is Instruction.ReferenceRead -> it.callback in invalid
+                            else -> false
+                        }
+                    }
                 } == true) changed = invalid.add(function.declarationId) || changed
             } while (changed)
             pending.forEach { function ->

@@ -58,6 +58,7 @@ import top.mcfpp.util.NBTUtil.toNBTFloat
 import top.mcfpp.util.NBTUtil.toNBTLong
 import top.mcfpp.util.NBTUtil.toNBTShort
 import top.mcfpp.util.StringHelper.splitNamespaceID
+import top.mcfpp.core.lang.ref.ReferenceReadCallbacks
 
 /**
  * 绑定标量、擦除值和集合源码，建立调用图并完成 Typed IR 的分析与验证。
@@ -72,11 +73,70 @@ object PrimitiveCompiler {
     private data class Prepared(val function: Function, val declarations: MutableMap<Int, SymbolId>,
                                 val lowering: Lowering, val diagnostics: List<String>)
     private data class GenericBody(val prototype: GenericFunction, val key: SpecializationKey, val function: Function)
+    private data class ReferenceCapture(val name: String, val parameterName: String, val type: MCFPPType)
+    private data class ReferenceCallback(val target: Function, val captures: List<ReferenceCapture>)
     private data class Preparation(val entries: List<Prepared>, val graph: Map<SymbolId, TypedIR>,
-                                   val genericBodies: List<GenericBody>)
+                                   val genericBodies: List<GenericBody>, val referenceCallbacks: List<Function>)
 
-    private class GenericBodies {
+    private class PreparedBodies {
         private val drafts = linkedMapOf<SpecializationKey, GenericBody>()
+        private val referenceCallbacks = linkedMapOf<Pair<SymbolId, Parser.InlineLambdaContext>, ReferenceCallback>()
+
+        fun referenceCallback(creator: Function, site: Parser.SelectorContext, type: MCFPPReferenceType,
+                              trailing: Parser.InlineLambdaContext?,
+                              outerValues: Map<String, MCFPPType>): ReferenceCallback? {
+            try {
+                val call = ReferenceReadCallbacks.selector(site, trailing) ?: return null
+                val syntax = call.lambda()
+                if (top.mcfpp.model.function.StructuredBodyContexts.body(syntax) != null) return null
+                return referenceCallbacks.getOrPut(creator.declarationId to syntax) {
+                    val lexicalValues = outerValues.mapValues { (_, capturedType) -> DeclarationBinding.Bound(capturedType) }
+                    val binding = DeclarationBinding(creator, emptyMap(), values = lexicalValues).entityReadPlan(type.valueType, call)
+                    if (binding.parameters.single().type != type.valueType) return null
+                    val parameters = binding.parameters.map { it.name }.toSet()
+                    val captures = outerValues.filterKeys { it !in parameters && canCapture(syntax.lambdaBody(), it) }
+                        .entries.mapIndexed { index, (name, capturedType) ->
+                            if (capturedType !in PrimitiveTypes.scalarFrameArguments) return null
+                            ReferenceCapture(name, "mcfpp-capture-$index", capturedType)
+                        }
+                    val body = ReferenceReadCallbacks.sourceBody(call, binding)
+                    val target = Function(top.mcfpp.util.TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, body).apply {
+                        returnType = MCFPPPrivateType.Void
+                        // This generated function owns its runtime parameters.
+                        isDerivedImplementation = true
+                        declarationFile = creator.declarationFile
+                        declarationEnvironment = creator.declarationEnvironment
+                        scope = top.mcfpp.model.scope.FunctionScope(creator.scope.parent.filterIsInstance<FileScope>())
+                        binding.parameters.forEach { appendNormalParam(it.type, it.name) }
+                        captures.forEach { appendNormalParam(it.type, it.parameterName) }
+                        buildParamVar()
+                        for (capture in captures) {
+                            val adapter = requireNotNull(scope.getVar(capture.parameterName))
+                            val stored = StorageAccess.ensure(adapter)
+                            val symbol = requireNotNull(adapter.symbol).copy(readonly = true)
+                            adapter.symbol = symbol
+                            stored.data.declarations[stored.place] = symbol
+                        }
+                    }
+                    ReferenceCallback(target, captures)
+                }
+            } catch (_: DeclarationBinding.Failure) {
+                return null
+            }
+        }
+
+        fun reachableReferenceCallbacks(declarations: Set<SymbolId>) =
+            referenceCallbacks.values.map { it.target }.filter { it.declarationId in declarations }
+
+        fun referenceCaptures(function: Function): Map<String, String> =
+            referenceCallbacks.values.firstOrNull { it.target === function }?.captures
+                ?.associate { it.name to it.parameterName }.orEmpty()
+
+        private fun canCapture(node: org.antlr.v4.runtime.tree.ParseTree, name: String): Boolean {
+            if (node is Parser.VarWithSuffixContext && node.Identifier().text == name ||
+                node is Parser.FunctionCallContext && node.namespaceID().text == name) return true
+            return (0 until node.childCount).any { canCapture(node.getChild(it), name) }
+        }
 
         fun bind(function: GenericFunction, readonly: List<DeclarationBinding.Bound>): Function? {
             if (function.ownerType != OwnerType.NONE || function.contextParams.isNotEmpty() ||
@@ -220,7 +280,7 @@ object PrimitiveCompiler {
             function.caller == MCFPPPrivateType.Void && function.contextParams.isEmpty() &&
             supportedType(function.returnType)) return null
         if (storageReferenceFactory(function) && !acceptsReceiver && readonlyCount == 1) return null
-        val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
+        val scalarTypes = PrimitiveTypes.scalarFrameArguments
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
         val types = scalarTypes + MCFPPBaseType.JsonText
         if (function.caller != caller ||
@@ -272,7 +332,7 @@ object PrimitiveCompiler {
     /** Discover and bind an entire reachable call graph before any backend mutates a scope or emits commands. */
     private fun prepare(context: Parser.CurlBlockContext?, root: Function, fields: InitializerFields? = null): Preparation {
         val prepared = linkedMapOf<SymbolId, Prepared>()
-        val genericBodies = GenericBodies()
+        val preparedBodies = PreparedBodies()
         val unsupported = hashMapOf<SymbolId, Unsupported>()
         val bodies = java.util.IdentityHashMap<Function, Parser.CurlBlockContext?>()
         fun rootFields(function: Function) = fields?.takeIf { function === root }
@@ -302,7 +362,7 @@ object PrimitiveCompiler {
             val declarations = mutableMapOf<Int, SymbolId>()
             val draft: Lowering
             val diagnostics = try {
-                draft = Lowering(function, declarations, genericBodies, exploratory = true, initializerFields = rootFields(function),
+                draft = Lowering(function, declarations, preparedBodies, exploratory = true, initializerFields = rootFields(function),
                     instanceReceiverType = receiverType)
                 lowerBody(function, draft)
             } catch (failure: Unsupported) {
@@ -338,7 +398,7 @@ object PrimitiveCompiler {
                 val valueLengths = draft.valueSites.mapNotNull { (site, result) -> binding.lengths[result]?.let { site to it } }.toMap()
                 val bound: Lowering
                 val diagnostics = try {
-                    bound = Lowering(entry.function, entry.declarations, genericBodies, valueTypes, valueConstants, valueLengths,
+                    bound = Lowering(entry.function, entry.declarations, preparedBodies, valueTypes, valueConstants, valueLengths,
                         initializerFields = rootFields(entry.function), instanceReceiverType = draft.instanceReceiverType,
                         callEffects = effects)
                     lowerBody(entry.function, bound)
@@ -363,7 +423,7 @@ object PrimitiveCompiler {
             if (!reachable.add(id)) continue
             prepared[id]?.lowering?.calls?.keys?.forEach(pending::add)
         }
-        val specializations = genericBodies.reachable(reachable)
+        val specializations = preparedBodies.reachable(reachable)
         if (specializations.any { it.function.declarationId !in prepared })
             throw Unsupported(Fallback.GENERIC_CALL, context)
         val entries = prepared.filterKeys { it in reachable }.values.toList()
@@ -378,11 +438,19 @@ object PrimitiveCompiler {
                     target.normalParams.any { it.type is MCFPPReferenceType }
             } })
             throw Unsupported(Fallback.UNSUPPORTED_CALL, context)
-        return Preparation(entries, graph, specializations)
+        val referenceCallbacks = preparedBodies.reachableReferenceCallbacks(reachable)
+        if (referenceCallbacks.isNotEmpty()) {
+            val program = top.mcfpp.optimization.ProgramAnalysis(graph)
+            // The result register stays live throughout this synchronous callback.
+            if (referenceCallbacks.any { target ->
+                    program.effects[target.declarationId]?.let { it.unknown || it.mayReenter } != false
+                }) throw Unsupported(Fallback.LAMBDA_CALL, context)
+        }
+        return Preparation(entries, graph, specializations, referenceCallbacks)
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        val (prepared, graph, specializations) = try {
+        val (prepared, graph, specializations, referenceCallbacks) = try {
             prepare(context, function)
         } catch (failure: Unsupported) {
             return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
@@ -405,6 +473,7 @@ object PrimitiveCompiler {
             specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
             specialization.prototype.compiledFunctions[specialization.key] = specialization.function
         }
+        referenceCallbacks.forEach { GlobalScope.getOrCreateNamespace(it.namespace).scope.addFunction(it, false) }
         prepared.flatMap { it.lowering.staticTargets.values + it.lowering.staticFieldOwners }
             .distinct().forEach(Project::prepareObjectInitializer)
         top.mcfpp.optimization.OptimizationPipeline.conventions(graph, prepared.map { it.function })
@@ -664,7 +733,7 @@ object PrimitiveCompiler {
     }
 
     private class Lowering(val function: Function, private val declarationIds: MutableMap<Int, SymbolId>,
-                           private val genericBodies: GenericBodies,
+                           private val preparedBodies: PreparedBodies,
                            private val valueTypes: Map<Int, TypeKnowledge> = emptyMap(),
                            private val valueConstants: Map<Int, CompilerValue> = emptyMap(),
                            private val valueLengths: Map<Int, Int> = emptyMap(), private val exploratory: Boolean = false,
@@ -770,6 +839,7 @@ object PrimitiveCompiler {
         val warnings = mutableListOf<String>()
         val valueSites = mutableMapOf<Int, Pair<Int, Int>>()
         val calls = linkedMapOf<SymbolId, Function>()
+        private val referenceCaptures = preparedBodies.referenceCaptures(function)
         val callReceivers = linkedMapOf<SymbolId, MCFPPDataTemplateType>()
         val diagnostics = mutableListOf<String>()
         val inferredFields = linkedMapOf<String, MCFPPType>()
@@ -1210,7 +1280,7 @@ object PrimitiveCompiler {
                 }
                 unsupported(Fallback.UNBOUND_REFERENCE, site)
             }
-            return visible[name] ?: run {
+            return visible[name] ?: referenceCaptures[name]?.let(visible::get) ?: run {
             if (name in localNames && function.scope.getType(name) == null) invalid("Symbol is outside its scope: $name")
             unsupported(Fallback.UNBOUND_REFERENCE, site)
             }
@@ -1851,6 +1921,8 @@ object PrimitiveCompiler {
                 else -> null
             }
             val name = context.namespaceID().text.splitNamespaceID()
+            if (receiverType == null && explicitFactory == null && staticOwner == null && name.first == null &&
+                name.second in referenceCaptures && name.second !in visible) unsupported(Fallback.LAMBDA_CALL, context)
             val callbackName = if (receiverType == null && staticOwner == null && explicitFactory == null &&
                 name.first == null && callbacks.isNotEmpty()) {
                 when (val binding = StructuredBindings.name(context.namespaceID(), function)) {
@@ -1938,7 +2010,7 @@ object PrimitiveCompiler {
             val target = when (selected) {
                 is ParameterMatcher.TypeSelection.Selected -> when (val declaration = selected.function) {
                     is GenericFunction -> if (readonlyArgs == null) declaration else
-                        genericBodies.bind(declaration, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
+                        preparedBodies.bind(declaration, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
                     is NativeFunction -> declaration
                     else -> declaration.also { if (readonlyArgs != null) unsupported(Fallback.GENERIC_CALL, context) }
                 }
@@ -2535,8 +2607,8 @@ object PrimitiveCompiler {
                 return ValueRef.Constant(type.typeId, (constant as? CompilerValue.Typed)?.payload ?: constant)
             }
             return when (node) {
-            is Parser.ExpressionContext -> if (node.lambdaCallExpression() != null) unsupported(Fallback.LAMBDA_CALL, node)
-                else expression(node.primary() ?: node.commonBinaryOperatorExpression())
+            is Parser.ExpressionContext -> node.lambdaCallExpression()?.let(::referenceLambdaCall)
+                ?: expression(node.primary() ?: node.commonBinaryOperatorExpression())
             is Parser.CommonBinaryOperatorExpressionContext -> fold(node.conditionalOrExpression(), node.op)
             is Parser.ConditionalOrExpressionContext -> fold(node.conditionalAndExpression(), node.op)
             is Parser.ConditionalAndExpressionContext -> fold(node.equalityExpression(), node.op)
@@ -2617,6 +2689,7 @@ object PrimitiveCompiler {
                 val value = leading ?: literalEntityReceiver(node) ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->
+                    referenceRead(receiver, selector, selector.inlineLambda())?.let { return@fold it }
                     if (selector.memberKeyword()?.text == "set" && types[receiver.type] is MCFPPReferenceType)
                         return@fold member(receiver, KeywordMemberCalls.call(selector) ?: unsupported(Fallback.MEMBER_ACCESS, selector))
                     val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
@@ -2694,6 +2767,37 @@ object PrimitiveCompiler {
             }
             else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
+        }
+
+        private fun referenceLambdaCall(node: Parser.LambdaCallExpressionContext): ValueRef {
+            val operand = node.jvmAccessExpression() ?: unsupported(Fallback.LAMBDA_CALL, node)
+            val selector = node.selector().singleOrNull() ?: unsupported(Fallback.LAMBDA_CALL, node)
+            if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty() || !isReferenceReadMember(selector))
+                unsupported(Fallback.LAMBDA_CALL, node)
+            return referenceRead(expression(operand), selector, node.inlineLambda()) ?: unsupported(Fallback.LAMBDA_CALL, node)
+        }
+
+        private fun isReferenceReadMember(selector: Parser.SelectorContext): Boolean {
+            val selected = selector.`var`() ?: return false
+            val name = selected.varWithSuffix()?.Identifier()?.text ?: selected.functionCall()?.namespaceID()?.text
+            return name == "tryRead"
+        }
+
+        private fun referenceRead(receiver: ValueRef, selector: Parser.SelectorContext,
+                                  trailing: Parser.InlineLambdaContext?): ValueRef? {
+            val reference = types[receiver.type] as? MCFPPReferenceType ?: return null
+            if (!isReferenceReadMember(selector)) return null
+            val callback = preparedBodies.referenceCallback(function, selector, reference, trailing,
+                visible.mapValues { (_, symbol) -> types.getValue(symbol.declaredType) })
+                ?: unsupported(Fallback.LAMBDA_CALL, selector)
+            val target = callback.target
+            calls[target.declarationId] = target
+            val captures = callback.captures.map { capture -> read(lookup(capture.name), selector) }
+            val result = nextResult++
+            runtimeResults.add(result)
+            instructions += Instruction.ReferenceRead(result, receiver, target.declarationId, captures)
+            knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+            return ValueRef.Result(bool, result)
         }
 
         private fun literalEntityReceiver(node: Parser.VarWithSelectorContext): ValueRef.Constant? {

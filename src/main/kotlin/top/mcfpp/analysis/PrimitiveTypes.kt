@@ -19,6 +19,7 @@ internal object PrimitiveTypes {
     fun nbt(type: TypeId) = type != int && type != bool
     private val commandTypes = setOf(int, bool, float, MCFPPBaseType.String.typeId, MCFPPNBTType.Byte.typeId,
         MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
+    val scalarFrameArguments = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
     fun commandArgument(type: TypeId) = type in commandTypes
     fun closedCommandOperand(type: MCFPPType?): Boolean =
         type is MCFPPEntityType || type == MCFPPBaseType.Pos2 || type == MCFPPBaseType.Pos3

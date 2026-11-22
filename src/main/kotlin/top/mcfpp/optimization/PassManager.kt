@@ -144,6 +144,13 @@ internal object IRVerifier {
                     }
                 }
             }
+            for (read in block.instructions.filterIsInstance<Instruction.ReferenceRead>()) {
+                require(ir.boundTypes[read.reference.type] is top.mcfpp.type.MCFPPReferenceType && read.captures.all {
+                    ir.boundTypes[it.type] in top.mcfpp.analysis.PrimitiveTypes.scalarFrameArguments
+                }) {
+                    "Invalid reference read"
+                }
+            }
             for (write in block.instructions.filterIsInstance<Instruction.ReferenceWrite>()) {
                 val reference = ir.boundTypes[write.reference.type] as? top.mcfpp.type.MCFPPReferenceType
                 val input = ir.boundTypes[write.value.type]

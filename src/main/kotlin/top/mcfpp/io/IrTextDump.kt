@@ -114,6 +114,9 @@ internal object IrTextDump {
                             instruction.receiver?.let { " receiver=${value(it)}" }.orEmpty() +
                             instruction.receiverDestination?.let { " writeback=${place(it)}" }.orEmpty() + " effect=${instruction.effect.javaClass.simpleName}"
                         is Instruction.ReferenceWrite -> "reference-write ${value(instruction.reference)}, ${value(instruction.value)}"
+                        is Instruction.ReferenceRead -> result(instruction.result) +
+                            "reference-read ${value(instruction.reference)}, ${functions[instruction.callback] ?: symbol(instruction.callback)}" +
+                            instruction.captures.joinToString(prefix = " captures=[", postfix = "]", transform = ::value)
                         is Instruction.RawCommand -> "command " + buildString {
                             for ((index, argument) in instruction.arguments.withIndex()) {
                                 append(instruction.text[index])

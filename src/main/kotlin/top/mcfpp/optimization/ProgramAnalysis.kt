@@ -12,8 +12,13 @@ data class FunctionEffects(
 
 /** Fixed points on actual bodies, separate from the front-end's no-external-writes summary. */
 class ProgramAnalysis(val functions: Map<SymbolId, TypedIR>) {
-    val calls = functions.mapValues { (_, ir) -> ir.blocks.flatMap { it.instructions }
-        .filterIsInstance<Instruction.Call>().map { it.declaration }.toSet() }
+    val calls = functions.mapValues { (_, ir) -> ir.blocks.flatMap { it.instructions }.mapNotNull {
+        when (it) {
+            is Instruction.Call -> it.declaration
+            is Instruction.ReferenceRead -> it.callback
+            else -> null
+        }
+    }.toSet() }
     val recursive: Set<SymbolId>
     val effects: Map<SymbolId, FunctionEffects>
     init {
@@ -24,11 +29,11 @@ class ProgramAnalysis(val functions: Map<SymbolId, TypedIR>) {
         val summaries = functions.mapValues { (id, ir) ->
             val instructions = ir.blocks.flatMap { it.instructions }
             val raw = instructions.filterIsInstance<Instruction.RawCommand>()
-            val writesReference = instructions.any { it is Instruction.ReferenceWrite }
+            val accessesReference = instructions.any { it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead }
             FunctionEffects(instructions.filterIsInstance<Instruction.Read>().map { it.place }.toSet(),
                 instructions.filterIsInstance<Instruction.Write>().map { it.place }.toSet(),
-                raw.isNotEmpty() || writesReference,
-                writesReference || raw.any { it.effect == Effect.Unknown } || calls[id].orEmpty().any { it !in functions },
+                raw.isNotEmpty() || accessesReference,
+                accessesReference || raw.any { it.effect == Effect.Unknown } || calls[id].orEmpty().any { it !in functions },
                 id in cycles)
         }.toMutableMap()
         val callers = functions.keys.associateWith { linkedSetOf<SymbolId>() }

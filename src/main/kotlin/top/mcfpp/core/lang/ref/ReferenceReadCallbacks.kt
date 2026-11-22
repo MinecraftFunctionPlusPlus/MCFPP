@@ -30,6 +30,20 @@ internal object ReferenceReadCallbacks {
 
     fun signature(type: MCFPPType) = MCFPPFunctionType(listOf(type), MCFPPPrivateType.Void)
 
+    internal fun sourceBody(call: EntityReadCallbacks.Call, binding: LambdaBinding.BoundLambda): P.CurlBlockContext {
+        fun text(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
+        val source = buildString {
+            append("{\n")
+            call.lambda().lambdaBody().statement().forEach { append(text(it)); append("\n;\n") }
+            binding.tailExpression?.let { append(text(it)); append(";\n") }
+            append("}")
+        }
+        val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "reference tryRead callback"))))
+        return parser.curlBlock().also {
+            if (parser.numberOfSyntaxErrors != 0) throw DeclarationBinding.Failure("Cannot lower tryRead callback")
+        }
+    }
+
     fun invoke(receiver: Var<*>, call: EntityReadCallbacks.Call, cache: ArrayList<Var<*>>): Var<*> {
         val type = (receiver.type as? MCFPPReferenceType)?.valueType
             ?: return fail("tryRead requires ScoreRef or NBTRef<T>")
@@ -40,17 +54,7 @@ internal object ReferenceReadCallbacks {
             ReferenceAccess.requireReadable(receiver)
             val binding = DeclarationBinding(creator, emptyMap()).entityReadPlan(type, call)
             val structured = StructuredLambdaBodies.handle(call.lambda(), creator, returnTail = false)
-            fun text(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
-            val source = if (structured != null) "" else buildString {
-                append("{\n")
-                call.lambda().lambdaBody().statement().forEach { append(text(it)); append("\n;\n") }
-                binding.tailExpression?.let { append(text(it)); append(";\n") }
-                append("}")
-            }
-            val syntax = if (structured != null) null else {
-                val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "reference tryRead callback"))))
-                parser.curlBlock().also { if (parser.numberOfSyntaxErrors != 0) return fail("Cannot lower tryRead callback") }
-            }
+            val syntax = if (structured != null) null else sourceBody(call, binding)
             val errors = Project.errorCount
             val target = Function(TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, syntax).apply {
                 bodyHandle = structured
@@ -72,37 +76,55 @@ internal object ReferenceReadCallbacks {
             } }
             val callable = FunctionValue(TempPool.getVarIdentify(), signature(type), target)
             callable.initializeEnvironment(ordinary)
-            val observed = StorageAccess.visibleValues(creator.scope)
-            val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
-            val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
-            val fixedScore = ReferenceValues.fixedScore(receiver)
-            ReferenceAccess.readInto(receiver, value, success)
-            val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
-                actualCallBody = true
-                returnType = MCFPPPrivateType.Void
-                bodyCompiled = true
-                declarationFile = creator.declarationFile
-                if (fixedScore != null) scoreReadCallback = ScoreReadCallback(target.namespaceID.toString(),
-                    StorageAccess.quotedKey(binding.parameters.single().name), value.identifier)
-                if (type !is MCFPPEnumType) ReferenceValues.fixedStorageMembers(receiver)?.let { (storage, fields) ->
-                    if (storage != "mcfpp:system") nbtReadCallback = NbtReadCallback(target.namespaceID.toString(),
-                        StorageAccess.quotedKey(binding.parameters.single().name), value.identifier,
-                        MinecraftLocation.Nbt("storage", storage, fields.joinToString(".", transform = StorageAccess::quotedKey)))
-                }
-            }
-            GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
-            entry.runInFunction { LambdaLowering.invokeKnown(callable, listOf(value), target) }
-            Function.addCommand("execute if score ${success.name} ${success.boolObject} matches 1 run function ${entry.namespaceID}")
-            creator.child.add(entry)
-            entry.parent.add(creator)
-            StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(target))
-            return success
+            return emit(receiver, target, type, true) { value -> LambdaLowering.invokeKnown(callable, listOf(value), target) }
         } catch (failure: DeclarationBinding.Failure) { return fail(failure.message.orEmpty())
         } catch (failure: ContextAccessException) { return fail(failure.message.orEmpty())
         } finally {
             ContextCallbackLowering.registeredFunctions().filter { it !in preceding }.forEach(ContextCallbackLowering::seal)
             StorageAccess.restore(spills)
         }
+    }
+
+    internal fun emitOwned(receiver: Var<*>, target: Function, captures: List<Var<*>>): ScoreBool = try {
+        val type = (receiver.type as MCFPPReferenceType).valueType
+        emit(receiver, target, type, captures.isEmpty()) { value ->
+            Function.currFunction.recordCall(target)
+            target.invoke(listOf(value) + captures, null)
+        }
+    } catch (failure: ContextAccessException) {
+        LogProcessor.error(failure.message.orEmpty())
+        ScoreBool("reference_read_error").apply { isError = true }
+    }
+
+    private fun emit(receiver: Var<*>, target: Function, type: MCFPPType, canInlineRead: Boolean,
+                     invoke: (Var<*>) -> Unit): ScoreBool {
+        val creator = Function.currFunction
+        val parameter = StorageAccess.quotedKey(target.normalParams.first().identifier)
+        val observed = StorageAccess.visibleValues(creator.scope)
+        val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
+        val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
+        val fixedScore = ReferenceValues.fixedScore(receiver)
+        ReferenceAccess.readInto(receiver, value, success)
+        val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
+            actualCallBody = true
+            returnType = MCFPPPrivateType.Void
+            bodyCompiled = true
+            declarationFile = creator.declarationFile
+            if (canInlineRead && fixedScore != null) scoreReadCallback = ScoreReadCallback(target.namespaceID.toString(),
+                parameter, value.identifier)
+            if (canInlineRead && type !is MCFPPEnumType) ReferenceValues.fixedStorageMembers(receiver)?.let { (storage, fields) ->
+                if (storage != "mcfpp:system") nbtReadCallback = NbtReadCallback(target.namespaceID.toString(),
+                    parameter, value.identifier,
+                    MinecraftLocation.Nbt("storage", storage, fields.joinToString(".", transform = StorageAccess::quotedKey)))
+            }
+        }
+        GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
+        entry.runInFunction { invoke(value) }
+        Function.addCommand("execute if score ${success.name} ${success.boolObject} matches 1 run function ${entry.namespaceID}")
+        creator.child.add(entry)
+        entry.parent.add(creator)
+        StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(target))
+        return success
     }
 
     private fun fail(message: String): Var<*> {

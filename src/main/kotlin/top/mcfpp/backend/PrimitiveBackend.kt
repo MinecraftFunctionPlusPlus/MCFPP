@@ -841,6 +841,23 @@ internal class PrimitiveBackend(
         return !result.isError && Project.errorCount == errors
     }
 
+    private fun emitReferenceRead(instruction: Instruction.ReferenceRead): Boolean {
+        val type = types.getValue(instruction.reference.type) as top.mcfpp.type.MCFPPReferenceType
+        val id = callNumber++
+        val reference = nativeArgument(type, instruction.reference, "reference_read_$id")
+        val callback = bindings.calls[instruction.callback] ?: resolveFunction(instruction.callback)
+        check(callback.normalParams.size == instruction.captures.size + 1)
+        val captures = callback.normalParams.drop(1).zip(instruction.captures).mapIndexed { index, (parameter, value) ->
+            nativeArgument(parameter.type, value, "reference_capture_${id}_$index")
+        }
+        val errors = Project.errorCount
+        val success = emitInDestination { top.mcfpp.core.lang.ref.ReferenceReadCallbacks.emitOwned(reference, callback, captures) }
+        if (success.isError || Project.errorCount != errors) return false
+        results[instruction.result] = Score(success.name, success.boolObject.toString())
+        constants.clear()
+        return true
+    }
+
     private fun <T> emitInDestination(action: () -> T): T {
         val destination = destinations.getValue(blockId)
         val previousCommands = destination.commands
@@ -908,7 +925,8 @@ internal class PrimitiveBackend(
         if (reachable.any { block -> block.terminator is Terminator.ScoreBranch ||
                 block.instructions.any {
                     it is Instruction.RawCommand && (it.effect == Effect.Unknown || Project.config.debugInfo) ||
-                        it is Instruction.Call && it.effect == Effect.Unknown || it is Instruction.ReferenceWrite
+                        it is Instruction.Call && it.effect == Effect.Unknown || it is Instruction.ReferenceWrite ||
+                        it is Instruction.ReferenceRead
                 } }) {
             // Source commands can observe physical registers.
             storagePlaces.addAll(symbols.values.map { Place(it.id) })
@@ -1005,7 +1023,8 @@ internal class PrimitiveBackend(
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
                 it is Instruction.Call && callUsesScratch(it, candidate.id) ||
-                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert || it is Instruction.ReferenceWrite ||
+                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
+                it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead ||
                 it is Instruction.StaticRead || it is Instruction.StaticWrite ||
                 it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() &&
@@ -1149,6 +1168,10 @@ internal class PrimitiveBackend(
                 is Instruction.Elvis -> elvis(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)
                 is Instruction.ReferenceWrite -> if (!emitReferenceWrite(instruction)) {
+                    function.backendValid = false
+                    return
+                }
+                is Instruction.ReferenceRead -> if (!emitReferenceRead(instruction)) {
                     function.backendValid = false
                     return
                 }

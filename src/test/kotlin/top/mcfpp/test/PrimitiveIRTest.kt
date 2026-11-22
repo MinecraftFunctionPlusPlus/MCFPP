@@ -4,20 +4,91 @@ import top.mcfpp.Project
 import top.mcfpp.analysis.Instruction
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.io.FunctionInventory
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.reference.exportedReferenceMacros
+import top.mcfpp.test.util.ContextCommandExecutor
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.test.util.executePublishedFunctions
+import top.mcfpp.test.util.exportDatapackFunctions
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun synchronousReferenceCallbackReadsAnOwnedScalarCapture() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func probe(address: NBTRef<int>, addend: int): bool {
+                var bonus = addend + 1
+                return address.tryRead { value ->
+                    var total = value + bonus
+                    /scoreboard players set #captured reference ${'$'}{total}
+                }
+            }
+            func main() {
+                /scoreboard objectives add reference dummy
+                /data modify storage fixture:reference value set value 8
+                var address = nbtStorageRef<int>("fixture:reference", "value")
+                if (probe(address, 4)) {
+                    /scoreboard players set #present reference 1
+                }
+                /data remove storage fixture:reference value
+                if (!probe(address, 100)) {
+                    /scoreboard players set #absent reference 1
+                }
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val ir = assertNotNull(functions.getValue("probe").single().typedIR)
+        assertEquals(1, ir.blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.ReferenceRead>().single().captures.size)
+        val main = functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val output = Files.createTempDirectory("mcfpp-typed-reference-read-")
+        try {
+            val commands = exportDatapackFunctions(output)
+            val machine = ContextCommandExecutor(listOf(Commands.stackIn().analyze(), "function ${main.namespaceID}"),
+                commands, macros = exportedReferenceMacros(commands))
+            assertEquals(13, machine.score("#captured", "reference"))
+            assertEquals(1, machine.score("#present", "reference"))
+            assertEquals(1, machine.score("#absent", "reference"))
+        } finally {
+            output.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun synchronousReferenceReadUsesATypedCallbackAndReturnsPresence() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func read(address: NBTRef<int>): bool {
+                return address.tryRead { value ->
+                    if (value == 8) {
+                        /say value-once
+                    }
+                }
+            }
+            func main() {
+                var address = nbtStorageRef<int>("fixture:reference", "value")
+                external found = read(address)
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        assertNotNull(functions.getValue("main").single().typedIR)
+        assertNotNull(functions.getValue("read").single().typedIR)
+        assertTrue(functions.filterKeys { it.startsWith("reference_read_body") }.values.flatten()
+            .any { it.typedIR != null })
+    }
+
     @Test fun nbtReferenceWritesUseTheOwnedPayloadAcrossCalls() {
         MCFPPStringTest.readFromString("""
             import mcfpp.lang:*

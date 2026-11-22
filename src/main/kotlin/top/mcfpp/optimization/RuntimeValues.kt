@@ -38,7 +38,7 @@ internal object RuntimeValues {
                     is Instruction.Elvis -> instruction.source.root in storage
                     is Instruction.Binary -> runtime(instruction.left) || runtime(instruction.right) ||
                         ((instruction.left.type !in scalars || instruction.right.type !in scalars) && result in ir.runtimeValues)
-                    is Instruction.Call -> true
+                    is Instruction.Call, is Instruction.ReferenceRead -> true
                     else -> result in ir.runtimeValues || instruction.references().any { values[it] != false }
                 }
                 when (instruction) {
@@ -58,7 +58,7 @@ internal object RuntimeValues {
                     }
                     is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown)
                         storage.addAll(ir.declarations.keys)
-                    is Instruction.ReferenceWrite -> storage.addAll(ir.declarations.keys)
+                    is Instruction.ReferenceWrite, is Instruction.ReferenceRead -> storage.addAll(ir.declarations.keys)
                     is Instruction.MapMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)
                     is Instruction.ListMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)
                     is Instruction.DictionaryMember -> if (instruction.operation != DictionaryOperation.CONTAINS_KEY)

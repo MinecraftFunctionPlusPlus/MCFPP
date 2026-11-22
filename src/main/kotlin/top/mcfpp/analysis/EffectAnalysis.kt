@@ -259,7 +259,7 @@ object EffectAnalysis {
                 for (block in blocks) for (instruction in block.instructions) {
                     val observed = when (instruction) {
                         is Instruction.RawCommand -> instruction.effect
-                        is Instruction.ReferenceWrite -> Effect.Unknown
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead -> Effect.Unknown
                         is Instruction.StaticRead -> Effect.ReadsRuntime
                         is Instruction.StaticWrite -> Effect.Unknown
                         is Instruction.Write -> Effect.Writes(setOf(instruction.place))
