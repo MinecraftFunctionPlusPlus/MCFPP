@@ -171,10 +171,8 @@ internal fun PrimitiveLowering.binary(operation: String, sourceLeft: ValueRef, s
         unsupported(Fallback.UNSUPPORTED_OPERATOR)
     if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported(Fallback.UNSUPPORTED_OPERATOR)
     if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported(Fallback.UNSUPPORTED_OPERATOR)
-    if (operation in setOf("/", "%") && left.type != float && right.type != float) {
-        // Zero and unknown divisors can fail at runtime. Keep their existing lowering.
-        val divisor = (right as? ValueRef.Constant)?.value as? CompilerValue.Integral
-        if (left.type != int || right.type != int || divisor == null || divisor.value == 0L) unsupported(Fallback.UNSUPPORTED_OPERATOR)
+    if (operation == "/" && left.type != float && right.type != float) {
+        if (left.type != int || right.type != int) unsupported(Fallback.UNSUPPORTED_OPERATOR)
     }
     val type = if (left.type == any || right.type == any) {
         if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a concrete operation")
