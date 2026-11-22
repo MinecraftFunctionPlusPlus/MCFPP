@@ -137,6 +137,7 @@ object FlowAnalysis {
         val symbols = ir.declarations + declarations + ir.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Declare>()
             .associate { it.symbol.id to it.symbol }
         val declarationsByPlace = symbols.values.associateBy { Place(it.id) }
+        val immutableDeclarations = declarationsByPlace.filterValues { it.readonly || !it.mutable }
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
             val block = blocks.getValue(id)
@@ -144,6 +145,12 @@ object FlowAnalysis {
             val values = mutableMapOf<Int, ValueFacts>()
             val origins = mutableMapOf<Int, Place>()
             val snapshots = mutableMapOf<Int, Snapshot>()
+            fun barrier() {
+                val protected = immutableDeclarations.filter { (place, declaration) ->
+                    ConstantBinding.protected(declaration, place, state)
+                }.keys
+                state.barrier(protected)
+            }
             fun writable(place: Place, access: Symbol?, contents: Boolean, accessContents: Boolean = contents): Boolean =
                 (access == null || allowsWrite(access, place, state, accessContents)) &&
                     (symbols[place.root]?.let { allowsWrite(it, place, state, contents || place.path.isNotEmpty()) } != false)
@@ -352,7 +359,7 @@ object FlowAnalysis {
                                 .copy(type = TypeKnowledge.Unknown, value = ValueKnowledge.Unknown,
                                     readableLayout = null))
                         }
-                        Effect.Unknown -> state.barrier()
+                        Effect.Unknown -> barrier()
                         else -> Unit
                     }
                     instruction.resultPlace?.let {
@@ -370,7 +377,7 @@ object FlowAnalysis {
                             ?: resultLengths.remove(id to result)
                     }
                 }
-                is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown) state.barrier()
+                is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown) barrier()
                 is Instruction.View -> {
                     values[instruction.result] = value(instruction.value)
                     origins[instruction.result] = instruction.value.place

@@ -18,6 +18,27 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun typedScoreboardObjectivesPreserveTheNativeCommands() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.minecraft:*
+            func main() {
+                const objective = "fixture_points"
+                external outcome = Scoreboard.addObjective(objective)
+                Scoreboard.setDisplay("sidebar", objective)
+                Scoreboard.clearDisplay("sidebar")
+                Scoreboard.removeObjective(objective)
+                /data modify storage fixture:score result set from storage mcfpp:system stack_frame[0].outcome
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val commands = main.commands.analyzeAll()
+        for (command in listOf("add fixture_points dummy", "setdisplay sidebar fixture_points",
+            "setdisplay sidebar", "remove fixture_points"))
+            assertTrue(commands.any { it.endsWith("scoreboard objectives $command") }, commands.toString())
+    }
+
     @Test fun nbtReferenceTypeArgumentsUseTheTypedCallAbi() {
         MCFPPStringTest.readFromString("""
             import mcfpp.lang:*

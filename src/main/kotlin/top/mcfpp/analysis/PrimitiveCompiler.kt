@@ -187,6 +187,9 @@ object PrimitiveCompiler {
         if (scoreReferenceWrite(function) && acceptsReceiver && readonlyCount == 0) return null
         if (literalTeleport(function) && !acceptsReceiver && readonlyCount == 0 &&
             function.contextParams.isEmpty() && supportedType(function.returnType)) return null
+        if (scoreboardObjectiveCommand(function) && !acceptsReceiver && explicitStatic && readonlyCount == 0 &&
+            function.caller == MCFPPPrivateType.Void && function.contextParams.isEmpty() &&
+            supportedType(function.returnType)) return null
         if (storageReferenceFactory(function) && !acceptsReceiver && readonlyCount == 1) return null
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
@@ -216,6 +219,10 @@ object PrimitiveCompiler {
     private fun literalTeleport(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
         function.javaMethod.name == "teleportEntitiesToPosition"
+
+    private fun scoreboardObjectiveCommand(function: Function) = function is NativeFunction &&
+        function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.ScoreboardData::class.java &&
+        function.normalParams.isNotEmpty() && function.normalParams.all { it.type == MCFPPBaseType.String }
 
     private fun storageReferenceFactory(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
@@ -1869,6 +1876,12 @@ object PrimitiveCompiler {
                 !scoreReferenceWrite(target))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
+            if (scoreboardObjectiveCommand(target) && !exploratory) for ((index, argument) in args.withIndex()) {
+                if (argument is ValueRef.Constant) continue
+                val known = (argument as? ValueRef.Result)?.takeUnless { runtime(it) }?.let { provenConstants[it.instruction] }
+                    ?: unsupported(Fallback.NATIVE_FUNCTION, rawArgs[index])
+                args[index] = ValueRef.Constant(argument.type, known)
+            }
             val returnType = if (storageReferenceFactory(target)) {
                 val argument = readonlyArgs?.singleOrNull() ?: unsupported(Fallback.GENERIC_CALL, context)
                 val value = (argument.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
