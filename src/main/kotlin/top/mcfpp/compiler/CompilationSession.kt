@@ -2,53 +2,47 @@ package top.mcfpp.compiler
 
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
-import top.mcfpp.library.api.CompilerHostSettings
 import top.mcfpp.util.LogLevel
-import java.util.concurrent.locks.ReentrantLock
 
-/**
- * Serialized, AutoCloseable boundary around the compiler's process-global state.
- * Guarantees deterministic initialization, mutual exclusion for embedded hosts/tests,
- * and complete cleanup (including URLClassLoader handles and GlobalScope) on close.
- */
+/** An isolated compiler context that closes its library handles and restores the caller's context. */
 class CompilationSession private constructor(
-    private val hostSettings: CompilerHostSettings,
+    private val state: CompilerState,
+    private val previous: CompilerState,
 ) : AutoCloseable {
+    private val owner = Thread.currentThread()
     private var closed = false
 
     fun configure(config: ProjectConfig) {
-        check(!closed) { "CompilationSession is already closed" }
+        checkActive()
         Project.config = config
+    }
+
+    private fun checkActive() {
+        check(!closed) { "CompilationSession is already closed" }
+        check(Thread.currentThread() === owner && currentState === state) {
+            "CompilationSession must be used on its owning thread in nesting order"
+        }
     }
 
     override fun close() {
         if (closed) return
+        checkActive()
         closed = true
         try {
             Project.closeCompilation()
         } finally {
-            try {
-                hostSettings.restore()
-            } finally {
-                sessionLock.unlock()
-            }
+            threadState.set(previous)
         }
     }
 
     companion object {
-        private val sessionLock = ReentrantLock()
+        private val threadState = ThreadLocal.withInitial(::CompilerState)
+        internal val currentState: CompilerState get() = threadState.get()
 
         fun open(logLevel: LogLevel = LogLevel.INFO): CompilationSession {
-            sessionLock.lock()
-            val saved = try {
-                CompilerHostSettings().also {
-                    CompilerHostSettings.applyDefaults(logLevel)
-                }
-            } catch (t: Throwable) {
-                sessionLock.unlock()
-                throw t
-            }
-            return CompilationSession(saved)
+            val previous = currentState
+            val state = CompilerState().also { it.diagnostics.level = logLevel }
+            return CompilationSession(state, previous).also { threadState.set(state) }
         }
 
         inline fun <T> runIsolated(logLevel: LogLevel = LogLevel.INFO, block: (CompilationSession) -> T): T =

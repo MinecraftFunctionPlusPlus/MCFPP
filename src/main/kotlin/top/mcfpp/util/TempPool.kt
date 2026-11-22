@@ -1,16 +1,37 @@
 package top.mcfpp.util
 
+import top.mcfpp.compiler.CompilationSession
+
 object TempPool {
+    internal class State {
+        var varCount = 0
+        var functionCount = 0
+        var functionParam = 0
+        var anonymousTemplateCount = 0
+        var namespaceCount = 0
+    }
 
-    var varCount = 0
+    private val state get() = CompilationSession.currentState.temporaries
 
-    var functionCount = 0
+    var varCount: Int
+        get() = state.varCount
+        set(value) { state.varCount = value }
 
-    var functionParam = 0
+    var functionCount: Int
+        get() = state.functionCount
+        set(value) { state.functionCount = value }
 
-    var anonymousTemplateCount = 0
+    var functionParam: Int
+        get() = state.functionParam
+        set(value) { state.functionParam = value }
 
-    var namespaceCount = 0
+    var anonymousTemplateCount: Int
+        get() = state.anonymousTemplateCount
+        set(value) { state.anonymousTemplateCount = value }
+
+    var namespaceCount: Int
+        get() = state.namespaceCount
+        set(value) { state.namespaceCount = value }
 
     private fun nextVarId(): Int {
         return varCount++

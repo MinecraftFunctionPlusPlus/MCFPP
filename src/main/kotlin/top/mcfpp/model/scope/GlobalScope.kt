@@ -1,6 +1,7 @@
 package top.mcfpp.model.scope
 
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.io.info.FunctionTagInfo
@@ -31,36 +32,53 @@ import java.util.*
  * 全局域只含有命名空间域作为内容，而命名空间域则又分为本地域和库域。本地域即编译时，源代码的域，包含了源代码的内容，而库域则是引用的mcfpp库的域，包含了库的内容
  */
 object GlobalScope : FieldContainer, IScope {
+    internal class State {
+        val localNamespaces = HashMap<String, Namespace>()
+        val importedLibNamespaces = HashMap<String, Namespace>()
+        val libNamespaces = HashMap<String, Namespace>()
+        val stdNamespaces = HashMap<String, Namespace>()
+        var functionTags = HashMap<String, FunctionTag>()
+        var scoreboards = HashMap<String, SbObject>()
+        val defaultScoreboards = HashMap<String, SbObject>()
+        val tickTag = FunctionTag(FunctionTag.MINECRAFT, "tick")
+        val loadTag = FunctionTag(FunctionTag.MINECRAFT, "load")
+    }
+
+    private val state get() = CompilationSession.currentState.globalScope
 
     /**
      * 当前项目内声明的命名空间
      */
-    val localNamespaces = HashMap<String, Namespace>()
+    val localNamespaces: HashMap<String, Namespace> get() = state.localNamespaces
 
     /**
      * 每个文件中，使用import语句引用库以后的库命名空间，只作用于当前编译的文件
      */
-    val importedLibNamespaces = HashMap<String, Namespace>()
+    val importedLibNamespaces: HashMap<String, Namespace> get() = state.importedLibNamespaces
 
     /**
      * 库的命名空间域。在分析项目前，使用readLib函数读取所有在项目配置文件中被声明引用的库，并将所有的命名空间存放进去
      */
-    val libNamespaces = HashMap<String, Namespace>()
+    val libNamespaces: HashMap<String, Namespace> get() = state.libNamespaces
 
     /**
      * 标准库命名。无论如何，这个命名空间都会被加入工程
      */
-    val stdNamespaces = HashMap<String, Namespace>()
+    val stdNamespaces: HashMap<String, Namespace> get() = state.stdNamespaces
 
     /**
      * 函数的标签
      */
-    var functionTags: HashMap<String, FunctionTag> = HashMap()
+    var functionTags: HashMap<String, FunctionTag>
+        get() = state.functionTags
+        set(value) { state.functionTags = value }
 
     /**
      * 记分板
      */
-    var scoreboards: HashMap<String , SbObject> = HashMap()
+    var scoreboards: HashMap<String, SbObject>
+        get() = state.scoreboards
+        set(value) { state.scoreboards = value }
 
     override val prefix: String
         get() = Project.config.rootNamespace + "_global_"

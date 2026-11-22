@@ -13,6 +13,7 @@ import top.mcfpp.Project
 import top.mcfpp.antlr.MCFPPFieldVisitor
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.expand.FunctionStateJournal
 import top.mcfpp.mni.expand.ProjectStateJournal
@@ -165,8 +166,7 @@ class MniCompilerDiagnosticRoutingTest {
             val root = Files.createTempDirectory("mcfpp-diagnostic-route")
             Project.config.sourcePath = root
             val missing = MCFPPFile(root.resolve("missing.mcfpp").toString())
-            val files = Project::class.java.getDeclaredField("files").apply { isAccessible = true }
-                .get(Project) as MutableList<MCFPPFile>
+            val files = CompilationSession.currentState.project.files
             files.add(missing)
             val project = ProjectStateJournal.checkpoint()
             val capture = LogProcessor.beginDiagnosticCapture()

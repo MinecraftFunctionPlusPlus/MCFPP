@@ -1,6 +1,8 @@
 package top.mcfpp.model.compound
 
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.SpecializationKey
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.UnknownVar
@@ -1136,9 +1138,11 @@ open class DataTemplate :
 
         private val buildingTypes = ThreadLocal<java.util.IdentityHashMap<DataTemplate, MCFPPDataTemplateType>>()
 
-        var currTemplate: DataTemplate? = null
+        var currTemplate: DataTemplate?
+            get() = CompilationSession.currentState.currentTemplate
+            set(value) { CompilationSession.currentState.currentTemplate = value }
 
-        val baseDataTemplate by lazy {
+        val baseDataTemplate: DataTemplate get() = compilerBuiltin(this) {
             DataTemplate("DataObject","mcfpp.lang").apply {
                 extends(MCFPPBaseType.Object.instanceData)
                 //在GlobalField中注册和获取函数
@@ -1204,12 +1208,12 @@ internal sealed class RawPreparationFact {
         }
     }
     class Sequence internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
-        val values: List<RawPreparationFact> = java.util.Collections.unmodifiableList(ArrayList(values))
+        val values: List<RawPreparationFact> = java.util.List.copyOf(values)
         override fun equals(other: Any?) = other is Sequence && values == other.values
         override fun hashCode() = values.hashCode()
     }
     class Unordered internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
-        val values: List<RawPreparationFact> = java.util.Collections.unmodifiableList(ArrayList(values))
+        val values: List<RawPreparationFact> = java.util.List.copyOf(values)
         override fun equals(other: Any?): Boolean {
             if (other !is Unordered || values.size != other.values.size) return false
             val remaining = other.values.toMutableList()
@@ -1226,13 +1230,21 @@ internal sealed class RawPreparationFact {
     }
 
     companion object {
+        private val absent = Scalar(null)
+        private val enabled = Scalar(true)
+        private val disabled = Scalar(false)
+
         fun identity(value: Any?) = Identity(value)
-        fun scalar(value: Any?) = Scalar(value)
+        fun scalar(value: Any?) = when (value) {
+            null -> absent
+            is Boolean -> if (value) enabled else disabled
+            else -> Scalar(value)
+        }
         fun buffer(value: ByteArray): RawPreparationFact = Buffer.Bytes(value)
         fun buffer(value: CharArray): RawPreparationFact = Buffer.Chars(value)
         fun buffer(value: IntArray): RawPreparationFact = Buffer.Ints(value)
         fun sequence(values: List<RawPreparationFact>) = Sequence(values)
-        fun row(vararg values: RawPreparationFact) = Sequence(values.toList())
+        fun row(vararg values: RawPreparationFact) = Sequence(values.asList())
         fun unordered(values: List<RawPreparationFact>) = Unordered(values)
 
         /** Sealed compiler payloads own their collections; validate erased members before use. */

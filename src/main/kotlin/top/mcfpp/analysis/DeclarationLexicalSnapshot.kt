@@ -1147,22 +1147,22 @@ internal class DeclarationDomainStamp private constructor(
             }
             is MCFPPObjectType -> {
                 types.add(value)
-                RawPreparationFact.row(required(value, "parentType"), RawPreparationFact.sequence(value.fields.map { field ->
+                RawPreparationFact.row(raw(value.rawParentTypes()), RawPreparationFact.sequence(value.fields.map { field ->
                     RawPreparationFact.row(raw(field.name), raw(field.type), raw(field.optional), raw(field.kind), raw(field.readable), raw(field.writable),
                         RawPreparationFact.sequence(field.origins.sortedBy { it.toString() }.map(::raw)))
                 }))
             }
             is MCFPPLiteralType -> {
                 types.add(value)
-                RawPreparationFact.row(required(value, "parentType"), raw(value.primitive), raw(value.value))
+                RawPreparationFact.row(raw(value.rawParentTypes()), raw(value.primitive), raw(value.value))
             }
             is MCFPPIntersectionType -> {
                 types.add(value)
-                RawPreparationFact.row(required(value, "parentType"), RawPreparationFact.sequence(value.components.map(::raw)))
+                RawPreparationFact.row(raw(value.rawParentTypes()), RawPreparationFact.sequence(value.components.map(::raw)))
             }
             is MCFPPNeverType -> {
                 types.add(value)
-                required(value, "parentType")
+                raw(value.rawParentTypes())
             }
             is MCFPPType -> {
                 val owned = top.mcfpp.model.compound.CompoundData.isOwnedCompoundDataType(value)
@@ -1184,7 +1184,7 @@ internal class DeclarationDomainStamp private constructor(
                 }.also(::follow)
                 RawPreparationFact.row(
                     privateState,
-                    required(value, "parentType"),
+                    raw(value.rawParentTypes()),
                     if (value is MCFPPFunctionType) RawPreparationFact.row(
                         RawPreparationFact.sequence(value.parameters.map(::raw)), raw(value.result), raw(value.executionCategory)
                     ) else RawPreparationFact.scalar(null),

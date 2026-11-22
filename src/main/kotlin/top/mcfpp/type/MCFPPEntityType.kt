@@ -1,5 +1,6 @@
 package top.mcfpp.type
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.entity.SelectorVar
 import top.mcfpp.core.lang.nbt.MCString
@@ -136,7 +137,7 @@ open class MCFPPEntityType(val limit: Int? = null, val types: List<String>? = nu
             return value.value
         }
 
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             fun stringParam(op: (EntitySelector, MCString) -> Unit): (CanSelectMember, Var<*>) -> Var<*> = param@{ caller, v ->
                 val selector = requireSelector(caller) ?: return@param Void
                 val value = checkParamType(v, MCFPPBaseType.String)

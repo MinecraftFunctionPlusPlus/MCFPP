@@ -1,6 +1,7 @@
 package top.mcfpp.core.lang
 
 import top.mcfpp.command.Command
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
@@ -14,7 +15,7 @@ import top.mcfpp.util.TextTranslator.translate
 
 object Null: Var<Null>("") {
 
-    val data = CompoundData("null","mcfpp")
+    val data: CompoundData get() = compilerBuiltin(this) { CompoundData("null", "mcfpp") }
     private fun readResolve(): Any = Null
 
     override var type: MCFPPType = MCFPPPrivateType.Null

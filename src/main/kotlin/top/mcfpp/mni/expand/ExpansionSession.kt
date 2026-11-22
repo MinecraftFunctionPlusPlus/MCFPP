@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.mni.api.*
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -31,7 +32,8 @@ internal class ExpansionEnvironment(
 ) {
     val functions = immutableList(functions)
     val inlineTargets = immutableList(inlineTargets)
-    private val epoch = SessionEpoch.current()
+    private val epochOwner = compilationExpansionEpoch
+    private val epoch = epochOwner.current()
     private var compilationBudget: ExpansionBudget? = null
     private val occupiedInstances = linkedMapOf<String, MutableSet<Int>>()
     init {
@@ -39,7 +41,9 @@ internal class ExpansionEnvironment(
     }
 
     internal fun check(site: SourceSpan) {
-        if (epoch != SessionEpoch.current()) throw ExpansionFailure(ExpansionDiagnostic(site, "Expansion environment belongs to an earlier Project.init"))
+        if (epochOwner !== compilationExpansionEpoch || epoch != epochOwner.current()) {
+            throw ExpansionFailure(ExpansionDiagnostic(site, "Expansion environment belongs to another compilation or an earlier Project.init"))
+        }
     }
     internal fun bind(budget: ExpansionBudget, site: SourceSpan) {
         check(site)
@@ -80,7 +84,7 @@ internal class InstanceLease(private val environment: ExpansionEnvironment, priv
  * ProjectStateJournal can restore callback lists transactionally, which must not be able to remove
  * the lifecycle hook after it has been installed once.
  */
-private object SessionEpoch {
+internal class ExpansionEpoch {
     private var generation = 0L
     private val roots = arrayListOf<ExpansionSession>()
     fun current(): Long = generation
@@ -96,8 +100,10 @@ private object SessionEpoch {
     }
 }
 
+private val compilationExpansionEpoch get() = CompilationSession.currentState.expansionEpoch
+
 /** Explicit Project.init lifecycle entry: invalidate every expansion owned by the previous epoch. */
-internal fun invalidateExpansionSessions() = SessionEpoch.invalidate()
+internal fun invalidateExpansionSessions() = compilationExpansionEpoch.invalidate()
 
 internal class StagedExpansion internal constructor(val code: PrevalidatedCode, val sessionId: SessionId)
 
@@ -115,6 +121,7 @@ internal class ExpansionSession private constructor(
 
     private enum class Status { ACTIVE, STAGED, ADOPTED, COMMITTED, CLOSED, FAILED }
     private var status = Status.ACTIVE
+    private val epochOwner = compilationExpansionEpoch
     private val root: ExpansionSession = parent?.root ?: this
     val id = SessionId(nextId())
     private val access: BuilderAccess = parent?.access ?: BuilderAccess()
@@ -176,7 +183,7 @@ internal class ExpansionSession private constructor(
                 environment.types.voidType()
             ).forEach(::registerType)
             context = Context()
-            if (parent == null) SessionEpoch.add(this)
+            if (parent == null) epochOwner.add(this)
         } catch (failure: Throwable) {
             arena.close()
             frame.cancel()
@@ -453,7 +460,7 @@ internal class ExpansionSession private constructor(
         children.asReversed().forEach { it.finishArenas() }
         arena.close()
         if (status != Status.ADOPTED) frame.close()
-        if (parent == null) SessionEpoch.remove(this)
+        if (parent == null) epochOwner.remove(this)
     }
     private fun discard(destination: Status) {
         if (status in setOf(Status.CLOSED, Status.FAILED, Status.COMMITTED)) return
@@ -465,7 +472,7 @@ internal class ExpansionSession private constructor(
         status = destination
         instance?.release()
         if (!wasAdopted) childOrdinal?.let { parent?.childOrdinals?.remove(it) }
-        if (parent == null) SessionEpoch.remove(this)
+        if (parent == null) epochOwner.remove(this)
     }
     override fun close() {
         if (status == Status.ADOPTED) return // Compiler-owned state remains live until its root finishes.

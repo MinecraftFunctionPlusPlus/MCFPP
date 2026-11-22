@@ -1,8 +1,10 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.compiler.CompilationSession
+
 /** Least fixed point of external writes. Local copies do not escape through ordinary parameters. */
 object EffectAnalysis {
-    private class ActualEffects(
+    internal class ActualEffects(
         val function: top.mcfpp.model.function.Function,
         val freshReceiver: Boolean,
         val parent: ActualEffects?
@@ -11,7 +13,11 @@ object EffectAnalysis {
         val external = linkedSetOf<SymbolId>()
         var effect: Effect = Effect.Pure
     }
-    private var actual: ActualEffects? = null
+    internal class State { var actual: ActualEffects? = null }
+
+    private var actual: ActualEffects?
+        get() = CompilationSession.currentState.effects.actual
+        set(value) { CompilationSession.currentState.effects.actual = value }
 
     /** Effect fields are immutable; their host-supplied sets may still be mutable and shared. */
     internal class EffectGraphSnapshot internal constructor(

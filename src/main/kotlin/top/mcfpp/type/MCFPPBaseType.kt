@@ -1,5 +1,6 @@
 package top.mcfpp.type
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.nbt.MCString
@@ -22,7 +23,7 @@ class MCFPPBaseType {
     object Object: MCFPPType() {
         override val typeId: TypeId = TypeId.Builtin("object")
         override val typeName: kotlin.String get() = "object"
-        override val instanceData by lazy { CompoundData("object", "mcfpp.lang") }
+        override val instanceData: CompoundData get() = compilerBuiltin(this) { CompoundData("object", "mcfpp.lang") }
         override fun build(identifier: kotlin.String, value: kotlin.Any?): Var<*> = MCObject(identifier)
         override fun buildUnConcrete(identifier: kotlin.String): Var<*> = MCObject(identifier)
     }
@@ -31,7 +32,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Any")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("any","mcfpp.lang").apply {
                 injectedBy(MCAnyData::class.java)
             }
@@ -59,7 +60,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Int")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("int","mcfpp").apply {
                 this.commonType = Int
                 extends(Any.instanceData)
@@ -90,7 +91,7 @@ class MCFPPBaseType {
         override val objectData: CompoundData
             get() = MCString.data
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("string", "mcfpp").apply {
                 commonType = String
                 extends(Any.instanceData)
@@ -119,7 +120,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Float")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("float","mcfpp").apply {
                 this.commonType = Float
                 extends(Any.instanceData)
@@ -147,7 +148,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Bool")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("bool","mcfpp.lang").apply {
                 this.commonType = Bool
                 extends(Any.instanceData)
@@ -174,7 +175,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.JsonText")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("text","mcfpp.lang").apply {
                 commonType = JsonText
                 extends(MCFPPNBTType.NBT.instanceData)
@@ -208,7 +209,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Range")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("range","mcfpp.lang").apply {
                 extends(Any.instanceData)
             }
@@ -230,7 +231,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Pos3")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("pos3", "mcfpp").apply {
                 extends(Any.instanceData)
             }
@@ -249,7 +250,7 @@ class MCFPPBaseType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPBaseType.Pos2")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("pos2", "mcfpp").apply {
                 extends(Any.instanceData)
             }

@@ -6,6 +6,7 @@ import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.lib.NBTPath
@@ -20,7 +21,12 @@ import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
 
 /** One queue per compilation's namespace, with a frozen active batch for each game tick. */
-internal object SchedulerRuntime {
+internal class SchedulerRuntime {
+    companion object {
+        val current get() = CompilationSession.currentState.scheduler
+        private const val activeHead = "active[0]"
+    }
+
     private var ownerTick: Function? = null
     private var process: Function? = null
     private var runtimeStorage = ""
@@ -30,7 +36,6 @@ internal object SchedulerRuntime {
     private var nativeUpdates = false
     private var batch: Function? = null
     private var repeatTask: Function? = null
-    private const val activeHead = "active[0]"
     private val taskPath get() = if (nativeUpdates) activeHead else "current"
 
     fun register(interval: Var<*>, callback: Var<*>, repeating: Boolean) {

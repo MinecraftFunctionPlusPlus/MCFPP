@@ -621,16 +621,19 @@ internal class SignaturePreparationSession(private val limits: PreparationLimits
             return SignaturePreparationResult.Rejected(result.diagnostics)
         }
         if (result.completion.isNotEmpty() || templateHeaders.values.any { it.phase != HeaderPhase.COMPLETE }) {
-            val domains = try {
-                request.candidates.map { function ->
-                    DeclarationDomainStamp.capture(
-                        DeclarationLexicalSnapshot.capture(function, this),
-                        function,
-                        request.source,
-                        request.candidates + listOfNotNull(request.caller) + request.receiverTypes.values +
-                            request.explicitReadonly.flatMap { it.bound.descriptors.values }
-                    )
+            val domain = try {
+                // Completion is atomic for the batch. Capture the union of the original
+                // declarations and lexical roots once, sharing the reachable namespace graph.
+                val roots = buildList<Any> {
+                    addAll(request.candidates)
+                    request.caller?.let(::add)
+                    addAll(request.receiverTypes.values)
+                    request.explicitReadonly.forEach { addAll(it.bound.descriptors.values) }
+                    request.candidates.forEach { function ->
+                        addAll(DeclarationLexicalSnapshot.capture(function, this@SignaturePreparationSession).domainRoots)
+                    }
                 }
+                DeclarationDomainStamp.captureRoots(roots, request.source)
             } catch (failure: PreparationFactFailure) {
                 templateHeaders.clear()
                 stagedLocalHeaders.clear()
@@ -640,7 +643,7 @@ internal class SignaturePreparationSession(private val limits: PreparationLimits
                 result.declarations,
                 result.completion,
                 templateHeaders.values.toList(),
-                domains = domains,
+                domains = listOf(domain),
                 productionOptions = generationOptions
             )
             pending = batch

@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.backend.MapOperations
 import top.mcfpp.command.Commands
@@ -88,7 +89,7 @@ open class NBTMap : NBTBasedData {
     override fun clone() = NBTMap(this)
 
     companion object {
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             CompoundData("map", "mcfpp.lang").apply {
                 scope.putType("E", MCFPPGenericParamType("E", arrayListOf(MCFPPBaseType.Any)))
                 extends(MCFPPNBTType.NBT.instanceData)

@@ -17,7 +17,7 @@ internal object EntrypointFrames {
             function.commands.add(0, Commands.dataSetValue(staticFrame, CompoundTag()))
             return
         }
-        if (SchedulerRuntime.moveFrameToActiveTick(function)) return
+        if (SchedulerRuntime.current.moveFrameToActiveTick(function)) return
 
         if (function.frameExits.isEmpty()) {
             function.commands.add(Commands.stackOut())

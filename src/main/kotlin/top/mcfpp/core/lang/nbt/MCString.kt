@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.command.Command
@@ -45,5 +46,5 @@ open class MCString : NBTBasedData {
         val closed = (StorageAccess.snapshot(this) as? CompilerValue.Typed)?.payload as? CompilerValue.Text
         return if (closed != null) Command(closed.value) else super.toCommandPart()
     }
-    companion object { val data = CompoundData("string", "mcfpp") }
+    companion object { val data: CompoundData get() = compilerBuiltin(this) { CompoundData("string", "mcfpp") } }
 }

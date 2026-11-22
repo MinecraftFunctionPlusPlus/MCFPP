@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
@@ -43,8 +44,18 @@ internal class OptionalExpression(
 
 internal object ExpressionReturns {
     data class Context(val emit: (P.ExpressionContext?) -> Unit, val propagate: (StorageLayout.Scoreboard) -> Unit)
-    var current: Context? = null
-    var helperDepth = 0
+    class State {
+        var current: Context? = null
+        var helperDepth = 0
+    }
+
+    private val state get() = CompilationSession.currentState.expressionReturns
+    var current: Context?
+        get() = state.current
+        set(value) { state.current = value }
+    var helperDepth: Int
+        get() = state.helperDepth
+        set(value) { state.helperDepth = value }
     fun emit(expression: P.ExpressionContext?) {
         val context = current
         if (context == null) { LogProcessor.error("Elvis return requires a function or lambda body"); return }

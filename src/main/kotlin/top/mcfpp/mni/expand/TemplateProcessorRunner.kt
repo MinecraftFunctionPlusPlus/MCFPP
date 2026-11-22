@@ -1,6 +1,7 @@
 package top.mcfpp.mni.expand
 
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
@@ -23,8 +24,14 @@ internal object TemplateProcessorRunner {
     /** Documented built-in marker for declaration processors that publish generated members. */
     internal const val GENERATED_MEMBERS = "mni:GeneratedMembers"
 
-    private val executed = Collections.newSetFromMap(IdentityHashMap<TemplateProcessorRequest, Boolean>())
-    private val metadataPolicy = linkedMapOf<String, DeclarationMetadataRule>()
+    internal class State {
+        val executed = Collections.newSetFromMap(IdentityHashMap<TemplateProcessorRequest, Boolean>())
+        val metadataPolicy = linkedMapOf<String, DeclarationMetadataRule>()
+    }
+
+    private val state get() = CompilationSession.currentState.declarationProcessors
+    private val executed get() = state.executed
+    private val metadataPolicy get() = state.metadataPolicy
 
     /** Project initialization starts a new compilation unit; no request or policy leaks across it. */
     internal fun reset() {

@@ -17,7 +17,9 @@ import top.mcfpp.type.TypeId
 interface AbstractTemplateInfo<T: DataTemplate>: ModelInfo<T>{
 
     companion object {
-        var currTemplate : DataTemplate? = null
+        var currTemplate: DataTemplate?
+            get() = LibraryMetadata.state.abstractTemplate
+            set(value) { LibraryMetadata.state.abstractTemplate = value }
 
         fun from(template: DataTemplate): AbstractTemplateInfo<*> = when (template) {
             is GenericDataTemplate -> GenericDataTemplateInfo.from(template)
@@ -101,10 +103,12 @@ data class DataTemplateInfo(
     }
 
     companion object {
-        var currTemplate: DataTemplate? = null
+        var currTemplate: DataTemplate?
+            get() = LibraryMetadata.state.template
+            set(value) { LibraryMetadata.state.template = value }
 
-        private val templateCache = java.util.IdentityHashMap<DataTemplate, DataTemplateInfo>()
-        private var infoCache = HashMap<DataTemplateInfo, DataTemplate>()
+        private val templateCache get() = LibraryMetadata.state.templateCache
+        private val infoCache get() = LibraryMetadata.state.decodedTemplates
 
         fun clearWriteCache() {
             templateCache.clear()
@@ -217,10 +221,12 @@ data class GenericDataTemplateInfo(
     }
 
     companion object {
-        var currTemplate: DataTemplate? = null
+        var currTemplate: DataTemplate?
+            get() = LibraryMetadata.state.genericTemplate
+            set(value) { LibraryMetadata.state.genericTemplate = value }
 
-        private val templateCache = java.util.IdentityHashMap<GenericDataTemplate, GenericDataTemplateInfo>()
-        private var infoCache = HashMap<GenericDataTemplateInfo, GenericDataTemplate>()
+        private val templateCache get() = LibraryMetadata.state.genericTemplateCache
+        private val infoCache get() = LibraryMetadata.state.decodedGenericTemplates
 
         fun clearWriteCache() {
             templateCache.clear()

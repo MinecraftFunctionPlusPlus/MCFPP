@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.Var
@@ -20,5 +21,5 @@ class EntityUUIDVar : NBTBasedData {
     override fun assignCommand(source: NBTBasedData): NBTBasedData = doAssignedBy(source)
     override fun clone(): EntityUUIDVar = EntityUUIDVar(this)
     override fun getTempVar(): NBTBasedData = StorageAccess.capture(this) as NBTBasedData
-    companion object { val data by lazy { CompoundData("uuid", "mcfpp") } }
+    companion object { val data: CompoundData get() = compilerBuiltin(this) { CompoundData("uuid", "mcfpp") } }
 }

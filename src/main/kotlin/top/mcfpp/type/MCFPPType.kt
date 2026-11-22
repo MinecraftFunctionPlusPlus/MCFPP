@@ -1,5 +1,7 @@
 package top.mcfpp.type
 
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.compilerBuiltin
 import org.antlr.v4.runtime.CharStream
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -42,9 +44,21 @@ import kotlin.reflect.KClass
 /**
  * 所有类型的接口
  */
-open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()): CanSelectMember {
+open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSelectMember {
 
     open val typeId: TypeId = TypeId.fresh()
+    private var declaredParents = parentType
+    private val builtinParents get() = CompilationSession.currentState.builtins.parents
+    open var parentType: ArrayList<out MCFPPType>
+        get() = rawParentTypes()
+        set(value) {
+            if (hasSharedDeclaration) builtinParents[this] = value else declaredParents = value
+        }
+
+    internal fun rawParentTypes(): ArrayList<out MCFPPType> =
+        if (hasSharedDeclaration) builtinParents.getOrPut(this) { ArrayList(declaredParents) } else declaredParents
+
+    private val hasSharedDeclaration get() = this in sharedDeclarations
 
     open val isValueType: Boolean get() = true
 
@@ -53,11 +67,17 @@ open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()
     // Subclasses usually supply their own declaration. Do not construct an unused scope graph
     // in the base constructor. The getter remains stable for types using the default declaration.
     private var defaultObjectData: CompoundData? = null
+    private val builtinDefaultObjects get() = CompilationSession.currentState.builtins.defaultObjects
     open val objectData: CompoundData
-        get() = defaultObjectData ?: CompoundData("unknown", "mcfpp").also { defaultObjectData = it }
+        get() = rawDefaultObjectData() ?: CompoundData("unknown", "mcfpp").also(::restoreDefaultObjectData)
 
-    internal fun rawDefaultObjectData(): CompoundData? = defaultObjectData
-    internal fun restoreDefaultObjectData(value: CompoundData?) { defaultObjectData = value }
+    internal fun rawDefaultObjectData(): CompoundData? =
+        if (hasSharedDeclaration) builtinDefaultObjects[this] else defaultObjectData
+
+    internal fun restoreDefaultObjectData(value: CompoundData?) {
+        if (!hasSharedDeclaration) defaultObjectData = value
+        else if (value == null) builtinDefaultObjects.remove(this) else builtinDefaultObjects[this] = value
+    }
 
     open val instanceData: CompoundData get() = CompoundData(typeName, "mcfpp")
 
@@ -211,14 +231,14 @@ open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()
 
     companion object{
 
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             CompoundData("Type", "mcfpp").apply {
                 commonType = MCFPPConcreteType.Type
                 injectedBy(MCFPPTypeData::class.java)
             }
         }
 
-        private val typeCache:MutableMap<String, MCFPPType> by lazy { arrayListOf(
+        private val builtinTypeCache: Map<String, MCFPPType> by lazy { listOf(
             MCFPPPrivateType.Void,
             MCFPPBaseType.Int,
             MCFPPBaseType.Float,
@@ -261,14 +281,25 @@ open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()
             top.mcfpp.core.lang.context.ContextTypes.Anchor,
 
             MCFPPPrivateType.StaticMemberViewType
-        ).associateBy { it.simpleName }.toMutableMap()}
+        ).associateBy { it.simpleName } }
+
+        private val sharedDeclarations: Set<MCFPPType> by lazy {
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MCFPPType, Boolean>()).apply {
+                addAll(builtinTypeCache.values)
+                addAll(EntityTypes.all)
+                addAll(listOf(MCFPPPrivateType.Null, MCFPPPrivateType.Wildcard, MCFPPPrivateType.MCFPPCoordinateDimension,
+                    MCFPPConcreteType.JavaVar, MCFPPNeverType))
+            }
+        }
+
+        private val registeredTypes get() = CompilationSession.currentState.builtins.registeredTypes
 
         internal fun builtinTypesById(): Map<TypeId, MCFPPType> =
-            typeCache.values.filter { it.typeId is TypeId.Builtin }.associateBy { it.typeId } +
+            (builtinTypeCache + registeredTypes).values.filter { it.typeId is TypeId.Builtin }.associateBy { it.typeId } +
                 (MCFPPEntityType.NormalSelector.typeId to MCFPPEntityType.NormalSelector) +
                 EntityTypes.all.associateBy { it.typeId }
 
-        internal fun cachedSyntaxType(text: String): MCFPPType? = typeCache[text]
+        internal fun cachedSyntaxType(text: String): MCFPPType? = registeredTypes[text] ?: builtinTypeCache[text]
 
         internal fun resolveTypeId(id: TypeId): MCFPPType? = TypeCompositions.restore(id, ::resolveTypeId) ?: when (id) {
             is TypeId.Builtin -> builtinTypesById()[id]
@@ -435,7 +466,7 @@ open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()
          * 将这个类型注册入缓存
          */
         fun MCFPPType.registerType(){
-            typeCache[this.simpleName] = this
+            registeredTypes[this.simpleName] = this
         }
 
         fun parsePrimitiveType(ctx: TypeContext): MCFPPType?{
@@ -478,7 +509,7 @@ open class MCFPPType(open var parentType: ArrayList<out MCFPPType> = ArrayList()
         fun parseFromString(typeStr: String, typeScope: IScopeWithType, caller: Function? = null): MCFPPType? {
             if(typeStr.isEmpty()) return null
             if(typeStr.trimEnd().endsWith('!')) return null
-            typeCache[typeStr]?.let { return it }
+            cachedSyntaxType(typeStr)?.let { return it }
             nativeConstructor(typeStr)?.let { return it }
             // Structured contracts must resolve their nested names in the supplied scope.
             if(typeStr.contains("<") || typeStr.contains("->") || typeStr.trimStart().startsWith("{") ||

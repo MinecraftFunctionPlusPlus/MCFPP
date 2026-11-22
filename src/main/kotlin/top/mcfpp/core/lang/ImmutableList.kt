@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.nbt.NBTList
 import top.mcfpp.mni.ImmutableListData
 import top.mcfpp.model.compound.CompoundData
@@ -15,7 +16,7 @@ open class ImmutableList : NBTList {
     override fun clone() = ImmutableList(this)
 
     companion object {
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             CompoundData("ImmutableList", "mcfpp.lang").apply {
                 scope.putType("E", MCFPPGenericParamType("E", arrayListOf(MCFPPBaseType.Any)))
                 extends(MCFPPNBTType.NBT.instanceData)

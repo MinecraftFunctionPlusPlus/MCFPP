@@ -5,6 +5,7 @@ import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.command.Command
 import top.mcfpp.command.ReferenceCommands
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.ref.*
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
@@ -31,8 +32,14 @@ data class ReferenceHelperRecipe(
 /** Helpers finish before user code runs; the request never spans a callback or language call. */
 object ReferenceAccessHelpers {
     val request: NBTPath get() = NBTPath(StorageSource("mcfpp:system")).memberIndex("reference_access")
-    private val registered = linkedMapOf<String, ReferenceHelperRecipe>()
-    private val generatedFunctions = linkedMapOf<String, Function>()
+    internal class State {
+        val registered = linkedMapOf<String, ReferenceHelperRecipe>()
+        val generatedFunctions = linkedMapOf<String, Function>()
+    }
+
+    private val state get() = CompilationSession.currentState.referenceHelpers
+    private val registered get() = state.registered
+    private val generatedFunctions get() = state.generatedFunctions
 
     fun recipes(namespace: String): List<ReferenceHelperRecipe> = registered.values.filter {
         it.namespace == namespace && it.shape != ReferenceTargetShape.BoundExecutor

@@ -184,9 +184,10 @@ tasks.shadowJar {
 
 tasks.test {
     useJUnitPlatform()
-    // Each test class gets a fresh process for compiler singleton state.
-    forkEvery = 1
-    maxParallelForks = 1
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
+    forkEvery = 0
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
+    maxHeapSize = "1g"
     doFirst { systemProperty("mcfpp.compiler.classpath", sourceSets.main.get().runtimeClasspath.asPath) }
 }
 

@@ -1,5 +1,7 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.compiler.CompilerState
 import top.mcfpp.analysis.PreparedCompilerSignature
 import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.backend.ReferenceHelperRecipe
@@ -37,7 +39,7 @@ class PreparedNativeDirectory private constructor(
     private val codecs: PortableAnnotationCodecs
 ) : AutoCloseable {
     private var closed = false
-    private var activated = false
+    private var activation: CompilerState? = null
     private val methods = java.util.IdentityHashMap<NativeLibraryUnit, MutableMap<NativeBinding, Method>>()
     private val macros = units.flatMap { unit ->
         (unit.importPlan?.macroDeclarations?.map { unit.declarations.declarations[it - 1] as MacroDeclaration }
@@ -104,12 +106,13 @@ class PreparedNativeDirectory private constructor(
     internal fun requireOpen() { check(!closed) { "Prepared native directory is closed" } }
     internal fun admits(type: Class<out Annotation>): Boolean = providerClasses.any { it === type }
 
-    /** Standard MNI preparation picks up this directory until close; independent sessions cannot overlap. */
+    /** Standard MNI preparation uses this directory for the active compiler context. */
     fun activate(): PreparedNativeDirectory {
         requireOpen()
-        check(currentDirectory.get() == null && !activated) { "A native directory is already active on this thread" }
-        activated = true
-        currentDirectory.set(this)
+        val owner = CompilationSession.currentState
+        check(owner.nativeDirectory == null && activation == null) { "A native directory is already active on this thread" }
+        activation = owner
+        owner.nativeDirectory = this
         return this
     }
 
@@ -186,16 +189,19 @@ class PreparedNativeDirectory private constructor(
 
     override fun close() {
         if (closed) return
-        if (activated) {
-            check(currentDirectory.get() === this) { "Close the native directory on its activation thread" }
-            currentDirectory.remove(); activated = false
+        activation?.let { owner ->
+            check(CompilationSession.currentState === owner && owner.nativeDirectory === this) {
+                "Close the native directory in its activation context"
+            }
+            owner.nativeDirectory = null
+            activation = null
         }
         closed = true
     }
 
     companion object {
-        private val currentDirectory = ThreadLocal<PreparedNativeDirectory>()
-        internal fun current(): PreparedNativeDirectory? = currentDirectory.get()?.also { it.requireOpen() }
+        internal fun current(): PreparedNativeDirectory? =
+            CompilationSession.currentState.nativeDirectory?.also { it.requireOpen() }
         fun prepare(declarations: LibraryDeclarations, types: CompilerTypeTableRestore,
                     managed: ManagedNativeBindings, codecs: PortableAnnotationCodecs): PreparedNativeDirectory =
             prepareAll(listOf(NativeLibraryUnit(declarations, types, managed)), codecs)

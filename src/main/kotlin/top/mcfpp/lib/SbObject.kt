@@ -1,5 +1,6 @@
 package top.mcfpp.lib
 
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.util.StringHelper.toSnakeCase
 import java.io.Serializable
@@ -55,24 +56,27 @@ class SbObject(name: String, rule: String, var display: ListChatComponent?): Ser
     }
 
     companion object {
+        private fun builtin(name: String): SbObject =
+            CompilationSession.currentState.globalScope.defaultScoreboards.getOrPut(name) { SbObject(name) }
+
         /**
          * mcfpp默认的计分板变量
          */
-        val MCFPP_default = SbObject("mcfpp_default")
-        val MCFPP_boolean = SbObject("mcfpp_boolean")
+        val MCFPP_default: SbObject get() = builtin("mcfpp_default")
+        val MCFPP_boolean: SbObject get() = builtin("mcfpp_boolean")
 
-        val MCFPP_INIT = SbObject("mcfpp_init")
-        val MCFPP_TEMP = SbObject("mcfpp_temp")
-        val MCFPP_POINTER_COUNTER = SbObject("mcfpp_pointer_counter")
+        val MCFPP_INIT: SbObject get() = builtin("mcfpp_init")
+        val MCFPP_TEMP: SbObject get() = builtin("mcfpp_temp")
+        val MCFPP_POINTER_COUNTER: SbObject get() = builtin("mcfpp_pointer_counter")
 
-        val MCS_float_sign = SbObject("mcs_float_sign")
-        val MCS_float_int0 = SbObject("mcs_float_int0")
-        val MCS_float_int1 = SbObject("mcs_float_int1")
-        val MCS_float_exp = SbObject("mcs_float_exp")
-        val Math_float_sign = SbObject("float_sign")
-        val Math_float_int0 = SbObject("float_int0")
-        val Math_float_int1 = SbObject("float_int1")
-        val Math_float_exp = SbObject("float_exp")
-        val Math_int = SbObject("int")
+        val MCS_float_sign: SbObject get() = builtin("mcs_float_sign")
+        val MCS_float_int0: SbObject get() = builtin("mcs_float_int0")
+        val MCS_float_int1: SbObject get() = builtin("mcs_float_int1")
+        val MCS_float_exp: SbObject get() = builtin("mcs_float_exp")
+        val Math_float_sign: SbObject get() = builtin("float_sign")
+        val Math_float_int0: SbObject get() = builtin("float_int0")
+        val Math_float_int1: SbObject get() = builtin("float_int1")
+        val Math_float_exp: SbObject get() = builtin("float_exp")
+        val Math_int: SbObject get() = builtin("int")
     }
 }

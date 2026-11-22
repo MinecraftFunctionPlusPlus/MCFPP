@@ -1,5 +1,6 @@
 package top.mcfpp.type
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.ImmutableList
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.nbt.*
@@ -23,7 +24,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.NBT")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("nbt","mcfpp").apply {
                 commonType = NBT
                 extends(MCFPPBaseType.Any.instanceData)
@@ -46,7 +47,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.Byte")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("byte","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -66,7 +67,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.Short")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("short","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -87,7 +88,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.Long")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("long","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -108,7 +109,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.Double")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("double","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -129,7 +130,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.ByteArray")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("ByteArray","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -151,7 +152,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.IntArray")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("IntArray","mcfpp").apply {
                 extends(NBT.instanceData)
             }
@@ -173,7 +174,7 @@ class MCFPPNBTType {
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPNBTType.LongArray")
 
-        override val instanceData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("LongArray","mcfpp").apply {
                 extends(NBT.instanceData)
             }

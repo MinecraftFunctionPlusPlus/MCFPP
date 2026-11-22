@@ -1,15 +1,28 @@
 package top.mcfpp.test
 
+import org.junit.jupiter.api.io.TempDir
 import top.mcfpp.Project
+import top.mcfpp.ProjectConfig
+import top.mcfpp.compiler.CompilationPipeline
 import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.io.DatapackCreator
 import top.mcfpp.project.MniBuild
 import top.mcfpp.project.StrictJsonValidator
+import top.mcfpp.util.LogLevel
 import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class CompilerLifecycleAuditTest {
@@ -57,12 +70,74 @@ class CompilerLifecycleAuditTest {
 
     @Test
     fun compilationSessionCleansUpAndRestoresStateOnClose() {
+        val original = Project.config
         CompilationSession.runIsolated {
             Project.init()
+            Project.readProject()
             assertEquals(0, Project.errorCount)
+            val sessionConfig = Project.config
+            val library = requireNotNull(Project.libraryImportSession)
+            val failure = assertFailsWith<IllegalStateException> {
+                CompilationSession.runIsolated { nested ->
+                    nested.configure(ProjectConfig(name = "nested"))
+                    Project.init()
+                    Project.readProject()
+                    assertEquals("nested", Project.config.name)
+                    assertNotSame(library, Project.libraryImportSession)
+                    error("Nested compilation failed")
+                }
+            }
+            assertEquals("Nested compilation failed", failure.message)
+            assertSame(sessionConfig, Project.config)
+            assertSame(library, Project.libraryImportSession)
         }
+        assertSame(original, Project.config)
         assertNull(Project.libraryImportSession)
         assertTrue(Project.trees.isEmpty())
         assertTrue(Project.tokens.isEmpty())
+    }
+
+    @Test
+    fun isolatedSessionsCompileDifferentProjectsOnTwoThreads(@TempDir workspace: Path) {
+        val barrier = CyclicBarrier(2)
+        fun compile(name: String, number: Int): Callable<String> = Callable {
+            val root = workspace.resolve(name)
+            val sources = Files.createDirectories(root.resolve("src"))
+            val output = root.resolve("build")
+            Files.writeString(sources.resolve("main.mcfpp"), """
+                func main() {
+                    var handle = scoreRef("#$name", "mcfpp_default")
+                    handle.set($number)
+                    /say $name
+                }
+            """.trimIndent())
+            CompilationSession.runIsolated(LogLevel.ERROR) { session ->
+                session.configure(ProjectConfig(
+                    version = "26.3", rootNamespace = "isolated", name = name,
+                    root = root, sourcePath = sources, targetPath = output,
+                ))
+                barrier.await(30, TimeUnit.SECONDS)
+                Project.init()
+                Project.readProject()
+                CompilationPipeline.compileSources()
+                assertEquals(0, Project.errorCount)
+                assertEquals(name, Project.config.name)
+                DatapackCreator.createDatapack(output.toString())
+                Files.readString(output.resolve("$name/data/isolated/function/main.mcfunction"))
+            }
+        }
+
+        Executors.newFixedThreadPool(2).use { pool ->
+            val first = pool.submit(compile("first", 12))
+            val second = pool.submit(compile("second", 34))
+            val firstCommands = first.get()
+            val secondCommands = second.get()
+            assertContains(firstCommands, "scoreboard players set #first mcfpp_default 12")
+            assertContains(secondCommands, "scoreboard players set #second mcfpp_default 34")
+            assertContains(firstCommands, "say first")
+            assertContains(secondCommands, "say second")
+            assertFalse("#second" in firstCommands)
+            assertFalse("#first" in secondCommands)
+        }
     }
 }

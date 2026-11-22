@@ -17,6 +17,7 @@ import top.mcfpp.annotations.InsertCommand
 import top.mcfpp.backend.RuntimeInitialization
 import top.mcfpp.command.Command
 import top.mcfpp.command.TargetCapabilities
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.LibBinReader
 import top.mcfpp.io.LibBinWriter
@@ -50,13 +51,56 @@ import top.mcfpp.util.Module
  * 当前编译单元的状态与阶段入口。CLI 和嵌入式 API 通过这里调度各编译阶段。
  *
  * 库输入处理、运行时初始化命令和入口栈帧处理分别委托给对应模块。
- * 可变状态仍由工程统一持有，使初始化、MNI 保存点和重复编译使用同一份状态。
+ * 状态由当前编译上下文持有，编译阶段继续通过这个入口访问它。
  */
 object Project {
+    internal class State {
+        var logger: Logger = LogManager.getLogger("mcfpp")
+        var config = ProjectConfig()
+        var macroExpansionBudget: ExpansionBudget? = null
+        val ctx = ArrayDeque<ParserRuleContext>()
+        var modules = ArrayList<Module>()
+        var trees = mutableMapOf<MCFPPFile, ParseTree>()
+        var tokens = mutableMapOf<MCFPPFile, CommonTokenStream>()
+        var currNamespace = config.rootNamespace
+        var errorCount = 0
+        var warningCount = 0
+        var projectTick: Function? = null
+        var projectLoad: Function? = null
+        var projectInit: Function? = null
+        val constants = HashMap<Any, Var<*>>()
+        val macroFunction = LinkedHashMap<String, String>()
+        var compileStage = CompileStage.PRE_INIT
+        val stageProcessor = Array(CompileStage.entries.size) { ArrayList<() -> Unit>() }
+        var classLoader: ClassLoader = Thread.currentThread().contextClassLoader
+        var libraryImportSession: LibraryImportSession? = null
+        var libraryNativeBindings: ManagedNativeBindings? = null
+        var librarySourceProviders: Map<String, PackageKey?> = emptyMap()
+        var loadedLibraryCount = 0
+        val libraryClassLoaders = arrayListOf<URLClassLoader>()
+        val files = arrayListOf<MCFPPFile>()
+        val preparedObjectInitializers = InitializerSet()
+        val objectInitializerBodies = java.util.IdentityHashMap<DataTemplate, Function>()
+        val objectInitializerDependencies = java.util.IdentityHashMap<DataTemplate, MutableSet<DataTemplate>>()
+        val activeObjectInitializers = arrayListOf<DataTemplate>()
+        val templateDeclarations = TemplateDeclarations(object : TemplateDeclarations.Context {
+            override val readingLibraries get() = compileStage == CompileStage.READ_LIB
+            override val runProcessors get() = compileStage == CompileStage.RUN_ANNOTATION || compileStage == CompileStage.COMPILE
+            override val errorCount get() = this@State.errorCount
+            override fun preparedBuiltinSignatures() = libraryImportSession?.preparedBuiltinSignatures().orEmpty()
+        })
+        val systemTick by lazy(LazyThreadSafetyMode.NONE) { createSystemTick() }
+    }
 
-    private var logger: Logger = LogManager.getLogger("mcfpp")
+    private val state get() = CompilationSession.currentState.project
 
-    var config = ProjectConfig()
+    private var logger: Logger
+        get() = state.logger
+        set(value) { state.logger = value }
+
+    var config: ProjectConfig
+        get() = state.config
+        set(value) { state.config = value }
 
     /**
      * The single macro-expansion budget of the current compilation unit.
@@ -66,15 +110,19 @@ object Project {
      * counts. Project savepoints retain the owning object itself; allocations consumed by a
      * failed expansion are deliberately not refunded.
      */
-    private var macroExpansionBudgetSlot: ExpansionBudget? = null
+    private var macroExpansionBudgetSlot: ExpansionBudget?
+        get() = state.macroExpansionBudget
+        set(value) { state.macroExpansionBudget = value }
 
     /** Create the compilation-unit budget lazily only for callers that did not run [init]. */
     internal fun macroExpansionBudget(): ExpansionBudget =
         macroExpansionBudgetSlot ?: config.newExpansionBudget().also { macroExpansionBudgetSlot = it }
 
-    val ctx: ArrayDeque<ParserRuleContext> = ArrayDeque()
+    val ctx: ArrayDeque<ParserRuleContext> get() = state.ctx
 
-    var modules = ArrayList<Module>()
+    var modules: ArrayList<Module>
+        get() = state.modules
+        set(value) { state.modules = value }
 
     fun enableModulePackage(packageName: String, moduleName: String? = null) {
         for (module in modules) {
@@ -101,28 +149,44 @@ object Project {
     /**
      * 当前解析文件的语法树
      */
-    var trees:MutableMap<MCFPPFile,ParseTree> = mutableMapOf()
-    var tokens:MutableMap<MCFPPFile,CommonTokenStream> = mutableMapOf()
+    var trees: MutableMap<MCFPPFile, ParseTree>
+        get() = state.trees
+        set(value) { state.trees = value }
+    var tokens: MutableMap<MCFPPFile, CommonTokenStream>
+        get() = state.tokens
+        set(value) { state.tokens = value }
 
     /**
      * 当前的命名空间
      */
-    var currNamespace = config.rootNamespace
+    var currNamespace: String
+        get() = state.currNamespace
+        set(value) { state.currNamespace = value }
 
     /**
      * 工程中的总错误数量
      */
-    var errorCount = 0
+    var errorCount: Int
+        get() = state.errorCount
+        set(value) { state.errorCount = value }
 
     /**
      * 工程中的总警告数量
      */
-    var warningCount = 0
+    var warningCount: Int
+        get() = state.warningCount
+        set(value) { state.warningCount = value }
 
     // Nullable backing slots let a compiler savepoint restore the pre-readProject state too.
-    private var projectTickSlot: Function? = null
-    private var projectLoadSlot: Function? = null
-    private var projectInitSlot: Function? = null
+    private var projectTickSlot: Function?
+        get() = state.projectTick
+        set(value) { state.projectTick = value }
+    private var projectLoadSlot: Function?
+        get() = state.projectLoad
+        set(value) { state.projectLoad = value }
+    private var projectInitSlot: Function?
+        get() = state.projectInit
+        set(value) { state.projectInit = value }
     var projectTick: Function
         get() = projectTickSlot ?: throw UninitializedPropertyAccessException("lateinit property projectTick has not been initialized")
         set(value) { projectTickSlot = value }
@@ -143,26 +207,23 @@ object Project {
     /**
      * 常量池
      */
-    val constants : HashMap<Any, Var<*>> = HashMap()
+    val constants: HashMap<Any, Var<*>> get() = state.constants
 
     /**
      * 宏命令
      */
-    val macroFunction : LinkedHashMap<String, String> = LinkedHashMap()
+    val macroFunction: LinkedHashMap<String, String> get() = state.macroFunction
 
-    private val templateDeclarations = TemplateDeclarations(object : TemplateDeclarations.Context {
-        override val readingLibraries get() = compileStage == CompileStage.READ_LIB
-        override val runProcessors get() = compileStage == CompileStage.RUN_ANNOTATION || compileStage == CompileStage.COMPILE
-        override val errorCount get() = Project.errorCount
-        override fun preparedBuiltinSignatures() = libraryImportSession?.preparedBuiltinSignatures().orEmpty()
-    })
+    private val templateDeclarations get() = state.templateDeclarations
 
     internal val templateDeclarationsReady get() = templateDeclarations.templateDeclarationsReady
     internal val shouldDeferTypeCompositions get() = templateDeclarations.shouldDeferTypeCompositions
 
     internal fun invalidateTemplateInheritanceHeaders() = templateDeclarations.invalidateTemplateInheritanceHeaders()
 
-    var compileStage = CompileStage.PRE_INIT
+    var compileStage: CompileStage
+        get() = state.compileStage
+        set(value) { state.compileStage = value }
     enum class CompileStage {
         PRE_INIT,
         INIT,
@@ -179,17 +240,26 @@ object Project {
     /**
      * 编译阶段处理器。每个阶段的处理器都会在对应的阶段被调用。
      */
-    val stageProcessor = Array(CompileStage.entries.size) { ArrayList<()->Unit>() }
+    val stageProcessor: Array<ArrayList<() -> Unit>> get() = state.stageProcessor
 
-    var classLoader: ClassLoader = Thread.currentThread().contextClassLoader
+    var classLoader: ClassLoader
+        get() = state.classLoader
+        set(value) { state.classLoader = value }
 
     /** One batch owns every standard, local and installed library in this compilation. */
-    var libraryImportSession: LibraryImportSession? = null
-    var libraryNativeBindings: ManagedNativeBindings? = null
-    var librarySourceProviders: Map<String, PackageKey?> = emptyMap()
-    var loadedLibraryCount = 0
-        private set
-    private val libraryClassLoaders = arrayListOf<URLClassLoader>()
+    var libraryImportSession: LibraryImportSession?
+        get() = state.libraryImportSession
+        set(value) { state.libraryImportSession = value }
+    var libraryNativeBindings: ManagedNativeBindings?
+        get() = state.libraryNativeBindings
+        set(value) { state.libraryNativeBindings = value }
+    var librarySourceProviders: Map<String, PackageKey?>
+        get() = state.librarySourceProviders
+        set(value) { state.librarySourceProviders = value }
+    var loadedLibraryCount: Int
+        get() = state.loadedLibraryCount
+        private set(value) { state.loadedLibraryCount = value }
+    private val libraryClassLoaders get() = state.libraryClassLoaders
 
     /** Close compiler-owned library handles while preserving already-inspected module summaries if needed. */
     fun closeLibraryHandles() {
@@ -266,9 +336,11 @@ object Project {
         modules.forEach { it.resourceSnapshot = active }
     }
 
-    private val files = ArrayList<MCFPPFile>()
+    private val files get() = state.files
 
-    val mcfppSystemTick: Function = Function("sys.tick","mcfpp", null).apply {
+    val mcfppSystemTick: Function get() = state.systemTick
+
+    private fun createSystemTick() = Function("sys.tick", "mcfpp", null).apply {
         commands.addAll(
             arrayOf(
                 //指针清理
@@ -578,10 +650,10 @@ object Project {
         override fun clear() = members.clear()
     }
 
-    private val preparedObjectInitializers = InitializerSet()
-    private val objectInitializerBodies = java.util.IdentityHashMap<DataTemplate, Function>()
-    private val objectInitializerDependencies = java.util.IdentityHashMap<DataTemplate, MutableSet<DataTemplate>>()
-    private val activeObjectInitializers = arrayListOf<DataTemplate>()
+    private val preparedObjectInitializers get() = state.preparedObjectInitializers
+    private val objectInitializerBodies get() = state.objectInitializerBodies
+    private val objectInitializerDependencies get() = state.objectInitializerDependencies
+    private val activeObjectInitializers get() = state.activeObjectInitializers
 
     /** Raw compiler-owned relationships only. Reading this hook never completes a declaration. */
     internal class JournalState internal constructor(

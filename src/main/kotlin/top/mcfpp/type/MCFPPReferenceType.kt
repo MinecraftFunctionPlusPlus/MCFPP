@@ -2,6 +2,7 @@ package top.mcfpp.type
 
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.ref.ReferenceVar
 import top.mcfpp.model.compound.CompoundData
@@ -18,7 +19,7 @@ object MCFPPScoreRefType : MCFPPReferenceType() {
     override val typeId: TypeId = TypeId.Builtin("ScoreRef")
     override val typeName: String = "ScoreRef"
     override val valueType: MCFPPType get() = MCFPPBaseType.Int
-    override val instanceData by lazy { top.mcfpp.mni.ReferenceData.members(this) }
+    override val instanceData: CompoundData get() = compilerBuiltin(this) { top.mcfpp.mni.ReferenceData.members(this) }
 }
 
 /** Writable references are invariant: identity includes the exact stored type. */

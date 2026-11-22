@@ -9,6 +9,7 @@ import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.antlr.*
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
@@ -212,7 +213,9 @@ class MCFPPFile : File {
 
     companion object{
 
-        var currFile : MCFPPFile? = null
+        var currFile: MCFPPFile?
+            get() = CompilationSession.currentState.currentFile
+            set(value) { CompilationSession.currentState.currentFile = value }
 
         private val dispatcher = CommandDispatcher<MCFPPFile>().apply {
             register(

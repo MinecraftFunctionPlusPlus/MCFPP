@@ -514,9 +514,9 @@ class MniCompletionDomainJournalTest {
         val before = CompilerStateJournal.checkpointDomains(capabilities)
         val formal = f.ready.normalParams.single()
         f.ready.normalParams.clear()
-        // This is the Ready declaration's own lexical stamp, which also keeps its original
-        // formal as an explicit root after the mutable normalParams relationship changes.
-        val refreshed = capabilities[1].refresh()
+        // The batch stamp keeps every lexical root, including the ready declaration's
+        // original formal after it is removed from the mutable normalParams list.
+        val refreshed = capabilities.first().refresh()
         refreshed.requireCurrent()
         formal.identifier = "lost_formal"
         stale(refreshed)

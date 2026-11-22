@@ -187,7 +187,7 @@ internal object OptimizationPipeline {
         val forwarded = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS))
             TemporaryCopies.afterLoopInlining(loopBodies, regions, fusion.macros) else loopBodies
         val scheduler = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.FRAMES) &&
-            Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }) SchedulerRuntime.nativeTickBody() else null
+            Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }) SchedulerRuntime.current.nativeTickBody() else null
         val framePlanned = if (scheduler != null) SchedulerFrameElision.run(forwarded, scheduler) else forwarded
         // Both SNBT command text and direct NBT text interpretation arrived with heterogeneous lists.
         val nativeTextComponents = TargetCapabilities.forVersion(Project.config.version)?.heterogeneousLists == true

@@ -15,7 +15,7 @@ data class FunctionTagInfo(
 
     companion object {
 
-        private val infoCache = HashMap<FunctionTagInfo, FunctionTag>()
+        private val infoCache get() = LibraryMetadata.state.tagCache
 
         fun resetCache() {
             infoCache.clear()

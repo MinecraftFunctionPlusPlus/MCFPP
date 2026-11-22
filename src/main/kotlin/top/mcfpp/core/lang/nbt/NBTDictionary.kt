@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.annotations.InsertCommand
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.*
@@ -96,7 +97,7 @@ open class NBTDictionary : NBTBasedData {
     }
 
     companion object{
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             CompoundData("dict", "mcfpp.lang").apply {
                 initialize()
                 extends(MCFPPNBTType.NBT.instanceData)

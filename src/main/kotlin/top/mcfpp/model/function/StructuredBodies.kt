@@ -2,9 +2,9 @@ package top.mcfpp.model.function
 
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as P
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.library.compiler.*
 import top.mcfpp.library.syntax.*
-import java.util.IdentityHashMap
 import java.util.UUID
 
 data class ClosedReadonlyBinding(
@@ -51,6 +51,7 @@ class ProjectedBody internal constructor(bound: BoundBody, syntax: CurrentSyntax
 class SessionBodyRepository : AutoCloseable {
     private data class Library(val bindings: ProjectionBindings, val declarations: StatementProjectionBindings)
     private val libraries = linkedMapOf<SessionLibraryId, Library>()
+    internal val contexts = CompilationSession.currentState.structuredContexts
     private var open = true
     fun requireOpen() { check(open) { "The structured body compilation session is closed" } }
 
@@ -113,22 +114,24 @@ class SessionBodyRepository : AutoCloseable {
 
 /** Current-consumer entry point. Closing the owning repository removes every indexed context. */
 object StructuredBodyContexts {
-    private val contexts = IdentityHashMap<ParserRuleContext, ProjectedSyntax>()
+    private val contexts get() = CompilationSession.currentState.structuredContexts
     internal fun register(body: ProjectedSyntax) {
+        val index = body.handle.repository.contexts
         fun visit(context: ParserRuleContext) {
-            contexts[context] = body
+            index[context] = body
             context.children.orEmpty().filterIsInstance<ParserRuleContext>().forEach(::visit)
         }
         visit(body.context)
     }
     internal fun release(repository: SessionBodyRepository) {
-        contexts.entries.removeIf { it.value.handle.repository === repository }
+        repository.contexts.entries.removeIf { it.value.handle.repository === repository }
     }
     internal fun checkpoint(repository: SessionBodyRepository): () -> Unit {
-        val saved = contexts.entries.filter { it.value.handle.repository === repository }.map { it.key to it.value }
+        val index = repository.contexts
+        val saved = index.entries.filter { it.value.handle.repository === repository }.map { it.key to it.value }
         return {
             release(repository)
-            saved.forEach { (context, body) -> contexts[context] = body }
+            saved.forEach { (context, body) -> index[context] = body }
         }
     }
     fun projected(context: ParserRuleContext): ProjectedSyntax? = contexts[context]?.also { it.handle.requireOpen() }

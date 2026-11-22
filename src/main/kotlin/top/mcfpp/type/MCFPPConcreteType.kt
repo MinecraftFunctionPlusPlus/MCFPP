@@ -1,5 +1,6 @@
 package top.mcfpp.type
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
@@ -44,7 +45,7 @@ open class MCFPPConcreteType(parentType: ArrayList<MCFPPType> = arrayListOf()): 
 
         override val typeId: TypeId = TypeId.Builtin("MCFPPConcreteType.JavaVar")
 
-        override val instanceData: CompoundData by lazy {
+        override val instanceData: CompoundData get() = compilerBuiltin(this) {
             CompoundData("JavaVar","mcfpp")
         }
 

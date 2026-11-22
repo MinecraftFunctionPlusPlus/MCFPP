@@ -19,6 +19,7 @@ import top.mcfpp.antlr.MCFPPImVisitor
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParser.CurlBlockContext
 import top.mcfpp.command.*
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.bool.ScoreBool
@@ -1314,7 +1315,7 @@ open class Function : Member, FieldContainer, WithDocument {
 
     private fun bindActualCall(arguments: Map<String, Var<*>>, receiver: DataTemplateObject?): Function? {
         val reentryKey = callbackReentryKey(arguments, receiver)
-        val reentrant = reentryKey?.let { activeActualCalls.get()[this]?.get(it) }
+        val reentrant = reentryKey?.let { activeActualCalls[this]?.get(it) }
         if (reentrant?.bodyBeingCompiled == true) {
             // Reuse code, not invocation data. invokeComplete still creates a fresh runtime
             // frame and copies this call's arguments/environments and return payload.
@@ -1432,18 +1433,14 @@ open class Function : Member, FieldContainer, WithDocument {
         if (owner != null) owner.scope.addFunction(body, false)
         else GlobalScope.getOrCreateNamespace(namespace).scope.addFunction(body, false)
         val errors = Project.errorCount
-        val active = reentryKey?.let { activeActualCalls.get().getOrPut(this) { hashMapOf() } }
+        val active = reentryKey?.let { activeActualCalls.getOrPut(this) { hashMapOf() } }
         val previous = if (reentryKey != null) active?.put(reentryKey, body) else null
         try {
             compileBody(body, ast)
         } finally {
             if (reentryKey != null && active != null) {
                 if (previous == null) active.remove(reentryKey) else active[reentryKey] = previous
-                if (active.isEmpty()) {
-                    val declarations = activeActualCalls.get()
-                    declarations.remove(this)
-                    if (declarations.isEmpty()) activeActualCalls.remove()
-                }
+                if (active.isEmpty()) activeActualCalls.remove(this)
             }
         }
         if (this is DataTemplateConstructor &&
@@ -1935,27 +1932,42 @@ open class Function : Member, FieldContainer, WithDocument {
         }
     }
 
+    internal class State {
+        var extraFunction = Function("extraFunction", context = null)
+        var nullFunction = Function("null", context = null)
+        var currFunction = nullFunction
+        var forcedField: FunctionScope? = null
+        val activeActualCalls = java.util.IdentityHashMap<Function, MutableMap<SpecializationKey, Function>>()
+    }
+
     companion object {
+        private val state get() = CompilationSession.currentState.functions
         /** Compiler recursion only; entries live for one actual-body compilation. */
-        private val activeActualCalls = ThreadLocal.withInitial {
-            java.util.IdentityHashMap<Function, MutableMap<SpecializationKey, Function>>()
-        }
+        private val activeActualCalls get() = state.activeActualCalls
         /**
          * 用于处理多余的命令的函数
          */
-        var extraFunction = Function("extraFunction", context = null)
+        var extraFunction: Function
+            get() = state.extraFunction
+            set(value) { state.extraFunction = value }
 
         /**
          * 一个空的函数，通常用于作为占位符
          */
-        var nullFunction = Function("null", context = null)
+        var nullFunction: Function
+            get() = state.nullFunction
+            set(value) { state.nullFunction = value }
 
         /**
          * 目前编译器处在的函数。允许编译器在全局获取并访问当前正在编译的函数对象。默认为全局初始化函数
          */
-        var currFunction: Function = nullFunction
+        var currFunction: Function
+            get() = state.currFunction
+            set(value) { state.currFunction = value }
 
-        var forcedField: FunctionScope? = null
+        var forcedField: FunctionScope?
+            get() = state.forcedField
+            set(value) { state.forcedField = value }
         val currField: FunctionScope
             get() = forcedField ?: currFunction.scope
 

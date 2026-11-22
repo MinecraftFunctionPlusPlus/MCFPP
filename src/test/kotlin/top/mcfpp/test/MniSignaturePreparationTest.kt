@@ -4,6 +4,7 @@ import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.Token
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.analysis.*
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.command.Command
@@ -313,23 +314,20 @@ class MniSignaturePreparationTest {
             val namespace = Project.currNamespace
             val beforeEffect = caller.runtimeEffect
             EffectAnalysis.withActualEffects(caller) {
-                val frameField = EffectAnalysis::class.java.getDeclaredField("actual").apply { isAccessible = true }
-                val frame = frameField.get(EffectAnalysis)!!
-                val effectField = frame.javaClass.getDeclaredField("effect").apply { isAccessible = true }
-                val localsField = frame.javaClass.getDeclaredField("locals").apply { isAccessible = true }
-                val externalField = frame.javaClass.getDeclaredField("external").apply { isAccessible = true }
-                val effect = effectField.get(frame)
-                val locals = (localsField.get(frame) as Set<*>).toSet()
-                val external = (externalField.get(frame) as Set<*>).toSet()
+                val state = CompilationSession.currentState.effects
+                val frame = requireNotNull(state.actual)
+                val effect = frame.effect
+                val locals = frame.locals.toSet()
+                val external = frame.external.toSet()
                 val counters = listOf(TempPool.varCount, TempPool.functionCount, TempPool.functionParam, TempPool.anonymousTemplateCount)
                 repeat(2) {
                     val signature = ready(listOf(function), args).signatures.single()
                     assertEquals(MCFPPBaseType.Int.typeId, signature.returnIdentity)
                 }
-                assertSame(frame, frameField.get(EffectAnalysis))
-                assertSame(effect, effectField.get(frame))
-                assertEquals(locals, localsField.get(frame))
-                assertEquals(external, externalField.get(frame))
+                assertSame(frame, state.actual)
+                assertSame(effect, frame.effect)
+                assertEquals(locals, frame.locals)
+                assertEquals(external, frame.external)
                 assertEquals(counters, listOf(TempPool.varCount, TempPool.functionCount, TempPool.functionParam, TempPool.anonymousTemplateCount))
             }
             assertSame(caller, Function.currFunction)

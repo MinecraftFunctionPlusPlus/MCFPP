@@ -3,6 +3,7 @@ package top.mcfpp.io
 import com.alibaba.fastjson2.JSON
 import top.mcfpp.Project
 import top.mcfpp.api.resources.PackResources
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Comparator
@@ -102,17 +103,36 @@ internal object PackAssembly {
         try {
             names.forEach { name ->
                 val destination = output.resolve(name)
-                if (Files.exists(destination)) { Files.move(destination, backup.resolve(name)); saved += name }
-                if (Files.exists(stage.resolve(name))) { Files.move(stage.resolve(name), destination); installed += name }
+                if (Files.exists(destination)) { movePack(destination, backup.resolve(name)); saved += name }
+                if (Files.exists(stage.resolve(name))) { movePack(stage.resolve(name), destination); installed += name }
             }
         } catch (failure: Exception) {
             var restored = true
             installed.forEach { name -> runCatching { delete(output.resolve(name)) }.onFailure { restored = false; failure.addSuppressed(it) } }
-            saved.forEach { name -> runCatching { Files.move(backup.resolve(name), output.resolve(name)) }.onFailure { restored = false; failure.addSuppressed(it) } }
+            saved.forEach { name -> runCatching { movePack(backup.resolve(name), output.resolve(name)) }.onFailure { restored = false; failure.addSuppressed(it) } }
             if (restored) delete(backup)
             throw failure
         }
         delete(backup)
+    }
+
+    /** Windows can briefly deny directory renames while newly written files are being scanned. */
+    private fun movePack(source: Path, target: Path) {
+        repeat(4) { attempt ->
+            try {
+                Files.move(source, target)
+                return
+            } catch (denied: AccessDeniedException) {
+                if (attempt == 3) throw denied
+                try {
+                    Thread.sleep(50L shl attempt)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    denied.addSuppressed(interrupted)
+                    throw denied
+                }
+            }
+        }
     }
 
     fun delete(path: Path) {

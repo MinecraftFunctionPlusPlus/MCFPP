@@ -17,7 +17,9 @@ interface AbstractFunctionInfo<T: Function>: ModelInfo<T> {
     override fun get(): T
 
     companion object {
-        var currFunction : Function? = null
+        var currFunction: Function?
+            get() = LibraryMetadata.state.function
+            set(value) { LibraryMetadata.state.function = value }
 
         fun from(function: Function): AbstractFunctionInfo<*> {
             return when(function){

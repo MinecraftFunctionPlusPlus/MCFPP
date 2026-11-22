@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray
 import com.alibaba.fastjson2.JSONObject
 import com.alibaba.fastjson2.JSONWriter
 import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
 import java.io.Serializable
 
 /**
@@ -60,7 +61,7 @@ class FunctionTag(namespace: String?, var identifier: String): Serializable {
 
     companion object {
         const val MINECRAFT = "minecraft"
-        val TICK = FunctionTag(MINECRAFT, "tick")
-        val LOAD = FunctionTag(MINECRAFT, "load")
+        val TICK: FunctionTag get() = CompilationSession.currentState.globalScope.tickTag
+        val LOAD: FunctionTag get() = CompilationSession.currentState.globalScope.loadTag
     }
 }

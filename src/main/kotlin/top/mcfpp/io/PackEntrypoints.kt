@@ -2,6 +2,7 @@ package top.mcfpp.io
 
 import top.mcfpp.Project
 import top.mcfpp.api.resources.PackResources
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.model.Member
 import top.mcfpp.model.Native
 import top.mcfpp.model.function.Function
@@ -12,7 +13,7 @@ import top.mcfpp.util.LogProcessor
 
 /** Export through the ordinary call convention, including frame setup and cleanup. */
 internal object PackEntrypoints {
-    private val wrappers = linkedMapOf<String, Function>()
+    private val wrappers get() = CompilationSession.currentState.entrypoints
     internal fun functions(): Collection<Function> = wrappers.values
     internal fun reset() = wrappers.clear()
 

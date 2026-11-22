@@ -17,6 +17,7 @@ import top.mcfpp.Project
 import top.mcfpp.command.CommentLevel
 import top.mcfpp.command.Comment
 import top.mcfpp.command.Command
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.model.function.Function
 import kotlin.math.max
@@ -24,12 +25,23 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 object LogProcessor {
+    internal class State {
+        var level: LogLevel = LogLevel.INFO
+        var logger: Logger = LogManager.getLogger("mcfpp")
+        val captures = ArrayDeque<DiagnosticCapture>()
+    }
 
-    var level: LogLevel = LogLevel.INFO
+    private val state get() = CompilationSession.currentState.diagnostics
 
-    var logger: Logger = LogManager.getLogger("mcfpp")
+    var level: LogLevel
+        get() = state.level
+        set(value) { state.level = value }
 
-    private val captures = ThreadLocal.withInitial { ArrayDeque<DiagnosticCapture>() }
+    var logger: Logger
+        get() = state.logger
+        set(value) { state.logger = value }
+
+    private val captures get() = state.captures
 
     internal data class DiagnosticSource(val file: String?, val line: Int?, val column: Int?)
     internal data class CapturedDiagnostic(
@@ -72,7 +84,7 @@ object LogProcessor {
      * seal, restore before; then restore after and publishLogs. Discard restores only diagnostic
      * deltas/comments/flags; composing journals own all other compiler mutations.
      */
-    internal fun beginDiagnosticCapture(): DiagnosticCapture = DiagnosticCapture().also { captures.get().addLast(it) }
+    internal fun beginDiagnosticCapture(): DiagnosticCapture = DiagnosticCapture().also { captures.addLast(it) }
 
     internal class DiagnosticCapture internal constructor() : AutoCloseable {
         private val owner = Thread.currentThread()
@@ -85,13 +97,13 @@ object LogProcessor {
 
         private fun requireTop() {
             check(Thread.currentThread() === owner) { "Diagnostic capture belongs to another thread" }
-            check(open && captures.get().lastOrNull() === this) { "Diagnostic captures must finish once in LIFO order" }
+            check(open && captures.lastOrNull() === this) { "Diagnostic captures must finish once in LIFO order" }
         }
         /** Nested success transfers ownership; only the outermost success publishes logs. */
         fun commit() {
             requireTop()
-            captures.get().removeLast(); open = false
-            val parent = captures.get().lastOrNull()
+            captures.removeLast(); open = false
+            val parent = captures.lastOrNull()
             if (parent == null) deliveries.forEach { it.publish() }
             else {
                 parent.deliveries.addAll(deliveries)
@@ -105,14 +117,14 @@ object LogProcessor {
          */
         fun seal(): DiagnosticPublication {
             requireTop()
-            captures.get().removeLast(); open = false
+            captures.removeLast(); open = false
             return DiagnosticPublication(deliveries.toList())
         }
         fun discard() {
             check(Thread.currentThread() === owner) { "Diagnostic capture belongs to another thread" }
             if (!open) return
             requireTop()
-            captures.get().removeLast(); open = false
+            captures.removeLast(); open = false
             Project.errorCount -= errors; Project.warningCount -= warnings
             syntaxFlags.forEach { (file, flag) -> file.syntaxError = flag }
             comments.asReversed().forEach { added ->
@@ -136,7 +148,7 @@ object LogProcessor {
                 // Keep semantic diagnostics even when output is muted; deferred publication uses
                 // the visibility selected when the compiler produced the diagnostic.
                 val delivery = Delivery(logger, CapturedDiagnostic(severity, message, thrown, source), attach, level <= severity)
-                val capture = captures.get().lastOrNull()
+                val capture = captures.lastOrNull()
                 if (capture == null) delivery.publish() else capture.record(delivery)
             }
             internal fun emitRaw(logger: Logger, severity: LogLevel, message: String, arguments: List<Any?>) {
@@ -148,7 +160,7 @@ object LogProcessor {
                     LogLevel.NONE -> throw IllegalStateException("NONE is not a diagnostic severity")
                 }
                 val args = arguments.toTypedArray()
-                val capture = captures.get().lastOrNull()
+                val capture = captures.lastOrNull()
                 if (capture == null) {
                     logger.log(level, message, *args)
                     return
@@ -162,7 +174,7 @@ object LogProcessor {
                 capture.record(RawLoggerEvent(logger, level, formatted.formattedMessage, formatted.throwable))
             }
             internal fun emitStackTrace(throwable: Throwable) {
-                val capture = captures.get().lastOrNull()
+                val capture = captures.lastOrNull()
                 if (capture == null) throwable.printStackTrace()
                 else capture.record(StderrEvent(throwable.stackTraceToString()))
             }
@@ -173,7 +185,7 @@ object LogProcessor {
                 Function.addComment(message, level)
                 if (commands.size > size) {
                     val added = commands.last()
-                    if (added is Comment) captures.get().lastOrNull()?.record(AddedComment(function, commands, added))
+                    if (added is Comment) captures.lastOrNull()?.record(AddedComment(function, commands, added))
                 }
             }
         }
@@ -188,7 +200,7 @@ object LogProcessor {
         @Synchronized fun publishLogs() {
             check(!consumed) { "Diagnostic publication has already been consumed" }
             consumed = true
-            val parent = captures.get().lastOrNull()
+            val parent = captures.lastOrNull()
             if (parent == null) deliveries.forEach { it.publish() } else parent.acceptPublication(deliveries)
         }
     }
@@ -205,8 +217,8 @@ object LogProcessor {
     internal fun captureStackTrace(throwable: Throwable) = DiagnosticCapture.emitStackTrace(throwable)
 
     /** Mirrors Project's direct counters while making only this delta discardable. */
-    internal fun recordProjectError() { captures.get().lastOrNull()?.recordError(); Project.errorCount++ }
-    internal fun recordProjectWarning() { captures.get().lastOrNull()?.recordWarning(); Project.warningCount++ }
+    internal fun recordProjectError() { captures.lastOrNull()?.recordError(); Project.errorCount++ }
+    internal fun recordProjectWarning() { captures.lastOrNull()?.recordWarning(); Project.warningCount++ }
 
     @PublishedApi internal fun emitDiagnostic(severity: LogLevel, message: String, thrown: Throwable? = null, attach: Boolean = true) {
         val ctx = Project.ctx.firstOrNull()
@@ -214,8 +226,8 @@ object LogProcessor {
         DiagnosticCapture.emit(severity, message, thrown, attach, source)
     }
     @PublishedApi internal fun diagnosticComment(message: String, level: CommentLevel) = DiagnosticCapture.comment(message, level)
-    @PublishedApi internal fun diagnosticError() { captures.get().lastOrNull()?.recordError(); Project.errorCount++ }
-    @PublishedApi internal fun diagnosticWarning() { captures.get().lastOrNull()?.recordWarning(); Project.warningCount++ }
+    @PublishedApi internal fun diagnosticError() { captures.lastOrNull()?.recordError(); Project.errorCount++ }
+    @PublishedApi internal fun diagnosticWarning() { captures.lastOrNull()?.recordWarning(); Project.warningCount++ }
 
     @JvmStatic
     inline fun debug(msg: String){
@@ -358,7 +370,7 @@ object LogProcessor {
         charPositionInLine: Int
     ){
         MCFPPFile.currFile?.let { file ->
-            captures.get().lastOrNull()?.recordSyntax(file)
+            captures.lastOrNull()?.recordSyntax(file)
             file.syntaxError = true
         }
         DiagnosticCapture.emit(LogLevel.ERROR,

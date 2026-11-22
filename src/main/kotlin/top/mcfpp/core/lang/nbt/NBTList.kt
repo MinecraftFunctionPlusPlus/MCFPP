@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.nbt.NBTBasedData.Companion.NBTTypeWithTag
 import top.mcfpp.core.lang.*
@@ -62,7 +63,7 @@ open class NBTList : NBTBasedData {
     override fun clone() = NBTList(this)
     companion object {
         internal fun copyCompilerPart(value: Var<*>) = StorageAccess.capture(value)
-        val data by lazy {
+        val data: CompoundData get() = compilerBuiltin(this) {
             CompoundData("list", "mcfpp.lang").apply {
                 scope.putType("E", MCFPPGenericParamType("E", arrayListOf(MCFPPBaseType.Any)))
                 extends(MCFPPNBTType.NBT.instanceData)
