@@ -88,7 +88,17 @@ object PrimitiveCompiler {
         else -> null
     }
 
-    private fun supportedSignature(function: Function): Boolean = signatureFallback(function) == null
+    private fun callSignatureFallback(function: Function): Fallback? {
+        if (function !is NativeFunction) return signatureFallback(function)
+        val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float)
+        if (function.ownerType != OwnerType.NONE || function.caller !== MCFPPPrivateType.Void ||
+            function.contextParams.isNotEmpty() || function.readOnlyParams.isNotEmpty() ||
+            function.normalParams.any { it.type !in scalarTypes } ||
+            function.returnType !== MCFPPPrivateType.Void && function.returnType !in scalarTypes ||
+            EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
+        ) return Fallback.NATIVE_FUNCTION
+        return null
+    }
 
     private fun conversion(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
@@ -1240,7 +1250,8 @@ object PrimitiveCompiler {
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
                     // A draft records possibilities; only the fixed-point binding may select a concrete overload.
                     val candidates = (boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)).filter {
-                        (supportedSignature(it) || conversion(it)) && args.size <= it.normalParams.size && it.normalParams.drop(args.size).all { parameter -> parameter.hasDefault }
+                        (callSignatureFallback(it) == null || conversion(it)) && args.size <= it.normalParams.size &&
+                            it.normalParams.drop(args.size).all { parameter -> parameter.hasDefault }
                     }.distinctBy { it.declarationId }
                     if (candidates.isEmpty()) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     candidates.filterNot(::conversion).forEach { calls[it.declarationId] = it }
@@ -1260,7 +1271,7 @@ object PrimitiveCompiler {
                 instructions += Instruction.Convert(result, value, type, place)
                 return ValueRef.Result(type, result)
             }
-            signatureFallback(target)?.let { unsupported(it, context) }
+            callSignatureFallback(target)?.let { unsupported(it, context) }
             target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
@@ -1287,9 +1298,10 @@ object PrimitiveCompiler {
                 sourceTypes[it] = type
                 Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
             }
-            instructions += Instruction.Call(result, target.declarationId, args, target.runtimeEffect, type,
+            val effect = if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
+            instructions += Instruction.Call(result, target.declarationId, args, effect, type,
                 provisional, resultPlace)
-            if (target.runtimeEffect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+            if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
             if (actual != null && result != null) { register(actual); provenResults[result] = actual }
             return ValueRef.Result(type, result ?: -1)

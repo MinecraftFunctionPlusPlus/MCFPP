@@ -8,6 +8,7 @@ import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.command.Command
+import top.mcfpp.command.CommandList
 import top.mcfpp.command.Commands
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.command.ScoreComparison
@@ -17,6 +18,7 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.Tag
@@ -44,7 +46,7 @@ internal class PrimitiveBackend(
     private val resolveFunction: (SymbolId) -> Function,
 ) {
     private var blockId = 0
-    private val commands = mutableListOf<String>()
+    private val commands = CommandList()
     private var scratchReferenced = false
     val materializedPlaces = hashSetOf<Place>()
     private data class Score(val name: String, val objective: String) { override fun toString() = "$name $objective" }
@@ -86,6 +88,10 @@ internal class PrimitiveBackend(
             else -> emptySet()
         }
     }.groupingBy { it }.eachCount()
+
+    private operator fun CommandList.plusAssign(command: String) {
+        add(Command(command))
+    }
     private val scoreDestinations: Map<Int, Score> = buildMap {
         if (optimizeCopies) for (block in ir.blocks) for ((index, instruction) in block.instructions.withIndex()) {
             if (instruction !is Instruction.Binary || instruction.type !in setOf(int, bool) || resultUses[instruction.result] != 1) continue
@@ -603,15 +609,16 @@ internal class PrimitiveBackend(
 
     private fun callTarget(instruction: Instruction.Call) = bindings.calls[instruction.declaration] ?: resolveFunction(instruction.declaration)
 
-    private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?) {
+    private fun call(instruction: Instruction.Call, block: BasicBlock, position: Int, immediateArgument: Pair<Int, ScoreArgument>?): Boolean {
         check(!instruction.provisional) { "An unresolved call cannot reach command generation" }
         val target = callTarget(instruction)
+        if (target is NativeFunction) return callNative(instruction, target)
         if (target.typedIR == null && target.hasBody && !target.bodyCompiled && !target.bodyBeingCompiled)
             target.compileBody()
         function.recordCall(target)
         if (target.optimizedScalar) {
             callScalar(instruction, target, block, position, immediateArgument)
-            return
+            return true
         }
         val id = callNumber++
         // Read snapshots and earlier argument results already live in the current frame.
@@ -642,21 +649,59 @@ internal class PrimitiveBackend(
         }
         if (staticTarget == null) emit(Commands.stackOut())
         restoreRegisters(saved)
-        instruction.result?.let { result ->
-            val location = internal("result_$id")
-            if (nbt(instruction.returnType!!)) nbtResults[result] = location
-            else results[result] = temporary(instruction.returnType!!).also {
-                commands += "execute store result score $it run data get ${location.toCommandPart()} 1"
+        if (instruction.result != null) bindCallResult(instruction, internal("result_$id"))
+        return true
+    }
+
+    private fun callNative(instruction: Instruction.Call, target: NativeFunction): Boolean {
+        val id = callNumber++
+        val arguments = linkedMapOf<String, Var<*>>()
+        target.normalParams.zip(instruction.arguments).forEach { (parameter, value) ->
+            val adapter = parameter.type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
+            val known = constant(value)
+            if (known != null && !runtime(value)) {
+                StorageAccess.initializeLiteral(adapter, known, types)
+            } else {
+                adapter.nbtPath = internal("native_arg_${id}_${parameter.identifier}")
+                encode(adapter.nbtPath, value)
+                StorageAccess.publishNbt(adapter)
             }
-            instruction.resultPlace?.let { place ->
-                emit(Commands.dataSetFrom(path(place), location))
-                if (!nbt(instruction.returnType)) {
-                    commands += "scoreboard players operation ${place(place)} = ${results.getValue(result)}"
-                    scorePlaces.add(place)
-                }
-                initialized.add(place)
-                materializedPlaces.add(place)
+            arguments[parameter.identifier] = adapter
+        }
+        val resultPath = instruction.result?.let { internal("native_result_$id") }
+        val destination = destinations.getValue(blockId)
+        val previousCommands = destination.commands
+        val errors = Project.errorCount
+        destination.commands = commands
+        try {
+            val result = destination.runInFunction {
+                val returned = target.invokeCompleteArguments(linkedMapOf(), arguments, null)
+                if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
+                returned
             }
+            if (result.isError || Project.errorCount != errors) return false
+        } finally {
+            destination.commands = previousCommands
+        }
+        if (resultPath != null) bindCallResult(instruction, resultPath)
+        return true
+    }
+
+    private fun bindCallResult(instruction: Instruction.Call, location: NBTPath) {
+        val result = requireNotNull(instruction.result)
+        val returnType = requireNotNull(instruction.returnType)
+        if (nbt(returnType)) nbtResults[result] = location
+        else results[result] = temporary(returnType).also {
+            commands += "execute store result score $it run data get ${location.toCommandPart()} 1"
+        }
+        instruction.resultPlace?.let { place ->
+            emit(Commands.dataSetFrom(path(place), location))
+            if (!nbt(returnType)) {
+                commands += "scoreboard players operation ${place(place)} = ${results.getValue(result)}"
+                scorePlaces.add(place)
+            }
+            initialized.add(place)
+            materializedPlaces.add(place)
         }
     }
 
@@ -1001,7 +1046,7 @@ internal class PrimitiveBackend(
                     }
                 }
                 is Instruction.Call -> {
-                    call(instruction, block, position, immediateArgument)
+                    if (!call(instruction, block, position, immediateArgument)) return
                     immediateArgument = null
                 }
                 else -> error("Unsupported primitive instruction")
@@ -1061,9 +1106,8 @@ internal class PrimitiveBackend(
                 Terminator.Unreachable -> error("Reachable block without terminator")
             }
             val destination = destinations.getValue(block.id)
-            destination.runInFunction { commands.forEachIndexed { index, text ->
-                val command = Command(text)
-                if (text in literalAssignments) command.tagged(CommandTag.SCORE_LITERAL_ASSIGNMENT)
+            destination.runInFunction { commands.forEachIndexed { index, command ->
+                if (command.toString() in literalAssignments) command.tagged(CommandTag.SCORE_LITERAL_ASSIGNMENT)
                 if (Project.config.debugInfo) {
                     command.debugPointCaptured = true
                     command.debugPoint = debugCommands.entries.lastOrNull { it.key <= index }?.value

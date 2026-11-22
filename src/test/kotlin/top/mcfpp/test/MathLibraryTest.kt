@@ -90,6 +90,7 @@ class MathLibraryTest {
         for (version in listOf("26.3", "1.20.1")) {
             val entry = compile("external x:float=-1.5\nexternal y:float=4.0\nexternal exponent:int=3\nvar saved=sqrt(y)\nvar later=nroot(32.0,5)\n" +
                 observe(expected.mapValues { it.value.first }), version)
+            assertNotNull(entry.typedIR, "Scalar native calls must enter TypedIR for $version")
             val (machine, _) = execute(entry)
             for ((name, result) in expected) assertEquals(result.second, number(machine, name), 0.0001, "$version/$name")
             assertTrue(machine.failedScoreOperations.isEmpty(), machine.failedScoreOperations.toString())
@@ -110,6 +111,7 @@ class MathLibraryTest {
         )
         for (version in listOf("26.3", "1.20.1")) {
             val entry = compile("external a:int=-7\nexternal b:int=3\n" + observe(cases.mapValues { it.value.first }), version)
+            assertNotNull(entry.typedIR, "Integer native calls must enter TypedIR for $version")
             val (machine, _) = execute(entry)
             for ((name, expected) in cases) assertEquals(expected.second, (machine.readNbt("fixture:math", name).value as Number).toInt(), "$version/$name")
         }
