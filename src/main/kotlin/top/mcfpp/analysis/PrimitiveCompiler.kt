@@ -794,7 +794,8 @@ object PrimitiveCompiler {
 
         private fun initializeParameter(place: Place, type: MCFPPType) {
             val actual = if (type.typeId in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(type.typeId)
-            initialFacts.refine(place, ValueFacts(actual, ValueKnowledge.Unknown))
+            initialFacts.refine(place, ValueFacts(actual, ValueKnowledge.Unknown,
+                readableLayout = RuntimeObjectLayouts.identity(type)))
             // Required fields are part of the parameter contract and survive copying the value.
             when (type) {
                 is MCFPPUnionType -> {

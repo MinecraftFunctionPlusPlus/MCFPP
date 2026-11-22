@@ -266,6 +266,7 @@ class DictionaryIRTest {
             }
             MCFPPStringTest.readFromString("$declarations\n$body", targetPath = output.toString(), version = "26.3")
             check()
+            assertNotNull(GlobalScope.getFunctionCandidates("fixture.dictionary_composite", "sameNode", null).single().typedIR)
             Project.config.includes = arrayListOf(output.toString())
             MCFPPStringTest.readFromString("import fixture.dictionary_composite:*;\n$body", version = "26.3")
             check()

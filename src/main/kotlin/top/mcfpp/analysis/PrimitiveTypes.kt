@@ -21,25 +21,29 @@ internal object PrimitiveTypes {
         MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
     fun commandArgument(type: TypeId) = type in commandTypes
 
-    fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashSetOf())
+    fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashMapOf(), 0)
 
-    private fun supportedType(type: MCFPPType, pending: MutableSet<TypeId>): Boolean = when (type) {
+    private fun supportedType(type: MCFPPType, pending: MutableMap<TypeId, Int>, indirect: Int): Boolean = when (type) {
         is MCFPPEnumType -> type.hasRuntimeRepresentation
-        is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending) }
-        is MCFPPDataTemplateType -> nominalRuntimeType(type, pending)
-        is MCFPPNBTRefType -> supportedType(type.valueType, pending)
+        is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending, if (it.optional) indirect + 1 else indirect) }
+        is MCFPPDataTemplateType -> nominalRuntimeType(type, pending, indirect)
+        is MCFPPNBTRefType -> supportedType(type.valueType, pending, indirect + 1)
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
-            it === MCFPPPrivateType.Wildcard || supportedType(it, pending)
+            it === MCFPPPrivateType.Wildcard || supportedType(it, pending, indirect + 1)
         }
-        is MCFPPUnionType -> type.types.all { supportedType(it, pending) }
+        is MCFPPUnionType -> type.types.all { supportedType(it, pending, indirect) }
         else -> type.typeId in types
     }
 
-    private fun nominalRuntimeType(type: MCFPPDataTemplateType, pending: MutableSet<TypeId>): Boolean {
+    private fun nominalRuntimeType(type: MCFPPDataTemplateType, pending: MutableMap<TypeId, Int>, indirect: Int): Boolean {
+        // An optional child, collection element or reference target can close a type cycle without
+        // requiring an infinite stored value. Required named children cannot.
+        pending[type.typeId]?.let { return indirect > it }
         if (!TemplateLiteralSupport.isTemplateLiteralType(type) || type.template is GenericDataTemplate ||
-            type.template.isEntityTemplate || !type.hasRuntimeRepresentation || !pending.add(type.typeId)) return false
+            type.template.isEntityTemplate || !type.hasRuntimeRepresentation) return false
+        pending[type.typeId] = indirect
         return try {
-            type.instanceFields.all { supportedType(it.type, pending) }
+            type.instanceFields.all { supportedType(it.type, pending, if (it.nullable) indirect + 1 else indirect) }
         } finally {
             pending.remove(type.typeId)
         }
