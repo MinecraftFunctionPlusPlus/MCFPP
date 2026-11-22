@@ -8,12 +8,31 @@ import top.mcfpp.io.LibBinWriter
 import top.mcfpp.lib.*
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
+import top.mcfpp.test.util.executePublishedFunctions
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.*
 import kotlin.test.Test
 
 class TextStandardLibraryTest {
+    @Test fun ordinaryFunctionParametersAndReturnsPreserveStructuredTextPayloads() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func forward(component: text): text { return component; }
+            func main() {
+                external source: text = Text.of("typed").color("gold");
+                external result = forward(source);
+                /data modify storage fixture:text result set from storage mcfpp:system stack_frame[0].result
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        assertNotNull(functions.getValue("forward").single().typedIR)
+        val machine = executePublishedFunctions(functions.getValue("main").single())
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("typed"), machine.readNbt("fixture:text", "result[0].text"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("gold"), machine.readNbt("fixture:text", "result[0].color"))
+    }
+
     @Test fun interpolationReturnsTextAndEscapedMarkersRemainStrings() {
         MCFPPStringTest.readFromString("""
             func accept(value: string) { print(value); }

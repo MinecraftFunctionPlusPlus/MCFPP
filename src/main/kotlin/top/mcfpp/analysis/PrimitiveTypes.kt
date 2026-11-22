@@ -11,7 +11,7 @@ internal object PrimitiveTypes {
     val obj = MCFPPBaseType.Object.typeId
     val erased = setOf(any, obj)
     val types = listOf(MCFPPBaseType.Int, MCFPPBaseType.Float, MCFPPBaseType.Bool, MCFPPBaseType.Any, MCFPPBaseType.Object,
-        MCFPPBaseType.String, MCFPPBaseType.Range, MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long,
+        MCFPPBaseType.String, MCFPPBaseType.JsonText, MCFPPBaseType.Range, MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long,
         MCFPPNBTType.Double, MCFPPNBTType.NBT,
         MCFPPNBTType.ByteArray, MCFPPNBTType.IntArray, MCFPPNBTType.LongArray).associateBy { it.typeId }
     /** 此 IR 后端仅将 int/bool 放入记分板，其余支持类型使用 NBT 布局。 */
