@@ -3,6 +3,7 @@ package top.mcfpp.analysis
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.Token
 import top.mcfpp.Project
+import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.analysis.PrimitiveTypes.any
 import top.mcfpp.analysis.PrimitiveTypes.bool
 import top.mcfpp.analysis.PrimitiveTypes.erased
@@ -46,7 +47,10 @@ import top.mcfpp.util.StringHelper.splitNamespaceID
  * 命令生成接收 [PrimitiveBackendBindings]，不再保留完整的语法 lowering 对象。
  */
 object PrimitiveCompiler {
-    private class Unsupported : RuntimeException()
+    private class Unsupported(
+        val reason: Fallback,
+        val site: ParserRuleContext? = null,
+    ) : RuntimeException(null, null, false, false)
     private class Invalid(val diagnostic: String, val recoverDeclaration: Boolean = true) : RuntimeException()
     private data class Prepared(val function: Function, val declarations: MutableMap<Int, SymbolId>,
                                 val lowering: Lowering, val diagnostics: List<String>)
@@ -61,7 +65,11 @@ object PrimitiveCompiler {
         val file = (constructor as? top.mcfpp.model.function.DataTemplateConstructor)?.file?.field
             ?: top.mcfpp.io.MCFPPFile.currFile?.field
         val fields = InitializerFields(initializers, declaredFields, file)
-        val (prepared, _) = prepare(null, constructor, fields) ?: return null
+        val (prepared, _) = try {
+            prepare(null, constructor, fields)
+        } catch (_: Unsupported) {
+            return null
+        }
         val root = prepared.first { it.function === constructor }
         return InitializerBinding(root.lowering.inferredFields.toMap(), prepared.flatMap { it.diagnostics }.distinct())
     }
@@ -69,10 +77,18 @@ object PrimitiveCompiler {
     private fun functions(): List<Function> = (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
         .flatMap { it.scope.functions.values.flatten() }.flatMap { listOf(it) + it.compiledFunctions.values }
 
-    private fun supportedSignature(function: Function) = function.contextParams.isEmpty() && function.ownerType == OwnerType.NONE && function !is NativeFunction &&
-        function !is Generic<*> && function.normalParams.all { supportedType(it.type) } &&
-        (function.returnType === MCFPPPrivateType.Void || supportedType(function.returnType)) &&
-        function.normalParams.none { it.type is MCFPPObjectType } && function.returnType !is MCFPPObjectType
+    private fun signatureFallback(function: Function): Fallback? = when {
+        function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
+        function.ownerType != OwnerType.NONE -> Fallback.MEMBER_FUNCTION
+        function is NativeFunction -> Fallback.NATIVE_FUNCTION
+        function is Generic<*> -> Fallback.GENERIC_FUNCTION
+        function.normalParams.any { !supportedType(it.type) || it.type is MCFPPObjectType } ||
+            function.returnType is MCFPPObjectType ||
+            function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
+        else -> null
+    }
+
+    private fun supportedSignature(function: Function): Boolean = signatureFallback(function) == null
 
     private fun conversion(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
@@ -83,9 +99,9 @@ object PrimitiveCompiler {
     }
 
     /** Discover and bind an entire reachable call graph before any backend mutates a scope or emits commands. */
-    private fun prepare(context: Parser.CurlBlockContext?, root: Function, fields: InitializerFields? = null): Pair<List<Prepared>, Map<SymbolId, TypedIR>>? {
+    private fun prepare(context: Parser.CurlBlockContext?, root: Function, fields: InitializerFields? = null): Pair<List<Prepared>, Map<SymbolId, TypedIR>> {
         val prepared = linkedMapOf<SymbolId, Prepared>()
-        val unsupported = hashSetOf<SymbolId>()
+        val unsupported = hashMapOf<SymbolId, Unsupported>()
         val bodies = java.util.IdentityHashMap<Function, Parser.CurlBlockContext?>()
         fun rootFields(function: Function) = fields?.takeIf { function === root }
         fun lowerBody(function: Function, lowering: Lowering): List<String> = if (rootFields(function) != null)
@@ -97,20 +113,29 @@ object PrimitiveCompiler {
             val body = if (initializerRoot) null else if (function === root) context else function.bodyContext()
             if (!initializerRoot && body == null) return
             bodies[function] = body
-            if (!initializerRoot && (!supportedSignature(function) || function.scope.vars.keys.any { name -> function.normalParams.none { it.identifier == name } })) {
-                unsupported.add(function.declarationId); return
+            if (!initializerRoot) {
+                val reason = signatureFallback(function) ?: Fallback.PREBOUND_LOCAL.takeIf {
+                    function.scope.vars.keys.any { name -> function.normalParams.none { it.identifier == name } }
+                }
+                if (reason != null) {
+                    unsupported[function.declarationId] = Unsupported(reason, body)
+                    return
+                }
             }
             val declarations = mutableMapOf<Int, SymbolId>()
             val draft: Lowering
             val diagnostics = try {
                 draft = Lowering(function, declarations, exploratory = true, initializerFields = rootFields(function))
                 lowerBody(function, draft)
-            } catch (_: Unsupported) { unsupported.add(function.declarationId); return }
+            } catch (failure: Unsupported) {
+                unsupported[function.declarationId] = failure
+                return
+            }
             prepared[function.declarationId] = Prepared(function, declarations, draft, diagnostics)
             draft.calls.values.forEach(::discover)
         }
         discover(root)
-        if (root.declarationId !in prepared) return null
+        if (root.declarationId !in prepared) throw unsupported[root.declarationId] ?: Unsupported(Fallback.BODY_UNAVAILABLE, context)
         var graph: Map<SymbolId, TypedIR>
         while (true) {
             graph = functions().mapNotNull { f -> f.typedIR?.let { f.declarationId to it } }.toMap() +
@@ -134,10 +159,14 @@ object PrimitiveCompiler {
                     bound = Lowering(entry.function, entry.declarations, valueTypes, valueConstants, valueLengths,
                         initializerFields = rootFields(entry.function))
                     lowerBody(entry.function, bound)
-                } catch (_: Unsupported) { prepared.remove(id); unsupported.add(id); continue }
+                } catch (failure: Unsupported) {
+                    prepared.remove(id)
+                    unsupported[id] = failure
+                    continue
+                }
                 prepared[id] = Prepared(entry.function, entry.declarations, bound, diagnostics)
             }
-            if (root.declarationId !in prepared) return null
+            if (root.declarationId !in prepared) throw unsupported.getValue(root.declarationId)
             prepared.values.toList().flatMap { it.lowering.calls.values }.forEach(::discover)
             if (before == prepared.mapValues { it.value.lowering.finish() }) break
         }
@@ -155,14 +184,20 @@ object PrimitiveCompiler {
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        val (prepared, graph) = prepare(context, function) ?: return false
+        val (prepared, graph) = try {
+            prepare(context, function)
+        } catch (failure: Unsupported) {
+            return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
+        }
         // A missing return must choose the legacy diagnostic before publishing any of the graph.
         for (entry in prepared) {
             if (entry.function.returnType === MCFPPPrivateType.Void || entry.diagnostics.isNotEmpty()) continue
             val ir = graph.getValue(entry.function.declarationId)
             val reachable = FlowAnalysis.analyze(ir, entry.lowering.initialFacts, PrimitiveEvaluation::binary,
                 declarations = entry.lowering.symbols.values.associateBy { it.id }, boundTypes = entry.lowering.types).entries.keys
-            if (ir.blocks.any { it.id in reachable && it.terminator == Terminator.Return(null) }) return false
+            if (ir.blocks.any { it.id in reachable && it.terminator == Terminator.Return(null) }) {
+                return PrimitiveFallbackTelemetry.record(function, Fallback.MISSING_RETURN, context)
+            }
         }
         val effects = EffectAnalysis.analyze(graph)
         // Legacy lowering materializes captured locals for commands that may observe their frame.
@@ -170,7 +205,7 @@ object PrimitiveCompiler {
                 val id = entry.function.declarationId
                 entry.lowering.readsClosedCapture && (effects[id] == Effect.Unknown ||
                     graph.getValue(id).blocks.any { block -> block.instructions.any { it is Instruction.RawCommand } })
-            }) return false
+            }) return PrimitiveFallbackTelemetry.record(function, Fallback.CAPTURED_RUNTIME_EFFECT, context)
         for (entry in prepared) {
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
@@ -430,7 +465,7 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!supportedType(type) && type !== MCFPPPrivateType.Wildcard) unsupported()
+            if (!supportedType(type) && type !== MCFPPPrivateType.Wildcard) unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
             (type as? MCFPPUnionType)?.types?.forEach(::register)
@@ -445,10 +480,10 @@ object PrimitiveCompiler {
                 TypeId.Builtin("ImmutableList") -> MCFPPImmutableListType(register(id.arguments.single()))
                 TypeId.Builtin("dict") -> MCFPPDictType(register(id.arguments.single()))
                 TypeId.Builtin("map") -> MCFPPMapType(register(id.arguments.single()))
-                else -> unsupported()
+                else -> unsupported(Fallback.UNSUPPORTED_TYPE)
             }
             is TypeId.Union -> MCFPPUnionType(*id.alternatives.map(::register).toTypedArray())
-            else -> unsupported()
+            else -> unsupported(Fallback.UNSUPPORTED_TYPE)
         })
         private fun type(context: Parser.TypeContext): MCFPPType {
             StructuredBindings.type(context, function)?.let { return register(it) }
@@ -460,9 +495,10 @@ object PrimitiveCompiler {
                 syntax.MAP() != null -> MCFPPMapType(element)
                 syntax.IMMUTABLE_LIST() != null -> MCFPPImmutableListType(element)
                 syntax.text == "range" -> MCFPPBaseType.Range
-                syntax.normalType() != null -> types.values.firstOrNull { it.typeName == syntax.text } ?: unsupported()
-                syntax.readOnlyArgs() != null || syntax.anonymousTemplateType() != null -> unsupported()
-                else -> function.scope.getType(syntax.text) ?: unsupported()
+                syntax.normalType() != null -> types.values.firstOrNull { it.typeName == syntax.text }
+                    ?: unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
+                syntax.readOnlyArgs() != null || syntax.anonymousTemplateType() != null -> unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
+                else -> function.scope.getType(syntax.text) ?: unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
             }
             TypeUsage.ordinaryDiagnostic(result)?.let { throw Invalid(it, recoverDeclaration = false) }
             return register(result)
@@ -518,7 +554,7 @@ object PrimitiveCompiler {
                 val declaration = if (initializerFields != null)
                     Symbol(declarationIds.getOrPut(Int.MIN_VALUE + index, SymbolId::fresh), parameter.identifier, type.typeId, mutable = true)
                 else {
-                    val existing = function.scope.getVar(parameter.identifier) ?: throw Unsupported()
+                    val existing = function.scope.getVar(parameter.identifier) ?: unsupported(Fallback.PREBOUND_LOCAL)
                     existing.symbol ?: Symbol(SymbolId.fresh(), parameter.identifier, type.typeId, mutable = true)
                 }
                 val symbol = declaration
@@ -564,11 +600,11 @@ object PrimitiveCompiler {
             if (initializerFields == null) return null
             val property = node.jvmAccessExpression().propertyOperator()
             if (property.propertyOperatorExpression().isNotEmpty() || property.primary().THIS() == null) return null
-            val selected = node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported()
+            val selected = node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
 
             val name = selected.Identifier().text
             val symbol = fields[name] ?: if (name in initializerFields.expressions)
-                invalid("Cannot infer field '$name' before its initializer is evaluated (forward or self reference)") else unsupported()
+                invalid("Cannot infer field '$name' before its initializer is evaluated (forward or self reference)") else unsupported(Fallback.MEMBER_ACCESS, node)
             return indexed(selected, initialValue = read(symbol, selected))
         }
         private fun newBlock() = Block(blocks.size).also(blocks::add)
@@ -671,8 +707,10 @@ object PrimitiveCompiler {
                 last = bound(range.num2)
             } else {
                 val source = boundValue(expression(context.expression()))
-                if (source.type != MCFPPBaseType.Range.typeId && !(exploratory && source.type == any)) unsupported()
-                val location = locations[(source as? ValueRef.Result)?.instruction] ?: unsupported()
+                if (source.type != MCFPPBaseType.Range.typeId && !(exploratory && source.type == any)) {
+                    unsupported(Fallback.UNSUPPORTED_TYPE, context)
+                }
+                val location = locations[(source as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.UNBOUND_REFERENCE, context)
                 fun endpoint(name: String, token: Int): ValueRef = read(location.child(PathSegment.Field(name)), any, null, token).also {
                     if (it.type != int && !exploratory) invalid("Range iteration requires proven integer endpoints on both sides")
                 }
@@ -720,7 +758,8 @@ object PrimitiveCompiler {
             current = exit
         }
         private var nextResult = 0
-        private fun unsupported(): Nothing = throw Unsupported()
+        private fun unsupported(reason: Fallback, site: ParserRuleContext? = null): Nothing =
+            throw Unsupported(reason, site)
         private fun invalid(message: String): Nothing = throw Invalid(message)
 
         private fun lookup(name: String, site: Parser.VarWithSuffixContext? = null): Symbol {
@@ -735,16 +774,16 @@ object PrimitiveCompiler {
                         }
                     }
                     is StructuredNameBinding.Value -> {
-                        val value = StructuredBindings.variable(site, function) ?: unsupported()
+                        val value = StructuredBindings.variable(site, function) ?: unsupported(Fallback.UNBOUND_REFERENCE, site)
                         symbols.values.firstOrNull { it.id == value.symbol?.id }?.let { return it }
                     }
                     else -> Unit
                 }
-                unsupported()
+                unsupported(Fallback.UNBOUND_REFERENCE, site)
             }
             return visible[name] ?: run {
             if (name in localNames && function.scope.getType(name) == null) invalid("Symbol is outside its scope: $name")
-            unsupported()
+            unsupported(Fallback.UNBOUND_REFERENCE, site)
             }
         }
 
@@ -796,7 +835,9 @@ object PrimitiveCompiler {
                 return
             }
             context.orgCommand()?.let {
-                if (it.orgCommandContent().any { content -> content.orgCommandExpression() != null }) unsupported()
+                if (it.orgCommandContent().any { content -> content.orgCommandExpression() != null }) {
+                    unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
+                }
                 instructions += Instruction.RawCommand(it.orgCommandContent().joinToString("") { content -> content.OrgCommandText().text }.trim())
                 knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
                 return
@@ -819,11 +860,11 @@ object PrimitiveCompiler {
             val declaration = context.fieldDeclaration()
             if (declaration != null) {
                 val modifier = declaration.fieldModifier()?.start?.text
-                if (modifier == "import") unsupported()
+                if (modifier == "import") unsupported(Fallback.IMPORTED_LOCAL, declaration)
                 val initializer = declaration.expression()
                 if (initializer == null) {
                     if (modifier == "const") invalid("Constant '${declaration.Identifier().text}' requires a complete compile-time initializer")
-                    val declared = declaration.type()?.let(::type)?.typeId ?: unsupported()
+                    val declared = declaration.type()?.let(::type)?.typeId ?: unsupported(Fallback.UNSUPPORTED_TYPE, declaration)
                     declare(declaration, declared)
                     return
                 }
@@ -831,10 +872,12 @@ object PrimitiveCompiler {
                 val previous = expectedLiteral
                 expectedLiteral = declared?.let { literalToken(initializer)?.let { token -> token to types.getValue(it) } }
                 val value = try { expression(initializer) } finally { expectedLiteral = previous }
-                if (modifier == "const" && types[value.type] is MCFPPObjectType) unsupported()
+                if (modifier == "const" && types[value.type] is MCFPPObjectType) unsupported(Fallback.TEMPLATE_LITERAL, declaration)
                 checkOrdinary(boundValue(value))
                 val view = value is ValueRef.Result && value.instruction in views
-                if (view && value.type !in setOf(float, MCFPPBaseType.Range.typeId) && types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null) unsupported()
+                if (view && value.type !in setOf(float, MCFPPBaseType.Range.typeId) &&
+                    types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null
+                ) unsupported(Fallback.UNSUPPORTED_CAST, declaration)
                 val type = declared ?: value.type
                 if (type !in types) invalid("A void expression cannot initialize a value")
                 val assigned = promote(boundValue(value), type)
@@ -847,9 +890,10 @@ object PrimitiveCompiler {
             if (assignment != null) {
                 val target = assignment.varWithSelector()
                 if (target == null) { expression(assignment.expression()); return }
-                val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix() ?: unsupported()
+                val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
+                    ?: unsupported(Fallback.MEMBER_ACCESS, target)
                 val symbol = lookup(suffix.Identifier().text, suffix)
-                if (target.selector().isNotEmpty()) unsupported()
+                if (target.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, target)
                 val operation = assignment.assignmentOperator().text
                 val indexedDestination = if (suffix.identifierSuffix().isEmpty()) null else indexed(suffix, writing = true, readFinal = operation != "=")
                 val destination = if (indexedDestination == null) location(symbol) to symbol.declaredType
@@ -867,7 +911,7 @@ object PrimitiveCompiler {
                 }
                 return
             }
-            if (context.SEMICOLON() == null) unsupported()
+            if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
         }
 
         fun runtime(value: ValueRef): Boolean = when (value) {
@@ -915,15 +959,16 @@ object PrimitiveCompiler {
             var value = initialValue ?: read(lookup(name, node), node)
             val declaration = (value as? ValueRef.Result)?.let { accessDeclarations[it.instruction] }
             for ((index, suffix) in node.identifierSuffix().withIndex()) {
-                val key = boundValue(expression(suffix.expression() ?: unsupported()))
+                val key = boundValue(expression(suffix.expression() ?: unsupported(Fallback.INDEX_ACCESS, suffix)))
                 val container = if (value.type == any) {
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before indexed access")
                     register(if (key.type == MCFPPBaseType.String.typeId) MCFPPDictType(MCFPPBaseType.Any) else MCFPPListType(MCFPPBaseType.Any))
-                } else types[value.type] ?: unsupported()
+                } else types[value.type] ?: unsupported(Fallback.INDEX_ACCESS, suffix)
                 if (writing && index == node.identifierSuffix().lastIndex && container is MCFPPImmutableListType)
                     invalid("ImmutableList elements cannot be assigned")
                 val arrayElement = TypeRelations.arrayElementType(container.typeId)
-                val element = arrayElement ?: (container as? MCFPPTypeWithGeneric)?.generic?.single() ?: unsupported()
+                val element = arrayElement ?: (container as? MCFPPTypeWithGeneric)?.generic?.single()
+                    ?: unsupported(Fallback.INDEX_ACCESS, suffix)
                 val constant = when (key) {
                     is ValueRef.Constant -> key.value
                     is ValueRef.Result -> provenConstants[key.instruction]
@@ -931,7 +976,7 @@ object PrimitiveCompiler {
                 }
                 if (container is MCFPPMapType) {
                     if (key.type != MCFPPBaseType.String.typeId && !(exploratory && key.type == any)) invalid("Map index must be string")
-                    val source = locations[(value as? ValueRef.Result)?.instruction] ?: unsupported()
+                    val source = locations[(value as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.INDEX_ACCESS, suffix)
                     val captured = MapFacts.text(constant)?.let { ValueRef.Constant(MCFPPBaseType.String.typeId, CompilerValue.Text(it)) } ?: run {
                         val result = nextResult++
                         instructions += Instruction.CaptureKey(result, key)
@@ -962,7 +1007,9 @@ object PrimitiveCompiler {
                             if (normalized == null) {
                                 // Old targets retain their literal negative-index backend until captured offsets
                                 // can be lowered without macros. Unknown runtime indices remain a diagnostic.
-                                if (!exploratory && !top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)!!.functionMacros) unsupported()
+                                if (!exploratory && !top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)!!.functionMacros) {
+                                    unsupported(Fallback.INDEX_ACCESS, suffix)
+                                }
                                 PathSegment.UnknownIndex
                             }
                             else {
@@ -974,11 +1021,14 @@ object PrimitiveCompiler {
                     container is MCFPPDictType -> {
                         if (key.type != MCFPPBaseType.String.typeId && !(exploratory && key.type == any)) invalid("Dictionary key must be string")
                         val text = (constant as? CompilerValue.Text)?.value
-                        if (text == null) { if (!exploratory) unsupported(); PathSegment.UnknownIndex } else PathSegment.Field(text)
+                        if (text == null) {
+                            if (!exploratory) unsupported(Fallback.INDEX_ACCESS, suffix)
+                            PathSegment.UnknownIndex
+                        } else PathSegment.Field(text)
                     }
-                    else -> unsupported()
+                    else -> unsupported(Fallback.INDEX_ACCESS, suffix)
                 }
-                val source = locations[(value as? ValueRef.Result)?.instruction] ?: unsupported()
+                val source = locations[(value as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.INDEX_ACCESS, suffix)
                 val captured = if (segment == PathSegment.UnknownIndex && container !is MCFPPDictType) {
                     val result = nextResult++
                     instructions += Instruction.CaptureIndex(result, key, source)
@@ -1005,7 +1055,9 @@ object PrimitiveCompiler {
                 else -> register(MCFPPUnionType(*alternatives.toTypedArray()))
             }
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
-            if (expected != null && (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)) unsupported()
+                if (expected != null && (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)) {
+                    unsupported(Fallback.TEMPLATE_LITERAL, node)
+                }
             val contextual = expected?.takeIf {
                 if (sequence) it is MCFPPListType || it is MCFPPImmutableListType else it is MCFPPDictType
             }
@@ -1034,7 +1086,7 @@ object PrimitiveCompiler {
         private fun objectLiteral(node: ParserRuleContext, entries: List<Pair<String, ParserRuleContext>>): ValueRef {
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
             val dictionary = expected as? MCFPPDictType
-            if (expected != null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected)) unsupported()
+            if (expected != null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected)) unsupported(Fallback.TEMPLATE_LITERAL, node)
             val contracts = expected?.let(TypeCompositions::objectShape)?.fieldsByName.orEmpty()
             val parts = entries.associate { (name, child) ->
                 val previous = expectedLiteral
@@ -1084,7 +1136,7 @@ object PrimitiveCompiler {
             for ((name, endpoint) in listOf("left" to node.num1, "right" to node.num2)) {
                 if (endpoint == null) continue
                 val value = boundValue(expression(endpoint.`var`() ?: endpoint.value()))
-                if (value.type !in setOf(int, float) && !(exploratory && value.type == any)) unsupported()
+                if (value.type !in setOf(int, float) && !(exploratory && value.type == any)) unsupported(Fallback.UNSUPPORTED_TYPE, node)
                 parts[PathSegment.Field(name)] = value
             }
             val numbers = parts.values.map { value ->
@@ -1122,12 +1174,12 @@ object PrimitiveCompiler {
         private fun binary(operation: String, sourceLeft: ValueRef, sourceRight: ValueRef): ValueRef {
             var left = boundValue(sourceLeft)
             var right = boundValue(sourceRight)
-            if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported()
-            if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported()
+            if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported(Fallback.UNSUPPORTED_OPERATOR)
+            if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported(Fallback.UNSUPPORTED_OPERATOR)
             if (operation in setOf("/", "%") && left.type != float && right.type != float) {
                 // Zero and unknown divisors can fail at runtime. Keep their existing lowering.
                 val divisor = (right as? ValueRef.Constant)?.value as? CompilerValue.Integral
-                if (left.type != int || right.type != int || divisor == null || divisor.value == 0L) unsupported()
+                if (left.type != int || right.type != int || divisor == null || divisor.value == 0L) unsupported(Fallback.UNSUPPORTED_OPERATOR)
             }
             val type = if (left.type == any || right.type == any) {
                 if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a concrete operation")
@@ -1153,15 +1205,15 @@ object PrimitiveCompiler {
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
             // legacy body compiler before any argument expression is visited.
             val boundCandidates = StructuredBindings.functions(context.namespaceID(), function)
-            if (boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function)) unsupported()
-            if (context.arguments().readOnlyArgs() != null) unsupported()
+            if (boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function)) unsupported(Fallback.MACRO_CALL, context)
+            if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
             val candidateFunctions = boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
             if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
                     candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
-                }) unsupported()
+                }) unsupported(Fallback.UNSUPPORTED_CALL, context)
             val args = rawArgs.mapIndexed { index, argument ->
                 val targets = candidateFunctions.filter { candidate ->
                     rawArgs.size <= candidate.normalParams.size && candidate.normalParams.drop(rawArgs.size).all { it.hasDefault }
@@ -1173,7 +1225,7 @@ object PrimitiveCompiler {
             fun argumentType(value: ValueRef): MCFPPType {
                 val actual = if (exploratory && value.type == any) (value as? ValueRef.Result)?.let { origins[it.instruction] }
                     ?.let { (knowledge[it.root] as? TypeKnowledge.Exact)?.type } else null
-                return types[actual ?: value.type] ?: unsupported()
+                return types[actual ?: value.type] ?: unsupported(Fallback.UNSUPPORTED_TYPE, context)
             }
             var provisional = false
             var provisionalType: TypeId? = null
@@ -1184,20 +1236,20 @@ object PrimitiveCompiler {
                 is ParameterMatcher.TypeSelection.Selected -> selected.function
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous overload '${name.second}'")
                 ParameterMatcher.TypeSelection.Missing -> {
-                    if (!args.any { it.type == any }) unsupported()
+                    if (!args.any { it.type == any }) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
                     // A draft records possibilities; only the fixed-point binding may select a concrete overload.
                     val candidates = (boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)).filter {
                         (supportedSignature(it) || conversion(it)) && args.size <= it.normalParams.size && it.normalParams.drop(args.size).all { parameter -> parameter.hasDefault }
                     }.distinctBy { it.declarationId }
-                    if (candidates.isEmpty()) unsupported()
+                    if (candidates.isEmpty()) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     candidates.filterNot(::conversion).forEach { calls[it.declarationId] = it }
                     provisional = true
                     provisionalType = candidates.map { it.returnType.typeId }.distinct().singleOrNull() ?: any
                     candidates.first()
                 }
             }
-            if (initializerFields != null && target is NativeFunction) unsupported()
+            if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
             if (conversion(target)) {
                 val value = args.single()
                 val type = register(target.returnType).typeId
@@ -1208,15 +1260,16 @@ object PrimitiveCompiler {
                 instructions += Instruction.Convert(result, value, type, place)
                 return ValueRef.Result(type, result)
             }
-            if (!supportedSignature(target)) unsupported()
+            signatureFallback(target)?.let { unsupported(it, context) }
             target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
                 val constant = (parameter.defaultSyntax()?.let {
                     try { DeclarationBinding(target, emptyMap()).value(it).constant }
                     catch (_: DeclarationBinding.Failure) { null }
-                } ?: parameter.defaultVar?.let(StorageAccess::snapshot)) as? CompilerValue.Typed ?: unsupported()
-                if (constant.type !in setOf(int, bool, float)) unsupported()
+                } ?: parameter.defaultVar?.let(StorageAccess::snapshot)) as? CompilerValue.Typed
+                    ?: unsupported(Fallback.DEFAULT_ARGUMENT, context)
+                if (constant.type !in setOf(int, bool, float)) unsupported(Fallback.DEFAULT_ARGUMENT, context)
                 args += ValueRef.Constant(constant.type, constant.payload)
             }
             target.normalParams.forEachIndexed { index, parameter ->
@@ -1253,23 +1306,23 @@ object PrimitiveCompiler {
         private fun projection(source: ValueRef, context: Parser.VarWithSuffixContext): ValueRef {
             val receiver = boundValue(source)
             val name = context.Identifier().text
-            if (name !in setOf("keys", "keyValueSet")) unsupported()
+            if (name !in setOf("keys", "keyValueSet")) unsupported(Fallback.MEMBER_ACCESS, context)
             val container = if (receiver.type == any) {
                 if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a map projection")
                 register(MCFPPMapType(MCFPPBaseType.Any))
             } else types[receiver.type]
-            if (container !is MCFPPMapType) unsupported()
+            if (container !is MCFPPMapType) unsupported(Fallback.MEMBER_ACCESS, context)
             val dictionary = name == "keyValueSet"
             val type = register(if (dictionary) MCFPPDictType(container.generic.single()) else MCFPPListType(MCFPPBaseType.String)).typeId
             val result = nextResult++
             val place = memberResult(context, result, type, runtime(receiver))
-            val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported()
+            val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
             instructions += Instruction.MapProjection(result, place, location, type, dictionary)
             return indexed(context, initialValue = ValueRef.Result(type, result))
         }
         private fun member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
             val receiver = boundValue(source)
-            if (context.arguments().readOnlyArgs() != null) unsupported()
+            if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
             val name = context.namespaceID().text
             val container = types[receiver.type].let { declared ->
                 if (receiver.type != any) declared else if (exploratory) {
@@ -1278,12 +1331,14 @@ object PrimitiveCompiler {
                         register(if (name in setOf("merge", "containsKey", "remove", "clear")) MCFPPDictType(MCFPPBaseType.Any) else MCFPPListType(MCFPPBaseType.Any))
                 } else invalid("Actual type of any is unknown; use 'as' before a member call")
             }
-            if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) unsupported()
-            if (top.mcfpp.analysis.lambda.LambdaCollections.supports(container, name)) unsupported()
+            if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
+                unsupported(Fallback.MEMBER_ACCESS, context)
+            }
+            if (top.mcfpp.analysis.lambda.LambdaCollections.supports(container, name)) unsupported(Fallback.LAMBDA_CALL, context)
             val members = if (container is MCFPPDictType || container is MCFPPMapType) container.objectData else container.instanceData
             val frozen = StructuredBindings.memberFunctions(context.namespaceID(), container, function)
             if (frozen != null && frozen.isEmpty()) invalid("No author member candidate '$name'")
-            if (frozen != null && frozen.any { it !is NativeFunction }) unsupported()
+            if (frozen != null && frozen.any { it !is NativeFunction }) unsupported(Fallback.COLLECTION_OPERATION, context)
             val nativeCandidates = (frozen ?: members.scope.getFunctionCandidates(name)).filterIsInstance<NativeFunction>()
             // Dictionary mutations keep the element contract even when an NBT parent has the same name.
             val candidates = (if (container is MCFPPDictType && name in setOf("merge", "clear", "remove", "containsKey"))
@@ -1298,17 +1353,17 @@ object PrimitiveCompiler {
                 try { boundValue(expression(argument)) } finally { expectedLiteral = previous }
             }.toMutableList()
             val selected = when (val selection = ParameterMatcher.selectDeclaredTypes(candidates, name, emptyList(),
-                arguments.map { types[it.type] ?: unsupported() }, receiver = container)) {
+                arguments.map { types[it.type] ?: unsupported(Fallback.UNSUPPORTED_TYPE, context) }, receiver = container)) {
                 is ParameterMatcher.TypeSelection.Selected -> selection.function as NativeFunction
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous member '$name'")
                 ParameterMatcher.TypeSelection.Missing -> if (exploratory && arguments.any { it.type == any })
-                    candidates.singleOrNull { it.normalParams.size == arguments.size } ?: unsupported()
+                    candidates.singleOrNull { it.normalParams.size == arguments.size } ?: unsupported(Fallback.COLLECTION_OPERATION, context)
                 else invalid("No matching ${container.typeName} member '$name'")
             }
             selected.normalParams.forEachIndexed { index, parameter ->
                 arguments[index] = promote(arguments[index], parameter.type.typeId)
             }
-            val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported()
+            val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.COLLECTION_OPERATION, context)
             if (selected.javaMethod.declaringClass == top.mcfpp.mni.NBTMapData::class.java) {
                 val operation = when (selected.identifier) {
                     "clear" -> MapOperation.CLEAR
@@ -1317,7 +1372,7 @@ object PrimitiveCompiler {
                     "containsKey" -> MapOperation.CONTAINS_KEY
                     "size" -> MapOperation.SIZE
                     "isEmpty" -> MapOperation.IS_EMPTY
-                    else -> unsupported()
+                    else -> unsupported(Fallback.COLLECTION_OPERATION, context)
                 }
                 val result = if (operation.query) nextResult++ else null
                 val type = if (operation == MapOperation.SIZE) int else bool
@@ -1341,7 +1396,7 @@ object PrimitiveCompiler {
                     "lastIndexOf" -> ListOperation.LAST_INDEX_OF
                     "contains" -> ListOperation.CONTAINS
                     "remove" -> ListOperation.REMOVE
-                    else -> unsupported()
+                    else -> unsupported(Fallback.COLLECTION_OPERATION, context)
                 }
                 val index = arguments.firstOrNull()?.takeIf { operation == ListOperation.INSERT || operation == ListOperation.REMOVE_AT }
                 val constant = if (index is ValueRef.Constant) index.value else (index as? ValueRef.Result)?.let { provenConstants[it.instruction] }
@@ -1355,13 +1410,13 @@ object PrimitiveCompiler {
                     declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
                 return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
             }
-            if (selected.javaMethod.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported()
+            if (selected.javaMethod.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported(Fallback.COLLECTION_OPERATION, context)
             val operation = when (selected.identifier) {
                 "clear" -> DictionaryOperation.CLEAR
                 "remove" -> DictionaryOperation.REMOVE
                 "merge" -> DictionaryOperation.MERGE
                 "containsKey" -> DictionaryOperation.CONTAINS_KEY
-                else -> unsupported()
+                else -> unsupported(Fallback.COLLECTION_OPERATION, context)
             }
             val key = if (operation == DictionaryOperation.REMOVE || operation == DictionaryOperation.CONTAINS_KEY) {
                 val value = arguments.single()
@@ -1393,14 +1448,14 @@ object PrimitiveCompiler {
                 return ValueRef.Constant(type.typeId, (constant as? CompilerValue.Typed)?.payload ?: constant)
             }
             return when (node) {
-            is Parser.ExpressionContext -> if (node.lambdaCallExpression() != null) unsupported()
+            is Parser.ExpressionContext -> if (node.lambdaCallExpression() != null) unsupported(Fallback.LAMBDA_CALL, node)
                 else expression(node.primary() ?: node.commonBinaryOperatorExpression())
             is Parser.CommonBinaryOperatorExpressionContext -> fold(node.conditionalOrExpression(), node.op)
             is Parser.ConditionalOrExpressionContext -> fold(node.conditionalAndExpression(), node.op)
             is Parser.ConditionalAndExpressionContext -> fold(node.equalityExpression(), node.op)
             is Parser.EqualityExpressionContext -> fold(node.relationalExpression(), node.op)
             is Parser.RelationalExpressionContext -> fold(node.elvisExpression(), node.op)
-            is Parser.ElvisExpressionContext -> if (node.elvisOperand().isEmpty()) expression(node.additiveExpression()) else unsupported()
+            is Parser.ElvisExpressionContext -> if (node.elvisOperand().isEmpty()) expression(node.additiveExpression()) else unsupported(Fallback.OPTIONAL_OPERATOR, node)
             is Parser.AdditiveExpressionContext -> fold(node.multiplicativeExpression(), node.op)
             is Parser.MultiplicativeExpressionContext -> fold(node.castExpression(), node.op)
             is Parser.CastExpressionContext -> {
@@ -1413,11 +1468,13 @@ object PrimitiveCompiler {
                 if (targetDescriptor == null) source else {
                     val target = targetDescriptor.typeId
                     if (!FloatProviders.enabled && target == float && boundValue(source).type in
-                        setOf(int, bool, MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId)) unsupported()
-                    if (target !in setOf(int, bool, float, MCFPPBaseType.Range.typeId, MCFPPNBTType.NBT.typeId) && types[target] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(target) == null) unsupported()
-                    val place = (source as? ValueRef.Result)?.let { origins[it.instruction] } ?: unsupported()
+                        setOf(int, bool, MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId)) unsupported(Fallback.UNSUPPORTED_CAST, node)
+                    if (target !in setOf(int, bool, float, MCFPPBaseType.Range.typeId, MCFPPNBTType.NBT.typeId) &&
+                        types[target] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(target) == null
+                    ) unsupported(Fallback.UNSUPPORTED_CAST, node)
+                    val place = (source as? ValueRef.Result)?.let { origins[it.instruction] } ?: unsupported(Fallback.UNSUPPORTED_CAST, node)
                     val sourceType = (source as? ValueRef.Result)?.let { sourceTypes[it.instruction] } ?: source.type
-                    if (nbt(target) && !nbt(sourceType)) unsupported()
+                    if (nbt(target) && !nbt(sourceType)) unsupported(Fallback.UNSUPPORTED_CAST, node)
                     if (sourceType != any) {
                         val relation = top.mcfpp.type.TypeRelations.checkReinterpretation(types.getValue(sourceType), types.getValue(target))
                         if (relation is top.mcfpp.type.ReinterpretationCompatibility.Result.Unproven)
@@ -1458,42 +1515,44 @@ object PrimitiveCompiler {
             }
             is Parser.RightVarExpressionContext -> expression(node.varWithSelector())
             is Parser.VarWithSelectorContext -> receiverField(node) ?: run {
-                if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) unsupported()
-                if (initializerFields != null && node.selector().isNotEmpty()) unsupported()
+                if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) unsupported(Fallback.OPTIONAL_OPERATOR, node)
+                if (initializerFields != null && node.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node)
                 node.selector().fold(expression(node.jvmAccessExpression())) { receiver, selector ->
-                    val selected = selector.`var`() ?: unsupported()
+                    val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
                     if (selected.functionCall() != null) member(receiver, selected.functionCall())
-                    else projection(receiver, selected.varWithSuffix() ?: unsupported())
+                    else projection(receiver, selected.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, selected))
                 }
             }
             is Parser.JvmAccessExpressionContext -> expression(node.propertyOperator())
-            is Parser.PropertyOperatorContext -> if (node.propertyOperatorExpression().isNotEmpty()) unsupported() else expression(node.primary())
+            is Parser.PropertyOperatorContext -> if (node.propertyOperatorExpression().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node) else expression(node.primary())
             is Parser.PrimaryContext -> when {
                 node.inlineLambda() != null -> expression(node.inlineLambda())
                 node.value() != null -> expression(node.value())
                 node.`var`() != null -> expression(node.`var`())
                 node.range() != null -> rangeValue(node.range())
-                else -> unsupported()
+                else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
             is Parser.InlineLambdaContext -> {
-                val entries = TemplateLiteralSupport.ambiguousObjectEntries(node) ?: unsupported()
+                val entries = TemplateLiteralSupport.ambiguousObjectEntries(node) ?: unsupported(Fallback.TEMPLATE_LITERAL, node)
                 objectLiteral(node, entries)
             }
             is Parser.VarContext -> when {
-                node.bucketExpression() != null -> expression(node.bucketExpression().expression() ?: unsupported())
+                node.bucketExpression() != null -> expression(node.bucketExpression().expression() ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node))
                 node.varWithSuffix() != null -> expression(node.varWithSuffix())
                 node.functionCall() != null -> call(node.functionCall())
-                else -> unsupported()
+                else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
             is Parser.VarWithSuffixContext -> indexed(node)
             is Parser.ValueContext -> if (node.LineString() != null) ValueRef.Constant(MCFPPBaseType.String.typeId,
-                CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value)) else expression(node.nbtValue() ?: unsupported())
+                CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value))
+                else expression(node.nbtValue() ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node))
             is Parser.NbtValueContext -> when {
                 node.nbtByte() != null -> ValueRef.Constant(MCFPPNBTType.Byte.typeId, CompilerValue.Integral(node.nbtByte().text.toNBTByte().toLong()))
                 node.nbtShort() != null -> ValueRef.Constant(MCFPPNBTType.Short.typeId, CompilerValue.Integral(node.nbtShort().text.toNBTShort().toLong()))
                 node.nbtLong() != null -> ValueRef.Constant(MCFPPNBTType.Long.typeId, CompilerValue.Integral(node.nbtLong().text.toNBTLong()))
                 node.nbtDouble() != null -> ValueRef.Constant(MCFPPNBTType.Double.typeId, CompilerValue.DoubleBits(node.nbtDouble().text.toNBTDouble().toRawBits()))
-                node.nbtInt() != null -> ValueRef.Constant(int, CompilerValue.Integral(node.nbtInt().text.toIntOrNull()?.toLong() ?: unsupported()))
+                node.nbtInt() != null -> ValueRef.Constant(int, CompilerValue.Integral(node.nbtInt().text.toIntOrNull()?.toLong()
+                    ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)))
                 node.nbtFloat() != null -> {
                     register(MCFPPBaseType.Float)
                     val value = node.nbtFloat().text.toNBTFloat()
@@ -1520,12 +1579,18 @@ object PrimitiveCompiler {
                         catch (failure: DeclarationBinding.Failure) { invalid(failure.message.orEmpty()) }
                     objectLiteral(node, entries)
                 }
-                node.nbtByteArray() != null -> array(node, MCFPPNBTType.ByteArray, node.nbtByteArray().nbtByte().map { integralLiteral(it)?.value?.value ?: unsupported() })
-                node.nbtIntArray() != null -> array(node, MCFPPNBTType.IntArray, node.nbtIntArray().nbtInt().map { integralLiteral(it)?.value?.value ?: unsupported() })
-                node.nbtLongArray() != null -> array(node, MCFPPNBTType.LongArray, node.nbtLongArray().nbtLong().map { integralLiteral(it)?.value?.value ?: unsupported() })
-                else -> unsupported()
+                node.nbtByteArray() != null -> array(node, MCFPPNBTType.ByteArray, node.nbtByteArray().nbtByte().map {
+                    integralLiteral(it)?.value?.value ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, it)
+                })
+                node.nbtIntArray() != null -> array(node, MCFPPNBTType.IntArray, node.nbtIntArray().nbtInt().map {
+                    integralLiteral(it)?.value?.value ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, it)
+                })
+                node.nbtLongArray() != null -> array(node, MCFPPNBTType.LongArray, node.nbtLongArray().nbtLong().map {
+                    integralLiteral(it)?.value?.value ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, it)
+                })
+                else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
-            else -> unsupported()
+            else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
         }
     }

@@ -320,15 +320,6 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
         }
     }
 
-    //泛型函数编译使用的入口
-    fun visitCurlBlock(ctx: mcfppParser.CurlBlockContext, function: Function){
-        val lastFunction = Function.currFunction
-        Function.currFunction = function
-        function.bindIncomingParameters()
-        visitStatements(ctx.statement())
-        Function.currFunction = lastFunction
-    }
-
     /**
      * 变量声明
      * @param ctx the parse tree

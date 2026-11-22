@@ -185,6 +185,7 @@ tasks.shadowJar {
 tasks.test {
     useJUnitPlatform()
     systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
+    systemProperty("mcfpp.irFallbackReport", providers.gradleProperty("mcfpp.irFallbackReport").orElse("false").get())
     forkEvery = 0
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
     maxHeapSize = "1g"
