@@ -89,7 +89,13 @@ class FactoryConstructionTest {
             }
         """)!!
         assertEquals(427, execute(main).read(main.scope.getVar("result") as MCInt))
-        assertEquals(2, GlobalScope.getTemplate("default.test", "Defaults")!!.factories.size)
+        val defaults = GlobalScope.getTemplate("default.test", "Defaults")!!.factories
+        assertEquals(2, defaults.size)
+        val implicit = defaults.single { it.isImplicit }
+        val calls = requireNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.Instruction.Call>()
+        assertTrue(calls.any { it.declaration == implicit.declarationId && it.arguments.isEmpty() })
+        assertTrue(implicit.typedIR != null)
         assertFalse(GlobalScope.getTemplate("default.test", "Replaced")!!.factories.single().isImplicit)
         assertTrue(GlobalScope.getTemplate("default.test", "Empty")!!.factories.single().isImplicit)
     }

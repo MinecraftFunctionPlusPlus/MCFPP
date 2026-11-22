@@ -5,6 +5,7 @@ import top.mcfpp.mni.expand.TemplateProcessorRunner
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.TemplateFactories
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.TypeId
 import top.mcfpp.util.LogProcessor
@@ -160,8 +161,13 @@ internal class TemplateDeclarations(private val context: Context) {
         // A caller that has already entered the annotation/source compilation stages owns the
         // same barrier: processors run once here, after every declaration signature is complete.
         // Declaration-only checks never execute annotation processors.
-        if (context.runProcessors)
+        if (context.runProcessors) {
             TemplateProcessorRunner.run()
+            // Publish derived factory signatures before body binding examines constructors.
+            GlobalScope.localNamespaces.values.asSequence().flatMap { it.scope.template.values.asSequence() }
+                .filter { it !is GenericDataTemplate && it.hasCompletedDeclaration && !it.hasDeferredLibraryMembers }
+                .forEach(TemplateFactories::ensureImplicit)
+        }
     }
 
     /** Nested anonymous/generic bodies must finish collecting declarations before any contract check. */
