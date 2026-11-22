@@ -13,11 +13,13 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
     private val floats = FloatProviders.enabled
     private val arithmetic = setOf("+", "-", "*", "/", "%")
     private data class Body(val ir: TypedIR, val blocks: Map<Int, BasicBlock>)
-    private data class Call(val declaration: SymbolId, val arguments: List<CompilerValue>, val type: TypeId)
+    private data class Call(val declaration: SymbolId, val arguments: List<CompilerValue>, val type: TypeId,
+                            val receiver: Pair<SymbolId, CompilerValue>?)
     private val bodies = hashMapOf<SymbolId, Body?>()
 
-    fun evaluate(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId): CompilerValue? =
-        Evaluation().invoke(declaration, arguments, type)
+    fun evaluate(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId,
+                 receiver: Pair<SymbolId, CompilerValue>? = null): CompilerValue? =
+        Evaluation().invoke(declaration, arguments, type, receiver)
 
     private fun supported(type: TypeId) = type == int || type == bool || type == float && floats
 
@@ -37,32 +39,40 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
         private val active = hashSetOf<Call>()
         private val completed = hashMapOf<Call, CompilerValue>()
 
-        fun invoke(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId): CompilerValue? {
+        fun invoke(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId,
+                   receiver: Pair<SymbolId, CompilerValue>? = null): CompilerValue? {
             if (!supported(type) || remaining <= 0 || active.size >= 64) return null
             val body = bodies.getOrPut(declaration) {
-                resolve(declaration)?.takeIf { it.externalRoots.isEmpty() }
-                    ?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
+                resolve(declaration)?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
             } ?: return null
             val ir = body.ir
-            if (ir.parameters.size != arguments.size) return null
+            if (ir.parameters.size != arguments.size || ir.externalRoots != setOfNotNull(receiver?.first)) return null
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
                 scalar(value, declared.declaredType) ?: return null
             }
-            val call = Call(declaration, inputs, type)
+            val call = Call(declaration, inputs, type, receiver)
             completed[call]?.let { return it }
             if (!active.add(call)) return null
             return try {
-                execute(body, ir.parameters.zip(inputs).toMap().toMutableMap(), type)?.also { completed[call] = it }
+                execute(body, ir.parameters.zip(inputs).toMap().toMutableMap(), type, receiver)?.also { completed[call] = it }
             } finally {
                 active.remove(call)
             }
         }
 
-        private fun execute(body: Body, locals: MutableMap<SymbolId, CompilerValue>, type: TypeId): CompilerValue? {
+        private fun execute(body: Body, locals: MutableMap<SymbolId, CompilerValue>, type: TypeId,
+                            receiver: Pair<SymbolId, CompilerValue>?): CompilerValue? {
             fun local(place: Place): Symbol? = if (place.path.isEmpty()) body.ir.declarations[place.root] else null
-            fun read(place: Place): CompilerValue? =
-                local(place)?.takeUnless { it.forceRuntime }?.let { locals[it.id] }
+            fun read(place: Place): CompilerValue? {
+                if (place.root != receiver?.first) return local(place)?.takeUnless { it.forceRuntime }?.let { locals[it.id] }
+                var value = receiver.second
+                for (part in place.path) {
+                    val record = (value as? CompilerValue.Typed)?.payload as? CompilerValue.Record ?: return null
+                    value = record.fields[(part as? PathSegment.Field)?.name] ?: return null
+                }
+                return value
+            }
             val results = hashMapOf<Int, CompilerValue>()
             fun value(ref: ValueRef): CompilerValue? = scalar(when (ref) {
                 is ValueRef.Constant -> ref.value

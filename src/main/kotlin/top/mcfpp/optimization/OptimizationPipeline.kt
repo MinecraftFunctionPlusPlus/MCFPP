@@ -37,7 +37,7 @@ internal object OptimizationPipeline {
             ir.declarations.values.all { it.declaredType in scalars } && ir.blocks.all { block -> block.instructions.all {
                 it is Instruction.Declare || it is Instruction.Read || it is Instruction.Write || it is Instruction.Binary ||
                     it is Instruction.Call && (it.returnType in scalars || it.returnType == MCFPPPrivateType.Void.typeId) ||
-                    it is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(it.command) != Effect.Unknown
+                    it is Instruction.RawCommand && it.effect != Effect.Unknown
             } } }.keys.toMutableSet()
         do {
             val changed = scalar.removeAll { id -> analysis.calls[id].orEmpty().any { it !in scalar } }
@@ -270,7 +270,7 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
         lateinit var estimate: (TypedIR) -> Double
         estimate = { body ->
             val macroFunction = body.blocks.any { block -> block.instructions.any {
-                it is Instruction.RawCommand && it.command.trimStart().startsWith('$')
+                it is Instruction.RawCommand && it.literal?.trimStart()?.startsWith('$') == true
             } }
             fun ordinary(weight: Double = model.command, count: Int = 1) =
                 count * (weight + if (macroFunction) model.macroFunctionCommand else 0.0)
@@ -294,7 +294,8 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
                     (if (target?.optimizedStaticFrame == null) 2 else 0))
                 ordinary() + transfers + body
             }
-            is Instruction.RawCommand -> command(i.command)
+            is Instruction.RawCommand -> i.literal?.let(::command)
+                ?: ordinary(model.storage, i.arguments.size) + ordinary(model.macroFunctionCommand)
             else -> ordinary(model.storage)
         }
             val blocks = body.blocks.associateBy { it.id }

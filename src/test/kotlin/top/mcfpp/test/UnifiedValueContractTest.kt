@@ -70,7 +70,7 @@ class UnifiedValueContractTest {
             roundTrip(declarations, main, output.resolve("const-$ir-$fold")) { entry, machine ->
                 val function = if (ir) namespace("fixture.const_values").scope.functions.getValue("choose").single()
                     else (entry.scope.getVar("box") as DataTemplateObject).templateType.scope.functions.getValue("choose").single()
-                if (ir) assertNotNull(function.typedIR) else assertNull(function.typedIR)
+                assertNotNull(function.typedIR)
                 assertTrue(function.compiledFunctions.isEmpty())
                 assertEquals(506, machine.read(entry.scope.getVar("result") as MCInt))
             }
@@ -248,7 +248,7 @@ class UnifiedValueContractTest {
                     else (entry.scope.getVar("box") as DataTemplateObject).templateType.scope.functions
                 for (name in listOf("iterate", "natural", "early", "nested")) {
                     val function = functions.getValue(name).single()
-                    if (ir) assertNotNull(function.typedIR) else assertNull(function.typedIR)
+                    assertNotNull(function.typedIR)
                     assertTrue(function.compiledFunctions.isEmpty())
                 }
                 assertEquals(863, machine.read(entry.scope.getVar("result") as MCInt))
@@ -301,7 +301,7 @@ class UnifiedValueContractTest {
             roundTrip(declarations, main, output.resolve("floats-$ir-$fold")) { entry, machine ->
                 val function = if (ir) namespace("fixture.float_values").scope.functions.getValue("pack").single()
                     else (entry.scope.getVar("box") as DataTemplateObject).templateType.scope.functions.getValue("pack").single()
-                if (ir) assertNotNull(function.typedIR) else assertNull(function.typedIR)
+                assertNotNull(function.typedIR)
                 for ((name, value) in listOf("original" to -0.0f, "copied" to -0.0f, "dto" to -0.0f, "dtoCopy" to -0.0f)) {
                     assertEquals(value.toRawBits(), assertIs<FloatTag>(machine.readNbt("fixture:float_values", "$name.nested.value")).value.toRawBits(), name)
                     assertEquals((-0.0f).toRawBits(), assertIs<FloatTag>(machine.readNbt("fixture:float_values", "$name.nested.values[0]")).value.toRawBits(), name)

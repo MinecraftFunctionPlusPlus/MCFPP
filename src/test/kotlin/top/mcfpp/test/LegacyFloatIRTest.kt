@@ -25,8 +25,7 @@ class LegacyFloatIRTest {
     }
     private val constants = Files.readAllLines(datapack.resolve("math/function/_init.mcfunction"))
         .filter { it.startsWith("scoreboard players set ") }
-    // Interpolated commands are handled by the legacy body compiler.
-    private val legacyBoundary = "/say \${1}"
+    private val legacyBoundary = "/execute if score #legacy mcfpp_default matches \${1} run say legacy"
     private fun function(name: String) =
         GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue(name).single()
 

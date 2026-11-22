@@ -49,7 +49,13 @@ sealed interface Instruction {
     data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
                     val returnType: TypeId? = null, val provisional: Boolean = false,
                     val resultPlace: Place? = null) : Instruction
-    data class RawCommand(val command: String) : Instruction
+    /** Literal text between consecutive source-language arguments. */
+    data class RawCommand(val text: List<String>, val arguments: List<ValueRef>) : Instruction {
+        constructor(command: String) : this(listOf(command), emptyList())
+
+        val literal: String? get() = text.singleOrNull()
+        val effect: Effect get() = literal?.let(EffectAnalysis::rawCommandEffect) ?: Effect.Unknown
+    }
 }
 sealed interface Terminator {
     data class Jump(val block: Int) : Terminator
@@ -314,7 +320,7 @@ object FlowAnalysis {
                             ?: resultLengths.remove(id to result)
                     }
                 }
-                is Instruction.RawCommand -> if (EffectAnalysis.rawCommandEffect(instruction.command) == Effect.Unknown) state.barrier()
+                is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown) state.barrier()
                 is Instruction.View -> {
                     values[instruction.result] = value(instruction.value)
                     origins[instruction.result] = instruction.value.place

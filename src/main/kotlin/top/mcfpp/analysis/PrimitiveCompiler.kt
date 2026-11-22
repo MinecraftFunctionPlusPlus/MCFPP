@@ -465,9 +465,15 @@ object PrimitiveCompiler {
         return ReturnTypeAnalysis.knowledge(function.declarationId, graph, types)
     }
 
-    internal fun constantCall(function: Function, arguments: Map<String, Var<*>>): Var<*>? {
+    internal fun constantCall(function: Function, arguments: Map<String, Var<*>>, receiver: DataTemplateObject?): Var<*>? {
         if (!top.mcfpp.optimization.OptimizationPipeline.canEvaluateConstantCalls() || function.backendValid != true) return null
         val body = function.typedIR ?: return null
+        val closedReceiver = receiver?.let {
+            val root = body.externalRoots.singleOrNull() ?: return null
+            if (it.isError || it.symbol?.forceRuntime == true ||
+                body.declarations[root]?.declaredType != it.type.typeId) return null
+            root to (StorageAccess.snapshot(it) ?: return null)
+        }
         val inputs = function.normalParams.map { parameter ->
             val argument = arguments[parameter.identifier]?.takeUnless { it.isError || it.symbol?.forceRuntime == true } ?: return null
             StorageAccess.snapshot(argument) ?: return null
@@ -477,7 +483,7 @@ object PrimitiveCompiler {
             if (declaration == function.declarationId) body
             else availableFunctions[declaration]?.takeIf { it.backendValid == true }?.typedIR
         }
-        val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId) ?: return null
+        val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId, closedReceiver) ?: return null
         return StorageAccess.literal(function.returnType, result)
     }
 
@@ -885,10 +891,27 @@ object PrimitiveCompiler {
                 return
             }
             context.orgCommand()?.let {
-                if (it.orgCommandContent().any { content -> content.orgCommandExpression() != null }) {
-                    unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
+                val text = mutableListOf<String>()
+                val arguments = mutableListOf<ValueRef>()
+                val part = StringBuilder()
+                for (content in it.orgCommandContent()) {
+                    val interpolation = content.orgCommandExpression()
+                    if (interpolation == null) {
+                        part.append(content.OrgCommandText().text)
+                    } else {
+                        if (arguments.isEmpty() && !part.toString().trimStart().startsWith("say "))
+                            unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
+                        text.add(part.toString())
+                        part.clear()
+                        val value = boundValue(expression(interpolation.expression()))
+                        if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any))
+                            unsupported(Fallback.RAW_COMMAND_INTERPOLATION, interpolation)
+                        arguments.add(value)
+                    }
                 }
-                instructions += Instruction.RawCommand(it.orgCommandContent().joinToString("") { content -> content.OrgCommandText().text }.trim())
+                text.add(part.toString().trimEnd())
+                text[0] = text[0].trimStart()
+                instructions += Instruction.RawCommand(text, arguments)
                 knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
                 return
             }

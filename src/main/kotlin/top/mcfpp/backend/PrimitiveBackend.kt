@@ -407,6 +407,34 @@ internal class PrimitiveBackend(
             emit(Command("execute store result").build(destination.toCommandPart()).build("$tag 1 run scoreboard players get ${score(value)}"))
         }
     }
+
+    private fun rawCommand(instruction: Instruction.RawCommand) {
+        // Raw observers see the current assigned values, including score-backed locals.
+        for (location in initialized.filter { it.path.isEmpty() && it in scorePlaces &&
+            (!Project.config.optimization.enabled(PassIds.FRAMES) || instruction.effect == Effect.Unknown) }) {
+            val type = symbols.getValue(location.root).declaredType
+            if (type == int || type == bool) emit(Command("execute store result")
+                .build(address(location).toCommandPart())
+                .build("${if (type == bool) "byte" else "int"} 1 run scoreboard players get ${place(location)}"))
+        }
+        val command = Command(instruction.text.first())
+        for ((index, value) in instruction.arguments.withIndex()) {
+            val known = constant(value)
+            when {
+                value.type == bool -> command.build("score ${score(value)} matches 1", false)
+                known != null && !runtime(value) -> command.build(
+                    StorageAccess.literal(types.getValue(value.type), known, types = types).toCommandPart(), false)
+                else -> {
+                    val name = "command_arg_${callNumber++}"
+                    encode(internal(name), value)
+                    command.buildMacro(types.getValue(value.type).buildUnConcrete(name), false)
+                }
+            }
+            command.build(instruction.text[index + 1], false)
+        }
+        emit(command)
+        constants.clear()
+    }
     private fun projection(instruction: Instruction.MapProjection, position: Int) {
         val destination = path(instruction.place)
         val entries = address(instruction.receiver).memberIndex("entries")
@@ -760,6 +788,17 @@ internal class PrimitiveBackend(
 
     fun generate() {
         val reachable = ir.blocks.filter { it.id in facts.entries }
+        if (top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionMacros != true &&
+            reachable.any { block ->
+                blockId = block.id
+                block.instructions.filterIsInstance<Instruction.RawCommand>().any { command ->
+                    command.arguments.any { it.type != bool && runtime(it) }
+                }
+            }) {
+            top.mcfpp.util.LogProcessor.error("Target '${Project.config.version}' cannot interpolate runtime values without function macros")
+            function.backendValid = false
+            return
+        }
         fun containsFunction(declaration: Function): Boolean = declaration === function || declaration.compiledFunctions.values.any(::containsFunction)
         fun contains(template: top.mcfpp.model.compound.DataTemplate): Boolean {
             if (template.constructors.any(::containsFunction) || template.scope.functions.values.flatten().any(::containsFunction)) return true
@@ -806,6 +845,7 @@ internal class PrimitiveBackend(
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any { it is Instruction.Call ||
                 it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
+                it is Instruction.RawCommand && it.arguments.isNotEmpty() ||
                 it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
                 it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } })) {
@@ -932,21 +972,7 @@ internal class PrimitiveBackend(
                     floatFromInt(instruction.result, source)
                 }
                 is Instruction.Convert -> convert(instruction)
-                is Instruction.RawCommand -> {
-                    // Raw observers see the current assigned values, including score-backed locals.
-                    for (location in initialized.filter { it.path.isEmpty() && it in scorePlaces &&
-                        (!Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.FRAMES) ||
-                            EffectAnalysis.rawCommandEffect(instruction.command) == Effect.Unknown) }) {
-                        val type = symbols.getValue(location.root).declaredType
-                        if (type == int || type == bool) emit(Command("execute store result")
-                            .build(address(location).toCommandPart())
-                            .build("${if (type == bool) "byte" else "int"} 1 run scoreboard players get ${place(location)}"))
-                    }
-                    commands.add(instruction.command)
-                    constants.clear()
-                    // SSA result registers are captured values, not reusable reads of a Place.
-                    // New Instruction.Read operations always load the actual current score.
-                }
+                is Instruction.RawCommand -> rawCommand(instruction)
                 is Instruction.CaptureKey -> {
                     val destination = internal("map_key_${instruction.result}")
                     emit(Commands.dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag()))

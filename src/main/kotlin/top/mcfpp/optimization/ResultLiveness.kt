@@ -30,7 +30,7 @@ internal object ResultLiveness {
             is Instruction.MapMember -> locationReferences(instruction.receiver) +
                 listOfNotNull(instruction.key, instruction.argument).flatMap { references(it) }
             is Instruction.MapProjection -> locationReferences(instruction.receiver)
-            is Instruction.RawCommand -> emptySet()
+            is Instruction.RawCommand -> instruction.arguments.flatMap { references(it) }.toSet()
         }
         val blocks = ir.blocks.filter { it.id in reachableBlocks }
         val incoming = blocks.associate { it.id to emptySet<Int>() }.toMutableMap()

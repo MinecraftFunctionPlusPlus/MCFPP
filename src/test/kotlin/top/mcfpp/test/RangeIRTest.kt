@@ -99,7 +99,7 @@ class RangeIRTest {
         for ((source, name) in listOf(
             """
                 func main(){
-                    /say ${'$'}{1}
+                    /execute if score #legacy mcfpp_default matches ${'$'}{1} run say legacy
                     var bounds=1 ..
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
@@ -108,7 +108,7 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func main(){
-                    /say ${'$'}{1}
+                    /execute if score #legacy mcfpp_default matches ${'$'}{1} run say legacy
                     var bounds=1.0 .. 2.0
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
@@ -117,7 +117,7 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func iterate(bounds: range){
-                    /say ${'$'}{1}
+                    /execute if score #legacy mcfpp_default matches ${'$'}{1} run say legacy
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
                     }
@@ -137,11 +137,11 @@ class RangeIRTest {
     @Test fun legacyMaterializationAndIterationUseIndependentExactBounds() {
         MCFPPStringTest.readFromString("""
             func make(): range {
-                /say ${'$'}{1}
+                /execute if score #legacy mcfpp_default matches ${'$'}{1} run say legacy
                 return 16777217 .. 16777218
             }
             func main(){
-                /say ${'$'}{1}
+                /execute if score #legacy mcfpp_default matches ${'$'}{1} run say legacy
                 external first = 16777217
                 var bounds = first .. 16777218
                 var constantBounds = 16777217 .. 16777218

@@ -114,7 +114,7 @@ internal class ConstantScalarCalls : FunctionPass {
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val instructions = ir.blocks.flatMap { it.instructions }
         if (instructions.none { it is Instruction.Call } || instructions.any {
-                it is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(it.command) == Effect.Unknown
+                it is Instruction.RawCommand && it.effect == Effect.Unknown
             }) return ir
 
         val observed = hashSetOf<SymbolId>()
@@ -161,7 +161,7 @@ internal class CopyPropagation : FunctionPass {
                         }
                     }
                     is Instruction.Declare -> written.keys.removeAll { it.root == i.symbol.id }
-                    is Instruction.RawCommand -> if (EffectAnalysis.rawCommandEffect(i.command) == Effect.Unknown) written.clear()
+                    is Instruction.RawCommand -> if (i.effect == Effect.Unknown) written.clear()
                     is Instruction.Call -> when (val effect = i.effect) {
                         Effect.Unknown -> written.clear()
                         is Effect.Writes -> written.keys.removeAll { place -> effect.places.any { it.overlaps(place) } }
@@ -301,7 +301,7 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                         live.remove(i.place)
                     }
                     if (i is Instruction.Read) live.add(i.place)
-                    if (i is Instruction.RawCommand && EffectAnalysis.rawCommandEffect(i.command) == Effect.Unknown ||
+                    if (i is Instruction.RawCommand && i.effect == Effect.Unknown ||
                         i is Instruction.Call || i is Instruction.View || i is Instruction.Construct ||
                         i is Instruction.ListMember || i is Instruction.MapMember || i is Instruction.DictionaryMember)
                         live.addAll(current.declarations.keys.map(::Place))

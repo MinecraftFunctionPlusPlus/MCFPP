@@ -963,8 +963,9 @@ open class Function : Member, FieldContainer, WithDocument {
                 top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
         if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues))
             return UnknownVar("return").apply { type = returnType; isError = true }
-        if (javaClass == Function::class.java && caller == null && callEffect == top.mcfpp.analysis.Effect.Pure)
-            top.mcfpp.analysis.PrimitiveCompiler.constantCall(this, completed)?.let { return it }
+        if (javaClass == Function::class.java && (caller == null || caller is DataTemplateObject) &&
+            callEffect == top.mcfpp.analysis.Effect.Pure)
+            top.mcfpp.analysis.PrimitiveCompiler.constantCall(this, completed, caller as? DataTemplateObject)?.let { return it }
         if (caller == null || caller is DataTemplateObject)
             top.mcfpp.optimization.ClosedCallEvaluator.fold(this, completed, caller)?.let { return it }
         val returnedKnowledge = top.mcfpp.analysis.PrimitiveCompiler.returnKnowledge(this, completed)

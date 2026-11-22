@@ -235,6 +235,30 @@ class PrimitiveIRTest {
         assertEquals(10, execute(function).read(function.scope.getVar("result") as MCInt))
     }
 
+    @Test fun rawCommandInterpolationCapturesRuntimeExpressionsInOrder() {
+        MCFPPStringTest.readFromString("""
+            func report(input: int, label: string) {
+                /say ${'$'}{label}: ${'$'}{input + 1}/${'$'}{input}
+            }
+            func main() { report(7, "sample"); }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val report = functions.getValue("report").single()
+        val raw = assertNotNull(report.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.RawCommand>().single()
+        assertEquals(3, raw.arguments.size)
+        val main = functions.getValue("main").single()
+        val commands = FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() } +
+            Project.macroFunction.mapKeys { "mcfpp:dynamic/${it.key}" }.mapValues { listOf(it.value) }
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(), commands)
+        assertEquals(listOf("sample: 8/7"), machine.messages)
+        assertEquals(0, machine.stackDepth)
+
+        val literal = compile("/say ${'$'}{1}", version = "1.20.1")
+        assertEquals(listOf("1"), execute(literal).messages)
+    }
+
     @Test fun legacyTargetsExecuteLoopsAndEarlyReturnsWithoutUnsupportedReturnCommands() {
         val function = compile("""
             var i = 0

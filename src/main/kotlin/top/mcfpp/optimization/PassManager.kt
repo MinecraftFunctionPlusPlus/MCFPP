@@ -100,6 +100,12 @@ internal object IRVerifier {
         for (block in ir.blocks) {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
+            for (command in block.instructions.filterIsInstance<Instruction.RawCommand>()) {
+                require(command.text.size == command.arguments.size + 1 &&
+                    command.arguments.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {
+                    "Invalid raw command interpolation"
+                }
+            }
             val exitUses = when (val exit = block.terminator) {
                 is Terminator.Return -> exit.value?.resultReferences().orEmpty()
                 is Terminator.Branch -> exit.condition.resultReferences()

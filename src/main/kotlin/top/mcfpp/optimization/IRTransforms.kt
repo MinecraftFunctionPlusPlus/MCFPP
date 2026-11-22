@@ -39,7 +39,7 @@ internal open class IRTransform {
             index = i.index?.let(::ref), result = i.result?.let(::result), resultPlace = i.resultPlace?.let(::place), declaration = i.declaration?.let(::declaration))
         is Instruction.DictionaryMember -> i.copy(receiver = location(i.receiver), argument = i.argument?.let(::ref),
             result = i.result?.let(::result), resultPlace = i.resultPlace?.let(::place), declaration = i.declaration?.let(::declaration))
-        is Instruction.RawCommand -> i
+        is Instruction.RawCommand -> i.copy(arguments = i.arguments.map(::ref))
     }
     fun terminator(t: Terminator): Terminator = when (t) {
         is Terminator.Jump -> t.copy(block = block(t.block))

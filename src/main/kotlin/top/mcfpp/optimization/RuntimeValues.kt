@@ -53,7 +53,7 @@ internal object RuntimeValues {
                         }
                         instruction.resultPlace?.let { storage.add(it.root) }
                     }
-                    is Instruction.RawCommand -> if (EffectAnalysis.rawCommandEffect(instruction.command) == Effect.Unknown)
+                    is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown)
                         storage.addAll(ir.declarations.keys)
                     is Instruction.MapMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)
                     is Instruction.ListMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)

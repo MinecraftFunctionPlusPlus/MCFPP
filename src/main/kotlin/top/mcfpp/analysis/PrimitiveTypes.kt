@@ -16,6 +16,10 @@ internal object PrimitiveTypes {
         MCFPPNBTType.ByteArray, MCFPPNBTType.IntArray, MCFPPNBTType.LongArray).associateBy { it.typeId }
     /** 此 IR 后端仅将 int/bool 放入记分板，其余支持类型使用 NBT 布局。 */
     fun nbt(type: TypeId) = type != int && type != bool
+    private val commandTypes = setOf(int, bool, float, MCFPPBaseType.String.typeId, MCFPPNBTType.Byte.typeId,
+        MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
+    fun commandArgument(type: TypeId) = type in commandTypes
+
     fun supportedType(type: MCFPPType): Boolean = when (type) {
         is MCFPPObjectType -> type.fields.all { supportedType(it.type) }
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
