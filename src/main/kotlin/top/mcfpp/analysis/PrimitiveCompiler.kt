@@ -33,6 +33,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
+import top.mcfpp.model.function.TemplateFactory
 import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
@@ -83,13 +84,26 @@ object PrimitiveCompiler {
 
     private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
-        function.ownerType != OwnerType.NONE && !acceptsReceiver -> Fallback.MEMBER_FUNCTION
+        function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !supportedType(it.type) || it.type is MCFPPObjectType } ||
+        function.normalParams.any { !parameterType(function, it.type) || it.type is MCFPPObjectType } ||
             function.returnType is MCFPPObjectType ||
-            function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
+            function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) &&
+            factoryShape(function, function.returnType) == null -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
+    }
+
+    private fun parameterType(function: Function, type: MCFPPType): Boolean =
+        supportedType(type) || function is TemplateFactory && type is MCFPPEnumType && type.hasRuntimeRepresentation
+
+    private fun factoryShape(function: Function, type: MCFPPType): MCFPPObjectType? {
+        if (function !is TemplateFactory || type !is MCFPPDataTemplateType || type != function.returnType ||
+            !TemplateLiteralSupport.isTemplateLiteralType(type) || !type.hasRuntimeRepresentation
+        ) return null
+        return TypeCompositions.objectShape(type)?.takeIf { shape ->
+            shape.fields.all { parameterType(function, it.type) && it.kind == ObjectMemberKind.VAR }
+        }
     }
 
     private fun incomingTemplateReceiver(function: Function): DataTemplateObject? {
@@ -484,7 +498,7 @@ object PrimitiveCompiler {
             else availableFunctions[declaration]?.takeIf { it.backendValid == true }?.typedIR
         }
         val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId, closedReceiver) ?: return null
-        return StorageAccess.literal(function.returnType, result)
+        return StorageAccess.literal(function.returnType, result, types = body.boundTypes)
     }
 
     private class Lowering(val function: Function, private val declarationIds: MutableMap<Int, SymbolId>,
@@ -497,7 +511,8 @@ object PrimitiveCompiler {
         fun location(symbol: Symbol) = Location(Place(symbol.id))
         fun place(symbol: Symbol) = location(symbol).place
         private fun register(type: MCFPPType): MCFPPType {
-            if (!supportedType(type) && type !== MCFPPPrivateType.Wildcard) unsupported(Fallback.UNSUPPORTED_TYPE)
+            if (!parameterType(function, type) && type !== MCFPPPrivateType.Wildcard && factoryShape(function, type) == null)
+                unsupported(Fallback.UNSUPPORTED_TYPE)
             types[type.typeId] = type
             (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
             (type as? MCFPPUnionType)?.types?.forEach(::register)
@@ -917,7 +932,9 @@ object PrimitiveCompiler {
             }
             context.returnStatement()?.let {
                 val value = it.expression()?.let { node ->
-                    val value = boundValue(expression(node))
+                    val previous = expectedLiteral
+                    if (function is TemplateFactory) expectedLiteral = literalToken(node)?.let { it to function.returnType }
+                    val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
                     checkOrdinary(value)
                     promote(value, function.returnType.typeId)
                 }
@@ -1128,9 +1145,9 @@ object PrimitiveCompiler {
                 else -> register(MCFPPUnionType(*alternatives.toTypedArray()))
             }
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
-                if (expected != null && (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)) {
-                    unsupported(Fallback.TEMPLATE_LITERAL, node)
-                }
+            if (expected != null && expected != valueType &&
+                (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)
+            ) unsupported(Fallback.TEMPLATE_LITERAL, node)
             val contextual = expected?.takeIf {
                 if (sequence) it is MCFPPListType || it is MCFPPImmutableListType else it is MCFPPDictType
             }
@@ -1159,8 +1176,10 @@ object PrimitiveCompiler {
         private fun objectLiteral(node: ParserRuleContext, entries: List<Pair<String, ParserRuleContext>>): ValueRef {
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
             val dictionary = expected as? MCFPPDictType
-            if (expected != null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected)) unsupported(Fallback.TEMPLATE_LITERAL, node)
-            val contracts = expected?.let(TypeCompositions::objectShape)?.fieldsByName.orEmpty()
+            val factory = expected?.let { factoryShape(function, it) }
+            if (expected != null && factory == null && TemplateLiteralSupport.containsTemplateLiteralTarget(expected))
+                unsupported(Fallback.TEMPLATE_LITERAL, node)
+            val contracts = (factory ?: expected?.let(TypeCompositions::objectShape))?.fieldsByName.orEmpty()
             val parts = entries.associate { (name, child) ->
                 val previous = expectedLiteral
                 val target = dictionary?.generic?.single() ?: contracts[name]?.type
@@ -1179,6 +1198,18 @@ object PrimitiveCompiler {
                 PathSegment.Field(name) as PathSegment to assigned
             }
             val descriptor = when {
+                factory != null -> {
+                    val missing = factory.fields.filter { !it.optional && PathSegment.Field(it.name) !in parts }
+                    if (missing.isNotEmpty())
+                        invalid("Missing required fields ${missing.joinToString { it.name }} for '${expected!!.typeName}'")
+                    for ((name, contract) in contracts) {
+                        val part = parts[PathSegment.Field(name)] ?: continue
+                        val actual = types[part.type] ?: invalid("A void expression cannot initialize an object field")
+                        if (!(exploratory && part.type == any) && !TypeRelations.isSubtype(actual, contract.type))
+                            invalid("Field '$name' expects '${contract.type.typeName}', found '${actual.typeName}'")
+                    }
+                    expected
+                }
                 dictionary != null -> null
                 expected == MCFPPNBTType.NBT -> MCFPPNBTType.NBT
                 else -> MCFPPObjectType(parts.map { (path, value) ->

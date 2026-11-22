@@ -3,6 +3,7 @@ package top.mcfpp.optimization
 import top.mcfpp.analysis.*
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.TypeId
 
 /** Interpret closed scalar calls using the same arithmetic as the primitive backend. */
@@ -33,6 +34,13 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
         }
     }
 
+    private fun typedValue(value: CompilerValue?, type: TypeId): CompilerValue? = when {
+        supported(type) -> scalar(value, type)
+        value is CompilerValue.Typed -> value.takeIf { it.type == type }
+        value is CompilerValue.Text && type == MCFPPBaseType.String.typeId -> CompilerValue.Typed(type, value)
+        else -> null
+    }
+
     private inner class Evaluation {
         // Charge each visited block and instruction, including revisits and nested calls.
         private var remaining = 4096
@@ -41,15 +49,16 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
 
         fun invoke(declaration: SymbolId, arguments: List<CompilerValue>, type: TypeId,
                    receiver: Pair<SymbolId, CompilerValue>? = null): CompilerValue? {
-            if (!supported(type) || remaining <= 0 || active.size >= 64) return null
+            if (remaining <= 0 || active.size >= 64) return null
             val body = bodies.getOrPut(declaration) {
                 resolve(declaration)?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
             } ?: return null
             val ir = body.ir
+            if (!supported(type) && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
             if (ir.parameters.size != arguments.size || ir.externalRoots != setOfNotNull(receiver?.first)) return null
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
-                scalar(value, declared.declaredType) ?: return null
+                typedValue(value, declared.declaredType) ?: return null
             }
             val call = Call(declaration, inputs, type, receiver)
             completed[call]?.let { return it }
@@ -74,7 +83,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                 return value
             }
             val results = hashMapOf<Int, CompilerValue>()
-            fun value(ref: ValueRef): CompilerValue? = scalar(when (ref) {
+            fun value(ref: ValueRef): CompilerValue? = typedValue(when (ref) {
                 is ValueRef.Constant -> ref.value
                 is ValueRef.Read -> read(ref.place)
                 is ValueRef.Result -> results[ref.instruction]
@@ -94,12 +103,12 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                         }
                         is Instruction.Read -> {
                             if (instruction.location != Location(instruction.place)) return null
-                            results[instruction.result] = scalar(read(instruction.place), instruction.type) ?: return null
+                            results[instruction.result] = typedValue(read(instruction.place), instruction.type) ?: return null
                         }
                         is Instruction.Write -> {
                             val symbol = local(instruction.place) ?: return null
                             if (symbol.forceRuntime || instruction.location != Location(instruction.place)) return null
-                            locals[symbol.id] = scalar(value(instruction.value), symbol.declaredType) ?: return null
+                            locals[symbol.id] = typedValue(value(instruction.value), symbol.declaredType) ?: return null
                         }
                         is Instruction.Binary -> {
                             val left = value(instruction.left) ?: return null
@@ -112,6 +121,15 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             } else PrimitiveEvaluation.binary(instruction.operation, left, right)
                             results[instruction.result] = scalar(result, instruction.type) ?: return null
                         }
+                        is Instruction.Construct -> {
+                            val parts = instruction.parts.mapValues { (_, ref) ->
+                                val part = value(ref) ?: return null
+                                if (part is CompilerValue.Typed) part else CompilerValue.Typed(ref.type, part)
+                            }
+                            val payload = if (instruction.sequence) CompilerValue.Sequence(parts.values.toList())
+                                else CompilerValue.Record(parts.mapKeys { (it.key as PathSegment.Field).name })
+                            results[instruction.result] = CompilerValue.Typed(instruction.type, payload)
+                        }
                         is Instruction.Call -> {
                             if (instruction.effect != Effect.Pure || instruction.provisional || instruction.result == null) return null
                             val returnType = instruction.returnType ?: return null
@@ -120,7 +138,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             results[instruction.result] = result
                             instruction.resultPlace?.let {
                                 val symbol = local(it) ?: return null
-                                locals[symbol.id] = scalar(result, symbol.declaredType) ?: return null
+                                locals[symbol.id] = typedValue(result, symbol.declaredType) ?: return null
                             }
                         }
                         else -> return null
@@ -132,7 +150,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                         val condition = (value(terminator.condition) as? CompilerValue.Bool)?.value ?: return null
                         if (condition) terminator.whenTrue else terminator.whenFalse
                     }
-                    is Terminator.Return -> return scalar(terminator.value?.let(::value), type)
+                    is Terminator.Return -> return typedValue(terminator.value?.let(::value), type)
                     Terminator.Unreachable -> return null
                 }
             }

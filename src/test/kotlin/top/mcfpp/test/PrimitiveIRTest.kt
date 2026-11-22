@@ -17,6 +17,36 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun templateFactoryConveysTheEnumValueAndOmitsOptionalFields() {
+        MCFPPStringTest.readFromString("""
+            enum Mode { active = 7 }
+            data Setting {
+                var index: int?
+                var mode: Mode
+                new(mode: Mode) { return {mode} }
+            }
+            func main() {
+                external mode: Mode = Mode.active
+                var value = Setting(mode)
+                /data modify storage fixture:settings result set from storage mcfpp:system stack_frame[0].value
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val setting = scope.template.getValue("Setting")
+        val factory = setting.scope.functions.getValue("new").single()
+        val record = assertNotNull(factory.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.Construct>().single()
+        assertEquals(setting.getType().typeId, record.type)
+        val main = scope.functions.getValue("main").single()
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
+            FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
+        val result = machine.readNbt("fixture:settings", "result") as? top.mcfpp.nbt.tags.CompoundTag
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), assertNotNull(result)["mode"])
+        assertEquals(null, result["index"])
+        assertEquals(0, machine.stackDepth)
+    }
+
     @Test fun aTemplateMethodReadsItsIncomingReceiverThroughTypedStorage() {
         MCFPPStringTest.readFromString("""
             data Gauge {

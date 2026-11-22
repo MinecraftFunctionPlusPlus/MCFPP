@@ -963,7 +963,7 @@ open class Function : Member, FieldContainer, WithDocument {
                 top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
         if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues))
             return UnknownVar("return").apply { type = returnType; isError = true }
-        if (javaClass == Function::class.java && (caller == null || caller is DataTemplateObject) &&
+        if ((javaClass == Function::class.java || this is TemplateFactory) && (caller == null || caller is DataTemplateObject) &&
             callEffect == top.mcfpp.analysis.Effect.Pure)
             top.mcfpp.analysis.PrimitiveCompiler.constantCall(this, completed, caller as? DataTemplateObject)?.let { return it }
         if (caller == null || caller is DataTemplateObject)

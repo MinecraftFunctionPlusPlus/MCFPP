@@ -1,6 +1,8 @@
 package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
+import top.mcfpp.type.MCFPPDataTemplateType
+import top.mcfpp.type.TypeCompositions
 
 enum class AnalysisKind { FLOW, CALL_GRAPH, EFFECTS, LIVENESS, STORAGE }
 
@@ -104,6 +106,14 @@ internal object IRVerifier {
                 require(command.text.size == command.arguments.size + 1 &&
                     command.arguments.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {
                     "Invalid raw command interpolation"
+                }
+            }
+            for (construction in block.instructions.filterIsInstance<Instruction.Construct>()) {
+                val type = ir.boundTypes[construction.type] as? MCFPPDataTemplateType ?: continue
+                val shape = requireNotNull(TypeCompositions.objectShape(type))
+                require(!construction.sequence && construction.parts.keys.all { it is PathSegment.Field } &&
+                    shape.fields.all { it.optional || PathSegment.Field(it.name) in construction.parts }) {
+                    "Invalid template construction for ${type.typeName}"
                 }
             }
             val exitUses = when (val exit = block.terminator) {
