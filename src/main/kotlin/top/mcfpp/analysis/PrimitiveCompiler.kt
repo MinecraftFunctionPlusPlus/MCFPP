@@ -441,7 +441,8 @@ object PrimitiveCompiler {
         val symbols = lowering.symbols.values.associateBy { it.id }
         for (block in ir.blocks.filter { it.id in facts.entries }) for ((position, instruction) in block.instructions.withIndex()) {
             if (instruction is Instruction.Read && facts.values[block.id to instruction.result]?.state == ValueState.ERROR) {
-                diagnostics.add("Cannot read uninitialized or possibly uninitialized variable '${symbols[instruction.place.root]?.name ?: instruction.place}'")
+                diagnostics.add(if (instruction.requiresPresence) "Expression may be absent; use ?:, !!, a safe call or an existence check before using its value"
+                    else "Cannot read uninitialized or possibly uninitialized variable '${symbols[instruction.place.root]?.name ?: instruction.place}'")
                 continue
             }
             val before = facts.beforeWrites[block.id to position] ?: continue
@@ -894,6 +895,49 @@ object PrimitiveCompiler {
         private fun condition(context: Parser.ConditionExpressionContext): ValueRef =
             boundValue(context.primary()?.let(::expression) ?: expression(context.commonBinaryOperatorExpression()))
                 .also { if (it.type != bool && !(exploratory && it.type == any)) invalid("Condition must be bool") }
+
+        private inline fun <reified T : ParserRuleContext> singleExpression(context: ParserRuleContext): T? {
+            var node = context
+            while (node !is T) {
+                node = (if (node is Parser.BucketExpressionContext) node.expression()
+                    else node.children?.singleOrNull() as? ParserRuleContext) ?: return null
+            }
+            return node
+        }
+
+        private fun presenceBranch(predicate: ParserRuleContext, whenTrue: Int, whenFalse: Int): Terminator.PresenceBranch? {
+            var equality = singleExpression<Parser.EqualityExpressionContext>(predicate) ?: return null
+            while (equality.op.isEmpty()) {
+                val operand = equality.relationalExpression().singleOrNull() ?: return null
+                equality = singleExpression<Parser.EqualityExpressionContext>(operand) ?: return null
+            }
+            val operation = equality.op.singleOrNull()?.text?.takeIf { it == "==" || it == "!=" } ?: return null
+            val (left, right) = equality.relationalExpression()
+            val operand = when {
+                singleExpression<Parser.ValueContext>(right)?.NULL() != null -> left
+                singleExpression<Parser.ValueContext>(left)?.NULL() != null -> right
+                else -> return null
+            }
+            val target = singleExpression<Parser.VarWithSelectorContext>(operand) ?: return null
+            val selector = target.selector().singleOrNull() ?: return null
+            if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty()) return null
+            val selected = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return null
+            val property = target.jvmAccessExpression().propertyOperator()
+            if (property.propertyOperatorExpression().isNotEmpty()) return null
+            val primary = property.primary()
+            val base = if (primary.THIS() != null) receiver else
+                primary.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.let { lookup(it.Identifier().text, it) }
+            base ?: return null
+            val type = types[base.declaredType] as? MCFPPDataTemplateType ?: return null
+            val field = TypeCompositions.objectShape(type)?.fieldsByName?.get(selected.Identifier().text)
+                ?.takeIf { it.optional && it.readable } ?: return null
+            if (type !is MCFPPObjectType) storedTemplateField(type, field.name, selected, allowOptional = true)
+            read(base)
+            val place = place(base).field(field.name)
+            val present = if (operation == "!=") whenTrue else whenFalse
+            val absent = if (operation == "!=") whenFalse else whenTrue
+            return Terminator.PresenceBranch(place, register(field.type).typeId, present, absent)
+        }
         private fun conditional(context: Parser.IfStatementContext) {
             val merge = newBlock()
             val before = LinkedHashMap(knowledge)
@@ -902,10 +946,10 @@ object PrimitiveCompiler {
                 context.elseIfStatement().map { it.conditionExpression() to it.block() }
             for ((predicate, body) in choices) {
                 knowledge = LinkedHashMap(before)
-                val value = condition(predicate)
                 val whenTrue = newBlock()
                 val whenFalse = newBlock()
-                terminate(Terminator.Branch(value, whenTrue.id, whenFalse.id))
+                terminate(presenceBranch(predicate, whenTrue.id, whenFalse.id)
+                    ?: Terminator.Branch(condition(predicate), whenTrue.id, whenFalse.id))
                 current = whenTrue
                 scoped(body)
                 if (current.terminator !is Terminator.Return) branches.add(LinkedHashMap(knowledge))
@@ -925,7 +969,9 @@ object PrimitiveCompiler {
             val exit = newBlock()
             jump(header)
             current = header
-            terminate(Terminator.Branch(condition(context.conditionExpression()), body.id, exit.id))
+            val predicate = context.conditionExpression()
+            terminate(presenceBranch(predicate, body.id, exit.id)
+                ?: Terminator.Branch(condition(predicate), body.id, exit.id))
             current = body
             loops.addLast(header.id to exit.id)
             try { scoped(context.block()) } finally { loops.removeLast() }
@@ -942,7 +988,9 @@ object PrimitiveCompiler {
             try { scoped(context.block()) } finally { loops.removeLast() }
             jump(test)
             current = test
-            terminate(Terminator.Branch(condition(context.expression()), body.id, exit.id))
+            val predicate = context.expression()
+            terminate(presenceBranch(predicate, body.id, exit.id)
+                ?: Terminator.Branch(condition(predicate), body.id, exit.id))
             current = exit
         }
         private fun range(node: ParserRuleContext): Parser.RangeContext? = if (node is Parser.RangeContext) node else
@@ -1320,7 +1368,8 @@ object PrimitiveCompiler {
             accessDeclarations[result] = symbol
             accessRebindings.add(result)
         }
-        private fun read(location: Location, declared: TypeId, site: ParserRuleContext?, token: Int? = site?.start?.tokenIndex): ValueRef {
+        private fun read(location: Location, declared: TypeId, site: ParserRuleContext?, token: Int? = site?.start?.tokenIndex,
+                         requiresPresence: Boolean = false): ValueRef {
             val place = location.place
             val result = nextResult++
             if (place.root in runtimeSymbols || location.indices.isNotEmpty() || location.keys.values.any { it is ValueRef.Result }) runtimeResults.add(result)
@@ -1332,7 +1381,7 @@ object PrimitiveCompiler {
             locations[result] = location
             sourceTypes[result] = declared
             token?.let(valueConstants::get)?.let { provenConstants[result] = it }
-            instructions += Instruction.Read(result, place, type, location)
+            instructions += Instruction.Read(result, place, type, location, requiresPresence)
             return ValueRef.Result(type, result)
         }
 
@@ -2032,10 +2081,13 @@ object PrimitiveCompiler {
             }
             if (declared is MCFPPObjectType) {
                 val contract = declared.fieldsByName[name] ?: unsupported(Fallback.MEMBER_ACCESS, context)
-                if (contract.optional || !contract.readable) unsupported(Fallback.MEMBER_ACCESS, context)
+                if (!contract.readable) unsupported(Fallback.MEMBER_ACCESS, context)
                 val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                if (contract.optional && (location.place.path.isNotEmpty() || location != Location(location.place)))
+                    unsupported(Fallback.OPTIONAL_OPERATOR, context)
                 val field = location.child(PathSegment.Field(name))
-                return indexed(context, initialValue = read(field, register(contract.type).typeId, context))
+                return indexed(context, initialValue = read(field, register(contract.type).typeId, context,
+                    requiresPresence = contract.optional))
             }
             if (declared is MCFPPDataTemplateType && supportedType(declared)) {
                 val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
@@ -2068,18 +2120,21 @@ object PrimitiveCompiler {
         }
 
         private fun readTemplateField(location: Location, type: MCFPPDataTemplateType, name: String, site: ParserRuleContext): ValueRef {
-            val field = storedTemplateField(type, name, site)
-            return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site)
+            val field = storedTemplateField(type, name, site,
+                allowOptional = location.place.path.isEmpty() && location == Location(location.place))
+            return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site,
+                requiresPresence = field.nullable)
         }
 
         private fun storedTemplateField(
             type: MCFPPDataTemplateType, name: String, site: ParserRuleContext, writing: Boolean = false,
+            allowOptional: Boolean = false,
         ): Var<*> {
             val field = type.instanceFields.firstOrNull { it.identifier == name }
                 ?: unsupported(Fallback.MEMBER_ACCESS, site)
             val property = type.template.scope.getProperty(name)
             val simple = property == null || property.accessor is SimpleAccessor && (!writing || property.mutator is SimpleMutator)
-            if (field.nullable || !simple || writing && field.isConst)
+            if (field.nullable && !allowOptional || !simple || writing && field.isConst)
                 unsupported(Fallback.MEMBER_ACCESS, site)
             val owner = property?.declaredParentTemplate ?: field.declaredParentTemplate ?: type.template
             val access = property?.accessModifier ?: field.accessModifier

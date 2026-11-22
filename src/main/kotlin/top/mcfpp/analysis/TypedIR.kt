@@ -15,7 +15,8 @@ data class BasicBlock(val id: Int, val instructions: List<Instruction>, val term
 
 sealed interface Instruction {
     data class Declare(val symbol: Symbol) : Instruction
-    data class Read(val result: Int, val place: Place, val type: TypeId, val location: Location = Location(place)) : Instruction
+    data class Read(val result: Int, val place: Place, val type: TypeId, val location: Location = Location(place),
+                    val requiresPresence: Boolean = false) : Instruction
     data class StaticRead(val result: Int, val storage: StorageLayout.Nbt, val type: TypeId, val place: Place) : Instruction
     data class StaticWrite(val storage: StorageLayout.Nbt, val type: TypeId, val value: ValueRef) : Instruction
     data class Write(val place: Place, val value: ValueRef, val containerType: TypeId? = null, val location: Location = Location(place),
@@ -186,7 +187,8 @@ object FlowAnalysis {
                     val read = existing ?: ValueFacts(
                         if (instruction.type in setOf(top.mcfpp.type.MCFPPBaseType.Any.typeId, top.mcfpp.type.MCFPPBaseType.Object.typeId)) TypeKnowledge.Unknown else TypeKnowledge.Exact(instruction.type),
                         ValueKnowledge.Unknown, state.read(Place(instruction.place.root))?.state ?: ValueState.UNINITIALIZED)
-                    values[instruction.result] = if (read.state == ValueState.INITIALIZED) {
+                    val present = !instruction.requiresPresence || state.read(resolved)?.presence == Presence.Present
+                    values[instruction.result] = if (read.state == ValueState.INITIALIZED && present) {
                         if (symbols[instruction.place.root]?.forceRuntime == true && read.reference != null)
                             read.copy(reference = read.reference.invalidated())
                         else read

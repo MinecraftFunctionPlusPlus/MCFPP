@@ -110,7 +110,10 @@ class DataPresenceTest {
             """.trimIndent(), version = "26.3")
         }
         assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val read = requireNotNull(functions.getValue("read").single().typedIR)
+        assertTrue(read.blocks.any { it.terminator is top.mcfpp.analysis.Terminator.PresenceBranch })
+        val main = functions.getValue("main").single()
         assertEquals(8, executePublishedFunctions(main).read(main.scope.getVar("result") as MCInt))
         val rejected = compilerDiagnostics {
             MCFPPStringTest.readFromString("""

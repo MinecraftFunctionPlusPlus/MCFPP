@@ -156,6 +156,11 @@ internal object IRVerifier {
                     "Invalid static field read"
                 }
             }
+            for (read in block.instructions.filterIsInstance<Instruction.Read>()) if (read.requiresPresence) {
+                val field = optionalField(read.place)
+                require(field?.optional == true && field.readable && field.type.typeId == read.type &&
+                    read.location == Location(read.place)) { "Invalid optional field read" }
+            }
             for (write in block.instructions.filterIsInstance<Instruction.StaticWrite>()) {
                 require(write.type == write.value.type || ir.boundTypes[write.value.type]?.let { actual ->
                     ir.boundTypes[write.type]?.let { expected -> top.mcfpp.type.TypeRelations.isSubtype(actual, expected) }
