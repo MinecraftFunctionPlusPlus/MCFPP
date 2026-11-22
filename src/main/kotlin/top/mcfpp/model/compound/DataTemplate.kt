@@ -3,7 +3,6 @@ package top.mcfpp.model.compound
 import top.mcfpp.Project
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.compiler.compilerBuiltin
-import top.mcfpp.analysis.SpecializationKey
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
@@ -14,25 +13,15 @@ import top.mcfpp.model.FieldContainer
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
-import top.mcfpp.model.property.FunctionAccessor
-import top.mcfpp.model.property.FunctionMutator
-import top.mcfpp.model.property.NativeAccessor
-import top.mcfpp.model.property.NativeMutator
 import top.mcfpp.model.property.Property
-import top.mcfpp.model.property.SimpleAccessor
-import top.mcfpp.model.property.SimpleMutator
 import top.mcfpp.model.scope.CompoundDataScope
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
-import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.TypeId
-import top.mcfpp.type.MCFPPNeverType
-import top.mcfpp.type.TypeCompositions
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.Utils.v
 
@@ -142,50 +131,10 @@ open class DataTemplate :
             val file = restoreDeclarationEnvironment()
             val restoredParentTypes = hasPendingParentTypes || structuredParentsPending
             val resolve = {
-                currTemplate = this
-                val errorsBefore = Project.errorCount
-                val declarations = if (restoredParentTypes && structuredParentResolver != null) structuredParentResolver!!.invoke().map { declared ->
-                    declared.tryResolve()
-                    val id = declared.typeId
-                    id.toString() to declared.template.takeIf { it.inheritanceIdentity == id }
-                } else if (restoredParentTypes) pendingParentTypes.map { id ->
-                    val declared = MCFPPType.resolveTypeId(id) as? MCFPPDataTemplateType
-                    declared?.tryResolve()
-                    val parent = declared?.template
-                    id.toString() to parent?.takeIf { it.inheritanceIdentity == id }
-                } else parentID.map { name ->
-                    val declared = MCFPPType.parseFromString(name, scope) as? MCFPPDataTemplateType
-                    declared?.tryResolve()
-                    name to declared?.template
-                }
-                for ((name, parent) in declarations) {
-                    when {
-                        parent == null -> LogProcessor.error("Undefined template: $name")
-                        parent.isFinal -> LogProcessor.error("Cannot extends ${parent.identifier} because it's final")
-                    }
-                }
-                if (Project.errorCount != errorsBefore) false
-                else {
-                    val originalParents = parent.toList()
-                    val originalScopes = scope.parent.toList()
-                    var committed = false
-                    try {
-                        // Reuse the canonical cycle/duplicate checks; publish no partial parent graph.
-                        declarations.forEach { (_, parent) -> extends(parent!!) }
-                        committed = Project.errorCount == errorsBefore
-                        if (committed) {
-                            pendingParentTypes.clear(); structuredParentsPending = false
-                            structuredParentChanged?.invoke()
-                        }
-                        committed
-                    } finally {
-                        if (!committed) {
-                            parent.clear()
-                            parent.addAll(originalParents)
-                            scope.parent.clear()
-                            scope.parent.addAll(originalScopes)
-                        }
-                    }
+                bindTemplateParents(restoredParentTypes, structuredParentResolver, pendingParentTypes) {
+                    pendingParentTypes.clear()
+                    structuredParentsPending = false
+                    structuredParentChanged?.invoke()
                 }
             }
             return if (file == null) resolve() else file.withDeclarationContext(resolve)
@@ -268,30 +217,7 @@ open class DataTemplate :
     }
 
     /** Apply source annotations after inheritance and inferred fields have their canonical declarations. */
-    internal fun applyDeclarationAnnotations() {
-        val apply = {
-            val callerTemplate = currTemplate
-            currTemplate = this
-            try {
-                pendingDeclarationAnnotations.forEach { it.on(this) }
-                pendingDeclarationAnnotations.clear()
-                for ((name, annotations) in pendingFieldAnnotations) {
-                    val field = scope.getVar(name)
-                    if (field == null) {
-                        LogProcessor.error("Cannot apply annotations to unresolved template field '$name'")
-                        continue
-                    }
-                    annotations.forEach { it.on(field) }
-                    field.annotations.addAll(annotations)
-                }
-                pendingFieldAnnotations.clear()
-            } finally {
-                currTemplate = callerTemplate
-            }
-        }
-        val file = restoreDeclarationEnvironment()
-        if (file == null) apply() else file.withDeclarationContext(apply)
-    }
+    internal fun applyDeclarationAnnotations() = applyTemplateAnnotations()
 
     var companionObject: DataTemplate? = null
 
@@ -415,24 +341,7 @@ open class DataTemplate :
             identifier
         )
 
-    override fun getType(): MCFPPDataTemplateType {
-        val existing = buildingTypes.get()
-        val building = existing ?: java.util.IdentityHashMap<DataTemplate, MCFPPDataTemplateType>().also(buildingTypes::set)
-        try {
-            building[this]?.let { return it }
-            // Publish the shell first: shared ancestors and recursive shells retain one identity
-            // during this traversal, without retaining mutable descriptors across compilations.
-            val parents = arrayListOf<MCFPPType>()
-            val type = if (this is ObjectDataTemplate) top.mcfpp.type.MCFPPObjectDataTemplateType(this, parents)
-                else MCFPPDataTemplateType(this, parents)
-            building[this] = type
-            parent.filterIsInstance<DataTemplate>().forEach { parents.add(it.getType()) }
-            if (this !is ObjectDataTemplate) parents.add(MCFPPBaseType.Object)
-            return type
-        } finally {
-            if (existing == null) buildingTypes.remove()
-        }
-    }
+    override fun getType(): MCFPPDataTemplateType = buildTemplateType(buildingTypes)
 
     /**
      * 检查给定复合标签是否符合此数据模板
@@ -491,10 +400,7 @@ open class DataTemplate :
                     }
                 }
                 val added = scope.putVar(member.identifier, member)
-                if (added && member.identifier in inheritedFieldRequirements) {
-                    validateLocalField(member, inheritedFieldRequirements.getValue(member.identifier))
-                    scope.fieldOrigins[member.identifier] = listOf(CompoundDataScope.FieldOrigin(this, member, null))
-                }
+                if (added) fieldLayout.validateAddedField(member)
                 added
             }
             is Property -> {
@@ -515,14 +421,11 @@ open class DataTemplate :
         return super.getAccess(compoundData)
     }
 
-    @Transient
-    private val flattenedParents = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
     /** FieldInfo restores inherited members as part of the declaration's saved scope. */
     @Transient internal var restoredFlattenedFields = false
 
-    @Transient private val inheritedFieldRequirements = linkedMapOf<String, List<CompoundDataScope.FieldOrigin>>()
-    @Transient private val inheritedLayoutFields = hashSetOf<String>()
     @Transient private val fieldLayoutDiagnostics = hashSetOf<String>()
+    @Transient private val fieldLayout = TemplateFieldLayout(this, fieldLayoutDiagnostics, inheritedAccessorBindings)
 
     /** Declaration effects only: no initializer, runtime value, or annotation invocation. */
     internal class CompletedInheritedField(
@@ -542,379 +445,21 @@ open class DataTemplate :
 
         companion object {
             /** Wrappers are mutable receiver metadata; only canonical declarations may be shared. */
-            internal fun copyProperty(property: Property, resolve: (Function) -> Function = { it }): Property {
-                val accessor = when (val original = property.accessor) {
-                    null -> null
-                    is SimpleAccessor -> SimpleAccessor()
-                    is FunctionAccessor -> FunctionAccessor(resolve(original.function))
-                    is NativeAccessor -> NativeAccessor(
-                        resolve(original.function) as? NativeFunction
-                            ?: throw InheritedFieldRestoreFailure("native getter resolved to an ordinary function")
-                    )
-                    else -> throw InheritedFieldRestoreFailure("unsupported getter ${original.javaClass.name}")
-                }
-                val mutator = when (val original = property.mutator) {
-                    null -> null
-                    is SimpleMutator -> SimpleMutator()
-                    is FunctionMutator -> FunctionMutator(resolve(original.function))
-                    is NativeMutator -> NativeMutator(
-                        resolve(original.function) as? NativeFunction
-                            ?: throw InheritedFieldRestoreFailure("native setter resolved to an ordinary function")
-                    )
-                    else -> throw InheritedFieldRestoreFailure("unsupported setter ${original.javaClass.name}")
-                }
-                return Property(property.identifier, accessor, mutator).also {
-                    it.parent = property.parent
-                    it.declaredParentTemplate = property.declaredParentTemplate
-                    it.accessModifier = property.accessModifier
-                    it.isStatic = property.isStatic
-                    it.isFinal = property.isFinal
-                    it.isInherited = property.isInherited
-                }
-            }
+            internal fun copyProperty(property: Property, resolve: (Function) -> Function = { it }): Property =
+                copyInheritedProperty(property, resolve)
         }
     }
-
-    private class InheritedFieldRestoreFailure(message: String) : RuntimeException(message)
-
-    @Transient private val restoredInheritedFieldEffects = linkedMapOf<String, CompletedInheritedField>()
-    @Transient private val appliedInheritedFieldEffects = hashSetOf<String>()
 
     /** Capture effective inherited metadata without turning its field into a local declaration. */
-    internal fun completedInheritedFields(): List<CompletedInheritedField> = inheritedLayoutFields.sorted().mapNotNull { name ->
-        val origin = scope.fieldOrigins[name]?.minByOrNull { it.owner.inheritanceIdentity.toString() } ?: return@mapNotNull null
-        val field = scope.getVar(name) ?: return@mapNotNull null
-        try {
-            CompletedInheritedField(origin.owner.inheritanceIdentity, field, scope.getProperty(name))
-        } catch (failure: InheritedFieldRestoreFailure) {
-            fieldLayoutError("Cannot capture inherited field '$name' in $namespaceID: ${failure.message}")
-            null
-        }
-    }
+    internal fun completedInheritedFields(): List<CompletedInheritedField> = fieldLayout.completedInheritedFields()
 
     /** Register detached, already-completed effects; layout will validate their canonical slots. */
-    internal fun restoreInheritedFields(fields: List<CompletedInheritedField>) {
-        for (effect in fields) {
-            val name = effect.field.identifier
-            try {
-                restoredInheritedFieldEffects[name] = effect.detached()
-                appliedInheritedFieldEffects.remove(name)
-            } catch (failure: InheritedFieldRestoreFailure) {
-                fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID: ${failure.message}")
-            }
-        }
-    }
-
-    private fun restoredPropertyFunction(name: String, source: Function): Function {
-        val bound = inheritedAccessorBindings[name]?.invoke(source) ?: source
-        val ownerId = bound.owner?.inheritanceIdentity
-            ?: throw InheritedFieldRestoreFailure("accessor '${source.identifier}' has no declaration owner")
-        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
-        val pending = ArrayDeque<CompoundData>()
-        val owners = arrayListOf<CompoundData>()
-        pending.add(this)
-        while (pending.isNotEmpty()) {
-            val owner = pending.removeFirst()
-            if (!visited.add(owner)) continue
-            if (owner.inheritanceIdentity == ownerId) owners.add(owner)
-            pending.addAll(owner.parent)
-        }
-        // Normal layout has already canonicalized a same-origin diamond. Use its actual
-        // declaration owner rather than treating equivalent bound model copies as a conflict.
-        val slotOwner = scope.fieldOrigins[name]?.firstOrNull { it.owner.inheritanceIdentity == ownerId }?.owner?.takeIf {
-            it.inheritanceIdentity == ownerId && it in owners
-        }
-        val owner = slotOwner ?: owners.singleOrNull() ?: throw InheritedFieldRestoreFailure(
-            "accessor '${source.identifier}' has no unique receiving declaration owner $ownerId"
-        )
-        val declarations = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-        declarations.addAll(owner.scope.functions.values.flatten())
-        owner.scope.getProperty(name)?.let { property ->
-            when (val accessor = property.accessor) {
-                is FunctionAccessor -> declarations.add(accessor.function)
-                is NativeAccessor -> declarations.add(accessor.function)
-                else -> Unit
-            }
-            when (val mutator = property.mutator) {
-                is FunctionMutator -> declarations.add(mutator.function)
-                is NativeMutator -> declarations.add(mutator.function)
-                else -> Unit
-            }
-        }
-        return declarations.filter { candidate ->
-            candidate.owner === owner &&
-                ParameterMatcher.sameSignature(bound, candidate) &&
-                candidate.returnType.typeId == bound.returnType.typeId &&
-                candidate.isStatic == bound.isStatic &&
-                (candidate is NativeFunction) == (bound is NativeFunction) &&
-                (
-                    bound !is NativeFunction ||
-                        candidate is NativeFunction &&
-                        candidate.javaMethod == bound.javaMethod &&
-                        candidate.caller.typeId == bound.caller.typeId
-                    )
-        }.singleOrNull() ?: throw InheritedFieldRestoreFailure(
-            "accessor '${source.identifier}' has no unique receiving declaration in $ownerId"
-        )
-    }
-
-    private fun applyRestoredInheritedFields() {
-        for ((name, effect) in restoredInheritedFieldEffects) {
-            if (name in appliedInheritedFieldEffects) continue
-            // A genuine local declaration, including one still awaiting inference, always wins.
-            if (name in deferredFields || scope.getVar(name)?.declaredParentTemplate === this) continue
-            val origins = scope.fieldOrigins[name].orEmpty()
-            val origin = origins.minByOrNull { it.owner.inheritanceIdentity.toString() }
-            val field = scope.getVar(name)
-            // The saved slot is final; source-style parent merging can still carry a
-            // provisional composition until the outer declaration barrier normalizes it.
-            if (field != null && (TypeCompositions.hasDeferredComposition(field.type) ||
-                TypeCompositions.hasDeferredComposition(effect.field.type))) continue
-            appliedInheritedFieldEffects.add(name)
-            if (name !in inheritedLayoutFields || origin == null || field == null) {
-                fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID: no unique inherited slot")
-                continue
-            }
-            if (origin.owner.inheritanceIdentity != effect.origin) {
-                fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID: origin ${effect.origin} differs from ${origin.owner.inheritanceIdentity}")
-                continue
-            }
-            val saved = CompoundDataScope.FieldOrigin(origin.owner, effect.field, effect.property)
-            val differences = CompoundDataScope.FieldOrigin(origin.owner, field, scope.getProperty(name)).differences(saved)
-            if (differences.isNotEmpty()) {
-                fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID from ${effect.origin}: incompatible ${differences.joinToString()}")
-                continue
-            }
-            val property = try {
-                effect.property?.let { saved ->
-                    CompletedInheritedField.copyProperty(saved) { restoredPropertyFunction(name, it) }
-                }
-            } catch (failure: InheritedFieldRestoreFailure) {
-                fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID: ${failure.message}")
-                continue
-            }
-            Property.copyFieldMetadata(effect.field, field)
-            field.declaredParentTemplate = origin.owner as? DataTemplate
-            property?.also {
-                it.parent = null
-                it.declaredParentTemplate = origin.owner as? DataTemplate
-                it.isInherited = true
-            }
-            if (property == null) scope.removeProperty(name) else scope.putProperty(name, property, true)
-            if (origins.size == 1) scope.fieldOrigins[name] = listOf(CompoundDataScope.FieldOrigin(origin.owner, field, property))
-        }
-    }
-
-    private fun fieldLayoutError(message: String) {
-        if (fieldLayoutDiagnostics.add(message)) LogProcessor.error(message)
-    }
-
-    private fun fieldOwnerLabel(owner: CompoundData): String = owner.inheritanceIdentity.let { identity ->
-        val source = (owner as? CompiledGenericDataTemplate)?.originTemplate ?: owner
-        if (identity is TypeId.Opaque || identity is TypeId.Specialized && identity.constructor is TypeId.Opaque)
-            "$identity (namespace=${source.namespace}, name=${source.identifier})"
-        else identity.toString()
-    }
-
-    private fun validateLocalField(local: Var<*>, origins: List<CompoundDataScope.FieldOrigin>) {
-        val declaration = CompoundDataScope.FieldOrigin(this, local, scope.getProperty(local.identifier))
-        for (origin in origins) {
-            val differences = buildList {
-                if (origin.isStatic != declaration.isStatic) add("static")
-                if (origin.isConst != declaration.isConst) add("var/const")
-                if (declaration.access > origin.access) add("access")
-                if (origin.isFinal) add("final")
-            }
-            if (differences.isNotEmpty()) fieldLayoutError(
-                "Incompatible inherited field '${local.identifier}' in $namespaceID: " +
-                    "${fieldOwnerLabel(origin.owner)} -> ${fieldOwnerLabel(this)} (${differences.joinToString()})"
-            )
-        }
-        val fieldTypes = origins.map { it.type } + declaration.type
-        val type = if (fieldTypes.any(TypeCompositions::hasDeferredComposition) ||
-            Project.shouldDeferTypeCompositions && fieldTypes.any(TypeCompositions::hasUncompletedNominal))
-            TypeCompositions.deferIntersection(fieldTypes)
-        else TypeCompositions.intersection(fieldTypes)
-        val optional = local.nullable && origins.all { it.nullable }
-        if (type.typeId == MCFPPNeverType.typeId && !optional) fieldLayoutError(
-            "Incompatible inherited field '${local.identifier}' in $namespaceID: required field type is never " +
-                "(${(origins.map { it.type.typeName } + declaration.type.typeName).sorted().joinToString(" & ")})"
-        )
-        local.type = type
-        local.nullable = optional
-    }
+    internal fun restoreInheritedFields(fields: List<CompletedInheritedField>) = fieldLayout.restoreInheritedFields(fields)
 
     /** Publish field adapters only after every nominal operand has its completed declaration view. */
-    internal fun normalizeDeclarationFieldTypes() {
-        val deferredFields = scope.allVars.filter { TypeCompositions.hasDeferredComposition(it.type) }
-            .mapTo(hashSetOf()) { it.identifier }
-        val normalized = java.util.IdentityHashMap<Var<*>, Var<*>>()
-        fun normalize(field: Var<*>): Var<*> = normalized.getOrPut(field) {
-            val type = TypeCompositions.normalizeResolved(field.type)
-            if (type === field.type) field else type.buildUnConcrete(field.identifier).also { replacement ->
-                Property.copyFieldMetadata(field, replacement)
-                replacement.type = type
-                replacement.symbol = field.symbol?.copy(declaredType = type.typeId)
-                replacement.storageBinding = field.storageBinding
-                replacement.storageReadVersion = field.storageReadVersion
-                val constant = field.declarationConstant
-                if (constant != null) {
-                    val closed = if (constant is top.mcfpp.analysis.CompilerValue.Typed)
-                        top.mcfpp.analysis.CompilerValue.Typed(type.typeId, constant.payload) else constant
-                    top.mcfpp.analysis.ConstantBinding.bindDeclaration(replacement, closed, mapOf(type.typeId to type))
-                }
-            }
-        }
-        scope.allVars.toList().forEach { field ->
-            val replacement = normalize(field)
-            if (replacement !== field) scope.putVar(field.identifier, replacement, true)
-        }
-        scope.fieldOrigins.replaceAll { _, origins ->
-            origins.map { origin -> origin.copy(field = normalize(origin.field)) }
-        }
-        inheritedFieldRequirements.replaceAll { _, origins ->
-            origins.map { origin -> origin.copy(field = normalize(origin.field)) }
-        }
-        restoredInheritedFieldEffects.replaceAll { _, effect ->
-            val field = normalize(effect.field)
-            if (field === effect.field) effect else CompletedInheritedField(effect.origin, field, effect.property)
-        }
-        applyRestoredInheritedFields()
-        for (name in inheritedFieldRequirements.keys.intersect(deferredFields)) {
-            val field = scope.getVar(name) ?: continue
-            if (field.type === MCFPPNeverType && !field.nullable) fieldLayoutError(
-                "Incompatible inherited field '$name' in $namespaceID: required field type is never"
-            )
-        }
-    }
+    internal fun normalizeDeclarationFieldTypes() = fieldLayout.normalizeDeclarationFieldTypes()
 
-    /** An unresolved ancestor cannot supply a canonical inherited slot or its saved effects. */
-    private fun hasPendingLayoutParents(): Boolean {
-        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
-        val pending = ArrayDeque<CompoundData>()
-        pending.add(this)
-        while (pending.isNotEmpty()) {
-            val current = pending.removeFirst()
-            if (!visited.add(current)) continue
-            if (current is DataTemplate && current.hasPendingParentTypes) return true
-            pending.addAll(current.parent)
-        }
-        return false
-    }
-
-    fun flatExtends(): CompoundData {
-        scope.ensureMembers()
-        // Namespace resolution may visit restored declarations before all includes are bound.
-        // Keep both layout bookkeeping and the once-only effect markers untouched until then.
-        if (hasPendingLayoutParents()) return this
-        if (parent.all { it in flattenedParents }) {
-            applyRestoredInheritedFields()
-            return this
-        }
-        flattenedParents.addAll(parent)
-        if (restoredFlattenedFields) {
-            applyRestoredInheritedFields()
-            return this
-        }
-        // Rebuild when a declaration header gained parents after an earlier completion pass.
-        for (name in inheritedLayoutFields) {
-            scope.removeVar(name)
-            scope.removeProperty(name)
-        }
-        inheritedLayoutFields.clear()
-        appliedInheritedFieldEffects.clear()
-        inheritedFieldRequirements.clear()
-        scope.fieldOrigins.clear()
-        val candidates = linkedMapOf<String, MutableList<CompoundDataScope.FieldOrigin>>()
-        for (compoundData in parent.sortedBy { it.inheritanceIdentity.toString() }) {
-            val readonlyNames = (compoundData as? CompiledGenericDataTemplate)?.originTemplate
-                ?.readOnlyParams?.map { it.identifier }.orEmpty()
-            val names = compoundData.scope.allVars.map { it.identifier } + compoundData.scope.fieldOrigins.keys
-            for (name in names.distinct().sorted()) {
-                if (name in readonlyNames) continue
-                val field = compoundData.scope.getVar(name)
-                val savedOrigins = compoundData.scope.fieldOrigins[name]
-                // Carry declaration identity through a diamond, but copy the direct parent's
-                // effective declaration so effects already applied in that parent survive.
-                val origins = savedOrigins?.map { origin ->
-                    if (savedOrigins.size == 1 && field != null)
-                        CompoundDataScope.FieldOrigin(origin.owner, field, compoundData.scope.getProperty(name))
-                    else origin
-                } ?: field?.let {
-                    listOf(
-                        CompoundDataScope.FieldOrigin(
-                            it.declaredParentTemplate ?: compoundData,
-                            it,
-                            compoundData.scope.getProperty(name)
-                        )
-                    )
-                }.orEmpty()
-                candidates.getOrPut(name) { arrayListOf() }.addAll(origins)
-            }
-        }
-        for ((name, paths) in candidates.toSortedMap()) {
-            val merge = CompoundDataScope.InheritedFields.merge(
-                paths.map { origin ->
-                    CompoundDataScope.FieldCandidate(
-                        origin.owner.inheritanceIdentity,
-                        CompoundDataScope.InheritedFields.ancestors(origin.owner),
-                        origin.contract,
-                        origin
-                    )
-                },
-                { it.type }
-            )
-            val origins = merge.origins.map { it.value }
-            inheritedFieldRequirements[name] = origins
-            val conflicts = merge.conflicts
-            val labels = origins.joinToString { fieldOwnerLabel(it.owner) }
-            if (conflicts.isNotEmpty()) fieldLayoutError(
-                "Incompatible inherited field '$name' in $namespaceID from $labels (${conflicts.joinToString()})"
-            )
-            val local = scope.getVar(name)
-            if (local != null || name in deferredFields) {
-                if (local != null) {
-                    validateLocalField(local, origins)
-                    scope.fieldOrigins[name] = listOf(CompoundDataScope.FieldOrigin(this, local, scope.getProperty(name)))
-                }
-                continue
-            }
-            val effective = merge.effective.map { it.value }
-            scope.fieldOrigins[name] = effective
-            if (conflicts.isNotEmpty()) continue
-            // Choosing an adapter never chooses a contract: its logical type and presence
-            // come from the shared intersection above. Prefer an exact adapter when possible.
-            val selected = effective.firstOrNull { it.field.type.typeId == merge.type.typeId } ?: effective.first()
-            val inheritedProperty = try {
-                selected.property?.let { CompletedInheritedField.copyProperty(it) }
-            } catch (failure: InheritedFieldRestoreFailure) {
-                fieldLayoutError("Cannot inherit field '$name' in $namespaceID: ${failure.message}")
-                continue
-            }
-            val inherited = selected.field.clone()
-            // Some adapters' copy constructors retain their shape but default their type
-            // to Any. The validated declaration supplies the exact inherited slot type.
-            inherited.type = merge.type
-            inherited.nullable = merge.nullable
-            inherited.accessModifier = origins.minOf { it.access }
-            inherited.isFinal = origins.any { it.isFinal }
-            inherited.annotations.clear()
-            inherited.annotations.addAll(selected.field.annotations)
-            scope.putVar(name, inherited)
-            inheritedProperty?.let { property ->
-                scope.putProperty(
-                    name,
-                    property.also {
-                        it.parent = null
-                        it.isInherited = true
-                    }
-                )
-            }
-            inheritedLayoutFields.add(name)
-        }
-        applyRestoredInheritedFields()
-        return this
-    }
+    fun flatExtends(): CompoundData = fieldLayout.flatExtends()
 
     @Transient private val inheritanceContractDiagnostics = hashSetOf<String>()
 
@@ -971,21 +516,7 @@ open class DataTemplate :
         }
         graph.list(pendingParentTypes, TemplatePrivateCapture.ListRole.TYPE_IDS) { g, value -> g.element(value as TypeId) }
         graph.list(reference, TemplatePrivateCapture.ListRole.REFERENCES) { g, value -> g.element(value as DataTemplate) }
-        graph.set(flattenedParents, TemplatePrivateCapture.SetRole.PARENTS) { g, value -> g.element(value as CompoundData) }
-        graph.stringMap(inheritedFieldRequirements, TemplatePrivateCapture.MapRole.FIELD_REQUIREMENTS) { g, value ->
-            g.list(value as List<*>, TemplatePrivateCapture.ListRole.ORIGINS) { nested, item -> nested.origin(item as CompoundDataScope.FieldOrigin) }
-        }
-        graph.set(inheritedLayoutFields, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }
-        graph.set(fieldLayoutDiagnostics, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }
-        graph.set(inheritanceContractDiagnostics, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }
-        graph.stringMap(restoredInheritedFieldEffects, TemplatePrivateCapture.MapRole.RESTORED_EFFECTS) { g, value ->
-            val effect = value as CompletedInheritedField
-            g.element(effect)
-            g.element(effect.origin)
-            g.variable(effect.field)
-            effect.property?.let(g::property)
-        }
-        graph.set(appliedInheritedFieldEffects, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }
+        fieldLayout.capture(graph, inheritanceContractDiagnostics)
         graph.stringMap(preInit, TemplatePrivateCapture.MapRole.INITIALIZERS) { g, value ->
             check(value is mcfppParser.ExpressionContext)
             g.element(value)
@@ -1095,36 +626,9 @@ open class DataTemplate :
     }
 
     /** Recompute after signature completion; only diagnostics are deduplicated, never validity. */
-    internal fun validateInheritance(): Boolean {
-        scope.ensureMembers()
-        if (isEntityTemplate) top.mcfpp.core.lang.entity.EntityTemplates.installDefaultSummon(this)
-        val result = top.mcfpp.analysis.InheritanceContractValidator.check(this)
-        val initialization = if (isEntityTemplate || this is ObjectCompoundData || this is TypeDataTemplate)
-            top.mcfpp.model.function.ConstructorPlan.build(this) else null
-        val entityParents = parent.filterIsInstance<DataTemplate>().filter { it.isEntityTemplate }
-        val ordinaryParents = parent.filterIsInstance<DataTemplate>().filter { !it.isEntityTemplate && it !== baseDataTemplate }
-        val entityDiagnostics = buildList {
-            if (isEntityTemplate && !(namespace == "mcfpp.minecraft.entity" && identifier == "Entity") &&
-                (entityParents.size != 1 || ordinaryParents.isNotEmpty()))
-                add("Entity template '$namespaceID' must extend exactly one entity template")
-            if (!isEntityTemplate && entityParents.isNotEmpty())
-                add("Data template '$namespaceID' cannot inherit an entity template; use an entity declaration")
-        }
-        (result.diagnostics + initialization?.diagnostics.orEmpty() + entityDiagnostics).forEach {
-            if (inheritanceContractDiagnostics.add(it)) LogProcessor.error(it)
-        }
-        return result.isValid && initialization?.isValid != false && entityDiagnostics.isEmpty()
-    }
+    internal fun validateInheritance(): Boolean = validateTemplateContract(inheritanceContractDiagnostics)
 
-    internal fun canInstantiate(): Boolean {
-        val valid = validateInheritance()
-        if (isAbstract) {
-            val message = "Cannot instantiate abstract template '$namespaceID'"
-            if (inheritanceContractDiagnostics.add(message)) LogProcessor.error(message)
-            return false
-        }
-        return valid
-    }
+    internal fun canInstantiate(): Boolean = checkTemplateInstantiation(inheritanceContractDiagnostics)
 
     //TODO 不能正常检测循环引用
     fun ifInfinitiveReference(template: DataTemplate): Boolean {
@@ -1170,422 +674,5 @@ open class DataTemplate :
         fun isInstance(obj: DataTemplateObject, namespace: String?, templateID: String): Boolean {
             return isInstance(obj, GlobalScope.getTemplate(namespace, templateID)!!)
         }
-    }
-}
-
-/** Immutable values and identity leaves; comparison never calls a compiler object's equals/hashCode. */
-internal sealed class RawPreparationFact {
-    class Identity internal constructor(val value: Any?) : RawPreparationFact() {
-        override fun equals(other: Any?) = other is Identity && value === other.value
-        override fun hashCode() = System.identityHashCode(value)
-    }
-    class Scalar internal constructor(val value: Any?) : RawPreparationFact() {
-        init {
-            check(value == null || value is String || value is Boolean || value is Long || value is Int) {
-                "Invalid raw preparation scalar"
-            }
-        }
-        override fun equals(other: Any?) = other is Scalar && value == other.value
-        override fun hashCode() = value?.hashCode() ?: 0
-    }
-
-    /** Owned primitive input buffers avoid one boxed fact and list slot per source code point. */
-    sealed class Buffer : RawPreparationFact() {
-        class Bytes internal constructor(value: ByteArray) : Buffer() {
-            private val data = value.copyOf()
-            override fun equals(other: Any?) = other is Bytes && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
-        }
-        class Chars internal constructor(value: CharArray) : Buffer() {
-            private val data = value.copyOf()
-            override fun equals(other: Any?) = other is Chars && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
-        }
-        class Ints internal constructor(value: IntArray) : Buffer() {
-            private val data = value.copyOf()
-            override fun equals(other: Any?) = other is Ints && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
-        }
-    }
-    class Sequence internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
-        val values: List<RawPreparationFact> = java.util.List.copyOf(values)
-        override fun equals(other: Any?) = other is Sequence && values == other.values
-        override fun hashCode() = values.hashCode()
-    }
-    class Unordered internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
-        val values: List<RawPreparationFact> = java.util.List.copyOf(values)
-        override fun equals(other: Any?): Boolean {
-            if (other !is Unordered || values.size != other.values.size) return false
-            val remaining = other.values.toMutableList()
-            return values.all { value ->
-                remaining.indexOf(value).let { index ->
-                    if (index < 0) false else {
-                        remaining.removeAt(index)
-                        true
-                    }
-                }
-            }
-        }
-        override fun hashCode() = values.sumOf { it.hashCode() }
-    }
-
-    companion object {
-        private val absent = Scalar(null)
-        private val enabled = Scalar(true)
-        private val disabled = Scalar(false)
-
-        fun identity(value: Any?) = Identity(value)
-        fun scalar(value: Any?) = when (value) {
-            null -> absent
-            is Boolean -> if (value) enabled else disabled
-            else -> Scalar(value)
-        }
-        fun buffer(value: ByteArray): RawPreparationFact = Buffer.Bytes(value)
-        fun buffer(value: CharArray): RawPreparationFact = Buffer.Chars(value)
-        fun buffer(value: IntArray): RawPreparationFact = Buffer.Ints(value)
-        fun sequence(values: List<RawPreparationFact>) = Sequence(values)
-        fun row(vararg values: RawPreparationFact) = Sequence(values.asList())
-        fun unordered(values: List<RawPreparationFact>) = Unordered(values)
-
-        /** Sealed compiler payloads own their collections; validate erased members before use. */
-        fun closed(value: Any?): RawPreparationFact {
-            fun tagged(name: String, vararg values: RawPreparationFact) = row(scalar(name), *values)
-            fun items(values: List<*>, convert: (Any?) -> RawPreparationFact) = sequence(values.map(convert))
-            return when (value) {
-                top.mcfpp.analysis.CompilerValue.NullValue -> tagged("null")
-                is top.mcfpp.analysis.CompilerValue.Integral -> tagged("int", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.FloatBits -> tagged("float", scalar(value.bits))
-                is top.mcfpp.analysis.CompilerValue.DoubleBits -> tagged("double", scalar(value.bits))
-                is top.mcfpp.analysis.CompilerValue.Bool -> tagged("bool", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.Text -> tagged("text", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.Nbt -> tagged("nbt", scalar(value.snbt))
-                is top.mcfpp.analysis.CompilerValue.TypeValue -> tagged("type", closed(value.id))
-                is top.mcfpp.analysis.CompilerValue.Typed -> tagged("typed", closed(value.type), closed(value.payload))
-                is top.mcfpp.analysis.CompilerValue.Sequence -> tagged(
-                    "sequence",
-                    items(value.elements as List<*>) {
-                        check(it is top.mcfpp.analysis.CompilerValue)
-                        closed(it)
-                    }
-                )
-                is top.mcfpp.analysis.CompilerValue.Record -> tagged(
-                    "record",
-                    unordered(
-                        (value.fields as Map<*, *>).entries.map {
-                            check(it.key is String && it.value is top.mcfpp.analysis.CompilerValue)
-                            row(scalar(it.key), closed(it.value))
-                        }
-                    )
-                )
-                is TypeId.Builtin -> tagged("builtin", scalar(value.key))
-                is TypeId.Declaration -> tagged("declaration", scalar(value.kind), scalar(value.namespace), scalar(value.name))
-                is TypeId.Opaque -> tagged("opaque", scalar(value.declaration))
-                is TypeId.Applied -> tagged(
-                    "applied",
-                    closed(value.constructor),
-                    items(value.arguments as List<*>) {
-                        check(it is TypeId)
-                        closed(it)
-                    }
-                )
-                is TypeId.Specialized -> tagged(
-                    "specialized",
-                    closed(value.constructor),
-                    items(value.arguments as List<*>) {
-                        check(it is top.mcfpp.analysis.CompilerValue)
-                        closed(it)
-                    }
-                )
-                is TypeId.Union -> tagged(
-                    "union",
-                    unordered(
-                        (value.alternatives as Set<*>).map {
-                            check(it is TypeId)
-                            closed(it)
-                        }
-                    )
-                )
-                is TypeId.Selector -> tagged(
-                    "selector",
-                    scalar(value.limit),
-                    scalar(value.isName),
-                    value.entities?.let { names ->
-                        items(names as List<*>) {
-                            check(it is String)
-                            scalar(it)
-                        }
-                    } ?: scalar(null)
-                )
-                else -> error("Template checkpoint cannot capture specialization payload")
-            }
-        }
-    }
-}
-
-/** Raw declaration facts are independent snapshots. Original entities appear only as identity leaves. */
-internal class DeclarationPreparationFacts internal constructor(owner: DataTemplate, values: Map<String, RawPreparationFact>) {
-    val owner = RawPreparationFact.identity(owner)
-    val values: Map<String, RawPreparationFact> = java.util.Collections.unmodifiableMap(LinkedHashMap(values))
-    internal fun extended(additional: Map<String, RawPreparationFact>) = DeclarationPreparationFacts(
-        owner.value as DataTemplate,
-        LinkedHashMap(values).apply { putAll(additional) }
-    )
-    override fun equals(other: Any?) = other is DeclarationPreparationFacts && owner == other.owner && values == other.values
-    override fun hashCode() = 31 * owner.hashCode() + values.hashCode()
-}
-
-/** Bounded relation capture shared by template completion and generic header hooks. */
-internal class TemplatePrivateCapture(previous: List<Any>) {
-    enum class ListRole { REFERENCES, ORIGINS, ANNOTATIONS, CONSTRUCTORS, READONLY_PARAMETERS, TYPE_IDS }
-    enum class MapRole { FIELD_REQUIREMENTS, RESTORED_EFFECTS, INITIALIZERS, DEFERRED_FIELDS, PENDING_ANNOTATIONS, IMPORTS, COMPILED_TEMPLATES }
-    enum class SetRole { PARENTS, STRINGS }
-
-    private val identities = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-    private val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-    // Erased aliases must satisfy every consuming field's role. State restoration remains
-    // unique per physical container, and recapture retains all previously observed roles.
-    private val listRoles = java.util.IdentityHashMap<List<*>, MutableSet<ListRole>>()
-    private val mapRoles = java.util.IdentityHashMap<Map<*, *>, MutableSet<MapRole>>()
-    private val setRoles = java.util.IdentityHashMap<Set<*>, MutableSet<SetRole>>()
-    private val saved = arrayListOf<Any>()
-    private val restores = arrayListOf<() -> Unit>()
-    private val preparation = arrayListOf<RawPreparationFact>()
-    val roots = arrayListOf<(TemplatePrivateCapture) -> Unit>()
-    val elements: List<Any> get() = saved
-
-    init {
-        previous.forEach(::element)
-    }
-    fun element(value: Any) {
-        if (identities.add(value)) saved.add(value)
-    }
-    fun restore() {
-        restores.forEach { it() }
-    }
-    fun state(identity: Any, capture: (TemplatePrivateCapture) -> Unit) {
-        element(identity)
-        if (!visited.add(identity)) return
-        roots.add { it.state(identity, capture) }
-        capture(this)
-    }
-    fun restoreWith(action: () -> Unit) {
-        restores.add(action)
-    }
-    fun preparationFact(name: String, vararg values: RawPreparationFact) {
-        preparation.add(RawPreparationFact.row(RawPreparationFact.scalar(name), *values))
-    }
-    fun preparationRelations(): RawPreparationFact = RawPreparationFact.unordered(preparation)
-
-    fun list(items: List<*>, role: ListRole, visit: (TemplatePrivateCapture, Any?) -> Unit) {
-        if (!listRoles.getOrPut(items) { hashSetOf() }.add(role)) return
-        val shape = items.javaClass
-        val resizable = shape in listClasses
-        val fixed = shape == fixedListClass
-        check(resizable || fixed || shape in immutableListClasses) {
-            "Template checkpoint cannot capture list ${shape.name}"
-        }
-        val contents = items.toList()
-        contents.forEach { validateListElement(role, it) }
-        preparationFact(
-            "list.${role.name}",
-            RawPreparationFact.identity(items),
-            RawPreparationFact.sequence(
-                contents.map {
-                    if (role == ListRole.TYPE_IDS) RawPreparationFact.closed(it) else RawPreparationFact.identity(it)
-                }
-            )
-        )
-        roots.add { it.list(items, role, visit) }
-        element(items)
-        contents.forEach { visit(this, it) }
-        if (visited.add(items) && (resizable || fixed)) {
-            @Suppress("UNCHECKED_CAST")
-            val target = items as MutableList<Any?>
-            restores.add {
-                if (resizable) {
-                    target.clear()
-                    target.addAll(contents)
-                } else contents.forEachIndexed { index, value -> target[index] = value }
-            }
-        }
-    }
-
-    fun stringMap(items: Map<*, *>, role: MapRole, visit: (TemplatePrivateCapture, Any?) -> Unit) = map(items, role, { check(it is String) }, visit)
-
-    fun map(items: Map<*, *>, role: MapRole, key: (Any?) -> Unit, visit: (TemplatePrivateCapture, Any?) -> Unit) {
-        if (!mapRoles.getOrPut(items) { hashSetOf() }.add(role)) return
-        val mutable = items.javaClass in mapClasses
-        check(mutable || items.javaClass in immutableMapClasses) {
-            "Template checkpoint cannot capture map ${items.javaClass.name}"
-        }
-        // A list of entries avoids hashing a key before its entire supported shape is checked.
-        val contents = items.entries.map { it.key to it.value }
-        contents.forEach { (name, value) ->
-            validateMapEntry(role, name, value)
-            key(name)
-        }
-        preparationFact(
-            "map.${role.name}",
-            RawPreparationFact.identity(items),
-            RawPreparationFact.unordered(
-                contents.map { (name, value) ->
-                    RawPreparationFact.row(
-                        if (role == MapRole.COMPILED_TEMPLATES) RawPreparationFact.identity(name)
-                        else RawPreparationFact.scalar(name),
-                        if (role == MapRole.IMPORTS) RawPreparationFact.scalar(value)
-                        else RawPreparationFact.identity(value)
-                    )
-                }
-            )
-        )
-        contents.forEach { (_, value) -> visit(this, value) }
-        roots.add { it.map(items, role, key, visit) }
-        element(items)
-        if (visited.add(items) && mutable) {
-            @Suppress("UNCHECKED_CAST")
-            val target = items as MutableMap<Any?, Any?>
-            restores.add {
-                target.clear()
-                contents.forEach { (name, value) -> target[name] = value }
-            }
-        }
-    }
-
-    fun set(items: Set<*>, role: SetRole, visit: (TemplatePrivateCapture, Any?) -> Unit) {
-        if (!setRoles.getOrPut(items) { hashSetOf() }.add(role)) return
-        check(items.javaClass in setClasses) { "Template checkpoint cannot capture set ${items.javaClass.name}" }
-        val contents = items.toList()
-        contents.forEach { validateSetElement(role, it) }
-        preparationFact(
-            "set.${role.name}",
-            RawPreparationFact.identity(items),
-            RawPreparationFact.unordered(
-                contents.map {
-                    if (role == SetRole.STRINGS) RawPreparationFact.scalar(it) else RawPreparationFact.identity(it)
-                }
-            )
-        )
-        contents.forEach { visit(this, it) }
-        roots.add { it.set(items, role, visit) }
-        element(items)
-        if (!visited.add(items)) return
-        @Suppress("UNCHECKED_CAST")
-        val target = items as MutableSet<Any?>
-        restores.add {
-            target.clear()
-            target.addAll(contents)
-        }
-    }
-
-    private fun validateListElement(role: ListRole, value: Any?) {
-        val valid = when (role) {
-            ListRole.REFERENCES -> value is DataTemplate
-            ListRole.ORIGINS -> value is CompoundDataScope.FieldOrigin
-            ListRole.ANNOTATIONS -> value is top.mcfpp.model.annotation.Annotation
-            ListRole.CONSTRUCTORS -> value is DataTemplateConstructor
-            ListRole.READONLY_PARAMETERS -> value is DataTemplateParam
-            ListRole.TYPE_IDS -> value is TypeId
-        }
-        check(valid) {
-            if (role == ListRole.CONSTRUCTORS) "Template checkpoint found an invalid constructor"
-            else "Template checkpoint found an invalid $role list element"
-        }
-    }
-
-    private fun validateMapEntry(role: MapRole, key: Any?, value: Any?) {
-        val validKey = if (role == MapRole.COMPILED_TEMPLATES) key is SpecializationKey else key is String
-        val validValue = when (role) {
-            MapRole.FIELD_REQUIREMENTS, MapRole.PENDING_ANNOTATIONS -> value is List<*>
-            MapRole.RESTORED_EFFECTS -> value is DataTemplate.CompletedInheritedField
-            MapRole.INITIALIZERS -> value is mcfppParser.ExpressionContext
-            MapRole.DEFERRED_FIELDS -> value is DataTemplate.DeferredFieldDeclaration
-            MapRole.IMPORTS -> value is String
-            MapRole.COMPILED_TEMPLATES -> value is CompiledGenericDataTemplate
-        }
-        check(validKey) { "Template checkpoint found an invalid $role map key" }
-        check(validValue) { "Template checkpoint found an invalid $role map value" }
-    }
-
-    private fun validateSetElement(role: SetRole, value: Any?) {
-        val valid = when (role) {
-            SetRole.PARENTS -> value is CompoundData
-            SetRole.STRINGS -> value is String
-        }
-        check(valid) { "Template checkpoint found an invalid $role set element" }
-    }
-
-    fun variable(value: Var<*>) = state(value) { graph ->
-        // This final adapter slot is safe to read without consulting its open computed type getter.
-        graph.list(value.annotations, ListRole.ANNOTATIONS) { g, item -> g.element(item as top.mcfpp.model.annotation.Annotation) }
-    }
-
-    fun origin(value: CompoundDataScope.FieldOrigin) {
-        element(value)
-        element(value.owner)
-        element(value.typeId)
-        variable(value.field)
-        preparationFact(
-            "origin", RawPreparationFact.identity(value), RawPreparationFact.identity(value.owner),
-            RawPreparationFact.identity(value.field), RawPreparationFact.identity(value.property),
-            RawPreparationFact.closed(value.typeId), RawPreparationFact.scalar(value.nullable),
-            RawPreparationFact.scalar(value.isStatic), RawPreparationFact.scalar(value.isConst),
-            RawPreparationFact.scalar(value.access.name), RawPreparationFact.scalar(value.isFinal)
-        )
-        value.property?.let(::property)
-    }
-
-    fun property(value: Property) = state(value) { graph ->
-        graph.preparationFact(
-            "property", RawPreparationFact.identity(value), RawPreparationFact.scalar(value.identifier),
-            RawPreparationFact.identity(value.parent), RawPreparationFact.identity(value.declaredParentTemplate),
-            RawPreparationFact.identity(value.accessor), RawPreparationFact.identity(value.mutator),
-            RawPreparationFact.scalar(value.accessModifier.name), RawPreparationFact.scalar(value.isStatic),
-            RawPreparationFact.scalar(value.isFinal), RawPreparationFact.scalar(value.isInherited)
-        )
-        value.parent?.let(graph::variable)
-        value.declaredParentTemplate?.let(graph::element)
-        value.accessor?.let { accessor ->
-            graph.element(accessor)
-            when (accessor.javaClass) {
-                FunctionAccessor::class.java -> graph.element((accessor as FunctionAccessor).function)
-                NativeAccessor::class.java -> graph.element((accessor as NativeAccessor).function)
-                SimpleAccessor::class.java -> Unit
-                else -> error("Template checkpoint cannot capture getter ${accessor.javaClass.name}")
-            }
-        }
-        value.mutator?.let { mutator ->
-            graph.element(mutator)
-            when (mutator.javaClass) {
-                FunctionMutator::class.java -> graph.element((mutator as FunctionMutator).function)
-                NativeMutator::class.java -> graph.element((mutator as NativeMutator).function)
-                SimpleMutator::class.java, top.mcfpp.model.property.AnonymousNativeMutator::class.java -> Unit
-                else -> error("Template checkpoint cannot capture setter ${mutator.javaClass.name}")
-            }
-        }
-    }
-
-    companion object {
-        private val listClasses: Set<Class<*>> = setOf(java.util.ArrayList::class.java, java.util.LinkedList::class.java)
-        private val fixedListClass = java.util.Arrays.asList(1, 2).javaClass
-        private val immutableListClasses: Set<Class<*>> = setOf(
-            emptyList<Any>().javaClass,
-            listOf(1).javaClass,
-            java.util.Collections.emptyList<Any>().javaClass,
-            java.util.List.of(1).javaClass,
-            java.util.List.of(1, 2, 3).javaClass
-        )
-        private val mapClasses: Set<Class<*>> = setOf(java.util.HashMap::class.java, java.util.LinkedHashMap::class.java)
-        private val immutableMapClasses: Set<Class<*>> = setOf(
-            emptyMap<Any, Any>().javaClass,
-            mapOf(1 to 2).javaClass,
-            java.util.Collections.emptyMap<Any, Any>().javaClass,
-            java.util.Map.of(1, 2).javaClass,
-            java.util.Map.of(1, 2, 3, 4).javaClass
-        )
-        private val setClasses: Set<Class<*>> = setOf(
-            java.util.HashSet::class.java,
-            java.util.LinkedHashSet::class.java,
-            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>()).javaClass
-        )
     }
 }
