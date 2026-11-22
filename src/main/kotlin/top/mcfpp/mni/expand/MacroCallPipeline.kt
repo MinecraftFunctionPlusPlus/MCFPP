@@ -132,8 +132,8 @@ internal object MacroCallPipeline {
             return unexpected(syntax, caller, failure)
         }
         var result: Var<*>? = null
-        val prepared = try {
-            journal.prepareCumulative { enclosing ->
+        return try {
+            journal.commitCumulative { enclosing ->
                 prepareCaptures(syntax, caller)
                 when (val preparation = if (frozen == null) CompilerBindingEnvironment.prepareCall(syntax, caller, trailing)
                     else prepareFrozen(syntax, caller, trailing, frozen)) {
@@ -144,22 +144,10 @@ internal object MacroCallPipeline {
                     }
                 }
             }
-        } catch (failure: RejectedCall) {
-            return reject(failure.preparation)
-        } catch (failure: Throwable) {
-            return unexpected(syntax, caller, failure)
-        }
-        return try {
-            prepared.apply()
             result
+        } catch (failure: RejectedCall) {
+            reject(failure.preparation)
         } catch (failure: Throwable) {
-            // Applying the commit restores the after snapshot before publishing logs. If
-            // publication fails, the already-visible after state must be rolled back to before.
-            try {
-                prepared.rollback()
-            } catch (rollbackFailure: Throwable) {
-                failure.addSuppressed(rollbackFailure)
-            }
             unexpected(syntax, caller, failure)
         }
     }

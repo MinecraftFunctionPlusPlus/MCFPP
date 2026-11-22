@@ -38,9 +38,11 @@ object LibBinReader {
         }
     }
     private val builtins = java.util.WeakHashMap<ClassLoader, MutableMap<String, CachedBuiltin>>()
-    class SourceException(val payload: Payload, cause: Throwable) : IllegalStateException(
+    class SourceException(payload: Payload, cause: Throwable) : IllegalStateException(
         "Unable to import ${payload.identity ?: payload.source}: ${cause.message}", cause,
-    )
+    ) {
+        val payload: Payload = if (payload.sharedBuiltin) payload.detached() else payload
+    }
     data class Payload(
         val binary: ByteArray,
         val moduleJson: ByteArray,
@@ -50,6 +52,14 @@ object LibBinReader {
     ) {
         internal var builtinSnapshot: BuiltinSnapshot? = null
         internal var builtinPlan: ByteArray? = null
+        internal var sharedBuiltin = false
+
+        internal fun detached(): Payload =
+            copy(binary = binary.copyOf(), moduleJson = moduleJson.copyOf(),
+                resources = resources.mapValues { it.value.copyOf() }).also {
+                it.builtinSnapshot = builtinSnapshot
+                it.builtinPlan = builtinPlan?.copyOf()
+            }
     }
 
     fun stagePublished(path: Path, session: LibraryImportSession, expectedIdentity: LibraryIdentity? = null): LibraryModel =
@@ -92,7 +102,11 @@ object LibBinReader {
         }
     }
 
-    fun builtin(loader: ClassLoader, target: String = Project.config.version): Payload {
+    fun builtin(loader: ClassLoader, target: String = Project.config.version): Payload =
+        builtinForImport(loader, target).let { if (it.sharedBuiltin) it.detached() else it }
+
+    /** Archive payloads returned to the compiler's import path are shared read-only. */
+    internal fun builtinForImport(loader: ClassLoader, target: String): Payload {
         require(top.mcfpp.command.TargetCapabilities.forVersion(target) != null) { "Unsupported standard-library target: $target" }
         val location = loader.getResource(BuiltinResourcePack.INDEX)
             ?: loader.getResource("datapack/targets/$target/bin.mclib") ?: loader.getResource("datapack/bin.mclib")
@@ -106,19 +120,16 @@ object LibBinReader {
             val path = Path.of(archive.toURI())
             "$archive:${Files.size(path)}:${Files.getLastModifiedTime(path)}"
         } else archive.toExternalForm()
-        val cached = synchronized(builtins) {
+        return synchronized(builtins) {
             val targets = builtins.getOrPut(loader) { hashMapOf() }
-            targets[target]?.takeIf { it.revision == revision }
-                ?: CachedBuiltin(revision, loadBuiltin(loader, target)).also { targets[target] = it }
+            val cached = targets[target]?.takeIf { it.revision == revision }
+                ?: CachedBuiltin(revision, loadBuiltin(loader, target)).also {
+                    it.payload.builtinSnapshot = it.snapshot
+                    it.payload.sharedBuiltin = true
+                    targets[target] = it
+                }
+            cached.payload
         }
-        val payload = cached.payload
-        // Callers can mutate Payload arrays. Keep the archive cache private and detached from
-        // per-session imports; compilation declarations and validation proofs are never cached.
-        return payload.copy(binary = payload.binary.copyOf(), moduleJson = payload.moduleJson.copyOf(),
-            resources = payload.resources.mapValues { it.value.copyOf() }).also {
-                it.builtinSnapshot = cached.snapshot
-                it.builtinPlan = payload.builtinPlan?.copyOf()
-            }
     }
 
     private fun loadBuiltin(loader: ClassLoader, target: String): Payload {

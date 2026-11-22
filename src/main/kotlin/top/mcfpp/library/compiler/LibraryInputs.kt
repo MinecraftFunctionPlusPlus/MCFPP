@@ -29,7 +29,7 @@ internal object LibraryInputs {
     ): List<LibBinReader.Payload> {
         val sources = arrayListOf<LibBinReader.Payload>()
         if (!ignoreStdLib) config.stdLib.forEach { library ->
-            sources += if (library == "%std") LibBinReader.builtin(builtinClassLoader, config.version)
+            sources += if (library == "%std") LibBinReader.builtinForImport(builtinClassLoader, config.version)
             else LibBinReader.payload(config.root.resolve(library).normalize())
         }
         // 显式 includes 已覆盖的 JAR 不再作为嵌入库重复读取。

@@ -6,15 +6,14 @@ import top.mcfpp.analysis.PrimitiveTypes.bool
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
-import top.mcfpp.backend.PrimitiveBackendBindings
 import top.mcfpp.core.lang.MCAny
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.obj.DataTemplateObject
-import top.mcfpp.io.FunctionInventory
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.type.*
 
 /**
@@ -40,12 +39,11 @@ object PrimitiveCompiler {
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        val (prepared, graph, specializations, referenceCallbacks) = try {
+        val (prepared, graph, effects, module, specializations, referenceCallbacks) = try {
             preparePrimitiveBodies(context, function)
         } catch (failure: PrimitiveUnsupported) {
             return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
         }
-        val effects = EffectAnalysis.analyze(graph)
         // Legacy lowering materializes captured locals for commands that may observe their frame.
         if (prepared.any { entry ->
                 val id = entry.function.declarationId
@@ -56,6 +54,7 @@ object PrimitiveCompiler {
             entry.lowering.publishReceiver()
             entry.lowering.publishRuntimeCaptures()
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
+            entry.function.typedCallTargets = java.util.Map.copyOf(entry.lowering.calls)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
         }
         for (specialization in specializations) {
@@ -66,7 +65,7 @@ object PrimitiveCompiler {
         referenceCallbacks.forEach { GlobalScope.getOrCreateNamespace(it.namespace).scope.addFunction(it, false) }
         prepared.flatMap { it.lowering.staticTargets.values + it.lowering.staticFieldOwners }
             .distinct().forEach(Project::prepareObjectInitializer)
-        top.mcfpp.optimization.OptimizationPipeline.conventions(graph, prepared.map { it.function })
+        OptimizationPipeline.conventions(module, prepared.map { it.function })
         // Publish the backend's parameter locations for the whole graph before recursive
         // calls consume them. This establishes layout, not an initialized value.
         for (entry in prepared) for (parameter in entry.function.normalParams) {
@@ -89,9 +88,8 @@ object PrimitiveCompiler {
             }
             else binding.data.registerLayout(binding.place, layout)
         }
-        val module = top.mcfpp.optimization.OptimizationPipeline.Module(graph)
         for (entry in prepared) entry.function.runInFunction {
-            generatePrimitiveBody(entry, graph, module)
+            generatePrimitiveBody(entry, module)
             entry.function.bodyCompiled = true
         }
         // Context encoders can request ancestor preservation while the surrounding
@@ -111,7 +109,8 @@ object PrimitiveCompiler {
             val argument = arguments[parameter.identifier]
             if (argument is MCAny) argument.typeKnowledge else argument?.let { TypeKnowledge.Exact(it.type.typeId) } ?: TypeKnowledge.Unknown
         }
-        val graph = primitiveFunctions().mapNotNull { f -> f.typedIR?.let { f.declarationId to it } }.toMap()
+        val body = function.typedIR ?: return TypeKnowledge.Unknown
+        val graph = reachableTypedBodies(mapOf(function.declarationId to body), function.typedCallTargets.toMutableMap())
         return ReturnTypeAnalysis.knowledge(function.declarationId, graph, types)
     }
 
@@ -128,12 +127,14 @@ object PrimitiveCompiler {
             val argument = arguments[parameter.identifier]?.takeUnless { it.isError || it.symbol?.forceRuntime == true } ?: return null
             StorageAccess.snapshot(argument) ?: return null
         }
-        val availableFunctions by lazy { primitiveFunctions().associateBy { it.declarationId } }
-        val boundMembers by lazy { FunctionInventory.all().associateBy { it.declarationId } }
-        val evaluator = top.mcfpp.optimization.ScalarCallEvaluator { declaration ->
+        val targets = function.typedCallTargets.toMutableMap()
+        val evaluator = top.mcfpp.optimization.ScalarCallEvaluator({ declaration ->
             if (declaration == function.declarationId) body
-            else (availableFunctions[declaration] ?: boundMembers[declaration])?.takeIf { it.backendValid == true }?.typedIR
-        }
+            else targets[declaration]?.takeIf { it.backendValid == true }?.let {
+                targets.putAll(it.typedCallTargets)
+                it.typedIR
+            }
+        }, targets::get)
         val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId, closedReceiver) ?: return null
         return StorageAccess.literal(function.returnType, result, types = body.boundTypes)
     }

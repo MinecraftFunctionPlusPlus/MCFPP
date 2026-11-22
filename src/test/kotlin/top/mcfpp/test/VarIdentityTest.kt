@@ -110,7 +110,7 @@ class VarIdentityTest {
     @Test fun legacyRecursiveExpressionsPreserveBothPendingValuesAcrossCalls() {
         val main = compile("""
             func sum(value: int): int {
-                var legacySelector = @s
+                ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                 if(value <= 0){ return 0; }
                 return value + ((value + 1) + sum(value - 1))
             }

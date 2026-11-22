@@ -190,10 +190,13 @@ object GlobalScope : FieldContainer, IScope {
         if (namespace == null) {
             val accessible = file?.getAccessibleFunctionCandidates(identifier).orEmpty()
             if (accessible.isNotEmpty()) return accessible
-            return stdNamespaces.values.flatMap { it.scope.getFunctionCandidates(identifier) }
+            return buildList {
+                for (standard in stdNamespaces.values) addAll(standard.scope.getFunctionCandidates(identifier))
+            }
         }
-        return listOfNotNull(localNamespaces[namespace], libNamespaces[namespace], stdNamespaces[namespace])
-            .firstNotNullOfOrNull { it.scope.getFunctionCandidates(identifier).takeIf { functions -> functions.isNotEmpty() } }.orEmpty()
+        return localNamespaces[namespace]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
+            ?: libNamespaces[namespace]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
+            ?: stdNamespaces[namespace]?.scope?.getFunctionCandidates(identifier).orEmpty()
     }
 
     fun getData(namespace: String? = null, identifier: String): DataTemplate? {

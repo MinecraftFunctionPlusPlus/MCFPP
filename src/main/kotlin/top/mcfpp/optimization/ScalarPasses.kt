@@ -13,9 +13,11 @@ internal class ConstantPropagation : FunctionPass {
         else -> true
     }
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
-        val normalized = ir.copy(runtimeValues = RuntimeValues.analyze(ir))
+        val runtimeValues = RuntimeValues.analyze(ir)
+        val normalized = if (runtimeValues == ir.runtimeValues) ir else ir.copy(runtimeValues = runtimeValues)
         val facts = context.flow(normalized)
-        return normalized.copy(blocks = normalized.blocks.map { block ->
+        var changed = false
+        val blocks = normalized.blocks.map { block ->
             val rewrite = object : IRTransform() {
                 override fun ref(value: ValueRef): ValueRef {
                     if (value is ValueRef.Result && value.instruction !in normalized.runtimeValues) {
@@ -23,14 +25,17 @@ internal class ConstantPropagation : FunctionPass {
                         val constant = (fact?.value as? ValueKnowledge.Constant)?.value
                         // Aggregate result references also carry captured storage/layout evidence.
                         // Replacing them with payloads would detach typed views from that evidence.
-                        if (constant != null && scalar(constant) && fact.state == ValueState.INITIALIZED)
+                        if (constant != null && scalar(constant) && fact.state == ValueState.INITIALIZED) {
+                            changed = true
                             return ValueRef.Constant(value.type, constant)
+                        }
                     }
                     return super.ref(value)
                 }
             }
             block.copy(instructions = block.instructions.map(rewrite::instruction), terminator = rewrite.terminator(block.terminator))
-        })
+        }
+        return if (changed) normalized.copy(blocks = blocks) else normalized
     }
 }
 
@@ -106,7 +111,7 @@ private fun substituteBlocks(ir: TypedIR, replacement: (Instruction) -> ValueRef
         }
         block.copy(instructions = instructions, terminator = transform.terminator(block.terminator))
     }
-    return ir.copy(blocks = blocks)
+    return if (mappings.isEmpty()) ir else ir.copy(blocks = blocks)
 }
 
 internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) : FunctionPass {
@@ -124,7 +129,8 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
         }
         instructions.forEach { collect.instruction(if (it is Instruction.Call) it.copy(resultPlace = null) else it) }
         ir.blocks.forEach { collect.terminator(it.terminator) }
-        val evaluator = ScalarCallEvaluator(context.module::get)
+        val target = context.resolveTarget
+        val evaluator = ScalarCallEvaluator(context.module::get, target ?: FunctionInventory::boundTarget)
         val available by lazy { FunctionInventory.all().associateBy { it.declarationId } }
         val valueFacts by lazy { context.flow(ir).values.entries.associate { it.key.second to it.value } }
         return substituteBlocks(ir) { instruction ->
@@ -154,8 +160,9 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
                 evaluator.evaluate(call.declaration, inputs, type, receiver)
             } else {
                 if (call.receiver != null) return@substituteBlocks null
-                val target = available[call.declaration] ?: return@substituteBlocks null
-                ClosedCallEvaluator.foldKnown(target, inputs)
+                val function = (if (target == null) available[call.declaration] else target(call.declaration))
+                    ?: return@substituteBlocks null
+                ClosedCallEvaluator.foldKnown(function, inputs)
             }
             result?.let { ValueRef.Constant(type, it) }
         }

@@ -43,7 +43,29 @@ internal class CompilerSavepoint private constructor(
     fun captureCurrent(): CompilerSavepoint = capture(owner, this)
 
     /** Enclosed generation joins this savepoint; a failed child revokes the whole preparation. */
-    fun prepareCumulative(action: (CompilerEnclosingPreparation) -> Unit): PreparedCompilerCommit = prepare {
+    fun prepareCumulative(action: (CompilerEnclosingPreparation) -> Unit): PreparedCompilerCommit =
+        prepare { runEnclosed(action) }
+
+    /** Commit the live state and roll back if either generation or log publication fails. */
+    fun commitCumulative(action: (CompilerEnclosingPreparation) -> Unit) {
+        owner.requireActive()
+        try {
+            val publication = LogProcessor.beginDiagnosticCapture().use { diagnostic ->
+                runEnclosed(action)
+                diagnostic.seal()
+            }
+            publication.publishLogs()
+        } catch (failure: Throwable) {
+            try {
+                restore()
+            } catch (rollback: Throwable) {
+                failure.addSuppressed(rollback)
+            }
+            throw failure
+        }
+    }
+
+    private fun runEnclosed(action: (CompilerEnclosingPreparation) -> Unit) {
         val enclosing = CompilerEnclosingPreparation()
         try {
             action(enclosing)

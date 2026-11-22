@@ -100,16 +100,19 @@ interface SimpleScopeWithFunction : IScopeWithFunction {
  * Argument identity separates reentrant queries for different overloads; no result survives a call.
  */
 private object FunctionLookupTraversal {
-    private class Key(val kind: String, val name: String, val first: Any?, val second: Any?) {
+    class Key(val kind: String, val name: String, val first: Any?, val second: Any?) {
         override fun hashCode() = 31 * (31 * kind.hashCode() + name.hashCode()) +
             31 * System.identityHashCode(first) + System.identityHashCode(second)
         override fun equals(other: Any?) = other is Key && kind == other.kind && name == other.name &&
             first === other.first && second === other.second
     }
     private val active = ThreadLocal<MutableMap<Key, MutableSet<SimpleScopeWithFunction>>>()
-    fun <T> query(scope: SimpleScopeWithFunction, kind: String, name: String, first: Any?, second: Any?,
+    inline fun <T> query(scope: SimpleScopeWithFunction, kind: String, name: String, first: Any?, second: Any?,
                   repeated: () -> T, search: () -> T): T {
-        val queries = active.get() ?: hashMapOf<Key, MutableSet<SimpleScopeWithFunction>>().also(active::set)
+        val current = active.get()
+        // A leaf reached from a larger traversal still participates in diamond deduplication.
+        if (scope.parent.isEmpty() && current.isNullOrEmpty()) return search()
+        val queries = current ?: hashMapOf<Key, MutableSet<SimpleScopeWithFunction>>().also(active::set)
         val key = Key(kind, name, first, second)
         val existing = queries[key]
         val seen = existing ?: java.util.Collections.newSetFromMap(java.util.IdentityHashMap<SimpleScopeWithFunction, Boolean>())
@@ -117,7 +120,6 @@ private object FunctionLookupTraversal {
         if (!seen.add(scope)) return repeated()
         try { return search() } finally {
             if (existing == null) queries.remove(key)
-            if (queries.isEmpty()) active.remove()
         }
     }
 }

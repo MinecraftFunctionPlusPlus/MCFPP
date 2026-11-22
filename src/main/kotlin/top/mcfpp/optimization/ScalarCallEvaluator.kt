@@ -3,7 +3,7 @@ package top.mcfpp.optimization
 import top.mcfpp.analysis.*
 import top.mcfpp.backend.StandardTextOperations
 import top.mcfpp.command.FloatProviders
-import top.mcfpp.io.FunctionInventory
+import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
@@ -12,7 +12,10 @@ import top.mcfpp.type.TypeCompositions
 import top.mcfpp.type.TypeId
 
 /** Interpret closed scalar calls using the same arithmetic as the primitive backend. */
-internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) {
+internal class ScalarCallEvaluator(
+    private val resolve: (SymbolId) -> TypedIR?,
+    private val target: (SymbolId) -> Function?,
+) {
     private val int = MCFPPBaseType.Int.typeId
     private val bool = MCFPPBaseType.Bool.typeId
     private val float = MCFPPBaseType.Float.typeId
@@ -174,7 +177,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             val callee = resolve(instruction.declaration)
                             val result = if (returnType == text && callee == null && instruction.nativeReadonly.isEmpty()) {
                                 val method = nativeMethods.getOrPut(instruction.declaration) {
-                                    (FunctionInventory.boundTarget(instruction.declaration) as? NativeFunction)?.javaMethod
+                                    (target(instruction.declaration) as? NativeFunction)?.javaMethod
                                 } ?: return null
                                 StandardTextOperations.foldKnown(method, receiverValue, arguments) ?: return null
                             } else {

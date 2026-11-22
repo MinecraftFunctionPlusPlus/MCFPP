@@ -97,8 +97,8 @@ class NamespaceScope: SimpleLibScope{
     override fun forEachTemplate(operation: (DataTemplate) -> Any?){
         for (t in template.values){
             operation(t)
-            fileFields.forEach { it.forEachTemplate(operation) }
         }
+        fileFields.forEach { it.forEachTemplate(operation) }
     }
 
     /**

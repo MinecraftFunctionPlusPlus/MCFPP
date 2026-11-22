@@ -28,10 +28,11 @@ internal object OptimizationPipeline {
             config.enabled(PassIds.CONSTANTS) && config.enabled(PassIds.INLINE, 2) &&
             Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }
 
-    fun conventions(graph: Map<SymbolId, TypedIR>, functions: Collection<Function>) {
+    fun conventions(module: Module, functions: Collection<Function>) {
         val config = Project.config.optimization
         if (!config.enabled(PassIds.FRAMES)) return
-        val analysis = ProgramAnalysis(graph)
+        val graph = module.graph
+        val analysis = module.program
         // Bound context parameters use the existing callback frame without a runtime slot.
         val stackFrames = functions.filter { function ->
             val body = graph[function.declarationId] ?: return@filter false
@@ -80,15 +81,17 @@ internal object OptimizationPipeline {
     }
 
     /** One prepared module owns these summaries; scalar passes only replace their local IR. */
-    class Module(graph: Map<SymbolId, TypedIR>) {
-        val graph = ModulePassManager(listOf(BindCallEffects)).run(graph, PassContext(Project.config.optimization))
-        val program by lazy { ProgramAnalysis(this.graph) }
-        val estimator by lazy { TypedMinecraftCost(this.graph) }
-        val summarize = ReturnTypeAnalysis.summarizer(this.graph)
+    class Module(
+        val graph: Map<SymbolId, TypedIR>,
+        val targets: Map<SymbolId, Function>,
+        val summarize: (Instruction.Call, List<FlowAnalysis.Snapshot>) -> ReturnTypeAnalysis.Summary,
+    ) {
+        val program by lazy { ProgramAnalysis(graph) }
+        val estimator by lazy { TypedMinecraftCost(graph, targets) }
     }
 
-    fun optimize(function: Function, ir: TypedIR, graph: Map<SymbolId, TypedIR>, initial: FlowFacts,
-                 observable: Set<SymbolId>, shared: Module = Module(graph)): TypedIR {
+    fun optimize(function: Function, ir: TypedIR, initial: FlowFacts,
+                 observable: Set<SymbolId>, shared: Module): TypedIR {
         val config = Project.config.optimization.let {
             if (top.mcfpp.CompileSettings.foldIRConstants) it else it.copy(disabledPasses = it.disabledPasses + PassIds.CONSTANTS)
         }
@@ -102,7 +105,10 @@ internal object OptimizationPipeline {
                 appendLine("before\n${IrTextDump.render(before, names)}")
                 appendLine("after\n${IrTextDump.render(after, names)}")
             }
-        })
+        }).apply {
+            callSummary = shared.summarize
+            resolveTarget = shared.targets::get
+        }
         val inline = config.enabled(PassIds.INLINE, 2)
         val passes = scalarPasses(observable)
         val foldClosedCalls = inline && canEvaluateConstantCalls(config)
@@ -155,17 +161,28 @@ internal object OptimizationPipeline {
         }
     }
 
-    /** Last common boundary, including legacy bodies, generated wrappers and macro functions. */
-    fun finish(cleanup: Boolean = true) {
+    /** Command text is the cache key because stage hooks can mutate commands in place. */
+    class LoweredCommands {
+        private val instructions = hashMapOf<String, MinecraftInstruction>()
+        fun lower(text: String): MinecraftInstruction = instructions.getOrPut(text) { MinecraftLowering.lower(text) }
+    }
+
+    /** Publish the region and native result rewrites that determine runtime dependencies. */
+    fun prepareRuntimeLink(): LoweredCommands = LoweredCommands().also { optimizeCommands(it, cleanup = false) }
+
+    /** Last common boundary, including bodies and commands added by initialization or stage hooks. */
+    fun finish(commands: LoweredCommands = LoweredCommands()) {
         emitPendingBodies()
+        optimizeCommands(commands, cleanup = true)
+    }
+
+    private fun optimizeCommands(commands: LoweredCommands, cleanup: Boolean) {
         // Local declarations are discovered first. One runtime target owns one command body.
         val functions = FunctionInventory.all().distinctBy { it.namespaceID.toString() }
         val config = Project.config.optimization
         val contextOptimization = !Project.config.debugInfo && config.enabled(PassIds.CONTEXTS)
-        // Run before the first publication boundary as well as final cleanup: library
-        // resources must contain the same optimized region graph as the consumer pack.
         val original = functions.associate { function -> function.namespaceID.toString() to
-            function.commands.map { MinecraftLowering.lower(it.analyze()) }
+            function.commands.map { commands.lower(it.analyze()) }
         }
         val lowered = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.DEAD)) {
             val descriptors = functions.mapNotNull { function ->
@@ -177,12 +194,14 @@ internal object OptimizationPipeline {
             DeadReferenceDescriptors.run(original, Project.macroFunction, descriptors)
         } else original
         val deadResults = !Project.config.debugInfo && config.enabled(PassIds.DEAD) && functions.any { it.nativeResultSlots.isNotEmpty() }
-        val independentCalls = if (deadResults) MinecraftFrameObservations(lowered).frameIndependentCalls() else emptySet()
+        val independentCalls = if (deadResults) MinecraftFrameObservations(lowered, lower = commands::lower)
+            .frameIndependentCalls() else emptySet()
         val inputs = functions.associate { function ->
             val id = function.namespaceID.toString()
             id to if (deadResults) DeadCommandResults.run(lowered.getValue(id), function.nativeResultSlots, independentCalls) else lowered.getValue(id)
         }
-        val fusion = if (contextOptimization) ContextRegionFusion.run(functions, inputs) else ContextFusionResult(inputs, Project.macroFunction.toMap())
+        val fusion = if (contextOptimization) ContextRegionFusion.run(functions, inputs, commands::lower)
+            else ContextFusionResult(inputs, Project.macroFunction.toMap())
         val regions = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS)) {
             val nativeProviders = FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)
             val copies = TemporaryCopies.module(fusion.functions, fusion.macros.values, scalarReturns(functions),
@@ -199,7 +218,7 @@ internal object OptimizationPipeline {
                 appendLine("after\n${regions.getValue(id).joinToString("\n") { it.render() }}")
             }
         }
-        if (contextOptimization) ContextRegionFusion.prune(functions, regions)
+        val pruned = contextOptimization && ContextRegionFusion.prune(functions, regions, commands::lower)
         val loopBodies = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.CONTROL))
             LoopReturns.inlineTerminalBranches(functions, regions, fusion.macros.values) else regions
         val forwarded = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS))
@@ -214,11 +233,11 @@ internal object OptimizationPipeline {
                 .mapTo(hashSetOf()) { it.namespaceID.toString() }
             LiteralTextCalls(forwarded, builders)
         } else null
-        val retained = Collections.newSetFromMap(IdentityHashMap<Function, Boolean>()).apply {
+        val retained = if (pruned || loopBodies.size < regions.size) Collections.newSetFromMap(IdentityHashMap<Function, Boolean>()).apply {
             addAll(FunctionInventory.all())
-        }
+        } else null
         for (function in functions) {
-            if (function !in retained) continue
+            if (retained != null && function !in retained) continue
             val body = framePlanned.getValue(function.namespaceID.toString())
             val input = textCalls?.run(body) ?: body
             val planned = if (cleanup && config.enabled(PassIds.FRAMES)) MinecraftFramePlanning.run(input,
@@ -242,7 +261,7 @@ internal object OptimizationPipeline {
             output.forEach { function.commands.add(annotatedCommands[it.render()] ?: Command(it.render())) }
         }
         Project.macroFunction.replaceAll { _, body ->
-            val ir = body.lines().map(MinecraftLowering::lower)
+            val ir = body.lines().map(commands::lower)
             (if (cleanup && Project.config.optimization.enabled(PassIds.COMMANDS)) MinecraftCleanup.run(ir) else ir).joinToString("\n") { it.render() }
         }
     }
@@ -272,8 +291,10 @@ internal object OptimizationPipeline {
 }
 
 /** Provisional lowering uses the same Minecraft cost classifier as emitted command IR. */
-internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>) : InlineCostEstimator {
-    private val targets = FunctionInventory.all().associateBy { it.declarationId }
+internal class TypedMinecraftCost(
+    private val functions: Map<SymbolId, TypedIR>,
+    private val targets: Map<SymbolId, Function> = emptyMap(),
+) : InlineCostEstimator {
     private val calls = functions.mapValues { (_, body) -> body.blocks.flatMap { block ->
         block.instructions.filterIsInstance<Instruction.Call>().map { it.declaration }
     } }

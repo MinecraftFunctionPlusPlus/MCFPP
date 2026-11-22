@@ -99,7 +99,7 @@ class RangeIRTest {
         for ((source, name) in listOf(
             """
                 func main(){
-                    var legacySelector = @s
+                    ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                     var bounds=1 ..
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
@@ -108,7 +108,7 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func main(){
-                    var legacySelector = @s
+                    ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                     var bounds=1.0 .. 2.0
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
@@ -117,7 +117,7 @@ class RangeIRTest {
             """.trimIndent() to "main",
             """
                 func iterate(bounds: range){
-                    var legacySelector = @s
+                    ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                     for(index:bounds){
                         /say fixture.invalid_range_iteration
                     }
@@ -137,11 +137,11 @@ class RangeIRTest {
     @Test fun legacyMaterializationAndIterationUseIndependentExactBounds() {
         MCFPPStringTest.readFromString("""
             func make(): range {
-                var legacySelector = @s
+                ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                 return 16777217 .. 16777218
             }
             func main(){
-                var legacySelector = @s
+                ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                 external first = 16777217
                 var bounds = first .. 16777218
                 var constantBounds = 16777217 .. 16777218

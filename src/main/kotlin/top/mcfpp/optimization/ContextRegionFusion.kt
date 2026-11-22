@@ -25,10 +25,11 @@ internal sealed interface ContextIR {
 internal class MinecraftFrameObservations(
     functions: Map<String, List<MinecraftInstruction>>,
     macros: Map<String, String> = Project.macroFunction,
+    lower: (String) -> MinecraftInstruction = MinecraftLowering::lower,
 ) {
     val macroLines = macros.mapValues { (_, body) -> body.lines() }
     val bodies = macroLines.mapKeys { "mcfpp:dynamic/${it.key}" }.mapValues { (_, lines) ->
-        lines.map { MinecraftLowering.lower(it.trimStart().removePrefix("$")) }
+        lines.map { lower(it.trimStart().removePrefix("$")) }
     } + functions
     private val calls = bodies.mapValues { (_, body) -> body.flatMap(ContextRegionFusion::calls) }
 
@@ -53,10 +54,11 @@ internal data class ContextFusionResult(
 )
 
 internal object ContextRegionFusion {
-    fun run(functions: List<Function>, input: Map<String, List<MinecraftInstruction>>): ContextFusionResult {
+    fun run(functions: List<Function>, input: Map<String, List<MinecraftInstruction>>,
+            lowerCommand: (String) -> MinecraftInstruction = MinecraftLowering::lower): ContextFusionResult {
         val regions = functions.mapNotNull { f -> f.contextRegion?.let { f.namespaceID.toString() to it } }.toMap()
         if (regions.isEmpty()) return ContextFusionResult(input, Project.macroFunction.toMap())
-        val observations = MinecraftFrameObservations(input)
+        val observations = MinecraftFrameObservations(input, lower = lowerCommand)
         val program = observations.bodies
         // A saved slot contains lexical frame depths. Keep every ancestor frame on a path
         // that can read one, including reads hidden in ordinary functions and macros.
@@ -143,8 +145,10 @@ internal object ContextRegionFusion {
     }
 
     /** Only explicitly marked compiler helpers may disappear. User functions remain roots. */
-    fun prune(functions: List<Function>, output: Map<String, List<MinecraftInstruction>>) {
+    fun prune(functions: List<Function>, output: Map<String, List<MinecraftInstruction>>,
+              lower: (String) -> MinecraftInstruction = MinecraftLowering::lower): Boolean {
         val candidates = functions.filter { it.contextGenerated }.associateBy { it.namespaceID.toString() }
+        if (candidates.isEmpty()) return false
         val live = functions.filterNot { it.contextGenerated }.mapTo(hashSetOf()) { it.namespaceID.toString() }
         val pending = ArrayDeque(live)
         // Include opaque references (macros, raw function commands and resource arguments).
@@ -164,7 +168,7 @@ internal object ContextRegionFusion {
         }
         val kept = candidates.filterKeys { it in live }
         val macroCalls = Project.macroFunction.mapKeys { "mcfpp:dynamic/${it.key}" }.mapValues { (_, body) ->
-            body.lines().flatMap { calls(MinecraftLowering.lower(it.trimStart().removePrefix("$"))) }
+            body.lines().flatMap { calls(lower(it.trimStart().removePrefix("$"))) }
         }
         functions.filterNot { it in removed }.forEach { f ->
             val visited = hashSetOf<String>()
@@ -178,11 +182,27 @@ internal object ContextRegionFusion {
             }
             output[f.namespaceID.toString()].orEmpty().flatMap(::calls).forEach(::connect)
         }
+        return removed.isNotEmpty()
     }
 }
 
 /** Remove unobserved native CommandResult payloads while retaining the native operation. */
 internal object DeadCommandResults {
+    private val temporaryPath = Regex("\\.temp_[0-9]+")
+
+    private fun mentioned(text: String, root: String): Boolean {
+        var start = text.indexOf(root)
+        while (start >= 0) {
+            val end = start + root.length
+            if (end == text.length) return true
+            val boundary = text[end]
+            if (boundary in ".[ \t\n\r\u000B\u000C" ||
+                end == text.lastIndex && boundary in "\u0085\u2028\u2029") return true
+            start = text.indexOf(root, start + 1)
+        }
+        return false
+    }
+
     fun run(input: List<MinecraftInstruction>, registered: Set<String>, frameIndependentCalls: Set<String>): List<MinecraftInstruction> {
         if (registered.isEmpty()) return input
         val roots = registered.toMutableSet()
@@ -190,12 +210,11 @@ internal object DeadCommandResults {
         fun source(i: MinecraftInstruction.Data): String? = if (i.operation == "modify" &&
             i.suffix.take(2) == listOf("set", "from") && i.suffix.size == 5) i.suffix.drop(2).joinToString(" ") else null
         fun temporary(i: MinecraftInstruction.Data) = i.target is MinecraftLocation.FrameSlot &&
-            Regex("\\.temp_[0-9]+").matches(i.target.path)
+            temporaryPath.matches(i.target.path)
         do {
             val changed = input.filterIsInstance<MinecraftInstruction.Data>().filter { temporary(it) && source(it) in roots }
                 .map(::address).let { roots.addAll(it) }
         } while (changed)
-        fun mentioned(text: String, root: String): Boolean = Regex(Regex.escape(root) + "(?=$|[.\\[\\s])").containsMatchIn(text)
         fun store(i: MinecraftInstruction): String? {
             if (i !is MinecraftInstruction.Execute) return null
             return registered.firstOrNull { root -> i.clauses == MinecraftLowering.tokens(

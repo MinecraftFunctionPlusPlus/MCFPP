@@ -74,6 +74,8 @@ object MinecraftLowering {
         if (start >= 0) tokens.add(text.substring(start))
         return tokens
     }
+    private val framePath = Regex("stack_frame\\[(\\d+)](.*)")
+
     fun lower(text: String): MinecraftInstruction {
         val t = tokens(text)
         if (text.trimStart().startsWith('#')) return MinecraftInstruction.Comment(text)
@@ -90,7 +92,7 @@ object MinecraftLowering {
         if (t.firstOrNull() == "function" && t.size >= 2) return MinecraftInstruction.Call(t[1], t.drop(2))
         if (t.take(3) == listOf("return", "run", "function") && t.size >= 4) return MinecraftInstruction.Call(t[3], t.drop(4), true)
         if (t.firstOrNull() == "data" && t.size >= 5 && t[2] in setOf("storage", "entity")) {
-            val frame = Regex("stack_frame\\[(\\d+)](.*)").matchEntire(t[4])
+            val frame = framePath.matchEntire(t[4])
             val location = if (t[2] == "storage" && t[3] == "mcfpp:system" && frame != null)
                 MinecraftLocation.FrameSlot(frame.groupValues[1].toInt(), frame.groupValues[2])
             else MinecraftLocation.Nbt(t[2], t[3], t[4])
@@ -102,6 +104,11 @@ object MinecraftLowering {
 
 /** Shared by actual Minecraft IR and the provisional typed-IR cost provider. */
 class MinecraftCostEstimator(val model: CommandCostModel) {
+    private companion object {
+        val macroArgument = Regex("\\$\\([^)]+\\)")
+        val entityUuid = Regex("[0-9a-fA-F-]{36}")
+    }
+
     fun cost(instructions: List<MinecraftInstruction>): Double {
         val macro = instructions.any { it.render().trimStart().startsWith('$') }
         return instructions.sumOf { instruction -> cost(instruction) +
@@ -113,7 +120,7 @@ class MinecraftCostEstimator(val model: CommandCostModel) {
         if (text.trimStart().startsWith('$')) {
             val plain = MinecraftLowering.lower(text.trimStart().drop(1))
             return cost(plain) + model.macroBase + text.length * model.macroCharacter +
-                Regex("\\$\\([^)]+\\)").findAll(text).count() * model.macroArgument
+                macroArgument.findAll(text).count() * model.macroArgument
         }
         if (instruction is MinecraftInstruction.Execute) return maxOf(locationCost(instruction.clauses), cost(instruction.body))
         if (instruction is MinecraftInstruction.Data) return when (val location = instruction.target) {
@@ -125,7 +132,7 @@ class MinecraftCostEstimator(val model: CommandCostModel) {
         return maxOf(model.command, locationCost(MinecraftLowering.tokens(text).takeIf { it.firstOrNull() != "say" }.orEmpty()))
     }
     private fun entityCost(target: String) = if (target.startsWith("@a") || target.startsWith("@p") || target.startsWith("@r") ||
-        !target.startsWith('@') && !Regex("[0-9a-fA-F-]{36}").matches(target)) model.playerNbt else model.entityNbt
+        !target.startsWith('@') && !entityUuid.matches(target)) model.playerNbt else model.entityNbt
     private fun locationCost(tokens: List<String>): Double {
         var cost = model.command
         for ((index, token) in tokens.withIndex()) {

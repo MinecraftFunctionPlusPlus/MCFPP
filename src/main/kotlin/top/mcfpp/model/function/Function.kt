@@ -164,9 +164,8 @@ open class Function : Member, FieldContainer, WithDocument {
 
     var context: FunctionContext = FunctionContext()
 
-    @Transient
-    var typedIR: top.mcfpp.analysis.TypedIR? = null
-
+    @Transient var typedIR: top.mcfpp.analysis.TypedIR? = null
+    @Transient internal var typedCallTargets: Map<top.mcfpp.analysis.SymbolId, Function> = emptyMap()
     @Transient var optimizedIR: top.mcfpp.analysis.TypedIR? = null
     @Transient internal var backendValid: Boolean? = null
     @Transient var optimizedScalar: Boolean = false
@@ -676,7 +675,6 @@ open class Function : Member, FieldContainer, WithDocument {
 
         /**
          * 向此函数的末尾添加一行注释。
-         *
          */
         @JvmStatic
         fun addComment(str: String, type: CommentLevel = CommentLevel.DEBUG) = emitFunctionComment(str, type)

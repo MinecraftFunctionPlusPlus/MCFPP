@@ -21,10 +21,11 @@ import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.*
 
-internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, graph: Map<SymbolId, TypedIR>, module: top.mcfpp.optimization.OptimizationPipeline.Module) {
+internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcfpp.optimization.OptimizationPipeline.Module) {
     val function = entry.function
     val lowering = entry.lowering
     val diagnostics = entry.diagnostics.toMutableList()
+    val graph = module.graph
     val ir = graph.getValue(function.declarationId)
     val evaluator = if (top.mcfpp.CompileSettings.foldIRConstants) PrimitiveEvaluation::binary else { _: String, _: CompilerValue, _: CompilerValue -> null }
     val facts = FlowAnalysis.analyze(ir, initial = lowering.initialFacts, evaluator = evaluator, canFoldBranch = { !lowering.runtime(it) },
@@ -114,7 +115,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, graph: Map<Symb
         function.optimizedRegisters = false
         function.optimizedStaticFrame = null
     }
-    val optimized = if (valid) top.mcfpp.optimization.OptimizationPipeline.optimize(function, ir, graph,
+    val optimized = if (valid) top.mcfpp.optimization.OptimizationPipeline.optimize(function, ir,
         lowering.initialFacts, lowering.exportedSymbols.map { it.id }.toSet(), module) else ir
     val foldGeneration = top.mcfpp.CompileSettings.foldIRConstants && Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.CONSTANTS)
     val generationFacts = if (optimized == ir && foldGeneration) facts else FlowAnalysis.analyze(optimized, initial = lowering.initialFacts,
@@ -130,7 +131,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, graph: Map<Symb
     val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
         lowering.debugSites, lowering.debugExits, lowering.contextBorrows, lowering.contextCallbacks)
     val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
-        requireNotNull(FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
+        requireNotNull(module.targets[id] ?: FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
     }
     backend.prepareLayout()
     if (valid) function.pendingBackend = { function.runInFunction { backend.generate() } }

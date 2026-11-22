@@ -21,7 +21,10 @@ class FileScope: SimpleLibScope(){
     var namespaceField: NamespaceScope
         get() = namespaceFieldSlot
             ?: throw UninitializedPropertyAccessException("lateinit property namespaceField has not been initialized")
-        set(value) { namespaceFieldSlot = value }
+        set(value) {
+            namespaceFieldSlot = value
+            accessible = null
+        }
 
     /** Slot identity only; namespace members are enrolled by the composing registration journal. */
     internal class NamespaceFieldCheckpoint internal constructor(
@@ -40,7 +43,10 @@ class FileScope: SimpleLibScope(){
         val original = namespaceFieldSlot
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<NamespaceScope, Boolean>())
         val elements = (retained + listOfNotNull(original)).filter { seen.add(it) }
-        return NamespaceFieldCheckpoint(elements, { namespaceFieldSlot = original }, {
+        return NamespaceFieldCheckpoint(elements, {
+            namespaceFieldSlot = original
+            accessible = null
+        }, {
             checkpointNamespaceField(elements)
         })
     }
@@ -59,8 +65,58 @@ class FileScope: SimpleLibScope(){
         (listOfNotNull(GlobalScope.localNamespaces[scope.identifier]?.scope,
             GlobalScope.libNamespaces[scope.identifier]?.scope, GlobalScope.stdNamespaces[scope.identifier]?.scope) + scope).distinct()
 
-    private fun accessibleScopes(): List<NamespaceScope> =
-        (declarations(namespaceField) + importField.values + importedNamespaceField.values.flatMap(::declarations)).distinct()
+    private var accessible: AccessibleScopes? = null
+
+    private class NamespaceLayers(val name: String) {
+        val local = GlobalScope.localNamespaces[name]
+        val library = GlobalScope.libNamespaces[name]
+        val standard = GlobalScope.stdNamespaces[name]
+
+        fun isCurrent(): Boolean = local === GlobalScope.localNamespaces[name] &&
+            library === GlobalScope.libNamespaces[name] && standard === GlobalScope.stdNamespaces[name]
+    }
+
+    private class AccessibleScopes(
+        val selected: List<NamespaceScope>,
+        val wildcard: List<NamespaceScope>,
+        val layers: List<NamespaceLayers>,
+        val scopes: List<NamespaceScope>,
+    ) {
+        val byNamespace = scopes.groupBy { it.identifier }.values
+    }
+
+    private fun sameScopes(current: Collection<NamespaceScope>, cached: List<NamespaceScope>): Boolean {
+        if (current.size != cached.size) return false
+        var index = 0
+        for (scope in current) if (scope !== cached[index++]) return false
+        return true
+    }
+
+    private fun resolvedScopes(): AccessibleScopes {
+        // The import maps are also edited through their collection views and by savepoints.
+        // Check their ordered scope identities and the current global namespace layers.
+        accessible?.let {
+            if (sameScopes(importField.values, it.selected) &&
+                sameScopes(importedNamespaceField.values, it.wildcard) && it.layers.all(NamespaceLayers::isCurrent)) return it
+        }
+        val selected = importField.values.toList()
+        val wildcard = importedNamespaceField.values.toList()
+        val layers = hashMapOf<String, NamespaceLayers>()
+        val scopes = linkedSetOf<NamespaceScope>()
+        fun append(scope: NamespaceScope) {
+            val layer = layers.getOrPut(scope.identifier) { NamespaceLayers(scope.identifier) }
+            layer.local?.let { scopes.add(it.scope) }
+            layer.library?.let { scopes.add(it.scope) }
+            layer.standard?.let { scopes.add(it.scope) }
+            scopes.add(scope)
+        }
+        append(namespaceField)
+        scopes.addAll(selected)
+        wildcard.forEach(::append)
+        return AccessibleScopes(selected, wildcard, layers.values.toList(), scopes.toList()).also { accessible = it }
+    }
+
+    private fun accessibleScopes(): List<NamespaceScope> = resolvedScopes().scopes
 
     private fun qualifiedScopes(namespace: String): List<NamespaceScope> =
         if (namespaceField.identifier == namespace) declarations(namespaceField)
@@ -119,10 +175,16 @@ class FileScope: SimpleLibScope(){
         return top.mcfpp.model.function.ParameterMatcher.selectTypes(getAccessibleFunctionCandidates(key), key, normalArgs)
     }
 
-    fun getAccessibleFunctionCandidates(key: String): List<Function> = accessibleScopes().groupBy { it.identifier }
-        .values.flatMap { scopes -> scopes.firstNotNullOfOrNull { scope ->
-            scope.getFunctionCandidates(key).takeIf { it.isNotEmpty() }
-        }.orEmpty() }
+    fun getAccessibleFunctionCandidates(key: String): List<Function> = buildList {
+        for (scopes in resolvedScopes().byNamespace) {
+            for (scope in scopes) {
+                val candidates = scope.getFunctionCandidates(key)
+                if (candidates.isEmpty()) continue
+                addAll(candidates)
+                break
+            }
+        }
+    }
 
      fun getAccessibleFunction(namespace:String, key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function {
          val candidates=qualifiedScopes(namespace).firstNotNullOfOrNull { scope ->

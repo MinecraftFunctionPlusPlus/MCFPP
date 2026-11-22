@@ -24,6 +24,9 @@ import kotlin.io.path.Path
 import kotlin.io.path.absolutePathString
 
 object MCFPPStringTest {
+    // A standalone type expression is compile-time metadata. Legacy visits it without
+    // emitting runtime commands or allocating a frame slot, and TypedIR has no type-value operand.
+    const val LEGACY_TYPE_EXPRESSION = "int"
     private fun applyLegacyTestArgs(args: Array<String>) {
         for (arg in args) {
             when {

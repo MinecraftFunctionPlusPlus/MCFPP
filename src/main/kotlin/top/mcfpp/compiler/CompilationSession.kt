@@ -7,7 +7,7 @@ import top.mcfpp.util.LogLevel
 /** An isolated compiler context that closes its library handles and restores the caller's context. */
 class CompilationSession private constructor(
     private val state: CompilerState,
-    private val previous: CompilerState,
+    private val previous: CompilerState?,
 ) : AutoCloseable {
     private val owner = Thread.currentThread()
     private var closed = false
@@ -31,27 +31,31 @@ class CompilationSession private constructor(
         try {
             Project.closeCompilation()
         } finally {
-            threadState.set(previous)
+            restore(previous)
         }
     }
 
     companion object {
-        private val threadState = ThreadLocal.withInitial(::CompilerState)
-        internal val currentState: CompilerState get() = threadState.get()
+        private val threadState = ThreadLocal<CompilerState>()
+        internal val currentState: CompilerState get() = threadState.get() ?: CompilerState().also(threadState::set)
+
+        private fun restore(previous: CompilerState?) {
+            if (previous == null) threadState.remove() else threadState.set(previous)
+        }
 
         /** Binds the state of an externally serialized compiler instance for one call. */
         internal fun <T> withState(state: CompilerState, block: () -> T): T {
-            val caller = currentState
+            val caller = threadState.get()
             threadState.set(state)
             return try {
                 block()
             } finally {
-                threadState.set(caller)
+                restore(caller)
             }
         }
 
         fun open(logLevel: LogLevel = LogLevel.INFO): CompilationSession {
-            val previous = currentState
+            val previous = threadState.get()
             val state = CompilerState().also { it.diagnostics.level = logLevel }
             return CompilationSession(state, previous).also { threadState.set(state) }
         }

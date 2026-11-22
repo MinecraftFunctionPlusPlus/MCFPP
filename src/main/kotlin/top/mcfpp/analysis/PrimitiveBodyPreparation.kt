@@ -13,7 +13,7 @@ import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.SpecializationPolicy
 import top.mcfpp.model.scope.FileScope
-import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.type.*
 import top.mcfpp.core.lang.ref.ReferenceReadCallbacks
 
@@ -28,6 +28,7 @@ internal data class PrimitiveGenericBody(val prototype: GenericFunction, val key
 internal data class ReferenceCapture(val name: String, val parameterName: String, val type: MCFPPType)
 internal data class ReferenceCallback(val target: Function, val captures: List<ReferenceCapture>)
 internal data class PrimitivePreparation(val entries: List<PreparedPrimitiveBody>, val graph: Map<SymbolId, TypedIR>,
+                               val effects: Map<SymbolId, Effect>, val module: OptimizationPipeline.Module,
                                val genericBodies: List<PrimitiveGenericBody>, val referenceCallbacks: List<Function>)
 
 internal class PrimitivePreparedBodies {
@@ -121,8 +122,31 @@ internal class PrimitivePreparedBodies {
 internal data class PrimitiveInitializerFields(val expressions: LinkedHashMap<String, Parser.ExpressionContext>,
                                      val declared: Map<String, MCFPPType>, val file: FileScope?)
 
-internal fun primitiveFunctions(): List<Function> = (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
-    .flatMap { it.scope.functions.values.flatten() }.flatMap { listOf(it) + it.compiledFunctions.values }
+/** Follow the bound targets of each body, including member and specialization identities. */
+internal fun reachableTypedBodies(
+    roots: Map<SymbolId, TypedIR>,
+    targets: MutableMap<SymbolId, Function>,
+): Map<SymbolId, TypedIR> {
+    val graph = LinkedHashMap(roots)
+    val pending = ArrayDeque(roots.values)
+    while (pending.isNotEmpty()) {
+        val body = pending.removeFirst()
+        for (block in body.blocks) for (instruction in block.instructions) {
+            val id = when (instruction) {
+                is Instruction.Call -> instruction.declaration
+                is Instruction.ReferenceRead -> instruction.callback
+                else -> continue
+            }
+            if (id in graph) continue
+            val callee = targets[id] ?: continue
+            val ir = callee.typedIR ?: continue
+            graph[id] = ir
+            targets.putAll(callee.typedCallTargets)
+            pending.addLast(ir)
+        }
+    }
+    return graph
+}
 
 private fun lower(context: Parser.CurlBlockContext, lowering: PrimitiveLowering): List<String> {
     context.statement().forEach(lowering::statement)
@@ -175,18 +199,21 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
     }
     discover(root)
     if (root.declarationId !in prepared) throw unsupported[root.declarationId] ?: PrimitiveUnsupported(Fallback.BODY_UNAVAILABLE, context)
-    fun moduleBodies(): Map<SymbolId, TypedIR> {
-        val known = primitiveFunctions().asSequence() + prepared.values.asSequence().flatMap { it.lowering.calls.values.asSequence() }
-        return known.mapNotNull { function -> function.typedIR?.let { function.declarationId to it } }.toMap() +
-            prepared.mapValues { it.value.lowering.finish() }
-    }
+    var raw = prepared.mapValues { it.value.lowering.finish() }
     var graph: Map<SymbolId, TypedIR>
+    var effects: Map<SymbolId, Effect>
+    var summarize: (Instruction.Call, List<FlowAnalysis.Snapshot>) -> ReturnTypeAnalysis.Summary
+    val targets = linkedMapOf<SymbolId, Function>()
     while (true) {
-        graph = moduleBodies()
-        val effects = EffectAnalysis.analyze(graph)
-        graph = graph.mapValues { (_, ir) -> EffectAnalysis.bind(ir, graph, effects) }
-        val summarize = ReturnTypeAnalysis.summarizer(graph)
-        val before = prepared.mapValues { it.value.lowering.finish() }
+        targets.clear()
+        for ((id, entry) in prepared) {
+            targets[id] = entry.function
+            targets.putAll(entry.lowering.calls)
+        }
+        val module = reachableTypedBodies(raw, targets)
+        effects = EffectAnalysis.analyze(module)
+        graph = module.mapValues { (_, ir) -> EffectAnalysis.bind(ir, module, effects) }
+        summarize = ReturnTypeAnalysis.summarizer(graph)
         for ((id, entry) in prepared.toMap()) {
             val draft = entry.lowering
             val binding = FlowAnalysis.analyze(graph.getValue(id), initial = draft.initialFacts, evaluator = PrimitiveEvaluation::binary,
@@ -212,11 +239,10 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
         }
         if (root.declarationId !in prepared) throw unsupported.getValue(root.declarationId)
         prepared.values.toList().flatMap { it.lowering.calls.values }.forEach(::discover)
-        if (before == prepared.mapValues { it.value.lowering.finish() }) break
+        val next = prepared.mapValues { it.value.lowering.finish() }
+        if (raw == next) break
+        raw = next
     }
-    graph = moduleBodies()
-    val effects = EffectAnalysis.analyze(graph)
-    graph = graph.mapValues { (_, ir) -> EffectAnalysis.bind(ir, graph, effects) }
     val reachable = hashSetOf<SymbolId>()
     val pending = ArrayDeque<SymbolId>().apply { add(root.declarationId) }
     while (pending.isNotEmpty()) {
@@ -240,12 +266,12 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
         } })
         throw PrimitiveUnsupported(Fallback.UNSUPPORTED_CALL, context)
     val referenceCallbacks = preparedBodies.reachableReferenceCallbacks(reachable)
+    val module = OptimizationPipeline.Module(graph, targets, summarize)
     if (referenceCallbacks.isNotEmpty()) {
-        val program = top.mcfpp.optimization.ProgramAnalysis(graph)
         // The result register stays live throughout this synchronous callback.
         if (referenceCallbacks.any { target ->
-                program.effects[target.declarationId]?.let { it.unknown || it.mayReenter } != false
+                module.program.effects[target.declarationId]?.let { it.unknown || it.mayReenter } != false
             }) throw PrimitiveUnsupported(Fallback.LAMBDA_CALL, context)
     }
-    return PrimitivePreparation(entries, graph, specializations, referenceCallbacks)
+    return PrimitivePreparation(entries, graph, effects, module, specializations, referenceCallbacks)
 }

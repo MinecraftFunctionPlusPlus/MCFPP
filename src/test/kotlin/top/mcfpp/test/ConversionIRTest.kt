@@ -135,7 +135,7 @@ class ConversionIRTest {
                 func narrow(value: int): short { return toShort(value); }
                 func narrowByte(value: int): byte { return toByte(value); }
                 func main(){
-                    ${if (legacy) "var legacySelector = @s" else ""}
+                    ${if (legacy) MCFPPStringTest.LEGACY_TYPE_EXPRESSION else ""}
                     var small = narrow(65535)
                     var tiny = narrowByte(128)
                     external result = toInt(small) + toInt(tiny)

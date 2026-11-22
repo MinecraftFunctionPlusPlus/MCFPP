@@ -68,7 +68,9 @@ internal object StoragePathEncoding {
         return { emit(Commands.dataSetFrom(destination, path)) }
     }
 
-    fun quotedKey(key: String) = if (key.matches(Regex("[A-Za-z0-9_+-]+"))) key
+    fun quotedKey(key: String) = if (key.isNotEmpty() && key.all {
+        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '+' || it == '-'
+    }) key
         else top.mcfpp.backend.NbtEncoding.snbt(top.mcfpp.nbt.tags.primitive.StringTag(key))
 
     fun encodeTo(path: NBTPath, source: Var<*>) = encodeTo(path, source, localReference = false)

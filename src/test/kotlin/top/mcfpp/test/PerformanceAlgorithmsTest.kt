@@ -1,6 +1,10 @@
 package top.mcfpp.test
 
 import top.mcfpp.analysis.*
+import top.mcfpp.library.api.LibraryStagingIndex
+import top.mcfpp.library.api.close
+import top.mcfpp.library.api.refreshNominalViews
+import top.mcfpp.library.api.rememberType
 import top.mcfpp.library.format.TypeTableCodec
 import top.mcfpp.library.format.LibraryBinaryReader
 import top.mcfpp.library.format.LibraryBinaryWriter
@@ -33,21 +37,22 @@ class PerformanceAlgorithmsTest {
         val a = DataTemplate("parentA", "audit")
         val b = DataTemplate("parentB", "audit")
         val c = DataTemplate("parentC", "audit")
-        top.mcfpp.library.api.LibraryImportSession().use { session ->
-            val remember = session.javaClass.getDeclaredMethod("rememberType", top.mcfpp.type.MCFPPType::class.java).apply { isAccessible = true }
-            val refresh = session.javaClass.getDeclaredMethod("refreshNominalViews", DataTemplate::class.java).apply { isAccessible = true }
+        val index = LibraryStagingIndex(LibraryCompatibility())
+        try {
             val ta = a.getType()
-            remember.invoke(session, ta)
-            remember.invoke(session, unrelated.getType())
+            index.rememberType(ta)
+            index.rememberType(unrelated.getType())
             a.parent.add(b)
-            refresh.invoke(session, a)
+            index.refreshNominalViews(a)
             val nestedB = ta.parentType.filterIsInstance<MCFPPDataTemplateType>().single()
             assertTrue(nestedB.parentType.none { it.typeId == c.nominalIdentity })
             val before = unrelatedReads
             b.parent.add(c)
-            refresh.invoke(session, b)
+            index.refreshNominalViews(b)
             assertTrue(nestedB.parentType.any { it.typeId == c.nominalIdentity })
             assertEquals(before, unrelatedReads)
+        } finally {
+            index.close()
         }
     }
 

@@ -55,7 +55,8 @@ internal class PrimitiveBackend(
             if (template.constructors.any(::containsFunction) || template.scope.functions.values.flatten().any(::containsFunction)) return true
             return template is top.mcfpp.model.compound.GenericDataTemplate && template.compiledTemplates.values.any(::contains)
         }
-        val helperScope = (if (function.bodyHandle != null) function.declarationFile?.namespace?.scope else null) ?: (
+        val helperScope = (if (function.bodyHandle != null) function.declarationFile?.namespace?.scope else null)
+            ?: GlobalScope.getNamespace(function.namespace)?.scope ?: (
             GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values
         ).firstOrNull { namespace ->
             var found = namespace.scope.functions.values.flatten().any(::containsFunction)

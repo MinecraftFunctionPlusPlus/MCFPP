@@ -164,7 +164,7 @@ class ConstructorExecutionTest {
     @Test fun calledDynamicBranchesLeaveTheirFramesForWritebackAndEntryReturnsPopOnce() {
         val main = compile("""
             func choose(value: int): int {
-                var ignored = 6/value
+                ${MCFPPStringTest.LEGACY_TYPE_EXPRESSION}
                 if(value > 0){ return value + 1; }
                 return 0
             }

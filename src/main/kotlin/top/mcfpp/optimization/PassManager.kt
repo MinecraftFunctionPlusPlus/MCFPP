@@ -37,10 +37,12 @@ class PassContext(
     val trace: (String, TypedIR, TypedIR) -> Unit = { _, _, _ -> },
 ) {
     private val summarize by lazy { ReturnTypeAnalysis.summarizer(module) }
+    internal var callSummary: ((Instruction.Call, List<FlowAnalysis.Snapshot>) -> ReturnTypeAnalysis.Summary)? = null
+    internal var resolveTarget: ((SymbolId) -> top.mcfpp.model.function.Function?)? = null
     fun flow(ir: TypedIR): FlowAnalysis.Result = analyses.get(AnalysisKind.FLOW, ir) {
         FlowAnalysis.analyze(ir, initial, PrimitiveEvaluation::binary,
             canFoldBranch = { it !is ValueRef.Result || it.instruction !in ir.runtimeValues },
-            callSummary = summarize,
+            callSummary = callSummary ?: summarize,
             declarations = ir.declarations, boundTypes = ir.boundTypes)
     }
 }
@@ -51,7 +53,7 @@ class PassManager(private val passes: List<FunctionPass>) {
         do {
             val before = ir
             ir = run(ir, context)
-        } while (ir != before)
+        } while (ir !== before && ir != before)
         return ir
     }
 
@@ -59,7 +61,7 @@ class PassManager(private val passes: List<FunctionPass>) {
         var ir = input
         for (pass in passes) if (context.config.enabled(pass.id)) {
             val next = pass.run(ir, context)
-            val changed = next != ir
+            val changed = next !== ir && next != ir
             if (changed) context.analyses.invalidate(pass.invalidates)
             context.trace(pass.id, ir, next)
             // Preserve the owner of cached analyses when a pass only rebuilt equal containers.
@@ -80,15 +82,6 @@ class ModulePassManager(private val passes: List<ModulePass>) {
             }
         }
         return module
-    }
-}
-
-internal object BindCallEffects : ModulePass {
-    override val id = "bind-call-effects"
-    override val requires = setOf(AnalysisKind.CALL_GRAPH, AnalysisKind.EFFECTS)
-    override fun run(module: Map<SymbolId, TypedIR>, context: PassContext): Map<SymbolId, TypedIR> {
-        val effects = context.analyses.get(AnalysisKind.EFFECTS, module) { EffectAnalysis.analyze(module) }
-        return module.mapValues { (_, ir) -> EffectAnalysis.bind(ir, module, effects) }
     }
 }
 
