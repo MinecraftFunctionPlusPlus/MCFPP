@@ -1,9 +1,11 @@
 package top.mcfpp.test
 
 import top.mcfpp.Project
+import top.mcfpp.analysis.Instruction
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import java.nio.file.Files
@@ -139,7 +141,9 @@ class DataInheritanceConstructionTest {
 
     @Test fun exportedFactoriesContainExplicitParentCallsAndReturnSlots() {
         val output = Files.createTempDirectory("mcfpp-factory-parent-export-")
+        val optimization = Project.config.optimization
         try {
+            Project.config.optimization = optimization.copy(disabledPasses = optimization.disabledPasses + PassIds.INLINE)
             val main = compile("""
                 data Parent {
                     var value: int
@@ -155,6 +159,8 @@ class DataInheritanceConstructionTest {
             """, output)
             val parent = template("Parent").factories.single()
             val child = template("Child").factories.single()
+            val calls = requireNotNull(child.typedIR).blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>()
+            assertEquals(listOf(parent.declarationId), calls.map { it.declaration })
             val functions = output.resolve("debug/data/default.test/function")
             val parentFile = functions.resolve("${parent.namespaceID.identifier}.mcfunction")
             val childFile = functions.resolve("${child.namespaceID.identifier}.mcfunction")
@@ -166,6 +172,7 @@ class DataInheritanceConstructionTest {
             assertEquals(5, machine.read(main.scope.getVar("result") as MCInt))
             assertEquals(listOf("parent"), machine.messages)
         } finally {
+            Project.config.optimization = optimization
             output.toFile().deleteRecursively()
         }
     }

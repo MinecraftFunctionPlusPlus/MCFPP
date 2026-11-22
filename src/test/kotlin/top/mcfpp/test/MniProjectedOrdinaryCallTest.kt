@@ -18,6 +18,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionParam
 import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.*
 import kotlin.test.*
@@ -202,6 +203,7 @@ class MniProjectedOrdinaryCallTest {
             return bridge to commit
         }
         fun execute(initial: List<String> = emptyList()): ScoreCommandExecutor {
+            OptimizationPipeline.emitPendingBodies()
             val all = (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
                 .flatMap { it.scope.functions.values.flatten() }
             val functions = linkedMapOf<String, List<String>>()

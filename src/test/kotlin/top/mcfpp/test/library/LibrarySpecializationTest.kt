@@ -19,6 +19,7 @@ import top.mcfpp.model.compound.*
 import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.*
 import kotlin.test.*
@@ -174,6 +175,7 @@ class LibrarySpecializationTest {
             assertSame(generic.bodyHandle, compiled.bodyHandle)
             assertSame(default.defaultBodyHandle, compiled.normalParams.single().defaultBodyHandle)
             assertEquals(MCFPPBaseType.Int, compiled.returnType)
+            OptimizationPipeline.emitPendingBodies()
             val functions = (listOf(caller) + generic.compiledFunctions.values + generic.compiledFunctions.values.flatMap { it.compiledFunctions.values })
                 .associate { it.namespaceID.toString() to it.commands.analyzeAll() }
             val executor = ScoreCommandExecutor(listOf(Commands.stackIn().analyze()) + caller.commands.analyzeAll() + Commands.stackOut().analyze(), functions)

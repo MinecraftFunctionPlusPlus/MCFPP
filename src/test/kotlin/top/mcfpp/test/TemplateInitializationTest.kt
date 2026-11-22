@@ -181,8 +181,10 @@ class TemplateInitializationTest {
             import fixture.defaults:*
             func seed(): int { return 9; }
             func main(){
-                external first = add<int>(1)
-                external second = add<int>(2)
+                external one = 1
+                external two = 2
+                external first = add<int>(one)
+                external second = add<int>(two)
             }
         """, output)
         val restored = GlobalScope.libNamespaces.getValue("fixture.defaults").scope.functions.getValue("add").single()
