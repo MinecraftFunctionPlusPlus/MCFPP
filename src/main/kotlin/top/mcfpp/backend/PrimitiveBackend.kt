@@ -424,6 +424,8 @@ internal class PrimitiveBackend(
             val known = constant(value)
             when {
                 value.type == bool -> command.build("score ${score(value)} matches 1", false)
+                value is ValueRef.Constant && PrimitiveTypes.closedCommandOperand(types[value.type]) ->
+                    command.build(closedCommandValue(types.getValue(value.type), value, "command_literal").toCommandPart(), false)
                 known != null && !runtime(value) -> command.build(
                     StorageAccess.literal(types.getValue(value.type), known, types = types).toCommandPart(), false)
                 else -> {
@@ -788,10 +790,9 @@ internal class PrimitiveBackend(
             readonly[parameter.identifier] = requireNotNull(StorageAccess.freezeReadonly(literal, parameter.identifier))
         }
         fun argument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
-            if (type == MCFPPBaseType.Pos3 || type is top.mcfpp.type.MCFPPEntityType) {
+            if (PrimitiveTypes.closedCommandOperand(type)) {
                 check(value is ValueRef.Constant) { "A compile-time command operand requires a complete snapshot" }
-                val snapshot = CompilerValue.Typed(type.typeId, value.value)
-                return requireNotNull(StorageAccess.restore(type, snapshot, name, types))
+                return closedCommandValue(type, value, name)
             }
             val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
             val known = constant(value)
@@ -834,6 +835,9 @@ internal class PrimitiveBackend(
         if (resultPath != null) bindCallResult(instruction, resultPath)
         return true
     }
+
+    private fun closedCommandValue(type: MCFPPType, value: ValueRef.Constant, name: String): Var<*> =
+        requireNotNull(StorageAccess.restore(type, CompilerValue.Typed(type.typeId, value.value), name, types))
 
     private fun bindCallResult(instruction: Instruction.Call, location: NBTPath) {
         val result = requireNotNull(instruction.result)

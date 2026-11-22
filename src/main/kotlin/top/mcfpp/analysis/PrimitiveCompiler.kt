@@ -1260,13 +1260,12 @@ object PrimitiveCompiler {
                     if (interpolation == null) {
                         part.append(content.OrgCommandText().text)
                     } else {
-                        if (arguments.isEmpty() && !part.toString().trimStart().startsWith("say ") &&
-                            !EffectAnalysis.fixedExternalScorePrefix(part.toString()))
-                            unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
                         text.add(part.toString())
                         part.clear()
-                        val value = boundValue(expression(interpolation.expression()))
-                        if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any))
+                        val value = closedCommandLiteral(interpolation.expression())
+                            ?: boundValue(expression(interpolation.expression()))
+                        if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any) &&
+                            !(value is ValueRef.Constant && PrimitiveTypes.closedCommandOperand(types[value.type])))
                             unsupported(Fallback.RAW_COMMAND_INTERPOLATION, interpolation)
                         arguments.add(value)
                     }
@@ -1274,7 +1273,7 @@ object PrimitiveCompiler {
                 text.add(part.toString().trimEnd())
                 text[0] = text[0].trimStart()
                 if (arguments.isNotEmpty() && !text[0].startsWith("say ") &&
-                    !EffectAnalysis.fixedExternalScoreArgument(text, arguments))
+                    !EffectAnalysis.fixedExternalScoreArgument(text, arguments) && arguments.any { it !is ValueRef.Constant })
                     unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
                 if (loops.isNotEmpty() && rawLoopControl(text, arguments, it)) return
                 val instruction = Instruction.RawCommand(text, arguments)
@@ -1806,12 +1805,19 @@ object PrimitiveCompiler {
         }
 
         private fun teleportOperand(argument: Parser.ExpressionContext, index: Int): ValueRef.Constant? {
-            var syntax: ParserRuleContext = argument
-            while (syntax !is Parser.ValueContext) {
-                syntax = syntax.children?.singleOrNull() as? ParserRuleContext ?: return null
-            }
+            val syntax = singleExpression<Parser.ValueContext>(argument) ?: return null
             val expectedLiteral = if (index == 0) syntax.TargetSelector() != null else syntax.coordinate() != null
             if (!expectedLiteral) return null
+            return commandLiteral(syntax)
+        }
+
+        private fun closedCommandLiteral(argument: Parser.ExpressionContext): ValueRef.Constant? {
+            val syntax = singleExpression<Parser.ValueContext>(argument) ?: return null
+            if (syntax.TargetSelector() == null && syntax.coordinate() == null) return null
+            return commandLiteral(syntax)
+        }
+
+        private fun commandLiteral(syntax: Parser.ValueContext): ValueRef.Constant? {
             val bound = DeclarationBinding(function, emptyMap()).value(syntax)
             val constant = bound.constant as? CompilerValue.Typed ?: return null
             types[bound.type.typeId] = bound.type

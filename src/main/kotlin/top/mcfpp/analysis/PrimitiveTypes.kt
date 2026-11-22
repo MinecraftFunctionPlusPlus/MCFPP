@@ -20,6 +20,8 @@ internal object PrimitiveTypes {
     private val commandTypes = setOf(int, bool, float, MCFPPBaseType.String.typeId, MCFPPNBTType.Byte.typeId,
         MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
     fun commandArgument(type: TypeId) = type in commandTypes
+    fun closedCommandOperand(type: MCFPPType?): Boolean =
+        type is MCFPPEntityType || type == MCFPPBaseType.Pos2 || type == MCFPPBaseType.Pos3
 
     fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashMapOf(), 0)
 

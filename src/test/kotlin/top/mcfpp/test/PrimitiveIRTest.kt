@@ -18,6 +18,22 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun closedCommandOperandsUseTheirMinecraftSpelling() {
+        MCFPPStringTest.readFromString("""
+            func main() {
+                /execute as ${'$'}{@a} positioned ${'$'}{~ ~1 ~} run say closed
+                /scoreboard objectives add result dummy
+                /scoreboard players set sample result ${'$'}{7}
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val commands = main.commands.analyzeAll()
+        assertTrue(commands.any { it.startsWith("execute as @a positioned ") && it.endsWith(" run say closed") }, commands.toString())
+        assertTrue(commands.any { it == "scoreboard players set sample result 7" }, commands.toString())
+    }
+
     @Test fun typedScoreboardObjectivesPreserveTheNativeCommands() {
         MCFPPStringTest.readFromString("""
             import mcfpp.minecraft:*

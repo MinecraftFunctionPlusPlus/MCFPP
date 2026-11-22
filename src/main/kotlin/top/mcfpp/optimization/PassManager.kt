@@ -147,7 +147,8 @@ internal object IRVerifier {
             }
             for (command in block.instructions.filterIsInstance<Instruction.RawCommand>()) {
                 require(command.text.size == command.arguments.size + 1 &&
-                    command.arguments.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {
+                    command.arguments.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) ||
+                        it is ValueRef.Constant && top.mcfpp.analysis.PrimitiveTypes.closedCommandOperand(ir.boundTypes[it.type]) }) {
                     "Invalid raw command interpolation"
                 }
             }
