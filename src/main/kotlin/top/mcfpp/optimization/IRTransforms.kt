@@ -34,6 +34,7 @@ internal open class IRTransform {
         is Instruction.Elvis -> i.copy(result = result(i.result), source = place(i.source), place = place(i.place))
         is Instruction.View -> i.copy(result = result(i.result), value = ref(i.value) as ValueRef.TypedView)
         is Instruction.Construct -> i.copy(result = result(i.result), place = place(i.place), parts = i.parts.mapValues { ref(it.value) })
+        is Instruction.ReferenceWrite -> i.copy(reference = ref(i.reference), value = ref(i.value))
         is Instruction.Call -> i.copy(result = i.result?.let(::result), arguments = i.arguments.map(::ref),
             effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place), receiver = i.receiver?.let(::ref),
             receiverDestination = i.receiverDestination?.let(::place))

@@ -789,51 +789,67 @@ internal class PrimitiveBackend(
             val literal = StorageAccess.literal(parameter.type, value.value, types = types)
             readonly[parameter.identifier] = requireNotNull(StorageAccess.freezeReadonly(literal, parameter.identifier))
         }
-        fun argument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
-            if (PrimitiveTypes.closedCommandOperand(type)) {
-                check(value is ValueRef.Constant) { "A compile-time command operand requires a complete snapshot" }
-                return closedCommandValue(type, value, name)
-            }
-            val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
-            val known = constant(value)
-            if (known != null && !runtime(value)) {
-                StorageAccess.initializeLiteral(adapter, known, types)
-            } else {
-                adapter.nbtPath = internal(name)
-                encode(adapter.nbtPath, value)
-                StorageAccess.publishNbt(adapter)
-                if (type == top.mcfpp.type.MCFPPScoreRefType && value is ValueRef.Result)
-                    facts.values[blockId to value.instruction]?.reference?.let { reference ->
-                        val binding = StorageAccess.ensure(adapter)
-                        val fact = requireNotNull(binding.data.facts.read(binding.place))
-                        binding.data.facts.refine(binding.place, fact.copy(reference = reference))
-                    }
-            }
-            return adapter
-        }
-        val receiver = instruction.receiver?.let { argument(target.caller, it, "native_receiver_$id") }
+        val receiver = instruction.receiver?.let { nativeArgument(target.caller, it, "native_receiver_$id") }
         val arguments = linkedMapOf<String, Var<*>>()
         target.normalParams.zip(instruction.arguments).forEach { (parameter, value) ->
-            arguments[parameter.identifier] = argument(parameter.type, value, "native_arg_${id}_${parameter.identifier}")
+            arguments[parameter.identifier] = nativeArgument(parameter.type, value, "native_arg_${id}_${parameter.identifier}")
         }
         val resultPath = instruction.result?.let { internal("native_result_$id") }
-        val destination = destinations.getValue(blockId)
-        val previousCommands = destination.commands
         val errors = Project.errorCount
-        destination.commands = commands
-        try {
-            val result = destination.runInFunction {
-                val returned = invocationTarget.invokeCompleteArguments(readonly, arguments, receiver)
-                if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
-                returned
-            }
-            if (result.isError || Project.errorCount != errors) return false
-        } finally {
-            destination.commands = previousCommands
+        val result = emitInDestination {
+            val returned = invocationTarget.invokeCompleteArguments(readonly, arguments, receiver)
+            if (resultPath != null && !returned.isError) StorageAccess.encodeTo(resultPath, returned)
+            returned
         }
+        if (result.isError || Project.errorCount != errors) return false
         if (instruction.effect == Effect.Unknown) constants.clear()
         if (resultPath != null) bindCallResult(instruction, resultPath)
         return true
+    }
+
+    private fun nativeArgument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
+        if (PrimitiveTypes.closedCommandOperand(type)) {
+            check(value is ValueRef.Constant) { "A compile-time command operand requires a complete snapshot" }
+            return closedCommandValue(type, value, name)
+        }
+        val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
+        val known = constant(value)
+        if (known != null && !runtime(value)) {
+            StorageAccess.initializeLiteral(adapter, known, types)
+        } else {
+            adapter.nbtPath = internal(name)
+            encode(adapter.nbtPath, value)
+            StorageAccess.publishNbt(adapter)
+            if (type is top.mcfpp.type.MCFPPReferenceType && value is ValueRef.Result)
+                facts.values[blockId to value.instruction]?.reference?.let { reference ->
+                    val binding = StorageAccess.ensure(adapter)
+                    val fact = requireNotNull(binding.data.facts.read(binding.place))
+                    binding.data.facts.refine(binding.place, fact.copy(reference = reference))
+                }
+        }
+        return adapter
+    }
+
+    private fun emitReferenceWrite(instruction: Instruction.ReferenceWrite): Boolean {
+        val id = callNumber++
+        val type = types.getValue(instruction.reference.type) as top.mcfpp.type.MCFPPReferenceType
+        val reference = nativeArgument(type, instruction.reference, "reference_write_$id")
+        val value = nativeArgument(type.valueType, instruction.value, "reference_value_$id")
+        val errors = Project.errorCount
+        val result = emitInDestination { top.mcfpp.core.lang.ref.ReferenceAccess.set(reference, value) }
+        constants.clear()
+        return !result.isError && Project.errorCount == errors
+    }
+
+    private fun <T> emitInDestination(action: () -> T): T {
+        val destination = destinations.getValue(blockId)
+        val previousCommands = destination.commands
+        destination.commands = commands
+        return try {
+            destination.runInFunction(action)
+        } finally {
+            destination.commands = previousCommands
+        }
     }
 
     private fun closedCommandValue(type: MCFPPType, value: ValueRef.Constant, name: String): Var<*> =
@@ -892,7 +908,7 @@ internal class PrimitiveBackend(
         if (reachable.any { block -> block.terminator is Terminator.ScoreBranch ||
                 block.instructions.any {
                     it is Instruction.RawCommand && (it.effect == Effect.Unknown || Project.config.debugInfo) ||
-                        it is Instruction.Call && it.effect == Effect.Unknown
+                        it is Instruction.Call && it.effect == Effect.Unknown || it is Instruction.ReferenceWrite
                 } }) {
             // Source commands can observe physical registers.
             storagePlaces.addAll(symbols.values.map { Place(it.id) })
@@ -989,7 +1005,7 @@ internal class PrimitiveBackend(
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
                 it is Instruction.Call && callUsesScratch(it, candidate.id) ||
-                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
+                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert || it is Instruction.ReferenceWrite ||
                 it is Instruction.StaticRead || it is Instruction.StaticWrite ||
                 it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() &&
@@ -1132,6 +1148,10 @@ internal class PrimitiveBackend(
                 is Instruction.TextStyleRead -> readTextStyle(instruction)
                 is Instruction.Elvis -> elvis(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)
+                is Instruction.ReferenceWrite -> if (!emitReferenceWrite(instruction)) {
+                    function.backendValid = false
+                    return
+                }
                 is Instruction.CaptureKey -> {
                     val destination = internal("map_key_${instruction.result}")
                     emit(Commands.dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag()))

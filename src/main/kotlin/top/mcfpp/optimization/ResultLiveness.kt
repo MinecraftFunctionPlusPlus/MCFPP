@@ -27,6 +27,7 @@ internal object ResultLiveness {
             is Instruction.Elvis -> emptySet()
             is Instruction.View -> references(instruction.value)
             is Instruction.Construct -> instruction.parts.values.flatMap { references(it) }.toSet()
+            is Instruction.ReferenceWrite -> references(instruction.reference) + references(instruction.value)
             is Instruction.Call -> instruction.arguments.flatMap { references(it) }.toSet() +
                 instruction.receiver?.let(::references).orEmpty()
             is Instruction.ListMember -> locationReferences(instruction.receiver) +

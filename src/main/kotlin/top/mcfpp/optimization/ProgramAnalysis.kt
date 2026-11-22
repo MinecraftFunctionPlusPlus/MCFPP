@@ -24,9 +24,11 @@ class ProgramAnalysis(val functions: Map<SymbolId, TypedIR>) {
         val summaries = functions.mapValues { (id, ir) ->
             val instructions = ir.blocks.flatMap { it.instructions }
             val raw = instructions.filterIsInstance<Instruction.RawCommand>()
+            val writesReference = instructions.any { it is Instruction.ReferenceWrite }
             FunctionEffects(instructions.filterIsInstance<Instruction.Read>().map { it.place }.toSet(),
                 instructions.filterIsInstance<Instruction.Write>().map { it.place }.toSet(),
-                raw.isNotEmpty(), raw.any { it.effect == Effect.Unknown } || calls[id].orEmpty().any { it !in functions },
+                raw.isNotEmpty() || writesReference,
+                writesReference || raw.any { it.effect == Effect.Unknown } || calls[id].orEmpty().any { it !in functions },
                 id in cycles)
         }.toMutableMap()
         val callers = functions.keys.associateWith { linkedSetOf<SymbolId>() }

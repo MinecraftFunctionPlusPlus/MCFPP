@@ -61,6 +61,7 @@ sealed interface Instruction {
     }
     data class View(val result: Int, val value: ValueRef.TypedView) : Instruction
     data class Construct(val result: Int, val place: Place, val type: TypeId, val parts: Map<PathSegment, ValueRef>, val sequence: Boolean) : Instruction
+    data class ReferenceWrite(val reference: ValueRef, val value: ValueRef) : Instruction
     data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
                     val returnType: TypeId? = null, val provisional: Boolean = false,
                     val resultPlace: Place? = null, val receiver: ValueRef? = null,
@@ -388,6 +389,7 @@ object FlowAnalysis {
                             ?: resultLengths.remove(id to result)
                     }
                 }
+                is Instruction.ReferenceWrite -> barrier()
                 is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown) barrier()
                 is Instruction.View -> {
                     values[instruction.result] = value(instruction.value)

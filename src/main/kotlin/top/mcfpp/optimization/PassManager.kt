@@ -128,12 +128,9 @@ internal object IRVerifier {
                         (call.effect is Effect.Writes) == (call.receiverDestination != null)
                     val text = receiver.type == top.mcfpp.type.MCFPPBaseType.JsonText.typeId &&
                         call.effect == Effect.ReadsRuntime && call.receiverDestination == null
-                    val scoreReferenceWrite = receiver.type == top.mcfpp.type.MCFPPScoreRefType.typeId &&
-                        call.effect == Effect.Unknown && call.receiverDestination == null && call.result == null &&
-                        call.arguments.singleOrNull()?.type == top.mcfpp.type.MCFPPBaseType.Int.typeId
                     val selector = receiver is ValueRef.Constant && ir.boundTypes[receiver.type] is top.mcfpp.type.MCFPPEntityType &&
                         call.effect == Effect.ReadsRuntime && call.receiverDestination == null && call.result != null
-                    require(template || text || scoreReferenceWrite || selector) {
+                    require(template || text || selector) {
                         "Invalid instance call"
                     }
                 }
@@ -145,6 +142,14 @@ internal object IRVerifier {
                         effect.places.all { it.root == destination.root } && effect.contents.all { it.root == destination.root }) {
                         "Invalid instance call writeback"
                     }
+                }
+            }
+            for (write in block.instructions.filterIsInstance<Instruction.ReferenceWrite>()) {
+                val reference = ir.boundTypes[write.reference.type] as? top.mcfpp.type.MCFPPReferenceType
+                val input = ir.boundTypes[write.value.type]
+                require(reference != null && input != null &&
+                    top.mcfpp.type.TypeRelations.resolveImplicitConversion(input, reference.valueType) != null) {
+                    "Invalid reference write"
                 }
             }
             for (command in block.instructions.filterIsInstance<Instruction.RawCommand>()) {

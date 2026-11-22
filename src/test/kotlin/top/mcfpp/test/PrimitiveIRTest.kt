@@ -18,6 +18,26 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun nbtReferenceWritesUseTheOwnedPayloadAcrossCalls() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func setValues(address: NBTRef<int>, score: ScoreRef) {
+                address.set(8)
+                score.set(9)
+            }
+            func main() {
+                var score: ScoreRef = scoreRef("#stored", "reference")
+                var address: NBTRef<int> = nbtStorageRef<int>("fixture:reference", "value")
+                setValues(address, score)
+                address.set(10)
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        assertNotNull(functions.getValue("main").single().typedIR)
+        assertNotNull(functions.getValue("setValues").single().typedIR)
+    }
+
     @Test fun literalEntityQueriesUseTypedRuntimeResults() {
         MCFPPStringTest.readFromString("""
             func main() {

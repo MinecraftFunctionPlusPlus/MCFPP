@@ -209,7 +209,8 @@ object PrimitiveCompiler {
     private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false, readonlyCount: Int = 0,
                                       explicitStatic: Boolean = false): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
-        if (scoreReferenceWrite(function) && acceptsReceiver && readonlyCount == 0) return null
+        if (referenceWrite(function) && acceptsReceiver && readonlyCount == 0 &&
+            supportedType((function.caller as MCFPPReferenceType).valueType)) return null
         if (literalEntityInspection(function) && acceptsReceiver && readonlyCount == 0 &&
             function.contextParams.isEmpty() && supportedType(function.returnType) &&
             EffectAnalysis.previewCall(function) == Effect.ReadsRuntime) return null
@@ -236,8 +237,8 @@ object PrimitiveCompiler {
     private fun conversion(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
 
-    private fun scoreReferenceWrite(function: Function) = function is NativeFunction &&
-        function.caller == MCFPPScoreRefType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+    private fun referenceWrite(function: Function) = function is NativeFunction &&
+        function.caller is MCFPPReferenceType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
         function.javaMethod.name == "set"
 
     private fun scoreReferenceFactory(function: Function) = function is NativeFunction &&
@@ -708,7 +709,8 @@ object PrimitiveCompiler {
                 syntax.DICT() != null -> MCFPPDictType(element)
                 syntax.MAP() != null -> MCFPPMapType(element)
                 syntax.IMMUTABLE_LIST() != null -> MCFPPImmutableListType(element)
-                syntax.literalObjectType() != null || (syntax.className()?.text ?: syntax.Identifier()?.text) == "NBTRef" -> try {
+                syntax.literalObjectType() != null ||
+                    (syntax.className()?.text ?: syntax.Identifier()?.text) in setOf("NBTRef", "ScoreRef") -> try {
                     TypeSyntaxResolver.resolve(context, object : TypeSyntaxContext() {
                         override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext) =
                             function.scope.getType(site.text)
@@ -1324,6 +1326,8 @@ object PrimitiveCompiler {
                 val type = declared ?: value.type
                 if (type !in types) invalid("A void expression cannot initialize a value")
                 val assigned = promote(boundValue(value), type)
+                if (modifier == "const" && types[type] is MCFPPReferenceType && runtime(assigned))
+                    unsupported(Fallback.UNSUPPORTED_CONSTRUCT, declaration)
                 if (!assignable(assigned, type)) invalid("Cannot assign ${assigned.type} to $type")
                 val symbol = declare(declaration, type)
                 write(symbol, assigned)
@@ -1843,7 +1847,7 @@ object PrimitiveCompiler {
             val receiverMembers = when (receiverType) {
                 is MCFPPDataTemplateType -> receiverType.template.scope
                 is MCFPPEntityType -> receiverType.instanceData.scope
-                MCFPPBaseType.JsonText, MCFPPScoreRefType -> receiverType.instanceData.scope
+                is MCFPPReferenceType, MCFPPBaseType.JsonText -> receiverType.instanceData.scope
                 else -> null
             }
             val name = context.namespaceID().text.splitNamespaceID()
@@ -2002,7 +2006,7 @@ object PrimitiveCompiler {
             if (receiverType is MCFPPEntityType && (receiver !is ValueRef.Constant || !literalEntityInspection(target)))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId &&
-                !scoreReferenceWrite(target) && !literalEntityInspection(target))
+                !referenceWrite(target) && !literalEntityInspection(target))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
             if (scoreboardObjectiveCommand(target) && !exploratory) for ((index, argument) in args.withIndex()) {
@@ -2036,6 +2040,11 @@ object PrimitiveCompiler {
             }
             target.normalParams.forEachIndexed { index, parameter ->
                 args[index] = promote(args[index], parameter.type.typeId)
+            }
+            if (referenceWrite(target)) {
+                instructions += Instruction.ReferenceWrite(requireNotNull(receiver), args.single())
+                knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+                return ValueRef.Result(MCFPPPrivateType.Void.typeId, -1)
             }
             calls[target.declarationId] = target
             val type = provisionalType ?: returnType.typeId
@@ -2297,7 +2306,7 @@ object PrimitiveCompiler {
             if (container is MCFPPDataTemplateType && container !is MCFPPObjectType &&
                 receiver.type == container.typeId && supportedType(container))
                 return call(context, receiver = receiver)
-            if (container == MCFPPBaseType.JsonText || container == MCFPPScoreRefType || container is MCFPPEntityType)
+            if (container == MCFPPBaseType.JsonText || container is MCFPPReferenceType || container is MCFPPEntityType)
                 return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
                 unsupported(Fallback.MEMBER_ACCESS, context)
@@ -2608,7 +2617,7 @@ object PrimitiveCompiler {
                 val value = leading ?: literalEntityReceiver(node) ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->
-                    if (selector.memberKeyword()?.text == "set" && receiver.type == MCFPPScoreRefType.typeId)
+                    if (selector.memberKeyword()?.text == "set" && types[receiver.type] is MCFPPReferenceType)
                         return@fold member(receiver, KeywordMemberCalls.call(selector) ?: unsupported(Fallback.MEMBER_ACCESS, selector))
                     val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
                     if (selected.functionCall() != null) member(receiver, selected.functionCall())

@@ -18,7 +18,9 @@ internal object StorageLiveness {
                 write.location == Location(Place(symbol.id)) && write.place == write.location.place &&
                 symbol.declaredType == MCFPPBaseType.Float.typeId && write.value is ValueRef.Constant
         }.groupBy { it.place.root }.mapNotNull { (root, writes) -> writes.singleOrNull()?.let { root to it } }.toMap()
-        if (constants.isEmpty() || instructions.any { it is Instruction.RawCommand || it is Instruction.Call }) return emptySet()
+        if (constants.isEmpty() || instructions.any {
+                it is Instruction.RawCommand || it is Instruction.Call || it is Instruction.ReferenceWrite
+            }) return emptySet()
 
         val unused = constants.keys.toMutableSet()
         val observe = object : IRTransform() {
@@ -48,7 +50,7 @@ internal object StorageLiveness {
                         is Instruction.Read -> live.add(instruction.place)
                         is Instruction.Elvis -> live.add(instruction.source)
                         is Instruction.Write -> live.remove(instruction.place)
-                        is Instruction.RawCommand -> live.addAll(ir.declarations.keys.map(::Place))
+                        is Instruction.RawCommand, is Instruction.ReferenceWrite -> live.addAll(ir.declarations.keys.map(::Place))
                         is Instruction.View -> live.add(instruction.value.place)
                         else -> Unit
                     }

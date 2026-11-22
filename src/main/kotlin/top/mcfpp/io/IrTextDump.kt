@@ -113,6 +113,7 @@ internal object IrTextDump {
                                 ?.joinToString(prefix = " readonly=<", postfix = ">", transform = ::value).orEmpty() +
                             instruction.receiver?.let { " receiver=${value(it)}" }.orEmpty() +
                             instruction.receiverDestination?.let { " writeback=${place(it)}" }.orEmpty() + " effect=${instruction.effect.javaClass.simpleName}"
+                        is Instruction.ReferenceWrite -> "reference-write ${value(instruction.reference)}, ${value(instruction.value)}"
                         is Instruction.RawCommand -> "command " + buildString {
                             for ((index, argument) in instruction.arguments.withIndex()) {
                                 append(instruction.text[index])
