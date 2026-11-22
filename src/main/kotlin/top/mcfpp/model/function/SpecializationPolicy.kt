@@ -213,6 +213,8 @@ object SpecializationPolicy {
             param.defaultContext = original.defaultContext
             param.defaultBodyHandle = original.defaultBodyHandle
             val storage = param.buildVar()
+            // A specialization owns the resolved parameter declaration and its storage.
+            compiled.scope.removeVar(param.identifier)
             compiled.scope.putVar(param.identifier, if (normalSpecialized[i]) storage.assignedBy(normalArgs[i]) else storage, true)
             if (!normalSpecialized[i]) runtimeParams.add(param)
         }

@@ -71,15 +71,16 @@ class SpecializationPolicyTest {
         MCFPPStringTest.readFromString("""
             func add<offset: int>(value: int): int { return offset + value; }
             func main(){
-                var first = add<10>(1)
-                var second = add<10>(2)
-                var third = add<20>(1)
+                external first = add<10>(1)
+                external second = add<10>(2)
+                external third = add<20>(1)
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val generic = function("add") as GenericFunction
         assertEquals(2, generic.compiledFunctions.size)
         generic.compiledFunctions.values.forEach { compiled ->
+            assertNotNull(compiled.typedIR)
             assertEquals(listOf(MCFPPBaseType.Int), compiled.normalParams.map { it.type })
             assertNull(top.mcfpp.analysis.StorageAccess.snapshot(assertNotNull(compiled.scope.getVar("value"))))
         }
@@ -101,6 +102,13 @@ class SpecializationPolicyTest {
         val generic = function("identity") as GenericFunction
         assertEquals(2, generic.compiledFunctions.size)
         assertEquals(setOf(MCFPPBaseType.Int, MCFPPBaseType.Float), generic.compiledFunctions.values.map { it.returnType }.toSet())
+        val parameterIds = generic.compiledFunctions.values.map { compiled ->
+            val ir = assertNotNull(compiled.typedIR)
+            val parameter = ir.declarations.getValue(ir.parameters.single())
+            assertEquals(compiled.returnType.typeId, parameter.declaredType)
+            parameter.id
+        }
+        assertEquals(2, parameterIds.distinct().size)
         assertEquals(MCFPPBaseType.Int, function("main").scope.getVar("first")!!.type)
         assertEquals(MCFPPBaseType.Float, function("main").scope.getVar("third")!!.type)
     }

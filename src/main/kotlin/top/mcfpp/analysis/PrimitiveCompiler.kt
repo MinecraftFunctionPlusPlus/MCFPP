@@ -174,7 +174,7 @@ object PrimitiveCompiler {
                 val reason = signatureFallback(function, receiver != null) ?: Fallback.PREBOUND_LOCAL.takeIf {
                     function.scope.vars.keys.any { name ->
                         !(name == "this" && receiver != null || name == "field" && field != null) &&
-                            function.normalParams.none { it.identifier == name }
+                            name !in function.boundReadonlyNames && function.normalParams.none { it.identifier == name }
                     }
                 }
                 if (reason != null) {
@@ -643,6 +643,7 @@ object PrimitiveCompiler {
         private fun backingLocation(): Location = location(requireNotNull(receiver))
             .child(PathSegment.Field(requireNotNull(function.accessorField)))
         init {
+            declaredHere.addAll(function.boundReadonlyNames)
             for ((index, parameter) in function.normalParams.withIndex()) {
                 val type = parameter.type
                 register(type)
@@ -1125,8 +1126,28 @@ object PrimitiveCompiler {
             instructions += Instruction.Read(result, place, type, location)
             return ValueRef.Result(type, result)
         }
+
+        private fun readonlyConstant(site: Parser.VarWithSuffixContext): ValueRef.Constant? {
+            val readonly = function.boundReadonlyNames
+            if (readonly.isEmpty()) return null
+            val name = if (StructuredBindings.isBound(site)) {
+                val use = top.mcfpp.model.function.StructuredBodyContexts.origin(site)?.nameUse
+                if (use is top.mcfpp.library.syntax.NameUse.Local && use.target in semanticLocals) return null
+                (StructuredBindings.name(site, function) as? StructuredNameBinding.Frame)?.identifier ?: return null
+            } else site.Identifier().text.takeUnless { it in visible } ?: return null
+            if (name !in readonly) return null
+            val variable = function.scope.vars[name] ?: return null
+            val type = variable.type
+            if (!PrimitiveTypes.commandArgument(type.typeId)) return null
+            var value = StorageAccess.snapshot(variable) ?: return null
+            while (value is CompilerValue.Typed) value = value.payload
+            return ValueRef.Constant(register(type).typeId, value)
+        }
+
         private fun indexed(node: Parser.VarWithSuffixContext, writing: Boolean = false, readFinal: Boolean = true, initialValue: ValueRef? = null): ValueRef {
             val name = node.Identifier().text
+            if (initialValue == null && !writing && node.identifierSuffix().isEmpty())
+                readonlyConstant(node)?.let { return it }
             if (initialValue == null && !writing && node.identifierSuffix().isEmpty() && name !in visible &&
                 !StructuredBindings.isBound(node)) {
                 val capture = (function.scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)?.closedScalar(name)
