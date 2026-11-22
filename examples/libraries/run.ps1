@@ -73,7 +73,7 @@ function Invoke-ExampleStep([string]$CurrentStep) {
             $output = Join-Path $consumerRoot 'out'
             $bodies = @(Get-ChildItem -LiteralPath $output -File -Recurse -Filter '*.mcfunction' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
             if (!$bodies.Contains('say installed-private-body')) { throw 'Imported private implementation is absent from output' }
-            $resource = Join-Path $output 'Imports/data/fixture.package/tags/function/extra.json'
+            $resource = Join-Path $output 'mcfpp/data/fixture.package/tags/function/extra.json'
             if (!(Test-Path -LiteralPath $resource)) { throw 'Installed static resource is absent from output' }
             Write-Output 'Local install and compilation succeeded; producer source archived, private implementation and static resource present, lock unchanged.'
         }

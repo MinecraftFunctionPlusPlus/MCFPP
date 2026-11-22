@@ -1,3 +1,6 @@
 namespace fixture.consumer
 import fixture.package:*
-func main() { external result=answer(4) }
+func main() {
+    external result = answer(4)
+    /function #fixture.package:extra
+}

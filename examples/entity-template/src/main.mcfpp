@@ -1,15 +1,16 @@
 namespace example.entitytemplate
 import mcfpp.minecraft.entity:*
 
+func stoneDisplayData(n: nbt): nbt {
+    var defaults: nbt = {block_state: {Name: "minecraft:stone"}}
+    return defaults.merge(n)
+}
+
 entity StoneDisplay: BlockDisplay {
     var initialCount: int = 10
     entity var count: int = initialCount
 
-    constructor(n: nbt): BlockDisplay(n)
-
-    override func summon(d: nbt): EntityRef<StoneDisplay> {
-        return super.summon({block_state: {Name: "minecraft:stone"}}.merge(d))
-    }
+    constructor(n: nbt): BlockDisplay(stoneDisplayData(n))
 
     entity func sayImStone() {
         /say Im stone

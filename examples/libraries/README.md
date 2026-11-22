@@ -39,7 +39,7 @@ $env:JAVA_HOME = $env:JDK25_HOME
 也可按顺序分别运行 `-Step producer`、`install`、`consumer`、`verify`，每次传入相同路径参数。`producer` 复制 TOML、依赖 JSON、源码和资源后导出；`install` 创建本地 Maven 载荷和描述符，通过 `mcfpp add` 安装消费者依赖，再移走作者源码；`consumer` 使用已安装库构建；`verify` 检查：
 
 - 消费方 `.mcfunction` 包含 `say installed-private-body`，说明私有依赖正文已生成。
-- `consumer/out/Imports/data/fixture.package/tags/function/extra.json` 存在。
+- 消费方调用 `#fixture.package:extra`，链接器将该标签保留在 `consumer/out/mcfpp/data/fixture.package/tags/function/extra.json`。
 - `consumer/mcfpp.lock` 与 install 后保存的 `installed.lock` 摘要一致。
 
 独立用户目录位于 `WorkDirectory/host-home`。MCFPP CLI 读取 `mcfpp-packages.json` 与 `mcfpp.lock`，复用该用户目录的 Mcfpm 缓存；有效锁继续使用。实际编译会话接收 CLI 准备好的依赖。
