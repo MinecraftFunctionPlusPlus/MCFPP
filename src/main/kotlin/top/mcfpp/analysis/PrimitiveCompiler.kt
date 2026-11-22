@@ -235,16 +235,6 @@ object PrimitiveCompiler {
         } catch (failure: Unsupported) {
             return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
         }
-        // A missing return must choose the legacy diagnostic before publishing any of the graph.
-        for (entry in prepared) {
-            if (entry.function.returnType === MCFPPPrivateType.Void || entry.diagnostics.isNotEmpty()) continue
-            val ir = graph.getValue(entry.function.declarationId)
-            val reachable = FlowAnalysis.analyze(ir, entry.lowering.initialFacts, PrimitiveEvaluation::binary,
-                declarations = entry.lowering.symbols.values.associateBy { it.id }, boundTypes = entry.lowering.types).entries.keys
-            if (ir.blocks.any { it.id in reachable && it.terminator == Terminator.Return(null) }) {
-                return PrimitiveFallbackTelemetry.record(function, Fallback.MISSING_RETURN, context)
-            }
-        }
         val effects = EffectAnalysis.analyze(graph)
         // Legacy lowering materializes captured locals for commands that may observe their frame.
         if (prepared.any { entry ->
@@ -300,6 +290,9 @@ object PrimitiveCompiler {
             initial = lowering.initialFacts, evaluator = PrimitiveEvaluation::binary, canFoldBranch = { !lowering.runtime(it) },
             callSummary = module.summarize,
             declarations = lowering.symbols.values.associateBy { it.id }, boundTypes = lowering.types)
+        if (diagnostics.isEmpty() && function.returnType !== MCFPPPrivateType.Void &&
+            ir.blocks.any { it.id in typeFacts.entries && it.terminator == Terminator.Return(null) }
+        ) diagnostics += "Function '${function.identifier}' does not produce a value on every reachable exit"
         diagnostics += IRCollectionValidation.validate(ir, typeFacts, lowering.types,
             top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)!!)
         if (typeFacts.values.values.any { fact ->

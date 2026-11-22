@@ -17,7 +17,7 @@ the debugger-enabled DSB JAR.
 Run the command-line acceptance driver with Python 3:
 
 ```text
-python verify-debugger.py --compiler /path/to/MCFPP.jar --compiler-java /jdk21/bin/java --dsb /path/to/datapack-sandbox-cli.jar --dsb-java /jdk25/bin/java
+python verify-debugger.py --compiler /path/to/MCFPP.jar --compiler-java /jdk25/bin/java --dsb /path/to/datapack-sandbox-cli.jar --dsb-java /jdk25/bin/java
 ```
 
 The driver prepares an isolated temporary project and exercises ordinary functions,

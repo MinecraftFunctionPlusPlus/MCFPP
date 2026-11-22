@@ -254,5 +254,9 @@ class IRCallTest {
             func main(){ external result = choose(); }
         """.trimIndent(), version = "26.3")
         assertTrue(Project.errorCount > 0)
+        val invalid = function("choose")
+        assertNotNull(invalid.typedIR)
+        assertEquals(false, invalid.backendValid)
+        assertNull(invalid.pendingBackend)
     }
 }
