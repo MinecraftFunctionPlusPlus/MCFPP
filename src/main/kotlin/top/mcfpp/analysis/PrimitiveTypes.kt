@@ -14,7 +14,7 @@ internal object PrimitiveTypes {
     val types = listOf(MCFPPBaseType.Int, MCFPPBaseType.Float, MCFPPBaseType.Bool, MCFPPBaseType.Any, MCFPPBaseType.Object,
         MCFPPBaseType.String, MCFPPBaseType.JsonText, MCFPPBaseType.Range, MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long,
         MCFPPNBTType.Double, MCFPPNBTType.NBT,
-        MCFPPNBTType.ByteArray, MCFPPNBTType.IntArray, MCFPPNBTType.LongArray).associateBy { it.typeId }
+        MCFPPNBTType.ByteArray, MCFPPNBTType.IntArray, MCFPPNBTType.LongArray, MCFPPScoreRefType).associateBy { it.typeId }
     /** 此 IR 后端仅将 int/bool 放入记分板，其余支持类型使用 NBT 布局。 */
     fun nbt(type: TypeId) = type != int && type != bool
     private val commandTypes = setOf(int, bool, float, MCFPPBaseType.String.typeId, MCFPPNBTType.Byte.typeId,

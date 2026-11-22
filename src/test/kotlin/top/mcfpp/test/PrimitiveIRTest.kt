@@ -18,6 +18,37 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun scoreReferenceDescriptorsUseTypedParametersAndReturns() {
+        val optimization = Project.config.optimization
+        try {
+            Project.config.optimization = optimization.copy(disabledPasses = optimization.disabledPasses +
+                top.mcfpp.optimization.PassIds.INLINE)
+            MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func make(holder: string): ScoreRef { return scoreRef(holder, "points") }
+            func forward(descriptor: ScoreRef): ScoreRef { return descriptor }
+            func main() {
+                external holder = "player"
+                external value = forward(make(holder))
+                /data modify storage fixture:ref value set from storage mcfpp:system stack_frame[0].value
+            }
+            """.trimIndent(), version = "26.3")
+        } finally {
+            Project.config.optimization = optimization
+        }
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        for (name in listOf("make", "forward", "main")) assertNotNull(functions.getValue(name).single().typedIR)
+        val commands = main.commands.analyzeAll()
+        assertTrue(commands.any { it == "function default.test:make_string" })
+        assertTrue(commands.any { it == "function default.test:forward__score_ref" })
+        val machine = execute(main)
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("score_holder"), machine.readNbt("fixture:ref", "value.kind"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("player"), machine.readNbt("fixture:ref", "value.holder"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("points"), machine.readNbt("fixture:ref", "value.objective"))
+    }
+
     @Test fun nestedNominalRecordsAndListsUseTypedParametersAndReturns() {
         MCFPPStringTest.readFromString("""
             data Row { var number: int }

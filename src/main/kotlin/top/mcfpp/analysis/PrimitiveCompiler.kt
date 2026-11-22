@@ -126,6 +126,11 @@ object PrimitiveCompiler {
 
     private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
+        function.actualCallBody && function.normalParams.any { parameter ->
+            function.scope.vars[parameter.identifier]?.let { value ->
+                top.mcfpp.core.lang.context.ContextBorrowing.provenance(value).isNotEmpty()
+            } == true
+        } -> Fallback.CONTEXT_PARAMETER
         function.ownerType != OwnerType.NONE && !acceptsReceiver && function !is TemplateFactory &&
             !staticRoutine(function) && !emptyObjectInitializer(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
@@ -182,12 +187,15 @@ object PrimitiveCompiler {
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
         val types = scalarTypes + MCFPPBaseType.JsonText
+        val ownedScoreReference = function.returnType == MCFPPScoreRefType &&
+            function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+            function.javaMethod.name == "scoreRef"
         if (function.caller != caller ||
             function.ownerType != OwnerType.NONE && !acceptsReceiver && !(explicitStatic && staticRoutine(function)) ||
             function.contextParams.isNotEmpty() || function.readOnlyParams.size != readonlyCount ||
             function.readOnlyParams.any { it.type !in scalarTypes } ||
             function.normalParams.any { it.type !in types } ||
-            function.returnType !== MCFPPPrivateType.Void && function.returnType !in types ||
+            function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && !ownedScoreReference ||
             EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
         ) return Fallback.NATIVE_FUNCTION
         return null
@@ -303,6 +311,13 @@ object PrimitiveCompiler {
                 it !in graph && entry.lowering.calls[it] !is NativeFunction
             } })
             throw Unsupported(Fallback.MEMBER_FUNCTION, context)
+        // An unported reference callee binds its address evidence before choosing a body.
+        // The ordinary typed frame ABI carries the descriptor payload, without that binding.
+        if (entries.any { entry -> entry.lowering.calls.values.any { target ->
+                target !is NativeFunction && target.declarationId !in graph &&
+                    target.normalParams.any { it.type is MCFPPReferenceType }
+            } })
+            throw Unsupported(Fallback.UNSUPPORTED_CALL, context)
         return Preparation(entries, graph, specializations)
     }
 

@@ -1449,6 +1449,9 @@ open class Function : Member, FieldContainer, WithDocument {
         val previous = if (reentryKey != null) active?.put(reentryKey, body) else null
         try {
             compileBody(body, ast)
+            // MNI can bind a new body when invoked from an already emitted function.
+            if (body.pendingBackend != null && currFunction.minecraftIR != null)
+                top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
         } finally {
             if (reentryKey != null && active != null) {
                 if (previous == null) active.remove(reentryKey) else active[reentryKey] = previous
