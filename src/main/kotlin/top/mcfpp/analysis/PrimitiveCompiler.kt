@@ -13,6 +13,7 @@ import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.analysis.PrimitiveTypes.obj
 import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
+import top.mcfpp.antlr.KeywordMemberCalls
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.backend.PrimitiveBackend
 import top.mcfpp.backend.PrimitiveBackendBindings
@@ -30,6 +31,7 @@ import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.Generic
 import top.mcfpp.model.Member
+import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
@@ -1335,23 +1337,25 @@ object PrimitiveCompiler {
             operations.forEachIndexed { index, operation -> value = binary(operation.text, value, expression(nodes[index + 1])) }
             return value
         }
-        private fun call(context: Parser.FunctionCallContext): ValueRef {
+        private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null): ValueRef {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
             // legacy body compiler before any argument expression is visited.
             val boundCandidates = StructuredBindings.functions(context.namespaceID(), function)
-            if (boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function)) unsupported(Fallback.MACRO_CALL, context)
+            if (explicitFactory == null && boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function))
+                unsupported(Fallback.MACRO_CALL, context)
             if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
             val functions = boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
-            val factoryOwner = (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
+            val factoryOwner = explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
                 ?.type?.let { it as? MCFPPDataTemplateType }?.template
                 ?: if (boundCandidates == null && functions.isEmpty()) GlobalScope.getTemplate(name.first, name.second) else null
             val factoryCandidates = factoryOwner?.takeIf { template ->
                 !template.isAbstract && template.annotations.none { it is NoInstance } &&
                     nominalShape(template.getType()) != null
             }?.scope?.functions?.get("new")?.filterIsInstance<TemplateFactory>()?.takeIf { it.isNotEmpty() }
+            if (explicitFactory != null && factoryCandidates == null) unsupported(Fallback.UNSUPPORTED_CALL, context)
             if (factoryCandidates != null && context.arguments().normalArgs().callArgumentList() != null)
                 unsupported(Fallback.CONTEXT_PARAMETER, context)
             val candidateFunctions = factoryCandidates ?: functions
@@ -1442,6 +1446,27 @@ object PrimitiveCompiler {
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
             if (actual != null && result != null) { register(actual); provenResults[result] = actual }
             return ValueRef.Result(type, result ?: -1)
+        }
+
+        private fun staticFactory(node: Parser.VarWithSelectorContext): Pair<DataTemplate, Parser.FunctionCallContext>? {
+            val selector = node.selector().firstOrNull() ?: return null
+            if (selector.memberKeyword()?.text != "new") return null
+            val call = KeywordMemberCalls.call(selector) ?: return null
+            val property = node.jvmAccessExpression().propertyOperator()
+            if (property.propertyOperatorExpression().isNotEmpty()) return null
+            val primary = property.primary()
+            val descriptor = primary.type()?.let(::type) ?: primary.`var`()?.varWithSuffix()?.let { name ->
+                if (name.identifierSuffix().isNotEmpty()) return null
+                val identifier = name.Identifier().text
+                when (val binding = StructuredBindings.name(name, function)) {
+                    is StructuredNameBinding.Type -> binding.type
+                    null -> if (identifier in visible || function.scope.getVar(identifier) != null) null
+                        else function.scope.getType(identifier) ?: GlobalScope.getTemplate(null, identifier)?.getType()
+                    else -> null
+                }
+            }
+            val owner = (descriptor as? MCFPPDataTemplateType)?.template ?: return null
+            return owner to call
         }
         private fun memberResult(context: ParserRuleContext, result: Int, type: TypeId, runtime: Boolean): Place {
             if (runtime) runtimeResults.add(result)
@@ -1693,7 +1718,10 @@ object PrimitiveCompiler {
             is Parser.VarWithSelectorContext -> receiverField(node) ?: run {
                 if (node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) unsupported(Fallback.OPTIONAL_OPERATOR, node)
                 if (initializerFields != null && node.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node)
-                node.selector().fold(expression(node.jvmAccessExpression())) { receiver, selector ->
+                val factory = staticFactory(node)
+                val value = factory?.let { (owner, syntax) -> call(syntax, owner) } ?: expression(node.jvmAccessExpression())
+                val selectors = if (factory == null) node.selector() else node.selector().drop(1)
+                selectors.fold(value) { receiver, selector ->
                     val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
                     if (selected.functionCall() != null) member(receiver, selected.functionCall())
                     else projection(receiver, selected.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, selected))
