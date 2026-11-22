@@ -13,11 +13,13 @@ import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.analysis.PrimitiveTypes.obj
 import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
+import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.antlr.KeywordMemberCalls
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.backend.PrimitiveBackend
 import top.mcfpp.backend.PrimitiveBackendBindings
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.MCAny
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.MCObject
@@ -36,6 +38,7 @@ import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
+import top.mcfpp.model.function.FunctionParam
 import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
@@ -135,7 +138,8 @@ object PrimitiveCompiler {
             !staticRoutine(function) && !emptyObjectInitializer(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !boundContextParameter(function, it.identifier) && !supportedType(it.type) } ||
+        function.normalParams.any { !boundContextParameter(function, it.identifier) &&
+            !supportedType(it.type) && boundCallback(function, it) == null } ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
     }
@@ -145,6 +149,19 @@ object PrimitiveCompiler {
         function.contextGenerated && function.callbackContextArguments.any {
             it.identifier == name && function.scope.vars[name] === it
         }
+
+    private fun boundCallback(function: Function, parameter: FunctionParam): Function? {
+        // Collection traversal owns the element slot and the callback's return destination.
+        if (!function.actualCallBody || function.isCollectionHelper) return null
+        val signature = parameter.type as? MCFPPFunctionType ?: return null
+        if (signature.executionCategory != MCFPPFunctionType.ExecutionCategory.NORMAL || signature.contexts.isNotEmpty()) return null
+        val callable = function.scope.vars[parameter.identifier] as? FunctionValue ?: return null
+        val target = LambdaLowering.targetWithoutEnvironment(callable) ?: return null
+        return target.takeIf {
+            it.ownerType == OwnerType.NONE && it.contextParams.isEmpty() &&
+                it.normalParams.map { parameter -> parameter.type } == signature.parameters && it.returnType == signature.result
+        }
+    }
 
     private fun staticRoutine(function: Function): Boolean =
         function.isStatic && function.owner is top.mcfpp.model.compound.ObjectDataTemplate &&
@@ -738,6 +755,9 @@ object PrimitiveCompiler {
         private val fields = linkedMapOf<String, Symbol>()
         private val fieldNames = initializerFields?.let { (it.expressions.keys + it.declared.keys).distinct() }.orEmpty()
         private val incomingReceiver = incomingTemplateReceiver(function)
+        private val callbacks = function.normalParams.mapNotNull { parameter ->
+            boundCallback(function, parameter)?.let { parameter.identifier to it }
+        }.toMap()
         private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
         private val receiver = (incomingReceiver?.type ?: instanceReceiverType)?.let { type ->
             val binding = incomingReceiver?.storageBinding
@@ -770,7 +790,7 @@ object PrimitiveCompiler {
         init {
             declaredHere.addAll(function.boundReadonlyNames)
             for ((index, parameter) in function.normalParams.withIndex()) {
-                if (boundContextParameter(function, parameter.identifier)) {
+                if (boundContextParameter(function, parameter.identifier) || parameter.identifier in callbacks) {
                     declaredHere.add(parameter.identifier)
                     continue
                 }
@@ -875,7 +895,7 @@ object PrimitiveCompiler {
         fun finish(): TypedIR {
             if (current.terminator == null) terminate(Terminator.Return(null))
             return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
-                function.normalParams.filterNot { boundContextParameter(function, it.identifier) }
+                function.normalParams.filterNot { boundContextParameter(function, it.identifier) || it.identifier in callbacks }
                     .map { symbols.getValue(it.identifier).id },
                 externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
                 declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
@@ -1761,7 +1781,17 @@ object PrimitiveCompiler {
                 MCFPPBaseType.JsonText, MCFPPScoreRefType -> receiverType.instanceData.scope
                 else -> null
             }
+            val name = context.namespaceID().text.splitNamespaceID()
+            val callback = if (receiverType == null && staticOwner == null && explicitFactory == null &&
+                name.first == null && callbacks.isNotEmpty() && name.second !in visible) {
+                when (val binding = StructuredBindings.name(context.namespaceID(), function)) {
+                    is StructuredNameBinding.Frame -> callbacks[binding.identifier].takeIf { binding.declaration !in semanticLocals }
+                    null -> callbacks[name.second]
+                    else -> null
+                }
+            } else null
             val boundCandidates = when {
+                callback != null -> listOf(callback)
                 staticOwner != null -> StructuredBindings.staticMemberFunctions(context.namespaceID(), staticOwner, function)
                 receiverType == null -> StructuredBindings.functions(context.namespaceID(), function)
                 else -> StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
@@ -1770,12 +1800,12 @@ object PrimitiveCompiler {
                 MacroCallPipeline.isPotentialMacro(context, function))
                 unsupported(Fallback.MACRO_CALL, context)
             val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
+                if (callback != null) unsupported(Fallback.LAMBDA_CALL, syntax)
                 if (initializerFields != null || receiver != null || explicitFactory != null || staticOwner != null)
                     unsupported(Fallback.GENERIC_CALL, syntax)
                 syntax.expressionList()?.expression().orEmpty().map(::readonlyArgument)
                     .takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
             }
-            val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
             val functions = boundCandidates ?: staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
                 ?: receiverMembers?.getFunctionCandidates(name.second)
@@ -1793,6 +1823,8 @@ object PrimitiveCompiler {
                 unsupported(Fallback.CONTEXT_PARAMETER, context)
             val candidateFunctions = factoryCandidates ?: functions
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
+            if (callback != null && (rawArgs.size != callback.normalParams.size ||
+                    context.arguments().normalArgs().callArgumentList() != null)) unsupported(Fallback.LAMBDA_CALL, context)
             if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
                     candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
                 }) unsupported(Fallback.UNSUPPORTED_CALL, context)

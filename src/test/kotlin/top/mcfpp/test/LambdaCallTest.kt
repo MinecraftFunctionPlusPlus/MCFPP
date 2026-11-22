@@ -29,7 +29,11 @@ class LambdaCallTest {
     fun callbackArgumentsAndLambdaControlFlowExportForExecution() {
         MCFPPStringTest.readFromString(Files.readString(Path.of("examples/lambda/basic/control.mcfpp")), version = "26.3")
         assertEquals(0, Project.errorCount)
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        val main = functions.getValue("main").single()
+        val applications = functions.values.flatten().filter { it.identifier.startsWith("apply-call-") }
+        assertTrue(applications.isNotEmpty())
+        assertTrue(applications.all { it.typedIR != null })
         assertFalse(main.scope.getVar("compound")!!.type is top.mcfpp.type.MCFPPFunctionType)
         export("control", mapOf("trailing" to 5, "argument" to 6, "reference" to 7, "generic" to 10,
             "order" to 12, "calls" to 2, "effects" to 3, "copyResult" to 34,
