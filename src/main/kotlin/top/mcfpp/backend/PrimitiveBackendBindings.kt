@@ -4,6 +4,8 @@ import top.mcfpp.analysis.Location
 import top.mcfpp.analysis.Place
 import top.mcfpp.analysis.Symbol
 import top.mcfpp.analysis.SymbolId
+import top.mcfpp.core.lang.context.ContextBorrowPayload
+import top.mcfpp.core.lang.context.ContextCallbacks
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPType
@@ -19,6 +21,8 @@ internal class PrimitiveBackendBindings(
     val calls: Map<SymbolId, Function>,
     val debugSites: Map<Pair<Int, Int>, PrimitiveDebugSite>,
     val debugExits: Map<Int, PrimitiveDebugSite>,
+    val contextBorrows: List<ContextBorrowPayload>,
+    val contextCallbacks: List<ContextCallbacks.Call>,
 ) {
     fun location(symbol: Symbol) = Location(Place(symbol.id))
 }

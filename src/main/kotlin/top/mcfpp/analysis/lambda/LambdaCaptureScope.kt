@@ -91,6 +91,18 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         return !source.isStatic && (fileDeclaration == null || source.symbol?.id != fileDeclaration)
     }
 
+    internal fun lexicalBorrow(name: String): Var<*>? {
+        if (!controlledContext) return null
+        var scope: top.mcfpp.model.scope.IScope? = lexical
+        aliases[name]?.let { return it.takeIf { ContextBorrowing.payload(it) != null } }
+        while (scope is FunctionScope) {
+            scope.vars[name]?.let { return it.takeIf { ContextBorrowing.payload(it) != null } }
+            if (scope is LambdaCaptureScope) return scope.lexicalBorrow(name)
+            scope = scope.parent.firstOrNull()
+        }
+        return null
+    }
+
     /** The typed explorer can read a closed capture without allocating or changing an environment. */
     internal fun closedScalar(key: String): ValueRef.Constant? {
         val source = aliases[key] ?: lexicalSource(key, bindEnclosing = false) ?: return null

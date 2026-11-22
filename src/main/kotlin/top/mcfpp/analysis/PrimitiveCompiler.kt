@@ -94,6 +94,14 @@ object PrimitiveCompiler {
             generatePrimitiveBody(entry, graph, module)
             entry.function.bodyCompiled = true
         }
+        // Context encoders can request ancestor preservation while the surrounding
+        // region is gathering its captures. Emit the scoped body before it closes.
+        if (top.mcfpp.core.lang.context.ContextBorrowing.currentContext != null) {
+            function.pendingBackend?.let { generate ->
+                function.pendingBackend = null
+                generate()
+            }
+        }
         return true
     }
 

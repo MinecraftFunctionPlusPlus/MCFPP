@@ -46,6 +46,36 @@ class EntityContextTeleportTest {
     }
 
     @Test
+    fun implicitPositionBorrowAndProjectedTeleportResultUseTypedIr() = compile(source = """
+        namespace example.entitycontext
+        import mcfpp.minecraft.std:*
+        context(origin: PosContext)
+        func revisit() {
+            if (tp(@s, origin.pos).success) {
+                /say revisited
+            }
+        }
+        func main() {
+            @s.withPosCtx { origin -> revisit(); }
+            /say after
+        }
+    """.trimIndent()) { main, functions ->
+        assertEquals(true, main.backendValid)
+        val declarations = GlobalScope.localNamespaces.getValue(exampleNamespace).scope.functions.values.flatten()
+        val revisit = declarations.single { it.identifier.startsWith("revisit-call-") }
+        assertEquals(true, revisit.backendValid)
+        val teleport = assertNotNull(revisit.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.Instruction.Call>().single()
+        assertEquals(setOf(1), teleport.borrowedArguments.keys)
+        assertNotNull(teleport.result)
+        val machine = execute(main, functions, tree(), "carrier")
+        assertEquals(listOf("carrier"), machine.teleports.map { it.target })
+        assertEquals(listOf(carrierPosition), machine.teleports.map { it.to })
+        assertEquals(listOf("revisited", "after"), machine.messages)
+        assertCleanFrame(machine)
+    }
+
+    @Test
     fun originalExampleExportsAndTeleportsOnlyDirectPassengers() = compile(
         artifact = Path.of("build/entity-context/final-example")) { main, functions ->
         val initial = tree()
@@ -67,6 +97,12 @@ class EntityContextTeleportTest {
         assertTrue(emitted.any { it.contains("store result storage ") && it.contains("store success storage ") })
 
         val inspect = GlobalScope.localNamespaces.getValue(exampleNamespace).scope.functions.getValue("inspect").single()
+        assertEquals(true, inspect.backendValid)
+        val inspectionBody = top.mcfpp.io.FunctionInventory.all().single { function ->
+            function.contextGenerated && function.typedIR?.blocks?.flatMap { it.instructions }
+                ?.filterIsInstance<top.mcfpp.analysis.EntityAddress>()?.map { it.field } == listOf("Air", null)
+        }
+        assertEquals(true, inspectionBody.backendValid)
         val found = execute(inspect, functions, tree(), "carrier")
         assertEquals(listOf("air-present", "air-read", "score-zero"), found.messages)
         assertEquals("carrier", found.blockTests.single().executor)
@@ -93,6 +129,9 @@ class EntityContextTeleportTest {
 
     @Test
     fun ordinaryTargetsAndCoordinatesRetainFreshCommandResults() = compile(entry = "commandResults") { main, functions ->
+        assertEquals(true, main.backendValid)
+        assertEquals(2, assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.Instruction.Call>().size)
         val entities = listOf(
             ContextEntity("carrier", position = carrierPosition, rotation = ContextRotation(0.0, 0.0)),
             ContextEntity("Alice", "minecraft:player", position = ContextPosition(9.0, 65.0, 0.0), rotation = ContextRotation(0.0, 0.0)),
@@ -107,6 +146,13 @@ class EntityContextTeleportTest {
 
     @Test
     fun contextRequirementsUseAncestorPositionsForTeleportAndSummonFromTheBundledLibrary() = compile(entry = "contexts") { main, functions ->
+        assertEquals(true, main.backendValid)
+        val restore = GlobalScope.localNamespaces.getValue(exampleNamespace).scope.functions.values.flatten()
+            .single { it.identifier.startsWith("restoreBorrowed-call-") }
+        assertEquals(true, restore.backendValid)
+        val teleport = assertNotNull(restore.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.Instruction.Call>().single()
+        assertEquals(setOf(0, 1), teleport.borrowedArguments.keys)
         val initial = tree() + ContextEntity("Nether", "minecraft:player", position = ContextPosition(-10.0, 90.0, 8.0),
             rotation = ContextRotation(135.0, 20.0), dimension = "minecraft:the_nether")
         val machine = execute(main, functions, initial, "carrier")

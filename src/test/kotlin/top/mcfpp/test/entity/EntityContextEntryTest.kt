@@ -73,6 +73,9 @@ class EntityContextEntryTest {
     """.trimIndent()) { main ->
         assertEquals(0, Project.errorCount)
         assertTrue(main.commands.any { it.analyze().startsWith("execute at @a ") })
+        assertEquals(true, main.backendValid)
+        assertTrue(assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .any { it is top.mcfpp.analysis.ContextRegion && it.operation == "withPosCtx" })
         val machine = execute(main)
         assertEquals(listOf("at", "at", "outer"), machine.messages)
         assertEquals(listOf("ambient", "ambient", "ambient"), machine.blockTests.map { it.executor })

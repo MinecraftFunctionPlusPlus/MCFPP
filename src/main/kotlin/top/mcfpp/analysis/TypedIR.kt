@@ -69,9 +69,12 @@ sealed interface Instruction {
                     val resultPlace: Place? = null, val receiver: ValueRef? = null,
                     val receiverDestination: Place? = null,
                     val nativeReadonly: List<ValueRef.Constant> = emptyList(),
-                    val scoreReferenceFactory: Boolean = false) : Instruction
+                    val scoreReferenceFactory: Boolean = false,
+                    /** Native parameter index to a capability in the current body's backend bindings. */
+                    val borrowedArguments: Map<Int, Int> = emptyMap()) : Instruction
     /** Literal text between consecutive source-language arguments. */
-    data class RawCommand(val text: List<String>, val arguments: List<ValueRef>) : Instruction {
+    data class RawCommand(val text: List<String>, val arguments: List<ValueRef>,
+                          val borrowedArguments: Map<Int, Int> = emptyMap()) : Instruction {
         constructor(command: String) : this(listOf(command), emptyList())
 
         val literal: String? get() = text.singleOrNull()
@@ -392,6 +395,9 @@ object FlowAnalysis {
                     }
                 }
                 is Instruction.ReferenceWrite -> barrier()
+                is EntityAddress -> values[instruction.result] =
+                    ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown)
+                is ContextRegion, is BorrowedContextCall -> barrier()
                 is Instruction.ReferenceRead -> {
                     barrier()
                     values[instruction.result] = ValueFacts(TypeKnowledge.Exact(PrimitiveTypes.bool), ValueKnowledge.Unknown)

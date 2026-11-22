@@ -7,6 +7,7 @@ import top.mcfpp.analysis.PrimitiveTypes.erased
 import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.core.lang.context.ContextCallbacks
 import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.compound.DataTemplate
@@ -28,13 +29,6 @@ private fun PrimitiveLowering.writableReceiver(receiver: ValueRef): Place? {
         it.path.isEmpty() && source == Location(it) && declaration.id == it.root &&
             declaration.mutable && declaration.declaredType == receiver.type
     }
-}
-
-private fun PrimitiveLowering.teleportOperand(argument: Parser.ExpressionContext, index: Int): ValueRef.Constant? {
-    val syntax = singleExpression<Parser.ValueContext>(argument) ?: return null
-    val expectedLiteral = if (index == 0) syntax.TargetSelector() != null else syntax.coordinate() != null
-    if (!expectedLiteral) return null
-    return commandLiteral(syntax)
 }
 
 internal fun PrimitiveLowering.closedCommandLiteral(argument: Parser.ExpressionContext): ValueRef.Constant? {
@@ -83,6 +77,14 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
         MacroCallPipeline.isPotentialMacro(context, function))
         unsupported(Fallback.MACRO_CALL, context)
+    if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
+        ContextCallbacks.recognizesGlobal(context.namespaceID().text)) {
+        if (name.second in visible ||
+            function.scope.vars[name.second]?.type is MCFPPFunctionType ||
+            top.mcfpp.antlr.LegacyReferenceSyntax.argument(context.arguments()) != null)
+            unsupported(Fallback.LAMBDA_CALL, context)
+        ContextCallbacks.global(context)?.let { return contextRegion(null, it) }
+    }
     val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
         if (callback != null) unsupported(Fallback.LAMBDA_CALL, syntax)
         if (initializerFields != null || receiver != null || explicitFactory != null || staticOwner != null)
@@ -106,6 +108,9 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         context.arguments().normalArgs().callArgumentList() != null)
         unsupported(Fallback.CONTEXT_PARAMETER, context)
     val candidateFunctions = factoryCandidates ?: functions
+    if (receiver == null && readonlyArgs == null && explicitFactory == null && staticOwner == null) {
+        scopedCall(context, candidateFunctions)?.let { return it }
+    }
     val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
     val normalCount = rawArgs.size + if (callback?.hasEnvironment == true) 1 else 0
     if (callback != null && (normalCount != callback.target.normalParams.size ||
@@ -119,8 +124,8 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         }) unsupported(Fallback.UNSUPPORTED_CALL, context)
     val hasTeleportCandidate = rawArgs.size == 2 && candidateFunctions.any(::literalTeleport)
     val args = rawArgs.mapIndexed { index, argument ->
-        if (hasTeleportCandidate)
-            teleportOperand(argument, index)?.let { return@mapIndexed it }
+        if (hasTeleportCandidate && index == 1)
+            closedCommandLiteral(argument)?.let { return@mapIndexed it }
         val targets = candidateFunctions.filter { candidate ->
             normalCount <= candidate.normalParams.size && candidate.normalParams.drop(normalCount).all { it.hasDefault }
         }.mapNotNull { it.normalParams.getOrNull(index)?.type }.distinctBy { it.typeId }
@@ -196,6 +201,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         effect
     } else null
     if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
+    directEntityFactory(target)?.let { return directEntity(target, it, args, context) }
     if (conversion(target)) {
         val value = args.single()
         val type = register(target.returnType).typeId
@@ -260,8 +266,22 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
         return ValueRef.Result(MCFPPPrivateType.Void.typeId, -1)
     }
-    calls[target.declarationId] = target
     val type = provisionalType ?: returnType.typeId
+    val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
+    val writeback = receiverDestination?.takeIf { exploratory || receiverEffect is Effect.Writes }
+    if (writeback != null && receiverEffect is Effect.Writes) runtimeSymbols.add(writeback.root)
+    return emitCall(context, target, args, types[type] ?: returnType, effect, provisional, receiver, writeback, nativeReadonly)
+}
+
+internal fun PrimitiveLowering.emitCall(
+    context: Parser.FunctionCallContext, target: top.mcfpp.model.function.Function, args: List<ValueRef>,
+    returnType: MCFPPType, effect: Effect, provisional: Boolean = false, receiver: ValueRef? = null,
+    writeback: Place? = null, nativeReadonly: List<ValueRef.Constant> = emptyList(),
+    borrowedArguments: Map<Int, Int> = emptyMap(),
+): ValueRef {
+    calls[target.declarationId] = target
+    val type = returnType.typeId
+    if (returnType != MCFPPPrivateType.Void) register(returnType)
     val result = if (type == MCFPPPrivateType.Void.typeId) null else nextResult++
     result?.let(runtimeResults::add)
     val resultPlace = result?.let {
@@ -272,12 +292,9 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         sourceTypes[it] = type
         Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
     }
-    val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
-    val writeback = receiverDestination?.takeIf { exploratory || receiverEffect is Effect.Writes }
     instructions += Instruction.Call(result, target.declarationId, args, effect, type,
         provisional, resultPlace, receiver, writeback, nativeReadonly,
-        scoreReferenceFactory = scoreReferenceFactory(target))
-    if (writeback != null && receiverEffect is Effect.Writes) runtimeSymbols.add(writeback.root)
+        scoreReferenceFactory = scoreReferenceFactory(target), borrowedArguments = borrowedArguments)
     if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
     val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
     if (actual != null && result != null) { register(actual); provenResults[result] = actual }

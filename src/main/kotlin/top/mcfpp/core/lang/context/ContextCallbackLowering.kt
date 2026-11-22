@@ -30,6 +30,18 @@ import top.mcfpp.util.TempPool
 /** Compiler intrinsics: these source entry points remain available across fresh library imports. */
 internal object ContextCallbackLowering {
     fun invoke(receiver: Var<*>, call: ContextCallbacks.Call, cache: ArrayList<Var<*>>): Var<*> {
+        return invoke(receiver, call, cache) {
+            call.operands().map { syntax ->
+                StorageAccess.capture(top.mcfpp.antlr.MCFPPExprVisitor(processVarCache = cache).visitExpression(syntax))
+            }
+        }
+    }
+
+    internal fun invokePrepared(receiver: Var<*>, call: ContextCallbacks.Call, operands: List<Var<*>>): Var<*> =
+        invoke(receiver, call, arrayListOf()) { operands }
+
+    private fun invoke(receiver: Var<*>, call: ContextCallbacks.Call, cache: ArrayList<Var<*>>,
+                       prepareOperands: () -> List<Var<*>>): Var<*> {
         val creator = Function.currFunction
         val preceding = registeredFunctions()
         val spills = StorageAccess.spill(cache)
@@ -49,9 +61,7 @@ internal object ContextCallbackLowering {
             val parent = ContextBorrowing.currentContext ?: ContextSession().also { ownSession = it }.root()
             val entity = captured as? EntityTargetAccess
             val origin = (captured as? ExecutionContextVar)?.requireContext()
-            val operands = call.operands().map { syntax ->
-                StorageAccess.capture(top.mcfpp.antlr.MCFPPExprVisitor(processVarCache = cache).visitExpression(syntax))
-            }
+            val operands = prepareOperands()
             if (operands.any { it.isError }) return fail("Invalid context operand")
             // Freeze/validate target operands at the call site, before entering a child frame.
             val transition = if (relation == null) ContextEntryOperations.prepare(plan.operation, entity, operands, parent) else null

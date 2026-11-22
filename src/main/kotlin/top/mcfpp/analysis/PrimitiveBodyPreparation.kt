@@ -151,7 +151,8 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
             val reason = signatureFallback(function, receiver != null || receiverType != null) ?: Fallback.PREBOUND_LOCAL.takeIf {
                 function.scope.vars.keys.any { name ->
                     !(name == "this" && receiver != null || name == "field" && field != null) &&
-                        name !in function.boundReadonlyNames && function.normalParams.none { it.identifier == name }
+                        name !in function.boundReadonlyNames && name !in function.boundContextArguments &&
+                        function.normalParams.none { it.identifier == name }
                 }
             }
             if (reason != null) {

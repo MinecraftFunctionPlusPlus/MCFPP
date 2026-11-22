@@ -237,8 +237,13 @@ object EffectAnalysis {
     fun rawCommandEffect(command: String): Effect {
         val literal = command.trimStart()
         if (createsLiteralScoreObjective(literal) || fixedExternalScoreSet(literal)) return Effect.ReadsRuntime
-        return if ('$' !in literal && '\n' !in literal && '\r' !in literal &&
-            (literal == "say" || literal.startsWith("say "))) Effect.ReadsRuntime else Effect.Unknown
+        if ('$' in literal || '\n' in literal || '\r' in literal) return Effect.Unknown
+        if (literal == "say" || literal.startsWith("say ")) return Effect.ReadsRuntime
+        if (literal.startsWith("execute if block ")) {
+            val parts = top.mcfpp.optimization.MinecraftLowering.tokens(literal)
+            if (parts.getOrNull(7) == "run" && parts.getOrNull(8) == "say") return Effect.ReadsRuntime
+        }
+        return Effect.Unknown
     }
     fun analyze(functions: Map<SymbolId, TypedIR>): Map<SymbolId, Effect> {
         val effects = functions.keys.associateWith<SymbolId, Effect> { Effect.Pure }.toMutableMap()
@@ -259,7 +264,8 @@ object EffectAnalysis {
                 for (block in blocks) for (instruction in block.instructions) {
                     val observed = when (instruction) {
                         is Instruction.RawCommand -> instruction.effect
-                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead -> Effect.Unknown
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ContextRegion,
+                        is BorrowedContextCall -> Effect.Unknown
                         is Instruction.StaticRead -> Effect.ReadsRuntime
                         is Instruction.StaticWrite -> Effect.Unknown
                         is Instruction.Write -> Effect.Writes(setOf(instruction.place))

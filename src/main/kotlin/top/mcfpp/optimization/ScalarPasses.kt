@@ -228,7 +228,8 @@ internal class CommonSubexpressions : FunctionPass {
             when (i) {
                 is Instruction.Write -> reads.keys.removeAll { it.first.place.overlaps(i.place) }
                 is Instruction.Call, is Instruction.RawCommand, is Instruction.MapMember, is Instruction.ListMember,
-                is Instruction.DictionaryMember, is Instruction.ReferenceWrite, is Instruction.ReferenceRead -> reads.clear()
+                is Instruction.DictionaryMember, is Instruction.ReferenceWrite, is Instruction.ReferenceRead,
+                is ContextRegion, is BorrowedContextCall -> reads.clear()
                 else -> Unit
             }
             i
@@ -333,7 +334,7 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                     if (i is Instruction.Elvis) live.add(i.source)
                     if (i is Instruction.RawCommand && i.effect == Effect.Unknown ||
                         i is Instruction.Call || i is Instruction.View || i is Instruction.Construct ||
-                        i is Instruction.ReferenceWrite || i is Instruction.ReferenceRead ||
+                        i is Instruction.ReferenceWrite || i is Instruction.ReferenceRead || i.isContextBoundary() ||
                         i is Instruction.ListMember || i is Instruction.MapMember || i is Instruction.DictionaryMember)
                         live.addAll(current.declarations.keys.map(::Place))
                     instructions.add(i)

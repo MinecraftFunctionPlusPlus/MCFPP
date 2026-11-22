@@ -128,7 +128,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, graph: Map<Symb
         callSummary = module.summarize,
         declarations = optimized.declarations, boundTypes = optimized.boundTypes)
     val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
-        lowering.debugSites, lowering.debugExits)
+        lowering.debugSites, lowering.debugExits, lowering.contextBorrows, lowering.contextCallbacks)
     val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
         requireNotNull(FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
     }
@@ -178,6 +178,16 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, graph: Map<Symb
         }
     }
     for (symbol in lowering.exportedSymbols) {
+        lowering.closedEntityLocals[symbol.id]?.let { closed ->
+            val type = lowering.types.getValue(closed.type)
+            val adapter = requireNotNull(StorageAccess.restore(type, CompilerValue.Typed(closed.type, closed.value),
+                symbol.name, lowering.types))
+            adapter.symbol = symbol
+            adapter.isConst = !symbol.mutable
+            function.scope.putVar(symbol.name, adapter, true)
+            lowering.declarationSites[symbol.id]?.let { StructuredBindings.publish(it, function, adapter) }
+            continue
+        }
         val place = lowering.place(symbol)
         val adapter: Var<*> = when (symbol.declaredType) {
             int -> MCInt(function, symbol.name)

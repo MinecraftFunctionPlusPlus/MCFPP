@@ -57,6 +57,7 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
     context.orgCommand()?.let {
         val text = mutableListOf<String>()
         val arguments = mutableListOf<ValueRef>()
+        val borrowed = linkedMapOf<Int, Int>()
         val part = StringBuilder()
         for (content in it.orgCommandContent()) {
             val interpolation = content.orgCommandExpression()
@@ -65,6 +66,15 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
             } else {
                 text.add(part.toString())
                 part.clear()
+                val operand = borrowedOperand(interpolation.expression())
+                if (operand != null) {
+                    val payload = contextBorrows[operand.slot]
+                    if (payload !is top.mcfpp.core.lang.context.ContextBorrowPayload.Executor &&
+                        payload !is top.mcfpp.core.lang.context.ContextBorrowPayload.Position)
+                        unsupported(Fallback.RAW_COMMAND_INTERPOLATION, interpolation)
+                    borrowed[text.lastIndex] = operand.slot
+                    continue
+                }
                 val value = closedCommandLiteral(interpolation.expression())
                     ?: boundValue(expression(interpolation.expression()))
                 if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any) &&
@@ -78,8 +88,11 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
         if (arguments.isNotEmpty() && !text[0].startsWith("say ") &&
             !EffectAnalysis.fixedExternalScoreArgument(text, arguments) && arguments.any { it !is ValueRef.Constant })
             unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
-        if (loops.isNotEmpty() && rawLoopControl(text, arguments, it)) return
-        val instruction = Instruction.RawCommand(text, arguments)
+        if (loops.isNotEmpty()) {
+            if (borrowed.isNotEmpty()) unsupported(Fallback.RAW_COMMAND_INTERPOLATION, it)
+            if (rawLoopControl(text, arguments, it)) return
+        }
+        val instruction = Instruction.RawCommand(text, arguments, borrowed)
         instructions += instruction
         if (instruction.effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
         return
@@ -107,6 +120,13 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
         val previous = expectedLiteral
         expectedLiteral = declared?.let { literalToken(initializer)?.let { token -> token to types.getValue(it) } }
         val value = try { expression(initializer) } finally { expectedLiteral = previous }
+        if (value is ValueRef.Constant && types[value.type] is MCFPPEntityType) {
+            if (declared != null || modifier == "external" || Project.config.debugInfo)
+                unsupported(Fallback.UNSUPPORTED_TYPE, declaration)
+            val symbol = declare(declaration, value.type, compilerOnly = true)
+            closedEntityLocals[symbol.id] = value
+            return
+        }
         if (modifier == "const" && types[value.type] is MCFPPObjectType) unsupported(Fallback.TEMPLATE_LITERAL, declaration)
         checkOrdinary(boundValue(value))
         val view = value is ValueRef.Result && value.instruction in views
@@ -127,7 +147,13 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
     val assignment = context.statementExpression()
     if (assignment != null) {
         val target = assignment.varWithSelector()
-        if (target == null) { expression(assignment.expression()); return }
+        if (target == null) {
+            val discarded = expression(assignment.expression())
+            val call = instructions.lastOrNull() as? Instruction.Call
+            if (discarded is ValueRef.Result && call?.result == discarded.instruction && call.borrowedArguments.isNotEmpty())
+                instructions[instructions.lastIndex] = call.copy(result = null, resultPlace = null)
+            return
+        }
         if (writeOptionalField(target, assignment)) return
         if (receiver != null) {
             val selected = receiverSelection(target)

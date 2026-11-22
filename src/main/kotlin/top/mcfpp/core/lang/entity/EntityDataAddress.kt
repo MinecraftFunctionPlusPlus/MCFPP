@@ -61,9 +61,7 @@ internal class EntityDataAddress private constructor(
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
         val schema = (valueType as? MCFPPDataTemplateType)?.also { it.tryResolve() }?.template ?: return null to true
         val field = schema.scope.getVar(key) ?: return null to true
-        val names = field.annotations.filterIsInstance<Name>()
-        val name = names.firstOrNull { it.version == Project.config.version }?.name
-            ?: names.lastOrNull { it.version == null }?.name ?: field.identifier
+        val name = entityNbtName(field)
         val address = if (basePath == null) EntityDataAddress(target, field.type, text(StorageAccess.quotedKey(name)))
             else EntityDataAddress(target, field.type, basePath, suffix + ReferencePathPart.Field(name))
         return address to (accessModifier >= field.accessModifier)
@@ -114,4 +112,10 @@ internal class EntityDataAddress private constructor(
         fun scores(target: Var<*>) = EntityDataAddress(StorageAccess.capture(target), MCFPPBaseType.Int, scoreMap = true)
         fun selected(value: Var<*>): EntityDataAddress? = value as? EntityDataAddress ?: (value as? PropertyVar)?.field as? EntityDataAddress
     }
+}
+
+internal fun entityNbtName(field: Var<*>): String {
+    val names = field.annotations.filterIsInstance<Name>()
+    return names.firstOrNull { it.version == Project.config.version }?.name
+        ?: names.lastOrNull { it.version == null }?.name ?: field.identifier
 }

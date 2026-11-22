@@ -9,7 +9,6 @@ import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.analysis.PrimitiveTypes.types
-import top.mcfpp.antlr.KeywordMemberCalls
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.mni.annotation.NoInstance
@@ -374,16 +373,8 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
         val leading = factory?.let { (owner, syntax) -> call(syntax, owner) }
             ?: static?.let { (owner, syntax) -> call(syntax, staticOwner = owner) }
             ?: enumMember(node) ?: staticField(node)
-        val value = leading ?: literalEntityReceiver(node) ?: expression(node.jvmAccessExpression())
-        val selectors = if (leading == null) node.selector() else node.selector().drop(1)
-        selectors.fold(value) { receiver, selector ->
-            referenceRead(receiver, selector, selector.inlineLambda())?.let { return@fold it }
-            if (selector.memberKeyword()?.text == "set" && types[receiver.type] is MCFPPReferenceType)
-                return@fold member(receiver, KeywordMemberCalls.call(selector) ?: unsupported(Fallback.MEMBER_ACCESS, selector))
-            val selected = selector.`var`() ?: unsupported(Fallback.MEMBER_ACCESS, selector)
-            if (selected.functionCall() != null) member(receiver, selected.functionCall())
-            else projection(receiver, selected.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, selected))
-        }
+        if (leading == null) selectedExpression(node.jvmAccessExpression(), node.selector())
+        else selectValue(leading, node.selector().drop(1))
     }
     is Parser.JvmAccessExpressionContext -> expression(node.propertyOperator())
     is Parser.PropertyOperatorContext -> if (node.propertyOperatorExpression().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node) else expression(node.primary())
@@ -406,9 +397,12 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
         else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
     }
     is Parser.VarWithSuffixContext -> indexed(node)
-    is Parser.ValueContext -> if (node.LineString() != null) ValueRef.Constant(MCFPPBaseType.String.typeId,
-        CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value))
-        else expression(node.nbtValue() ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node))
+    is Parser.ValueContext -> when {
+        node.LineString() != null -> ValueRef.Constant(MCFPPBaseType.String.typeId,
+            CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value))
+        node.TargetSelector() != null -> commandLiteral(node) ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
+        else -> expression(node.nbtValue() ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node))
+    }
     is Parser.NbtValueContext -> when {
         node.nbtByte() != null -> ValueRef.Constant(MCFPPNBTType.Byte.typeId, CompilerValue.Integral(node.nbtByte().text.toNBTByte().toLong()))
         node.nbtShort() != null -> ValueRef.Constant(MCFPPNBTType.Short.typeId, CompilerValue.Integral(node.nbtShort().text.toNBTShort().toLong()))

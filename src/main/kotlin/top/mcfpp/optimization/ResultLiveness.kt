@@ -29,6 +29,8 @@ internal object ResultLiveness {
             is Instruction.Construct -> instruction.parts.values.flatMap { references(it) }.toSet()
             is Instruction.ReferenceWrite -> references(instruction.reference) + references(instruction.value)
             is Instruction.ReferenceRead -> references(instruction.reference) + instruction.captures.flatMap(::references)
+            is EntityAddress -> instruction.objective?.let(::references).orEmpty()
+            is ContextRegion, is BorrowedContextCall -> emptySet()
             is Instruction.Call -> instruction.arguments.flatMap { references(it) }.toSet() +
                 instruction.receiver?.let(::references).orEmpty()
             is Instruction.ListMember -> locationReferences(instruction.receiver) +
@@ -56,6 +58,7 @@ internal object ResultLiveness {
                 }.toMutableSet()
                 for ((position, instruction) in block.instructions.withIndex().reversed()) {
                     if (instruction is Instruction.Call) calls[block.id to position] = live - setOfNotNull(instruction.result)
+                    if (instruction.isContextBoundary()) calls[block.id to position] = live.toSet()
                     instruction.resultId()?.let(live::remove)
                     live.addAll(instructionReferences(instruction))
                 }

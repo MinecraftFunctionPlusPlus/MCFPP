@@ -21,7 +21,8 @@ internal class AutomaticInlining(
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val prepared = mutableMapOf<SymbolId, TypedIR>()
         fun eligible(body: TypedIR) = body.blocks.none { block -> block.instructions.any {
-            it is Instruction.RawCommand && it.effect == Effect.Unknown
+            it is Instruction.RawCommand && it.effect == Effect.Unknown || it.isContextBoundary() ||
+                it is EntityAddress && it.target is EntityOperand.Borrow || it is Instruction.Call && it.borrowedArguments.isNotEmpty()
         } }
         fun optimize(input: TypedIR, localContext: PassContext): TypedIR {
             var current = input

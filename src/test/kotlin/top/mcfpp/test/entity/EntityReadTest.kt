@@ -100,6 +100,10 @@ class EntityReadTest {
             }
         }
     """.trimIndent()) { main, functions ->
+        assertEquals(true, main.backendValid)
+        val addresses = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<top.mcfpp.analysis.EntityAddress>()
+        assertEquals(listOf("missing", null, "Air", null), addresses.map { it.field })
         val machine = execute(main, functions)
         assertEquals(listOf("observed", "field-missing", "all-missing"), machine.messages)
         assertEquals(2, machine.executed.count { it.startsWith("data modify storage ") && it.endsWith("set from entity Alice Air") })

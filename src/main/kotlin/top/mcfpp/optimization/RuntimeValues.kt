@@ -59,6 +59,7 @@ internal object RuntimeValues {
                     is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown)
                         storage.addAll(ir.declarations.keys)
                     is Instruction.ReferenceWrite, is Instruction.ReferenceRead -> storage.addAll(ir.declarations.keys)
+                    is ContextRegion, is BorrowedContextCall -> storage.addAll(ir.declarations.keys)
                     is Instruction.MapMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)
                     is Instruction.ListMember -> if (!instruction.operation.query) storage.add(instruction.receiver.place.root)
                     is Instruction.DictionaryMember -> if (instruction.operation != DictionaryOperation.CONTAINS_KEY)

@@ -36,6 +36,8 @@ internal open class IRTransform {
         is Instruction.Construct -> i.copy(result = result(i.result), place = place(i.place), parts = i.parts.mapValues { ref(it.value) })
         is Instruction.ReferenceWrite -> i.copy(reference = ref(i.reference), value = ref(i.value))
         is Instruction.ReferenceRead -> i.copy(result = result(i.result), reference = ref(i.reference), captures = i.captures.map(::ref))
+        is EntityAddress -> i.copy(result = result(i.result), objective = i.objective?.let(::ref))
+        is ContextRegion, is BorrowedContextCall -> i
         is Instruction.Call -> i.copy(result = i.result?.let(::result), arguments = i.arguments.map(::ref),
             effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place), receiver = i.receiver?.let(::ref),
             receiverDestination = i.receiverDestination?.let(::place))
@@ -73,6 +75,7 @@ internal fun Instruction.resultId(): Int? = when (this) {
     is Instruction.Construct -> result
     is Instruction.Call -> result
     is Instruction.ReferenceRead -> result
+    is EntityAddress -> result
     is Instruction.CaptureIndex -> result
     is Instruction.CaptureKey -> result
     is Instruction.MapProjection -> result

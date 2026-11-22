@@ -4,7 +4,8 @@ import top.mcfpp.analysis.*
 import top.mcfpp.type.MCFPPBaseType
 
 internal object StorageLiveness {
-    fun atCalls(ir: TypedIR): Map<Pair<Int, Int>, Set<Place>> = liveAfter(ir) { it is Instruction.Call }
+    fun atCalls(ir: TypedIR): Map<Pair<Int, Int>, Set<Place>> =
+        liveAfter(ir) { it is Instruction.Call || it.isContextBoundary() }
 
     fun afterArithmetic(ir: TypedIR): Map<Pair<Int, Int>, Set<Place>> = liveAfter(ir) { it is Instruction.Binary }
 
@@ -19,7 +20,8 @@ internal object StorageLiveness {
                 symbol.declaredType == MCFPPBaseType.Float.typeId && write.value is ValueRef.Constant
         }.groupBy { it.place.root }.mapNotNull { (root, writes) -> writes.singleOrNull()?.let { root to it } }.toMap()
         if (constants.isEmpty() || instructions.any {
-                it is Instruction.RawCommand || it is Instruction.Call || it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead
+                it is Instruction.RawCommand || it is Instruction.Call || it is Instruction.ReferenceWrite ||
+                    it is Instruction.ReferenceRead || it.isContextBoundary()
             }) return emptySet()
 
         val unused = constants.keys.toMutableSet()
@@ -50,7 +52,8 @@ internal object StorageLiveness {
                         is Instruction.Read -> live.add(instruction.place)
                         is Instruction.Elvis -> live.add(instruction.source)
                         is Instruction.Write -> live.remove(instruction.place)
-                        is Instruction.RawCommand, is Instruction.ReferenceWrite, is Instruction.ReferenceRead ->
+                        is Instruction.RawCommand, is Instruction.ReferenceWrite, is Instruction.ReferenceRead,
+                        is ContextRegion, is BorrowedContextCall ->
                             live.addAll(ir.declarations.keys.map(::Place))
                         is Instruction.View -> live.add(instruction.value.place)
                         else -> Unit

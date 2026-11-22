@@ -18,7 +18,7 @@ import top.mcfpp.model.function.TemplateFactory
 import top.mcfpp.type.*
 
 internal fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
-    function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
+    function.contextParams.isNotEmpty() && !function.hasBoundContexts() -> Fallback.CONTEXT_PARAMETER
     function.actualCallBody && function.normalParams.any { parameter ->
         !boundContextParameter(function, parameter.identifier) && function.scope.vars[parameter.identifier]?.let { value ->
             top.mcfpp.core.lang.context.ContextBorrowing.provenance(value).isNotEmpty()
@@ -38,7 +38,12 @@ internal fun signatureFallback(function: Function, acceptsReceiver: Boolean = fa
 internal fun boundContextParameter(function: Function, name: String): Boolean =
     function.contextGenerated && function.callbackContextArguments.any {
         it.identifier == name && function.scope.vars[name] === it
-    }
+    } || function.actualCallBody && top.mcfpp.core.lang.context.ContextBorrowing.currentContext != null &&
+        function.scope.vars[name]?.let(top.mcfpp.core.lang.context.ContextBorrowing::payload) != null
+
+internal fun Function.hasBoundContexts(): Boolean = actualCallBody &&
+    top.mcfpp.core.lang.context.ContextBorrowing.currentContext != null &&
+    contextParams.all { it.identifier in boundContextArguments }
 
 internal data class BoundCallback(val target: Function, val hasEnvironment: Boolean)
 

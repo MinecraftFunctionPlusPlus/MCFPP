@@ -95,6 +95,9 @@ internal class PrimitiveLowering(
     var current = blocks.first()
     val instructions get() = current.instructions
     val visible = linkedMapOf<String, Symbol>()
+    val closedEntityLocals = linkedMapOf<SymbolId, ValueRef.Constant>()
+    val contextBorrows = arrayListOf<top.mcfpp.core.lang.context.ContextBorrowPayload>()
+    val contextCallbacks = arrayListOf<top.mcfpp.core.lang.context.ContextCallbacks.Call>()
     val semanticLocals = mutableMapOf<top.mcfpp.library.syntax.DeclarationId, Symbol>()
     val declarationSites = mutableMapOf<SymbolId, Parser.FieldDeclarationContext>()
     var declaredHere = linkedSetOf<String>()
@@ -329,7 +332,7 @@ internal class PrimitiveLowering(
         }
     }
 
-    internal fun declare(context: Parser.FieldDeclarationContext, type: TypeId): Symbol {
+    internal fun declare(context: Parser.FieldDeclarationContext, type: TypeId, compilerOnly: Boolean = false): Symbol {
         val name = context.Identifier().text
         if (!declaredHere.add(name)) invalid("Duplicate defined variable: $name")
         localNames.add(name)
@@ -341,7 +344,7 @@ internal class PrimitiveLowering(
         declarationSites[symbol.id] = context
         top.mcfpp.model.function.StructuredBodyContexts.declaration(context)?.let { semanticLocals[it] = symbol }
         visible[name] = symbol
-        instructions += Instruction.Declare(symbol)
+        if (!compilerOnly) instructions += Instruction.Declare(symbol)
         if (depth == 0) exportedSymbols.add(symbol)
         return symbol
     }
@@ -360,6 +363,7 @@ internal class PrimitiveLowering(
     }
 
     internal fun write(symbol: Symbol, value: ValueRef) {
+        if (symbol.id in closedEntityLocals) unsupported(Fallback.UNSUPPORTED_TYPE)
         if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL)
         val location = location(symbol)
         knowledge[symbol.id] = if (value.type in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(value.type)
@@ -368,6 +372,7 @@ internal class PrimitiveLowering(
     }
 
     internal fun read(symbol: Symbol, site: ParserRuleContext? = null): ValueRef {
+        closedEntityLocals[symbol.id]?.let { return it }
         if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL, site)
         return read(location(symbol), symbol.declaredType, site).also { value ->
             val result = (value as ValueRef.Result).instruction
