@@ -18,6 +18,23 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun literalEntityQueriesUseTypedRuntimeResults() {
+        MCFPPStringTest.readFromString("""
+            func main() {
+                external count = @a.count()
+                external present = @a.exists()
+                external tagged = @a.hasTag("fixture")
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val commands = main.commands.analyzeAll()
+        assertTrue(commands.any { it.startsWith("execute as @a run scoreboard players add") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("execute if entity @a run scoreboard players set") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("execute as @a if entity @s[tag=fixture] run scoreboard players set") }, commands.toString())
+    }
+
     @Test fun closedCommandOperandsUseTheirMinecraftSpelling() {
         MCFPPStringTest.readFromString("""
             func main() {

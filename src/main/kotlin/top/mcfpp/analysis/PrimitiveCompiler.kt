@@ -210,6 +210,9 @@ object PrimitiveCompiler {
                                       explicitStatic: Boolean = false): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
         if (scoreReferenceWrite(function) && acceptsReceiver && readonlyCount == 0) return null
+        if (literalEntityInspection(function) && acceptsReceiver && readonlyCount == 0 &&
+            function.contextParams.isEmpty() && supportedType(function.returnType) &&
+            EffectAnalysis.previewCall(function) == Effect.ReadsRuntime) return null
         if (literalTeleport(function) && !acceptsReceiver && readonlyCount == 0 &&
             function.contextParams.isEmpty() && supportedType(function.returnType)) return null
         if (scoreboardObjectiveCommand(function) && !acceptsReceiver && explicitStatic && readonlyCount == 0 &&
@@ -244,6 +247,13 @@ object PrimitiveCompiler {
     private fun literalTeleport(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
         function.javaMethod.name == "teleportEntitiesToPosition"
+
+    private val entityInspectionNames = setOf("count", "exists", "hasTag")
+
+    private fun literalEntityInspection(function: Function) = function is NativeFunction &&
+        function.caller is MCFPPEntityType &&
+        function.javaMethod.declaringClass == top.mcfpp.mni.EntityInspectionData::class.java &&
+        function.javaMethod.name in entityInspectionNames
 
     private fun scoreboardObjectiveCommand(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.ScoreboardData::class.java &&
@@ -1832,6 +1842,7 @@ object PrimitiveCompiler {
             val receiverType = receiver?.let { types.getValue(it.type) }
             val receiverMembers = when (receiverType) {
                 is MCFPPDataTemplateType -> receiverType.template.scope
+                is MCFPPEntityType -> receiverType.instanceData.scope
                 MCFPPBaseType.JsonText, MCFPPScoreRefType -> receiverType.instanceData.scope
                 else -> null
             }
@@ -1988,8 +1999,10 @@ object PrimitiveCompiler {
                     ValueRef.Constant(constant.type, constant.payload)
                 }
             } else emptyList()
+            if (receiverType is MCFPPEntityType && (receiver !is ValueRef.Constant || !literalEntityInspection(target)))
+                unsupported(Fallback.NATIVE_FUNCTION, context)
             if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId &&
-                !scoreReferenceWrite(target))
+                !scoreReferenceWrite(target) && !literalEntityInspection(target))
                 unsupported(Fallback.NATIVE_FUNCTION, context)
             callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
             if (scoreboardObjectiveCommand(target) && !exploratory) for ((index, argument) in args.withIndex()) {
@@ -2284,7 +2297,7 @@ object PrimitiveCompiler {
             if (container is MCFPPDataTemplateType && container !is MCFPPObjectType &&
                 receiver.type == container.typeId && supportedType(container))
                 return call(context, receiver = receiver)
-            if (container == MCFPPBaseType.JsonText || container == MCFPPScoreRefType)
+            if (container == MCFPPBaseType.JsonText || container == MCFPPScoreRefType || container is MCFPPEntityType)
                 return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
                 unsupported(Fallback.MEMBER_ACCESS, context)
@@ -2592,7 +2605,7 @@ object PrimitiveCompiler {
                 val leading = factory?.let { (owner, syntax) -> call(syntax, owner) }
                     ?: static?.let { (owner, syntax) -> call(syntax, staticOwner = owner) }
                     ?: enumMember(node) ?: staticField(node)
-                val value = leading ?: expression(node.jvmAccessExpression())
+                val value = leading ?: literalEntityReceiver(node) ?: expression(node.jvmAccessExpression())
                 val selectors = if (leading == null) node.selector() else node.selector().drop(1)
                 selectors.fold(value) { receiver, selector ->
                     if (selector.memberKeyword()?.text == "set" && receiver.type == MCFPPScoreRefType.typeId)
@@ -2672,6 +2685,14 @@ object PrimitiveCompiler {
             }
             else -> unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             }
+        }
+
+        private fun literalEntityReceiver(node: Parser.VarWithSelectorContext): ValueRef.Constant? {
+            val member = node.selector().firstOrNull()?.`var`()?.functionCall() ?: return null
+            if (member.namespaceID().text !in entityInspectionNames) return null
+            val syntax = singleExpression<Parser.ValueContext>(node.jvmAccessExpression()) ?: return null
+            if (syntax.TargetSelector() == null) return null
+            return commandLiteral(syntax)
         }
     }
 
