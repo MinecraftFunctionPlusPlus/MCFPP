@@ -182,6 +182,10 @@ class PrimitiveIRTest {
                 new() { return { reading: 7 } }
                 func readAdjusted(offset: int): int { return this.reading + offset }
                 func advance(amount: int) { this.reading += amount }
+                func advanceAndRead(amount: int): int {
+                    this.advance(amount)
+                    return this.readAdjusted(amount)
+                }
             }
             func readGauge(gauge: Gauge, offset: int): int { return gauge.readAdjusted(offset) }
             func main() {
@@ -190,6 +194,8 @@ class PrimitiveIRTest {
                 var result = readGauge(gauge, offset)
                 gauge.advance(offset)
                 var changed = readGauge(gauge, offset)
+                var nested = gauge.advanceAndRead(offset)
+                var observed = readGauge(gauge, offset)
             }
         """.trimIndent())
         assertEquals(0, Project.errorCount)
@@ -211,10 +217,16 @@ class PrimitiveIRTest {
         val receiver = assertNotNull(update.receiverDestination)
         val effect = update.effect as top.mcfpp.analysis.Effect.Writes
         assertEquals(setOf(receiver.field("reading")), effect.places)
+        val composite = assertNotNull(members.getValue("advanceAndRead").single().typedIR)
+        val nestedCalls = composite.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>()
+        assertEquals(listOf(advance.declarationId, readAdjusted.declarationId), nestedCalls.map { it.declaration })
+        assertTrue(assertNotNull(nestedCalls.first().receiverDestination).root in composite.externalRoots)
         val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
             FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
         assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))
         assertEquals(11, machine.read(main.scope.getVar("changed") as MCInt))
+        assertEquals(13, machine.read(main.scope.getVar("nested") as MCInt))
+        assertEquals(13, machine.read(main.scope.getVar("observed") as MCInt))
         assertEquals(0, machine.stackDepth)
     }
 

@@ -719,7 +719,10 @@ object PrimitiveCompiler {
         private fun receiverSelection(node: Parser.VarWithSelectorContext): Parser.VarWithSuffixContext? {
             val property = node.jvmAccessExpression().propertyOperator()
             if (property.propertyOperatorExpression().isNotEmpty() || property.primary().THIS() == null) return null
-            return node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
+            val selected = node.selector().singleOrNull()?.`var`()
+            if (initializerFields == null && receiver != null &&
+                (node.selector().size != 1 || selected?.functionCall() != null)) return null
+            return selected?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
         }
 
         private fun receiverField(node: Parser.VarWithSelectorContext): ValueRef? {
@@ -1894,6 +1897,7 @@ object PrimitiveCompiler {
             is Parser.JvmAccessExpressionContext -> expression(node.propertyOperator())
             is Parser.PropertyOperatorContext -> if (node.propertyOperatorExpression().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, node) else expression(node.primary())
             is Parser.PrimaryContext -> when {
+                node.THIS() != null -> read(receiver ?: unsupported(Fallback.MEMBER_ACCESS, node), node)
                 node.inlineLambda() != null -> expression(node.inlineLambda())
                 node.value() != null -> expression(node.value())
                 node.`var`() != null -> expression(node.`var`())
