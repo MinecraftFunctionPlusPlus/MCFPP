@@ -13,6 +13,7 @@ import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.analysis.PrimitiveTypes.obj
 import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
+import top.mcfpp.analysis.lambda.LambdaCaptureScope
 import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.antlr.KeywordMemberCalls
 import top.mcfpp.antlr.mcfppParser as Parser
@@ -150,16 +151,23 @@ object PrimitiveCompiler {
             it.identifier == name && function.scope.vars[name] === it
         }
 
-    private fun boundCallback(function: Function, parameter: FunctionParam): Function? {
+    private data class BoundCallback(val target: Function, val hasEnvironment: Boolean)
+
+    private fun boundCallback(function: Function, parameter: FunctionParam): BoundCallback? {
         // Collection traversal owns the element slot and the callback's return destination.
         if (!function.actualCallBody || function.isCollectionHelper) return null
         val signature = parameter.type as? MCFPPFunctionType ?: return null
         if (signature.executionCategory != MCFPPFunctionType.ExecutionCategory.NORMAL || signature.contexts.isNotEmpty()) return null
         val callable = function.scope.vars[parameter.identifier] as? FunctionValue ?: return null
-        val target = LambdaLowering.targetWithoutEnvironment(callable) ?: return null
-        return target.takeIf {
-            it.ownerType == OwnerType.NONE && it.contextParams.isEmpty() &&
-                it.normalParams.map { parameter -> parameter.type } == signature.parameters && it.returnType == signature.result
+        val target = LambdaLowering.singleTarget(callable) ?: return null
+        if (target.ownerType != OwnerType.NONE || target.contextParams.isNotEmpty() || target.returnType != signature.result ||
+            target.normalParams.take(signature.parameters.size).map { it.type } != signature.parameters) return null
+        val extras = target.normalParams.drop(signature.parameters.size)
+        if (extras.isEmpty()) return BoundCallback(target, hasEnvironment = false)
+        val environment = extras.singleOrNull()?.takeIf { it.type == MCFPPNBTType.NBT } ?: return null
+        val scope = target.scope as? LambdaCaptureScope ?: return null
+        return BoundCallback(target, hasEnvironment = true).takeIf {
+            scope.isEnvironmentParameter(environment.identifier)
         }
     }
 
@@ -758,6 +766,7 @@ object PrimitiveCompiler {
         private val callbacks = function.normalParams.mapNotNull { parameter ->
             boundCallback(function, parameter)?.let { parameter.identifier to it }
         }.toMap()
+        private val callbackSlots = mutableMapOf<String, Symbol>()
         private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
         private val receiver = (incomingReceiver?.type ?: instanceReceiverType)?.let { type ->
             val binding = incomingReceiver?.storageBinding
@@ -790,12 +799,13 @@ object PrimitiveCompiler {
         init {
             declaredHere.addAll(function.boundReadonlyNames)
             for ((index, parameter) in function.normalParams.withIndex()) {
-                if (boundContextParameter(function, parameter.identifier) || parameter.identifier in callbacks) {
+                val callback = callbacks[parameter.identifier]
+                if (boundContextParameter(function, parameter.identifier) || callback?.hasEnvironment == false) {
                     declaredHere.add(parameter.identifier)
                     continue
                 }
                 val type = parameter.type
-                register(type)
+                if (callback == null) register(type) else types[type.typeId] = type
                 val declaration = if (initializerFields != null)
                     Symbol(declarationIds.getOrPut(Int.MIN_VALUE + index, SymbolId::fresh), parameter.identifier, type.typeId, mutable = true)
                 else {
@@ -804,6 +814,7 @@ object PrimitiveCompiler {
                 }
                 val symbol = declaration
                 symbols[symbol.name] = symbol
+                if (callback != null) callbackSlots[symbol.name] = symbol
                 visible[symbol.name] = symbol
                 declaredHere.add(symbol.name)
                 exportedSymbols.add(symbol)
@@ -895,7 +906,8 @@ object PrimitiveCompiler {
         fun finish(): TypedIR {
             if (current.terminator == null) terminate(Terminator.Return(null))
             return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
-                function.normalParams.filterNot { boundContextParameter(function, it.identifier) || it.identifier in callbacks }
+                function.normalParams.filterNot { boundContextParameter(function, it.identifier) ||
+                    callbacks[it.identifier]?.hasEnvironment == false }
                     .map { symbols.getValue(it.identifier).id },
                 externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
                 declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
@@ -1408,15 +1420,19 @@ object PrimitiveCompiler {
             else -> false
         }
         private fun write(symbol: Symbol, value: ValueRef) {
+            if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL)
             val location = location(symbol)
             knowledge[symbol.id] = if (value.type in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(value.type)
             if (symbol.forceRuntime || runtime(value)) runtimeSymbols.add(symbol.id) else runtimeSymbols.remove(symbol.id)
             instructions += Instruction.Write(location.place, value, location = location, declaration = symbol)
         }
-        private fun read(symbol: Symbol, site: ParserRuleContext? = null): ValueRef = read(location(symbol), symbol.declaredType, site).also { value ->
-            val result = (value as ValueRef.Result).instruction
-            accessDeclarations[result] = symbol
-            accessRebindings.add(result)
+        private fun read(symbol: Symbol, site: ParserRuleContext? = null): ValueRef {
+            if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL, site)
+            return read(location(symbol), symbol.declaredType, site).also { value ->
+                val result = (value as ValueRef.Result).instruction
+                accessDeclarations[result] = symbol
+                accessRebindings.add(result)
+            }
         }
         private fun read(location: Location, declared: TypeId, site: ParserRuleContext?, token: Int? = site?.start?.tokenIndex,
                          requiresPresence: Boolean = false): ValueRef {
@@ -1782,16 +1798,17 @@ object PrimitiveCompiler {
                 else -> null
             }
             val name = context.namespaceID().text.splitNamespaceID()
-            val callback = if (receiverType == null && staticOwner == null && explicitFactory == null &&
-                name.first == null && callbacks.isNotEmpty() && name.second !in visible) {
+            val callbackName = if (receiverType == null && staticOwner == null && explicitFactory == null &&
+                name.first == null && callbacks.isNotEmpty()) {
                 when (val binding = StructuredBindings.name(context.namespaceID(), function)) {
-                    is StructuredNameBinding.Frame -> callbacks[binding.identifier].takeIf { binding.declaration !in semanticLocals }
-                    null -> callbacks[name.second]
+                    is StructuredNameBinding.Frame -> binding.identifier.takeIf { binding.declaration !in semanticLocals }
+                    null -> name.second
                     else -> null
                 }
             } else null
+            val callback = callbackName?.takeIf { visible[it] == null || visible[it] === callbackSlots[it] }?.let(callbacks::get)
             val boundCandidates = when {
-                callback != null -> listOf(callback)
+                callback != null -> listOf(callback.target)
                 staticOwner != null -> StructuredBindings.staticMemberFunctions(context.namespaceID(), staticOwner, function)
                 receiverType == null -> StructuredBindings.functions(context.namespaceID(), function)
                 else -> StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
@@ -1823,8 +1840,13 @@ object PrimitiveCompiler {
                 unsupported(Fallback.CONTEXT_PARAMETER, context)
             val candidateFunctions = factoryCandidates ?: functions
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
-            if (callback != null && (rawArgs.size != callback.normalParams.size ||
+            val normalCount = rawArgs.size + if (callback?.hasEnvironment == true) 1 else 0
+            if (callback != null && (normalCount != callback.target.normalParams.size ||
                     context.arguments().normalArgs().callArgumentList() != null)) unsupported(Fallback.LAMBDA_CALL, context)
+            val environment = if (callback?.hasEnvironment == true) {
+                val slot = callbackSlots.getValue(requireNotNull(callbackName))
+                read(location(slot).child(PathSegment.Field("environment")), MCFPPNBTType.NBT.typeId, null)
+            } else null
             if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
                     candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
                 }) unsupported(Fallback.UNSUPPORTED_CALL, context)
@@ -1833,12 +1855,13 @@ object PrimitiveCompiler {
                 if (hasTeleportCandidate)
                     teleportOperand(argument, index)?.let { return@mapIndexed it }
                 val targets = candidateFunctions.filter { candidate ->
-                    rawArgs.size <= candidate.normalParams.size && candidate.normalParams.drop(rawArgs.size).all { it.hasDefault }
+                    normalCount <= candidate.normalParams.size && candidate.normalParams.drop(normalCount).all { it.hasDefault }
                 }.mapNotNull { it.normalParams.getOrNull(index)?.type }.distinctBy { it.typeId }
                 val previous = expectedLiteral
                 expectedLiteral = targets.singleOrNull()?.let { expected -> literalToken(argument)?.let { it to expected } }
                 try { boundValue(expression(argument)) } finally { expectedLiteral = previous }
             }.toMutableList()
+            if (environment != null) args.add(environment)
             fun argumentType(value: ValueRef): MCFPPType {
                 val actual = if (exploratory && value.type == any) (value as? ValueRef.Result)?.let { origins[it.instruction] }
                     ?.let { (knowledge[it.root] as? TypeKnowledge.Exact)?.type } else null

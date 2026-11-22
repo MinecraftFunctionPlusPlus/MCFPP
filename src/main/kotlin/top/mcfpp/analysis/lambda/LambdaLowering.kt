@@ -237,12 +237,16 @@ internal object LambdaLowering {
 
     fun invoke(value: FunctionValue, arguments: List<Var<*>>): Var<*> = invoke(value, arguments, null)
 
-    internal fun targetWithoutEnvironment(value: FunctionValue): Function? {
+    internal fun singleTarget(value: FunctionValue): Function? {
         if (top.mcfpp.Project.config.debugInfo ||
             !top.mcfpp.Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.SAVES) ||
             value.candidates().size != 1) return null
+        return value.knownTarget()
+    }
+
+    internal fun targetWithoutEnvironment(value: FunctionValue): Function? {
         val signature = value.type as MCFPPFunctionType
-        return value.knownTarget()?.takeIf { it.normalParams.size == signature.parameters.size }
+        return singleTarget(value)?.takeIf { it.normalParams.size == signature.parameters.size }
     }
 
     internal fun invokeBooleanInto(value: FunctionValue, arguments: List<Var<*>>, destination: NBTPath) {

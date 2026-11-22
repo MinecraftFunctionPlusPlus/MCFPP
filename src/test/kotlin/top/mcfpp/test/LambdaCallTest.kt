@@ -41,6 +41,28 @@ class LambdaCallTest {
     }
 
     @Test
+    fun boundCallbackReceivesItsRuntimeCaptureEnvironment() {
+        MCFPPStringTest.readFromString("""
+            func apply(value: int, callback: (int) -> int): int { return callback(value); }
+            func main() {
+                external offset = 11
+                var transform: (int) -> int = { value -> offset + value }
+                external result = apply(4, transform)
+                /data modify storage lambda:results environment set from storage mcfpp:system stack_frame[0].result
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val application = functions.single { it.identifier.startsWith("apply-call-") }
+        val ir = requireNotNull(application.typedIR)
+        assertEquals(2, ir.parameters.size)
+        assertTrue(ir.blocks.flatMap { it.instructions }.filterIsInstance<top.mcfpp.analysis.Instruction.Read>().any {
+            it.place.path.lastOrNull() == top.mcfpp.analysis.PathSegment.Field("environment")
+        })
+        export("bound-environment", mapOf("environment" to 15))
+    }
+
+    @Test
     fun invalidLambdaResultsAndCrossLambdaLoopControlAreRejected() {
         val bodies = listOf(
             "var bad: () -> int = { 1; };",
