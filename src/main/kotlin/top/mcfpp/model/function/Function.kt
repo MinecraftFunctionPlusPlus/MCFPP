@@ -669,10 +669,17 @@ open class Function : Member, FieldContainer, WithDocument {
         }
     }
 
-    private fun incomingReceiver(target: Function, template: DataTemplate): DataTemplateObject =
+    internal fun bindPreparedReceiver(symbol: top.mcfpp.analysis.Symbol) {
+        val template = owner as DataTemplate
+        scope.putVar("this", incomingReceiver(this, template, symbol), true)
+    }
+
+    private fun incomingReceiver(target: Function, template: DataTemplate,
+                                 declaration: top.mcfpp.analysis.Symbol? = null): DataTemplateObject =
         (FunctionParam(template.getType(), "this", target).buildVar() as DataTemplateObject).apply {
             nbtPath = NBTPath.stack.intIndex(0).memberIndex("this")
             storageBinding = null
+            if (declaration != null) symbol = declaration
             if (this@Function is DataTemplateConstructor)
                 top.mcfpp.analysis.StorageAccess.initializeTemplateReceiver(this)
             else top.mcfpp.analysis.StorageAccess.bindIncomingParameter(this)

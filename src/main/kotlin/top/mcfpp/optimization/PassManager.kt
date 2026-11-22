@@ -102,6 +102,14 @@ internal object IRVerifier {
         for (block in ir.blocks) {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
+            for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
+                call.receiver?.let { receiver ->
+                    require(ir.boundTypes[receiver.type] is MCFPPDataTemplateType &&
+                        (call.effect == Effect.Pure || call.effect == Effect.ReadsRuntime)) {
+                        "Invalid read-only instance call"
+                    }
+                }
+            }
             for (command in block.instructions.filterIsInstance<Instruction.RawCommand>()) {
                 require(command.text.size == command.arguments.size + 1 &&
                     command.arguments.all { top.mcfpp.analysis.PrimitiveTypes.commandArgument(it.type) }) {

@@ -134,19 +134,25 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
             val type = call.returnType ?: return@substituteBlocks null
             if (beforeInlining && context.module[call.declaration]?.boundTypes?.get(type) !is top.mcfpp.type.MCFPPDataTemplateType &&
                 type != MCFPPBaseType.String.typeId) return@substituteBlocks null
-            val inputs = call.arguments.map { argument ->
-                when (argument) {
-                    is ValueRef.Constant -> argument.value
-                    is ValueRef.Result -> if (argument.instruction in ir.runtimeValues) null
-                        else (valueFacts[argument.instruction]?.takeIf { it.state == ValueState.INITIALIZED }?.value
-                            as? ValueKnowledge.Constant)?.value
-                    else -> null
-                } ?: return@substituteBlocks null
+            fun known(argument: ValueRef): CompilerValue? = when (argument) {
+                is ValueRef.Constant -> argument.value
+                is ValueRef.Result -> if (argument.instruction in ir.runtimeValues) null
+                    else (valueFacts[argument.instruction]?.takeIf { it.state == ValueState.INITIALIZED }?.value
+                        as? ValueKnowledge.Constant)?.value
+                else -> null
             }
-            val result = if (call.declaration in context.module) {
+            val inputs = call.arguments.map { known(it) ?: return@substituteBlocks null }
+            val callee = context.module[call.declaration]
+            val result = if (callee != null) {
                 if (call.effect != Effect.Pure) return@substituteBlocks null
-                evaluator.evaluate(call.declaration, inputs, type)
+                val receiver = call.receiver?.let { argument ->
+                    val root = callee.externalRoots.singleOrNull() ?: return@substituteBlocks null
+                    val value = known(argument) ?: return@substituteBlocks null
+                    root to value
+                }
+                evaluator.evaluate(call.declaration, inputs, type, receiver)
             } else {
+                if (call.receiver != null) return@substituteBlocks null
                 val target = available[call.declaration] ?: return@substituteBlocks null
                 ClosedCallEvaluator.foldKnown(target, inputs)
             }

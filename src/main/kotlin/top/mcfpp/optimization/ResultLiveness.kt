@@ -23,7 +23,8 @@ internal object ResultLiveness {
             is Instruction.EnumProjection -> references(instruction.value)
             is Instruction.View -> references(instruction.value)
             is Instruction.Construct -> instruction.parts.values.flatMap { references(it) }.toSet()
-            is Instruction.Call -> instruction.arguments.flatMap { references(it) }.toSet()
+            is Instruction.Call -> instruction.arguments.flatMap { references(it) }.toSet() +
+                instruction.receiver?.let(::references).orEmpty()
             is Instruction.ListMember -> locationReferences(instruction.receiver) +
                 listOfNotNull(instruction.argument, instruction.index).flatMap { references(it) }
             is Instruction.DictionaryMember -> locationReferences(instruction.receiver) +

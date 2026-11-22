@@ -183,18 +183,24 @@ class PrimitiveIRTest {
                 func readAdjusted(offset: int): int { return this.reading + offset }
                 func advance(amount: int) { this.reading += amount }
             }
+            func readGauge(gauge: Gauge, offset: int): int { return gauge.readAdjusted(offset) }
             func main() {
                 var gauge = Gauge()
                 external offset: int = 2
-                var result = gauge.readAdjusted(offset)
+                var result = readGauge(gauge, offset)
                 gauge.advance(offset)
-                var changed = gauge.readAdjusted(offset)
+                var changed = readGauge(gauge, offset)
             }
         """.trimIndent())
         assertEquals(0, Project.errorCount)
         val scope = GlobalScope.localNamespaces.getValue("default.test").scope
         val members = scope.template.getValue("Gauge").scope.functions
-        assertNotNull(members.getValue("readAdjusted").single().typedIR)
+        val readAdjusted = members.getValue("readAdjusted").single()
+        assertNotNull(readAdjusted.typedIR)
+        val readGauge = assertNotNull(scope.functions.getValue("readGauge").single().typedIR)
+        val call = readGauge.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>().single()
+        assertEquals(readAdjusted.declarationId, call.declaration)
+        assertNotNull(call.receiver)
         assertTrue(assertNotNull(members.getValue("advance").single().typedIR).blocks.any { block ->
             block.instructions.any { it is Instruction.Write && it.place.path.isNotEmpty() }
         })

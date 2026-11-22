@@ -675,6 +675,7 @@ internal class PrimitiveBackend(
         val id = callNumber++
         // Read snapshots and earlier argument results already live in the current frame.
         instruction.arguments.forEachIndexed { index, value -> encode(internal("arg_${id}_$index"), value) }
+        instruction.receiver?.let { encode(internal("receiver_$id"), it) }
         val clobbered = !optimizeSaves || program.effects[instruction.declaration]?.unknown != false ||
             program.reaches(instruction.declaration, function.declarationId)
         val saved = if (clobbered) preservedRegisters(position).entries.withIndex().associate { (index, entry) ->
@@ -684,6 +685,10 @@ internal class PrimitiveBackend(
         val staticTarget = top.mcfpp.optimization.OptimizationPipeline.staticFrame(target)
         if (staticTarget == null) emit(Commands.stackIn())
         else emit(Commands.dataSetValue(staticTarget, top.mcfpp.nbt.tags.CompoundTag()))
+        instruction.receiver?.let {
+            check(staticTarget == null) { "An instance call requires its own stack frame" }
+            emit(Commands.dataSetFrom(calleeFrame(target).memberIndex("this"), internal("receiver_$id", 1)))
+        }
         target.normalParams.forEachIndexed { index, parameter ->
             val destination = calleeFrame(target).memberIndex(parameter.identifier)
             emit(Commands.dataSetFrom(destination, internal("arg_${id}_$index", if (staticTarget == null) 1 else 0)))

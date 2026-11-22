@@ -49,7 +49,7 @@ sealed interface Instruction {
     data class Construct(val result: Int, val place: Place, val type: TypeId, val parts: Map<PathSegment, ValueRef>, val sequence: Boolean) : Instruction
     data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
                     val returnType: TypeId? = null, val provisional: Boolean = false,
-                    val resultPlace: Place? = null) : Instruction
+                    val resultPlace: Place? = null, val receiver: ValueRef? = null) : Instruction
     /** Literal text between consecutive source-language arguments. */
     data class RawCommand(val text: List<String>, val arguments: List<ValueRef>) : Instruction {
         constructor(command: String) : this(listOf(command), emptyList())

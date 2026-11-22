@@ -5,6 +5,7 @@ import top.mcfpp.command.FloatProviders
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.MCFPPObjectType
+import top.mcfpp.type.TypeCompositions
 import top.mcfpp.type.TypeId
 
 /** Interpret closed scalar calls using the same arithmetic as the primitive backend. */
@@ -61,8 +62,11 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
                 typedValue(value, declared.declaredType) ?: run {
-                    val contract = ir.boundTypes[declared.declaredType] as? MCFPPObjectType ?: return null
-                    val payload = (value as? CompilerValue.Typed)?.payload as? CompilerValue.Record ?: return null
+                    val contract = ir.boundTypes[declared.declaredType] as? MCFPPDataTemplateType ?: return null
+                    val record = value as? CompilerValue.Typed ?: return null
+                    val structural = (record.type as? TypeId.Applied)?.constructor == TypeId.Builtin(TypeCompositions.OBJECT)
+                    if (contract !is MCFPPObjectType && !structural) return null
+                    val payload = record.payload as? CompilerValue.Record ?: return null
                     if (!StorageAccess.constantLayoutMatches(value, contract)) return null
                     CompilerValue.Typed(contract.typeId, payload)
                 }
@@ -146,7 +150,12 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             if (instruction.effect != Effect.Pure || instruction.provisional || instruction.result == null) return null
                             val returnType = instruction.returnType ?: return null
                             val arguments = instruction.arguments.map { value(it) ?: return null }
-                            val result = invoke(instruction.declaration, arguments, returnType) ?: return null
+                            val receiver = instruction.receiver?.let { argument ->
+                                val root = resolve(instruction.declaration)?.externalRoots?.singleOrNull() ?: return null
+                                val input = value(argument) ?: return null
+                                root to input
+                            }
+                            val result = invoke(instruction.declaration, arguments, returnType, receiver) ?: return null
                             results[instruction.result] = result
                             instruction.resultPlace?.let {
                                 val symbol = local(it) ?: return null

@@ -33,7 +33,7 @@ internal class AutomaticInlining(
             for ((_, call) in sites) {
                 if (current.blocks.none { call in it.instructions }) continue
                 val callee = graph[call.declaration] ?: continue
-                if (call.provisional || call.declaration in analysis.recursive || !eligible(callee)) continue
+                if (call.provisional || call.receiver != null || call.declaration in analysis.recursive || !eligible(callee)) continue
                 val body = prepared.getOrPut(call.declaration) {
                     val initial = FlowFacts().apply { callee.parameters.forEach { parameter ->
                         val type = callee.declarations.getValue(parameter).declaredType

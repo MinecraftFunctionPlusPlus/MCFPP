@@ -130,8 +130,8 @@ object PrimitiveCompiler {
         }
     }
 
-    private fun callSignatureFallback(function: Function): Fallback? {
-        if (function !is NativeFunction) return signatureFallback(function)
+    private fun callSignatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? {
+        if (function !is NativeFunction) return signatureFallback(function, acceptsReceiver)
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         if (function.ownerType != OwnerType.NONE || function.caller !== MCFPPPrivateType.Void ||
             function.contextParams.isNotEmpty() || function.readOnlyParams.isNotEmpty() ||
@@ -158,7 +158,7 @@ object PrimitiveCompiler {
         fun rootFields(function: Function) = fields?.takeIf { function === root }
         fun lowerBody(function: Function, lowering: Lowering): List<String> = if (rootFields(function) != null)
             lowering.initializers() else lower(requireNotNull(bodies[function]), lowering)
-        fun discover(function: Function) {
+        fun discover(function: Function, receiverType: MCFPPDataTemplateType? = null) {
             val initializerRoot = rootFields(function) != null
             if (function.declarationId in prepared || function.declarationId in unsupported ||
                 !initializerRoot && function.bodyCompiled) return
@@ -168,7 +168,7 @@ object PrimitiveCompiler {
             if (!initializerRoot) {
                 val receiver = if (function === root) incomingTemplateReceiver(function) else null
                 val field = receiver?.let { incomingAccessorField(function, it) }
-                val reason = signatureFallback(function, receiver != null) ?: Fallback.PREBOUND_LOCAL.takeIf {
+                val reason = signatureFallback(function, receiver != null || receiverType != null) ?: Fallback.PREBOUND_LOCAL.takeIf {
                     function.scope.vars.keys.any { name ->
                         !(name == "this" && receiver != null || name == "field" && field != null) &&
                             name !in function.boundReadonlyNames && function.normalParams.none { it.identifier == name }
@@ -182,21 +182,26 @@ object PrimitiveCompiler {
             val declarations = mutableMapOf<Int, SymbolId>()
             val draft: Lowering
             val diagnostics = try {
-                draft = Lowering(function, declarations, exploratory = true, initializerFields = rootFields(function))
+                draft = Lowering(function, declarations, exploratory = true, initializerFields = rootFields(function),
+                    instanceReceiverType = receiverType)
                 lowerBody(function, draft)
             } catch (failure: Unsupported) {
                 unsupported[function.declarationId] = failure
                 return
             }
             prepared[function.declarationId] = Prepared(function, declarations, draft, diagnostics)
-            draft.calls.values.forEach(::discover)
+            draft.calls.values.forEach { discover(it, draft.callReceivers[it.declarationId]) }
         }
         discover(root)
         if (root.declarationId !in prepared) throw unsupported[root.declarationId] ?: Unsupported(Fallback.BODY_UNAVAILABLE, context)
+        fun moduleBodies(): Map<SymbolId, TypedIR> {
+            val known = functions().asSequence() + prepared.values.asSequence().flatMap { it.lowering.calls.values.asSequence() }
+            return known.mapNotNull { function -> function.typedIR?.let { function.declarationId to it } }.toMap() +
+                prepared.mapValues { it.value.lowering.finish() }
+        }
         var graph: Map<SymbolId, TypedIR>
         while (true) {
-            graph = functions().mapNotNull { f -> f.typedIR?.let { f.declarationId to it } }.toMap() +
-                prepared.mapValues { it.value.lowering.finish() }
+            graph = moduleBodies()
             val effects = EffectAnalysis.analyze(graph)
             graph = graph.mapValues { (_, ir) -> EffectAnalysis.bind(ir, graph, effects) }
             val summarize = ReturnTypeAnalysis.summarizer(graph)
@@ -214,7 +219,8 @@ object PrimitiveCompiler {
                 val bound: Lowering
                 val diagnostics = try {
                     bound = Lowering(entry.function, entry.declarations, valueTypes, valueConstants, valueLengths,
-                        initializerFields = rootFields(entry.function))
+                        initializerFields = rootFields(entry.function), instanceReceiverType = draft.instanceReceiverType,
+                        callEffects = effects)
                     lowerBody(entry.function, bound)
                 } catch (failure: Unsupported) {
                     prepared.remove(id)
@@ -227,7 +233,7 @@ object PrimitiveCompiler {
             prepared.values.toList().flatMap { it.lowering.calls.values }.forEach(::discover)
             if (before == prepared.mapValues { it.value.lowering.finish() }) break
         }
-        graph = functions().mapNotNull { f -> f.typedIR?.let { f.declarationId to it } }.toMap() + prepared.mapValues { it.value.lowering.finish() }
+        graph = moduleBodies()
         val effects = EffectAnalysis.analyze(graph)
         graph = graph.mapValues { (_, ir) -> EffectAnalysis.bind(ir, graph, effects) }
         val reachable = hashSetOf<SymbolId>()
@@ -254,6 +260,7 @@ object PrimitiveCompiler {
                     graph.getValue(id).blocks.any { block -> block.instructions.any { it is Instruction.RawCommand } })
             }) return PrimitiveFallbackTelemetry.record(function, Fallback.CAPTURED_RUNTIME_EFFECT, context)
         for (entry in prepared) {
+            entry.lowering.publishReceiver()
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
         }
@@ -503,9 +510,10 @@ object PrimitiveCompiler {
             StorageAccess.snapshot(argument) ?: return null
         }
         val availableFunctions by lazy { functions().associateBy { it.declarationId } }
+        val boundMembers by lazy { FunctionInventory.all().associateBy { it.declarationId } }
         val evaluator = top.mcfpp.optimization.ScalarCallEvaluator { declaration ->
             if (declaration == function.declarationId) body
-            else availableFunctions[declaration]?.takeIf { it.backendValid == true }?.typedIR
+            else (availableFunctions[declaration] ?: boundMembers[declaration])?.takeIf { it.backendValid == true }?.typedIR
         }
         val result = evaluator.evaluate(function.declarationId, inputs, function.returnType.typeId, closedReceiver) ?: return null
         return StorageAccess.literal(function.returnType, result, types = body.boundTypes)
@@ -515,7 +523,9 @@ object PrimitiveCompiler {
                            private val valueTypes: Map<Int, TypeKnowledge> = emptyMap(),
                            private val valueConstants: Map<Int, CompilerValue> = emptyMap(),
                            private val valueLengths: Map<Int, Int> = emptyMap(), private val exploratory: Boolean = false,
-                           private val initializerFields: InitializerFields? = null) {
+                           private val initializerFields: InitializerFields? = null,
+                           val instanceReceiverType: MCFPPDataTemplateType? = null,
+                           private val callEffects: Map<SymbolId, Effect> = emptyMap()) {
         val symbols = linkedMapOf<String, Symbol>()
         val types = PrimitiveTypes.types.toMutableMap()
         fun location(symbol: Symbol) = Location(Place(symbol.id))
@@ -611,21 +621,28 @@ object PrimitiveCompiler {
         val warnings = mutableListOf<String>()
         val valueSites = mutableMapOf<Int, Pair<Int, Int>>()
         val calls = linkedMapOf<SymbolId, Function>()
+        val callReceivers = linkedMapOf<SymbolId, MCFPPDataTemplateType>()
         val diagnostics = mutableListOf<String>()
         val inferredFields = linkedMapOf<String, MCFPPType>()
         private val fields = linkedMapOf<String, Symbol>()
         private val fieldNames = initializerFields?.let { (it.expressions.keys + it.declared.keys).distinct() }.orEmpty()
         private val incomingReceiver = incomingTemplateReceiver(function)
         private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
-        private val receiver = incomingReceiver?.let { value ->
-            val binding = requireNotNull(value.storageBinding)
-            val type = value.type
-            val symbol = Symbol(binding.place.root, "this", type.typeId, mutable = true, forceRuntime = true)
+        private val receiver = (incomingReceiver?.type ?: instanceReceiverType)?.let { type ->
+            val binding = incomingReceiver?.storageBinding
+            val root = binding?.place?.root ?: declarationIds.getOrPut(Int.MIN_VALUE, SymbolId::fresh)
+            val symbol = Symbol(root, "this", type.typeId, mutable = true, forceRuntime = true)
             types[symbol.declaredType] = type
             symbols[symbol.name] = symbol
             runtimeSymbols.add(symbol.id)
-            initialFacts.copyFrom(binding.data.facts, binding.place, place(symbol))
+            if (binding == null) initializeParameter(place(symbol), type)
+            else initialFacts.copyFrom(binding.data.facts, binding.place, place(symbol))
             symbol
+        }
+
+        fun publishReceiver() {
+            if (instanceReceiverType != null && incomingReceiver == null)
+                function.runInFunction { function.bindPreparedReceiver(requireNotNull(receiver)) }
         }
 
         private fun backingField(site: Parser.VarWithSuffixContext): Var<*>? {
@@ -1419,18 +1436,21 @@ object PrimitiveCompiler {
             operations.forEachIndexed { index, operation -> value = binary(operation.text, value, expression(nodes[index + 1])) }
             return value
         }
-        private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null): ValueRef {
+        private fun call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null): ValueRef {
             // This compiler is exploratory: it may not complete declarations, run a macro host or
             // publish a transaction. Recognize the macro from pure metadata and fall back to the
             // legacy body compiler before any argument expression is visited.
-            val boundCandidates = StructuredBindings.functions(context.namespaceID(), function)
-            if (explicitFactory == null && boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function))
+            val receiverType = receiver?.let { types.getValue(it.type) as MCFPPDataTemplateType }
+            val boundCandidates = if (receiverType == null) StructuredBindings.functions(context.namespaceID(), function)
+                else StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
+            if (explicitFactory == null && receiverType == null && boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function))
                 unsupported(Fallback.MACRO_CALL, context)
             if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
-            val functions = boundCandidates ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
-            val factoryOwner = explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
+            val functions = boundCandidates ?: receiverType?.template?.scope?.getFunctionCandidates(name.second)
+                ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
+            val factoryOwner = if (receiverType != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
                 ?.type?.let { it as? MCFPPDataTemplateType }?.template
                 ?: if (boundCandidates == null && functions.isEmpty()) GlobalScope.getTemplate(name.first, name.second) else null
             val factoryCandidates = factoryOwner?.takeIf { template ->
@@ -1438,7 +1458,7 @@ object PrimitiveCompiler {
                     nominalShape(template.getType()) != null
             }?.scope?.functions?.get("new")?.filterIsInstance<TemplateFactory>()?.takeIf { it.isNotEmpty() }
             if (explicitFactory != null && factoryCandidates == null) unsupported(Fallback.UNSUPPORTED_CALL, context)
-            if (factoryCandidates != null && context.arguments().normalArgs().callArgumentList() != null)
+            if ((factoryCandidates != null || receiverType != null) && context.arguments().normalArgs().callArgumentList() != null)
                 unsupported(Fallback.CONTEXT_PARAMETER, context)
             val candidateFunctions = factoryCandidates ?: functions
             val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
@@ -1460,9 +1480,13 @@ object PrimitiveCompiler {
             }
             var provisional = false
             var provisionalType: TypeId? = null
-            val selected = if (factoryCandidates != null || boundCandidates != null) ParameterMatcher.selectTypes(candidateFunctions,
-                candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
-                else GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
+            val selected = when {
+                receiverType != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, name.second, emptyList(),
+                    args.map(::argumentType), receiver = receiverType)
+                factoryCandidates != null || boundCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
+                    candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
+                else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
+            }
             val target = when (selected) {
                 is ParameterMatcher.TypeSelection.Selected -> selected.function
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous overload '${name.second}'")
@@ -1471,7 +1495,7 @@ object PrimitiveCompiler {
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
                     // A draft records possibilities; only the fixed-point binding may select a concrete overload.
                     val candidates = candidateFunctions.filter {
-                        (callSignatureFallback(it) == null || conversion(it)) && args.size <= it.normalParams.size &&
+                        (callSignatureFallback(it, receiver != null) == null || conversion(it)) && args.size <= it.normalParams.size &&
                             it.normalParams.drop(args.size).all { parameter -> parameter.hasDefault }
                     }.distinctBy { it.declarationId }
                     if (candidates.isEmpty()) unsupported(Fallback.UNSUPPORTED_CALL, context)
@@ -1483,6 +1507,18 @@ object PrimitiveCompiler {
             }
             if (target is TemplateFactory && function.accessTo(target.template) < target.accessModifier)
                 invalid("Cannot access factory '${target.template.identifier}.new'")
+            val receiverEffect = if (receiverType != null) {
+                val owner = target.owner as? DataTemplate ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                if (owner !== receiverType.template || target.isStatic || target.isEntityMember || target.returnType.typeId in erased ||
+                    target.bodyCompiled && target.typedIR?.externalRoots?.size != 1
+                ) unsupported(Fallback.MEMBER_ACCESS, context)
+                if (function.accessTo(owner) < target.accessModifier) invalid("Cannot access member '${target.identifier}'")
+                val effect = callEffects[target.declarationId] ?: target.runtimeEffect
+                if ((!exploratory || target.bodyCompiled) && effect != Effect.Pure && effect != Effect.ReadsRuntime)
+                    unsupported(Fallback.MEMBER_ACCESS, context)
+                callReceivers[target.declarationId] = receiverType
+                effect
+            } else null
             if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
             if (conversion(target)) {
                 val value = args.single()
@@ -1494,7 +1530,7 @@ object PrimitiveCompiler {
                 instructions += Instruction.Convert(result, value, type, place)
                 return ValueRef.Result(type, result)
             }
-            callSignatureFallback(target)?.let { unsupported(it, context) }
+            callSignatureFallback(target, receiver != null)?.let { unsupported(it, context) }
             target.normalParams.forEach { register(it.type) }
             if (target.returnType !== MCFPPPrivateType.Void) register(target.returnType)
             for (parameter in target.normalParams.drop(args.size)) {
@@ -1521,9 +1557,9 @@ object PrimitiveCompiler {
                 sourceTypes[it] = type
                 Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
             }
-            val effect = if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
+            val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
             instructions += Instruction.Call(result, target.declarationId, args, effect, type,
-                provisional, resultPlace)
+                provisional, resultPlace, receiver)
             if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
             if (actual != null && result != null) { register(actual); provenResults[result] = actual }
@@ -1636,6 +1672,8 @@ object PrimitiveCompiler {
                         register(if (name in setOf("merge", "containsKey", "remove", "clear")) MCFPPDictType(MCFPPBaseType.Any) else MCFPPListType(MCFPPBaseType.Any))
                 } else invalid("Actual type of any is unknown; use 'as' before a member call")
             }
+            if (container is MCFPPDataTemplateType && receiver.type == container.typeId && nominalShape(container) != null)
+                return call(context, receiver = receiver)
             if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
                 unsupported(Fallback.MEMBER_ACCESS, context)
             }
