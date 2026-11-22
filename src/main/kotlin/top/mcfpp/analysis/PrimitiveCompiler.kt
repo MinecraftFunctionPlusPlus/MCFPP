@@ -130,10 +130,16 @@ object PrimitiveCompiler {
             !staticRoutine(function) && !emptyObjectInitializer(function) -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
-        function.normalParams.any { !supportedType(it.type) } ||
+        function.normalParams.any { !boundContextParameter(function, it.identifier) && !supportedType(it.type) } ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
     }
+
+    // The execution region supplies its borrow before the body runs. It has no NBT parameter slot.
+    private fun boundContextParameter(function: Function, name: String): Boolean =
+        function.contextGenerated && function.callbackContextArguments.any {
+            it.identifier == name && function.scope.vars[name] === it
+        }
 
     private fun staticRoutine(function: Function): Boolean =
         function.isStatic && function.owner is top.mcfpp.model.compound.ObjectDataTemplate &&
@@ -721,6 +727,10 @@ object PrimitiveCompiler {
         init {
             declaredHere.addAll(function.boundReadonlyNames)
             for ((index, parameter) in function.normalParams.withIndex()) {
+                if (boundContextParameter(function, parameter.identifier)) {
+                    declaredHere.add(parameter.identifier)
+                    continue
+                }
                 val type = parameter.type
                 register(type)
                 val declaration = if (initializerFields != null)
@@ -821,7 +831,8 @@ object PrimitiveCompiler {
         fun finish(): TypedIR {
             if (current.terminator == null) terminate(Terminator.Return(null))
             return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
-                function.normalParams.map { symbols.getValue(it.identifier).id },
+                function.normalParams.filterNot { boundContextParameter(function, it.identifier) }
+                    .map { symbols.getValue(it.identifier).id },
                 externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
                 declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
         }
@@ -2075,7 +2086,8 @@ object PrimitiveCompiler {
             }
             if (value != null && (target === MCFPPPrivateType.Void || !assignable(value, target.typeId)))
                 invalid("Return type mismatch")
-            terminate(Terminator.Return(value))
+            // A bare return in a context callback reports success to its execute wrapper.
+            terminate(Terminator.Return(value, commandStatus = 1.takeIf { function.contextGenerated && value == null }))
         }
 
         private fun isStatementValue(node: ParserRuleContext): Boolean {

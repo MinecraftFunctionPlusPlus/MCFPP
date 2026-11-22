@@ -170,7 +170,10 @@ internal object IRVerifier {
                 }
             }
             val exitUses = when (val exit = block.terminator) {
-                is Terminator.Return -> exit.value?.resultReferences().orEmpty()
+                is Terminator.Return -> {
+                    require(exit.commandStatus == null || exit.value == null) { "A command status requires a void return" }
+                    exit.value?.resultReferences().orEmpty()
+                }
                 is Terminator.Branch -> exit.condition.resultReferences()
                 else -> emptySet()
             }

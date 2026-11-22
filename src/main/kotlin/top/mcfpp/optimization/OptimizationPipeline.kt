@@ -32,7 +32,12 @@ internal object OptimizationPipeline {
         val config = Project.config.optimization
         if (!config.enabled(PassIds.FRAMES)) return
         val analysis = ProgramAnalysis(graph)
-        val scalar = graph.filter { (id, ir) -> analysis.effects[id]?.unknown == false &&
+        // Bound context parameters use the existing callback frame without a runtime slot.
+        val stackFrames = functions.filter { function ->
+            val body = graph[function.declarationId] ?: return@filter false
+            body.parameters.size != function.normalParams.size
+        }.mapTo(hashSetOf()) { it.declarationId }
+        val scalar = graph.filter { (id, ir) -> id !in stackFrames && analysis.effects[id]?.unknown == false &&
             (id !in analysis.recursive || !Project.config.debugInfo && ir.externalRoots.isEmpty()) &&
             ir.declarations.values.all { it.declaredType in scalars } && ir.blocks.all { block -> block.instructions.all {
                 it is Instruction.Declare || it is Instruction.Read || it is Instruction.Write || it is Instruction.Binary ||
@@ -46,7 +51,8 @@ internal object OptimizationPipeline {
             function.optimizedRegisters = analysis.effects[function.declarationId]?.unknown == false
             function.optimizedScalar = function.declarationId in scalar &&
                 (function.returnType.typeId in scalars || function.returnType == MCFPPPrivateType.Void)
-            function.optimizedStaticFrame = if (function.ownerType == OwnerType.NONE && !function.optimizedScalar &&
+            function.optimizedStaticFrame = if (function.declarationId !in stackFrames &&
+                function.ownerType == OwnerType.NONE && !function.optimizedScalar &&
                 function.declarationId !in analysis.recursive &&
                 analysis.effects[function.declarationId]?.unknown == false) function.namespaceID.toString() else null
         }
@@ -321,10 +327,10 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
                 val returned = (block.terminator as? Terminator.Return)?.value
                 val exitCost = if (returned == null || loop) 0.0 else
                     if (returned.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
-                val dispatch = if (loop) 0.0 else when (block.terminator) {
+                val dispatch = if (loop) 0.0 else when (val terminator = block.terminator) {
                     is Terminator.Jump -> ordinary()
                     is Terminator.Branch, is Terminator.PresenceBranch, is Terminator.ScoreBranch -> ordinary(count = 2)
-                    is Terminator.Return -> if (returned == null) 0.0 else ordinary()
+                    is Terminator.Return -> if (returned != null || terminator.commandStatus != null) ordinary() else 0.0
                     else -> 0.0
                 }
                 val tail = ids.asSequence().flatMap { blocks.getValue(it).terminator.successors().asSequence() }

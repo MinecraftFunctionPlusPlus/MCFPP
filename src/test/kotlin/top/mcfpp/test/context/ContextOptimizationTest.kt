@@ -13,7 +13,7 @@ import kotlin.test.*
 
 class ContextOptimizationTest {
     private data class Output(val main: List<String>, val functions: Map<String, List<String>>,
-                              val messages: List<String>, val macros: Map<String, String>)
+                              val messages: List<String>, val macros: Map<String, String>, val typed: Set<String>)
 
     private fun compile(source: String, optimization: OptimizationConfig = OptimizationConfig()): Output {
         val config = Project.config
@@ -24,8 +24,8 @@ class ContextOptimizationTest {
             CompileSettings.ignoreStdLib = true
             MCFPPStringTest.readFromString(source, version = "26.3")
             assertEquals(0, Project.errorCount)
-            val functions = FunctionInventory.all()
-                .associate { it.namespaceID.toString() to it.commands.map { command -> command.analyze() } }
+            val inventory = FunctionInventory.all()
+            val functions = inventory.associate { it.namespaceID.toString() to it.commands.map { command -> command.analyze() } }
             val main = functions.getValue("default.test:main")
             val entities = listOf("A", "B").map { ContextEntity(it, position = ContextPosition(1.0, 2.0, 3.0), rotation = ContextRotation(0.0, 0.0)) }
             val machine = ContextCommandExecutor(listOf(Commands.stackIn().analyze(),
@@ -33,7 +33,8 @@ class ContextOptimizationTest {
                 ContextPosition(0.0, 0.0, 0.0), ContextRotation(0.0, 0.0), macros = Project.macroFunction.toMap())
             assertEquals(73, assertIs<IntTag>(machine.readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
             assertEquals(1, machine.stackDepth)
-            return Output(main, functions, machine.messages, Project.macroFunction.toMap())
+            return Output(main, functions, machine.messages, Project.macroFunction.toMap(),
+                inventory.filter { it.typedIR != null }.mapTo(hashSetOf()) { it.namespaceID.toString() })
         } finally {
             Project.config = config
             CompileSettings.ignoreStdLib = ignored
@@ -79,6 +80,7 @@ class ContextOptimizationTest {
         val call = optimized.main.single { it.startsWith("execute ") }
         assertTrue(call.startsWith("execute as @e[tag=!mcfpp_context_anchor] positioned ~1 ~ ~ run function "))
         assertEquals(1, optimized.functions.keys.count { "context_body_" in it })
+        assertEquals(1, optimized.typed.count { "context_body_" in it })
         assertTrue(optimized.functions.values.flatten().none { "mcfpp:context frames" in it })
         assertTrue(reference.functions.values.flatten().any { "mcfpp:context frames prepend" in it })
     }

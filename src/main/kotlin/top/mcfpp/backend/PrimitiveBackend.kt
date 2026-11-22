@@ -1235,8 +1235,8 @@ internal class PrimitiveBackend(
                             emit(Commands.dataSetFrom(destination, legacyFloat(value)))
                         else encode(destination, value)
                     }
-                    if ((hasControlFlow || terminator.value != null) && supportsReturn) {
-                        commands += "return 0"
+                    if ((hasControlFlow || terminator.value != null || terminator.commandStatus != null) && supportsReturn) {
+                        commands += "return ${terminator.commandStatus ?: 0}"
                         val destination = destinations.getValue(block.id)
                         exits.add(Function.FrameExit(destination, destination.commands.size + commands.size - 1))
                     }

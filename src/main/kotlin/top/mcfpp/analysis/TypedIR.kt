@@ -84,7 +84,7 @@ sealed interface Terminator {
             }
         }
     }
-    data class Return(val value: ValueRef?) : Terminator
+    data class Return(val value: ValueRef?, val commandStatus: Int? = null) : Terminator
     object Unreachable : Terminator
 }
 sealed interface Effect {
