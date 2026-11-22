@@ -185,6 +185,39 @@ class PrimitiveIRTest {
         assertEquals(0, machine.stackDepth)
     }
 
+    @Test fun customAccessorsReadAndWriteTheCallersBackingField() {
+        MCFPPStringTest.readFromString("""
+            data Gauge {
+                var reading: int {
+                    get { return field + 1; }
+                    set { field = value + 2; }
+                }
+            }
+            func main() {
+                var gauge: Gauge = {reading: 7}
+                external before = gauge.reading
+                external next = 10
+                gauge.reading = next
+                external after = gauge.reading
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val members = scope.template.getValue("Gauge").scope.functions
+        val getter = assertNotNull(members.getValue("get-reading").single().typedIR)
+        val setter = assertNotNull(members.getValue("set-reading").single().typedIR)
+        assertTrue(getter.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Read>()
+            .any { it.place.root in getter.externalRoots && it.place.path.isNotEmpty() })
+        assertTrue(setter.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Write>()
+            .any { it.place.root in setter.externalRoots && it.place.path.isNotEmpty() })
+        val main = scope.functions.getValue("main").single()
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
+            FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
+        assertEquals(8, machine.read(main.scope.getVar("before") as MCInt))
+        assertEquals(13, machine.read(main.scope.getVar("after") as MCInt))
+        assertEquals(0, machine.stackDepth)
+    }
+
     @Test fun aRawNestedFunctionCallPreservesTheLegacyCallersBranchGuard() {
         MCFPPStringTest.readFromString("""
             func helper(){

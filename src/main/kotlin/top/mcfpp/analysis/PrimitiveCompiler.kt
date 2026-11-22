@@ -122,6 +122,17 @@ object PrimitiveCompiler {
         }
     }
 
+    private fun incomingAccessorField(function: Function, receiver: DataTemplateObject): Var<*>? {
+        val name = function.accessorField ?: return null
+        val field = function.scope.vars["field"] ?: return null
+        val owner = receiver.storageBinding ?: return null
+        val binding = field.storageBinding ?: return null
+        return field.takeIf {
+            binding.data === owner.data && binding.place == owner.place.field(name) && !field.nullable &&
+                supportedType(field.type) && StorageAccess.hasRuntimeRepresentation(field)
+        }
+    }
+
     private fun callSignatureFallback(function: Function): Fallback? {
         if (function !is NativeFunction) return signatureFallback(function)
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
@@ -158,10 +169,12 @@ object PrimitiveCompiler {
             if (!initializerRoot && body == null) return
             bodies[function] = body
             if (!initializerRoot) {
-                val acceptsReceiver = function === root && incomingTemplateReceiver(function) != null
-                val reason = signatureFallback(function, acceptsReceiver) ?: Fallback.PREBOUND_LOCAL.takeIf {
+                val receiver = if (function === root) incomingTemplateReceiver(function) else null
+                val field = receiver?.let { incomingAccessorField(function, it) }
+                val reason = signatureFallback(function, receiver != null) ?: Fallback.PREBOUND_LOCAL.takeIf {
                     function.scope.vars.keys.any { name ->
-                        !(name == "this" && acceptsReceiver) && function.normalParams.none { it.identifier == name }
+                        !(name == "this" && receiver != null || name == "field" && field != null) &&
+                            function.normalParams.none { it.identifier == name }
                     }
                 }
                 if (reason != null) {
@@ -605,7 +618,9 @@ object PrimitiveCompiler {
         val inferredFields = linkedMapOf<String, MCFPPType>()
         private val fields = linkedMapOf<String, Symbol>()
         private val fieldNames = initializerFields?.let { (it.expressions.keys + it.declared.keys).distinct() }.orEmpty()
-        private val receiver = incomingTemplateReceiver(function)?.let { value ->
+        private val incomingReceiver = incomingTemplateReceiver(function)
+        private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
+        private val receiver = incomingReceiver?.let { value ->
             val binding = requireNotNull(value.storageBinding)
             val type = value.type
             val symbol = Symbol(binding.place.root, "this", type.typeId, mutable = true, forceRuntime = true)
@@ -615,6 +630,18 @@ object PrimitiveCompiler {
             initialFacts.copyFrom(binding.data.facts, binding.place, place(symbol))
             symbol
         }
+
+        private fun backingField(site: Parser.VarWithSuffixContext): Var<*>? {
+            val field = accessorField ?: return null
+            if (!StructuredBindings.isBound(site))
+                return field.takeIf { site.Identifier().text == "field" && "field" !in visible }
+            // A projected body carries the backing declaration, whose display name can differ from `field`.
+            val binding = StructuredBindings.name(site, function) as? StructuredNameBinding.Value ?: return null
+            return field.takeIf { binding.resolve(StructuredBindings.frame(function)) === it }
+        }
+
+        private fun backingLocation(): Location = location(requireNotNull(receiver))
+            .child(PathSegment.Field(requireNotNull(function.accessorField)))
         init {
             for ((index, parameter) in function.normalParams.withIndex()) {
                 val type = parameter.type
@@ -1019,8 +1046,17 @@ object PrimitiveCompiler {
                 }
                 val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
                     ?: unsupported(Fallback.MEMBER_ACCESS, target)
-                val symbol = lookup(suffix.Identifier().text, suffix)
                 if (target.selector().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, target)
+                val backing = backingField(suffix)
+                if (backing != null) {
+                    if (backing.isConst || suffix.identifierSuffix().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, suffix)
+                    val destination = backingLocation()
+                    val value = assignmentValue(assignment, destination, register(backing.type).typeId, "field")
+                    instructions += Instruction.Write(destination.place, value, location = destination,
+                        declaration = requireNotNull(receiver), rebindsDeclaration = false)
+                    return
+                }
+                val symbol = lookup(suffix.Identifier().text, suffix)
                 val operation = assignment.assignmentOperator().text
                 val indexedDestination = if (suffix.identifierSuffix().isEmpty()) null else indexed(suffix, writing = true, readFinal = operation != "=")
                 val destination = if (indexedDestination == null) location(symbol) to symbol.declaredType
@@ -1100,7 +1136,9 @@ object PrimitiveCompiler {
                     return capture
                 }
             }
-            var value = initialValue ?: read(lookup(name, node), node)
+            val backing = if (initialValue == null) backingField(node) else null
+            var value = initialValue ?: backing?.let { read(backingLocation(), register(it.type).typeId, node) }
+                ?: read(lookup(name, node), node)
             val declaration = (value as? ValueRef.Result)?.let { accessDeclarations[it.instruction] }
             for ((index, suffix) in node.identifierSuffix().withIndex()) {
                 val key = boundValue(expression(suffix.expression() ?: unsupported(Fallback.INDEX_ACCESS, suffix)))

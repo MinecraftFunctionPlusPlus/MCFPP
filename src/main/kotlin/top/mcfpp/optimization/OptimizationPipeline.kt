@@ -97,17 +97,21 @@ internal object OptimizationPipeline {
                 appendLine("after\n${IrTextDump.render(after, names)}")
             }
         })
-        val manager = PassManager(scalarPasses(observable))
-        var result = manager.simplify(ir, context)
-        if (config.enabled(PassIds.INLINE, 2)) {
+        val inline = config.enabled(PassIds.INLINE, 2)
+        val passes = scalarPasses(observable)
+        val foldClosedCalls = inline && canEvaluateConstantCalls(config)
+        val manager = PassManager(passes)
+        // A closed record call can be evaluated before inlining gives its parameters runtime storage.
+        var result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls(beforeInlining = true)).simplify(ir, context)
+            else manager.simplify(ir, context)
+        if (inline) {
             val pass = AutomaticInlining(module, observable, shared.estimator, names, shared.program)
             val before = result
             result = pass.run(result, context)
             if (result != before) context.analyses.invalidate(pass.invalidates)
             context.trace(pass.id, before, result)
-            val refinements = if (canEvaluateConstantCalls(config))
-                PassManager(scalarPasses(observable) + ConstantScalarCalls()) else manager
-            result = refinements.simplify(result, context)
+            result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls()).simplify(result, context)
+                else manager.simplify(result, context)
         }
         // Provider selection must see the final use counts and cannot precede inlining.
         result = PassManager(listOf(NumberProviderFusion())).run(result, context)

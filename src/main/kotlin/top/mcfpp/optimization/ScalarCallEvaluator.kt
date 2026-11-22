@@ -4,6 +4,7 @@ import top.mcfpp.analysis.*
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
+import top.mcfpp.type.MCFPPObjectType
 import top.mcfpp.type.TypeId
 
 /** Interpret closed scalar calls using the same arithmetic as the primitive backend. */
@@ -11,6 +12,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
     private val int = MCFPPBaseType.Int.typeId
     private val bool = MCFPPBaseType.Bool.typeId
     private val float = MCFPPBaseType.Float.typeId
+    private val string = MCFPPBaseType.String.typeId
     private val floats = FloatProviders.enabled
     private val arithmetic = setOf("+", "-", "*", "/", "%")
     private data class Body(val ir: TypedIR, val blocks: Map<Int, BasicBlock>)
@@ -37,7 +39,7 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
     private fun typedValue(value: CompilerValue?, type: TypeId): CompilerValue? = when {
         supported(type) -> scalar(value, type)
         value is CompilerValue.Typed -> value.takeIf { it.type == type }
-        value is CompilerValue.Text && type == MCFPPBaseType.String.typeId -> CompilerValue.Typed(type, value)
+        value is CompilerValue.Text && type == string -> CompilerValue.Typed(type, value)
         else -> null
     }
 
@@ -54,11 +56,16 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                 resolve(declaration)?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
             } ?: return null
             val ir = body.ir
-            if (!supported(type) && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
+            if (!supported(type) && type != string && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
             if (ir.parameters.size != arguments.size || ir.externalRoots != setOfNotNull(receiver?.first)) return null
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
-                typedValue(value, declared.declaredType) ?: return null
+                typedValue(value, declared.declaredType) ?: run {
+                    val contract = ir.boundTypes[declared.declaredType] as? MCFPPObjectType ?: return null
+                    val payload = (value as? CompilerValue.Typed)?.payload as? CompilerValue.Record ?: return null
+                    if (!StorageAccess.constantLayoutMatches(value, contract)) return null
+                    CompilerValue.Typed(contract.typeId, payload)
+                }
             }
             val call = Call(declaration, inputs, type, receiver)
             completed[call]?.let { return it }
@@ -74,8 +81,8 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                             receiver: Pair<SymbolId, CompilerValue>?): CompilerValue? {
             fun local(place: Place): Symbol? = if (place.path.isEmpty()) body.ir.declarations[place.root] else null
             fun read(place: Place): CompilerValue? {
-                if (place.root != receiver?.first) return local(place)?.takeUnless { it.forceRuntime }?.let { locals[it.id] }
-                var value = receiver.second
+                var value = if (place.root == receiver?.first) receiver.second
+                    else body.ir.declarations[place.root]?.takeUnless { it.forceRuntime }?.let { locals[it.id] } ?: return null
                 for (part in place.path) {
                     val record = (value as? CompilerValue.Typed)?.payload as? CompilerValue.Record ?: return null
                     value = record.fields[(part as? PathSegment.Field)?.name] ?: return null

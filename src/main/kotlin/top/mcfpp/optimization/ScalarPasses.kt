@@ -109,7 +109,7 @@ private fun substituteBlocks(ir: TypedIR, replacement: (Instruction) -> ValueRef
     return ir.copy(blocks = blocks)
 }
 
-internal class ConstantScalarCalls : FunctionPass {
+internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) : FunctionPass {
     override val id = "constant-call-evaluation"
 
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
@@ -132,6 +132,8 @@ internal class ConstantScalarCalls : FunctionPass {
             if (call.result == null || call.provisional ||
                 call.resultPlace?.root in observed) return@substituteBlocks null
             val type = call.returnType ?: return@substituteBlocks null
+            if (beforeInlining && context.module[call.declaration]?.boundTypes?.get(type) !is top.mcfpp.type.MCFPPDataTemplateType &&
+                type != MCFPPBaseType.String.typeId) return@substituteBlocks null
             val inputs = call.arguments.map { argument ->
                 when (argument) {
                     is ValueRef.Constant -> argument.value

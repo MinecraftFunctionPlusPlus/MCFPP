@@ -5,6 +5,8 @@ import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.property.FunctionAccessor
+import top.mcfpp.model.property.FunctionMutator
 import top.mcfpp.model.scope.GlobalScope
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -34,6 +36,10 @@ internal object FunctionInventory {
         }
         fun compound(value: CompoundData) {
             if (!compounds.add(value)) return
+            value.scope.registeredProperties.forEach { property ->
+                (property.accessor as? FunctionAccessor)?.function?.let(::function)
+                (property.mutator as? FunctionMutator)?.function?.let(::function)
+            }
             // This is an inventory of already-bound functions for optimization/emission.
             // A semantic scope enumeration would load every unused library field/accessor.
             if (value is DataTemplate && value.hasDeferredLibraryMembers) {

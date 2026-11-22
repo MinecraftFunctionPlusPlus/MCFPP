@@ -3,12 +3,14 @@ package top.mcfpp.optimization
 import top.mcfpp.analysis.*
 import top.mcfpp.type.MCFPPBaseType
 
-/** Rebuild scalar runtime dependencies after inlining; semantic IR keeps its original markers. */
+/** Rebuild runtime dependencies after rewriting; semantic IR keeps its original markers. */
 internal object RuntimeValues {
     private val scalars get() = setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)
 
     fun scalarRoot(location: Location, declarations: Map<SymbolId, Symbol>): Boolean =
-        declarations[location.place.root]?.declaredType in scalars && location.place.path.isEmpty() &&
+        declarations[location.place.root]?.declaredType in scalars && directRoot(location)
+
+    private fun directRoot(location: Location): Boolean = location.place.path.isEmpty() &&
             location.frameOffset == 0 && location.indices.isEmpty() && location.keys.isEmpty() &&
             location.captured.isEmpty() && location.capturedLocations.isEmpty()
 
@@ -32,7 +34,7 @@ internal object RuntimeValues {
                 val result = instruction.resultId()
                 if (result != null) values[result] = when (instruction) {
                     is Instruction.Read -> instruction.place.root in storage ||
-                        (!scalarRoot(instruction.location, ir.declarations) && result in ir.runtimeValues)
+                        (!directRoot(instruction.location) && result in ir.runtimeValues)
                     is Instruction.Binary -> runtime(instruction.left) || runtime(instruction.right) ||
                         ((instruction.left.type !in scalars || instruction.right.type !in scalars) && result in ir.runtimeValues)
                     is Instruction.Call -> true

@@ -100,6 +100,12 @@ class LibraryCompoundImportTest {
                 assertEquals(setOf<MCFPPType?>(MCFPPBaseType.Int, MCFPPBaseType.Float), restored.scope.operators.getValue("+").keys)
                 assertTrue(session.functions().filter { it.bodyHandle != null }.all { it.ast == null })
                 val main = functions("consumer").single { it.identifier == "main" }
+                val accessors = session.functions().filter { it.accessorField == "value" && it.bodyCompiled }
+                assertEquals(2, accessors.size)
+                accessors.forEach { accessor ->
+                    assertNotNull(accessor.typedIR, accessor.namespaceID.toString())
+                    assertTrue(accessor.commands.isNotEmpty(), accessor.namespaceID.toString())
+                }
                 val machine = execute(main, session)
                 assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readNbt("fixture:enums", "selected"))
                 mapOf("initialized" to 5, "method" to 7, "added" to 10, "otherOperand" to 7,
@@ -200,8 +206,10 @@ class LibraryCompoundImportTest {
     private fun sourceFile(namespace: String): MCFPPFile = requireNotNull(functions(namespace).first().declarationFile)
     private fun parse(code: String, install: (() -> Unit)? = null) {
         Project.config = ProjectConfig()
-        MCFPPStringTest.readFromString(code, arrayOf("-ignoreStdLib"), version = "26.3", afterFileCreated = { install?.invoke() })
-        assertEquals(0, Project.errorCount)
+        val diagnostics = top.mcfpp.test.util.compilerDiagnostics {
+            MCFPPStringTest.readFromString(code, arrayOf("-ignoreStdLib"), version = "26.3", afterFileCreated = { install?.invoke() })
+        }
+        assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
     }
     private fun execute(main: Function, session: LibraryImportSession): ScoreCommandExecutor {
         val functions = (GlobalScope.localNamespaces.values.flatMap { it.scope.functions.values.flatten() } + session.functions())
