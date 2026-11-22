@@ -36,8 +36,10 @@ import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
+import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
+import top.mcfpp.model.function.SpecializationPolicy
 import top.mcfpp.model.function.TemplateFactory
 import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.property.SimpleMutator
@@ -65,6 +67,38 @@ object PrimitiveCompiler {
     private class Invalid(val diagnostic: String, val recoverDeclaration: Boolean = true) : RuntimeException()
     private data class Prepared(val function: Function, val declarations: MutableMap<Int, SymbolId>,
                                 val lowering: Lowering, val diagnostics: List<String>)
+    private data class GenericBody(val prototype: GenericFunction, val key: SpecializationKey, val function: Function)
+    private data class Preparation(val entries: List<Prepared>, val graph: Map<SymbolId, TypedIR>,
+                                   val genericBodies: List<GenericBody>)
+
+    private class GenericBodies {
+        private val drafts = linkedMapOf<SpecializationKey, GenericBody>()
+
+        fun bind(function: GenericFunction, readonly: List<DeclarationBinding.Bound>): Function? {
+            if (function.ownerType != OwnerType.NONE || function.contextParams.isNotEmpty() ||
+                function.readOnlyParams.size != readonly.size ||
+                function.readOnlyParams.any { !PrimitiveTypes.commandArgument(it.type.typeId) }) return null
+            val values = readonly.map { argument ->
+                val constant = argument.constant ?: return null
+                StorageAccess.literal(argument.type, constant, types = argument.descriptors)
+            }
+            val signature = SpecializationPolicy.resolveBoundSignature(function, function.readOnlyParams, values) ?: return null
+            if (signature.normalTypes.any { !parameterType(it) } ||
+                signature.returnType != MCFPPPrivateType.Void && !parameterType(signature.returnType)) return null
+            val key = SpecializationKey(function.declarationId, signature.readonlyValues.map(SpecializationKeys::argument) +
+                List(signature.normalTypes.size) { SpecializationArgument.Unknown },
+                GenerationOptions(Project.config.version, top.mcfpp.CompileSettings.maxWhileInline,
+                    top.mcfpp.CompileSettings.foldIRConstants))
+            return function.compiledFunctions[key] ?: drafts.getOrPut(key) {
+                val specialized = SpecializationPolicy.genericBody(function, function.readOnlyParams, signature,
+                    function.identifier)
+                GenericBody(function, key, specialized)
+            }.function
+        }
+
+        fun reachable(declarations: Set<SymbolId>): List<GenericBody> =
+            drafts.values.filter { it.function.declarationId in declarations }
+    }
 
     internal data class InitializerBinding(val inferredTypes: Map<String, MCFPPType>, val diagnostics: List<String>)
     private data class InitializerFields(val expressions: LinkedHashMap<String, Parser.ExpressionContext>,
@@ -151,8 +185,9 @@ object PrimitiveCompiler {
     }
 
     /** Discover and bind an entire reachable call graph before any backend mutates a scope or emits commands. */
-    private fun prepare(context: Parser.CurlBlockContext?, root: Function, fields: InitializerFields? = null): Pair<List<Prepared>, Map<SymbolId, TypedIR>> {
+    private fun prepare(context: Parser.CurlBlockContext?, root: Function, fields: InitializerFields? = null): Preparation {
         val prepared = linkedMapOf<SymbolId, Prepared>()
+        val genericBodies = GenericBodies()
         val unsupported = hashMapOf<SymbolId, Unsupported>()
         val bodies = java.util.IdentityHashMap<Function, Parser.CurlBlockContext?>()
         fun rootFields(function: Function) = fields?.takeIf { function === root }
@@ -182,7 +217,7 @@ object PrimitiveCompiler {
             val declarations = mutableMapOf<Int, SymbolId>()
             val draft: Lowering
             val diagnostics = try {
-                draft = Lowering(function, declarations, exploratory = true, initializerFields = rootFields(function),
+                draft = Lowering(function, declarations, genericBodies, exploratory = true, initializerFields = rootFields(function),
                     instanceReceiverType = receiverType)
                 lowerBody(function, draft)
             } catch (failure: Unsupported) {
@@ -218,7 +253,7 @@ object PrimitiveCompiler {
                 val valueLengths = draft.valueSites.mapNotNull { (site, result) -> binding.lengths[result]?.let { site to it } }.toMap()
                 val bound: Lowering
                 val diagnostics = try {
-                    bound = Lowering(entry.function, entry.declarations, valueTypes, valueConstants, valueLengths,
+                    bound = Lowering(entry.function, entry.declarations, genericBodies, valueTypes, valueConstants, valueLengths,
                         initializerFields = rootFields(entry.function), instanceReceiverType = draft.instanceReceiverType,
                         callEffects = effects)
                     lowerBody(entry.function, bound)
@@ -243,11 +278,14 @@ object PrimitiveCompiler {
             if (!reachable.add(id)) continue
             prepared[id]?.lowering?.calls?.keys?.forEach(pending::add)
         }
-        return prepared.filterKeys { it in reachable }.values.toList() to graph
+        val specializations = genericBodies.reachable(reachable)
+        if (specializations.any { it.function.declarationId !in prepared })
+            throw Unsupported(Fallback.GENERIC_CALL, context)
+        return Preparation(prepared.filterKeys { it in reachable }.values.toList(), graph, specializations)
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        val (prepared, graph) = try {
+        val (prepared, graph, specializations) = try {
             prepare(context, function)
         } catch (failure: Unsupported) {
             return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
@@ -263,6 +301,11 @@ object PrimitiveCompiler {
             entry.lowering.publishReceiver()
             entry.function.typedIR = graph.getValue(entry.function.declarationId)
             entry.function.runtimeEffect = effects.getValue(entry.function.declarationId)
+        }
+        for (specialization in specializations) {
+            val prototype = specialization.prototype
+            specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
+            specialization.prototype.compiledFunctions[specialization.key] = specialization.function
         }
         top.mcfpp.optimization.OptimizationPipeline.conventions(graph, prepared.map { it.function })
         // Publish the backend's parameter locations for the whole graph before recursive
@@ -520,6 +563,7 @@ object PrimitiveCompiler {
     }
 
     private class Lowering(val function: Function, private val declarationIds: MutableMap<Int, SymbolId>,
+                           private val genericBodies: GenericBodies,
                            private val valueTypes: Map<Int, TypeKnowledge> = emptyMap(),
                            private val valueConstants: Map<Int, CompilerValue> = emptyMap(),
                            private val valueLengths: Map<Int, Int> = emptyMap(), private val exploratory: Boolean = false,
@@ -1450,7 +1494,16 @@ object PrimitiveCompiler {
                 else StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
             if (explicitFactory == null && receiverType == null && boundCandidates == null && MacroCallPipeline.isPotentialMacro(context, function))
                 unsupported(Fallback.MACRO_CALL, context)
-            if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
+            val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
+                if (initializerFields != null || receiver != null || explicitFactory != null)
+                    unsupported(Fallback.GENERIC_CALL, syntax)
+                syntax.expressionList()?.expression().orEmpty().map { argument ->
+                    val value = expression(argument) as? ValueRef.Constant ?: unsupported(Fallback.GENERIC_CALL, argument)
+                    val type = types[value.type]?.takeIf { PrimitiveTypes.commandArgument(it.typeId) }
+                        ?: unsupported(Fallback.GENERIC_CALL, argument)
+                    DeclarationBinding.Bound(type, CompilerValue.Typed(type.typeId, value.value), descriptors = mapOf(type.typeId to type))
+                }.takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
+            }
             val name = context.namespaceID().text.splitNamespaceID()
             val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
             val functions = boundCandidates ?: receiverType?.template?.scope?.getFunctionCandidates(name.second)
@@ -1486,6 +1539,8 @@ object PrimitiveCompiler {
             var provisional = false
             var provisionalType: TypeId? = null
             val selected = when {
+                readonlyArgs != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
+                    name.second.takeIf { boundCandidates == null }, readonlyArgs, args.map(::argumentType))
                 receiverType != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
                     name.second.takeIf { boundCandidates == null }, emptyList(),
                     args.map(::argumentType), receiver = receiverType)
@@ -1495,9 +1550,13 @@ object PrimitiveCompiler {
                 else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             }
             val target = when (selected) {
-                is ParameterMatcher.TypeSelection.Selected -> selected.function
+                is ParameterMatcher.TypeSelection.Selected -> if (readonlyArgs == null) selected.function else {
+                    val prototype = selected.function as? GenericFunction ?: unsupported(Fallback.GENERIC_CALL, context)
+                    genericBodies.bind(prototype, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
+                }
                 is ParameterMatcher.TypeSelection.Ambiguous -> invalid(ParameterMatcher.ambiguity(name.second, selected.functions))
                 ParameterMatcher.TypeSelection.Missing -> {
+                    if (readonlyArgs != null) unsupported(Fallback.GENERIC_CALL, context)
                     if (!args.any { it.type == any }) unsupported(Fallback.UNSUPPORTED_CALL, context)
                     if (!exploratory) invalid("Actual type of any is unknown; use 'as' before binding '${name.second}'")
                     // A draft records possibilities; only the fixed-point binding may select a concrete overload.

@@ -197,9 +197,20 @@ object SpecializationPolicy {
         for (i in normalArgs.indices) if (!normalSpecialized[i]) runtimeArgs[function.normalParams[i].identifier] = normalArgs[i]
         val cacheKey = key(function, allArgs, specialized)
         function.compiledFunctions[cacheKey]?.let { return it to runtimeArgs }
+        val compiled = genericBody(function, readonly, signature, function.identifier + "-" + function.compiledFunctions.size)
+        function.compiledFunctions[cacheKey] = compiled
+        if (types.all { it.hasRuntimeRepresentation } &&
+            (function.owner as? top.mcfpp.model.compound.DataTemplate)?.getType()?.hasRuntimeRepresentation != false)
+            function.compileBody(compiled, function.ast)
+        return compiled to runtimeArgs
+    }
+
+    /** Builds the specialized declaration in a private draft scope. */
+    internal fun genericBody(function: Function, readonly: List<FunctionParam>, signature: BoundSignature,
+                             identifier: String): Function {
         val compiled = Function(function)
         compiled.boundReadonlyNames = readonly.map { it.identifier }.toSet()
-        for ((param, value) in readonly.zip(readonlyArgs)) {
+        for ((param, value) in readonly.zip(signature.readonlyValues)) {
             compiled.scope.removeVar(param.identifier)
             compiled.scope.putVar(param.identifier, value, true)
             StorageAccess.resolveTypeValue(value)?.let { compiled.scope.putType(param.identifier, it, true) }
@@ -207,7 +218,7 @@ object SpecializationPolicy {
         val runtimeParams = ArrayList<FunctionParam>()
         for (i in function.normalParams.indices) {
             val original = function.normalParams[i]
-            val param = FunctionParam(types[i], original.identifier, compiled, original.hasDefault)
+            val param = FunctionParam(signature.normalTypes[i], original.identifier, compiled, original.hasDefault)
             param.defaultValue = original.defaultValue
             param.defaultTypes = original.defaultTypes
             param.defaultContext = original.defaultContext
@@ -215,21 +226,17 @@ object SpecializationPolicy {
             val storage = param.buildVar()
             // A specialization owns the resolved parameter declaration and its storage.
             compiled.scope.removeVar(param.identifier)
-            compiled.scope.putVar(param.identifier, if (normalSpecialized[i]) storage.assignedBy(normalArgs[i]) else storage, true)
-            if (!normalSpecialized[i]) runtimeParams.add(param)
+            compiled.scope.putVar(param.identifier, storage, true)
+            runtimeParams.add(param)
         }
         compiled.normalParams = runtimeParams
         compiled.returnType = signature.returnType
         compiled.returnVar = compiled.buildReturnVar(compiled.returnType)
         compiled.commands.clear()
-        compiled.identifier = function.identifier + "-" + function.compiledFunctions.size
+        compiled.identifier = identifier
         compiled.ast = function.ast
         compiled.bodyHandle = function.bodyHandle
-        function.compiledFunctions[cacheKey] = compiled
-        if (types.all { it.hasRuntimeRepresentation } &&
-            (function.owner as? top.mcfpp.model.compound.DataTemplate)?.getType()?.hasRuntimeRepresentation != false)
-            function.compileBody(compiled, function.ast)
-        return compiled to runtimeArgs
+        return compiled
     }
 
     fun requiresParameter(type: MCFPPType, value: Var<*>): Boolean =
