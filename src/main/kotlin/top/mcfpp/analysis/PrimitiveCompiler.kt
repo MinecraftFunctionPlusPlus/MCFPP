@@ -1486,10 +1486,12 @@ object PrimitiveCompiler {
             var provisional = false
             var provisionalType: TypeId? = null
             val selected = when {
-                receiverType != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, name.second, emptyList(),
+                receiverType != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
+                    name.second.takeIf { boundCandidates == null }, emptyList(),
                     args.map(::argumentType), receiver = receiverType)
-                factoryCandidates != null || boundCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
+                factoryCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
                     candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
+                boundCandidates != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, null, emptyList(), args.map(::argumentType))
                 else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
             }
             val target = when (selected) {
@@ -1666,8 +1668,11 @@ object PrimitiveCompiler {
                 ?: unsupported(Fallback.MEMBER_ACCESS, site)
             val property = type.template.scope.getProperty(name)
             val simple = property == null || property.accessor is SimpleAccessor && (!writing || property.mutator is SimpleMutator)
-            if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC || !simple || writing && field.isConst)
+            if (field.nullable || !simple || writing && field.isConst)
                 unsupported(Fallback.MEMBER_ACCESS, site)
+            val owner = property?.declaredParentTemplate ?: field.declaredParentTemplate ?: type.template
+            val access = property?.accessModifier ?: field.accessModifier
+            if (function.accessTo(owner) < access) invalid("Cannot access member $name")
             return field
         }
         private fun member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {

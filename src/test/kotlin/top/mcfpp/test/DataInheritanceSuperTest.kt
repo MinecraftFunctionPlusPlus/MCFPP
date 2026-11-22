@@ -214,6 +214,7 @@ class DataInheritanceSuperTest {
         """
         )
         assertEquals(0, Project.errorCount)
+        assertNotNull(method("Child", "update").typedIR)
         assertEquals(9, executePublishedFunctions(main).read(assertIs<MCInt>(main.scope.getVar("result"))))
         for ((field, operation, expected) in listOf(
             Triple("const x:int=2", "this.x=9", "constant"),
