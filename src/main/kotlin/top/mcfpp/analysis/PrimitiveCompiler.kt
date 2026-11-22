@@ -22,14 +22,18 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.MCObject
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
+import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.Generic
+import top.mcfpp.model.Member
+import top.mcfpp.model.function.DataTemplateConstructor
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
+import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.Tag
@@ -77,15 +81,24 @@ object PrimitiveCompiler {
     private fun functions(): List<Function> = (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
         .flatMap { it.scope.functions.values.flatten() }.flatMap { listOf(it) + it.compiledFunctions.values }
 
-    private fun signatureFallback(function: Function): Fallback? = when {
+    private fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
         function.contextParams.isNotEmpty() -> Fallback.CONTEXT_PARAMETER
-        function.ownerType != OwnerType.NONE -> Fallback.MEMBER_FUNCTION
+        function.ownerType != OwnerType.NONE && !acceptsReceiver -> Fallback.MEMBER_FUNCTION
         function is NativeFunction -> Fallback.NATIVE_FUNCTION
         function is Generic<*> -> Fallback.GENERIC_FUNCTION
         function.normalParams.any { !supportedType(it.type) || it.type is MCFPPObjectType } ||
             function.returnType is MCFPPObjectType ||
             function.returnType !== MCFPPPrivateType.Void && !supportedType(function.returnType) -> Fallback.UNSUPPORTED_SIGNATURE
         else -> null
+    }
+
+    private fun incomingTemplateReceiver(function: Function): DataTemplateObject? {
+        if (function.ownerType != OwnerType.TEMPLATE || function.isStatic || function.isEntityMember ||
+            function is DataTemplateConstructor || function.initializesReceiver
+        ) return null
+        return (function.scope.vars["this"] as? DataTemplateObject)?.takeIf {
+            it !== function.constructedReceiver && it.storageBinding != null && StorageAccess.hasRuntimeRepresentation(it)
+        }
     }
 
     private fun callSignatureFallback(function: Function): Fallback? {
@@ -124,8 +137,11 @@ object PrimitiveCompiler {
             if (!initializerRoot && body == null) return
             bodies[function] = body
             if (!initializerRoot) {
-                val reason = signatureFallback(function) ?: Fallback.PREBOUND_LOCAL.takeIf {
-                    function.scope.vars.keys.any { name -> function.normalParams.none { it.identifier == name } }
+                val acceptsReceiver = function === root && incomingTemplateReceiver(function) != null
+                val reason = signatureFallback(function, acceptsReceiver) ?: Fallback.PREBOUND_LOCAL.takeIf {
+                    function.scope.vars.keys.any { name ->
+                        !(name == "this" && acceptsReceiver) && function.normalParams.none { it.identifier == name }
+                    }
                 }
                 if (reason != null) {
                     unsupported[function.declarationId] = Unsupported(reason, body)
@@ -557,6 +573,16 @@ object PrimitiveCompiler {
         val inferredFields = linkedMapOf<String, MCFPPType>()
         private val fields = linkedMapOf<String, Symbol>()
         private val fieldNames = initializerFields?.let { (it.expressions.keys + it.declared.keys).distinct() }.orEmpty()
+        private val receiver = incomingTemplateReceiver(function)?.let { value ->
+            val binding = requireNotNull(value.storageBinding)
+            val type = value.type
+            val symbol = Symbol(binding.place.root, "this", type.typeId, mutable = false, forceRuntime = true)
+            types[symbol.declaredType] = type
+            symbols[symbol.name] = symbol
+            runtimeSymbols.add(symbol.id)
+            initialFacts.copyFrom(binding.data.facts, binding.place, place(symbol))
+            symbol
+        }
         init {
             for ((index, parameter) in function.normalParams.withIndex()) {
                 val type = parameter.type
@@ -607,12 +633,25 @@ object PrimitiveCompiler {
         }
 
         private fun receiverField(node: Parser.VarWithSelectorContext): ValueRef? {
-            if (initializerFields == null) return null
+            if (initializerFields == null && receiver == null) return null
             val property = node.jvmAccessExpression().propertyOperator()
             if (property.propertyOperatorExpression().isNotEmpty() || property.primary().THIS() == null) return null
             val selected = node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
 
             val name = selected.Identifier().text
+            if (initializerFields == null) {
+                val owner = requireNotNull(receiver)
+                val type = types.getValue(owner.declaredType) as MCFPPDataTemplateType
+                val field = type.instanceFields.firstOrNull { it.identifier == name }
+                    ?: unsupported(Fallback.MEMBER_ACCESS, selected)
+                val accessor = type.template.scope.getProperty(name)
+                if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC ||
+                    accessor != null && accessor.accessor !is SimpleAccessor ||
+                    selected.identifierSuffix().isNotEmpty() ||
+                    node.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }
+                ) unsupported(Fallback.MEMBER_ACCESS, selected)
+                return read(Location(place(owner).field(name)), register(field.type).typeId, selected)
+            }
             val symbol = fields[name] ?: if (name in initializerFields.expressions)
                 invalid("Cannot infer field '$name' before its initializer is evaluated (forward or self reference)") else unsupported(Fallback.MEMBER_ACCESS, node)
             return indexed(selected, initialValue = read(symbol, selected))
@@ -624,6 +663,7 @@ object PrimitiveCompiler {
             if (current.terminator == null) terminate(Terminator.Return(null))
             return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
                 function.normalParams.map { symbols.getValue(it.identifier).id },
+                externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
                 declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
         }
         private fun scoped(block: Parser.BlockContext, bindings: Map<String, Symbol> = emptyMap()) {

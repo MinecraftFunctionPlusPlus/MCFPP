@@ -6,6 +6,7 @@ import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.bool.ScoreBool
+import top.mcfpp.io.FunctionInventory
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
@@ -16,6 +17,30 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PrimitiveIRTest {
+    @Test fun aTemplateMethodReadsItsIncomingReceiverThroughTypedStorage() {
+        MCFPPStringTest.readFromString("""
+            data Gauge {
+                var reading: int
+                new() { return { reading: 7 } }
+                func readAdjusted(offset: int): int { return this.reading + offset }
+            }
+            func main() {
+                var gauge = Gauge()
+                external offset: int = 2
+                var result = gauge.readAdjusted(offset)
+            }
+        """.trimIndent())
+        assertEquals(0, Project.errorCount)
+        val scope = GlobalScope.localNamespaces.getValue("default.test").scope
+        val method = scope.template.getValue("Gauge").scope.functions.getValue("readAdjusted").single()
+        assertNotNull(method.typedIR)
+        val main = scope.functions.getValue("main").single()
+        val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
+            FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
+        assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))
+        assertEquals(0, machine.stackDepth)
+    }
+
     @Test fun aRawNestedFunctionCallPreservesTheLegacyCallersBranchGuard() {
         MCFPPStringTest.readFromString("""
             func helper(){

@@ -13,6 +13,7 @@ import top.mcfpp.io.IrTextDump
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.Function.Companion.OwnerType
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPPrivateType
 import java.util.Collections
@@ -45,7 +46,8 @@ internal object OptimizationPipeline {
             function.optimizedRegisters = analysis.effects[function.declarationId]?.unknown == false
             function.optimizedScalar = function.declarationId in scalar &&
                 (function.returnType.typeId in scalars || function.returnType == MCFPPPrivateType.Void)
-            function.optimizedStaticFrame = if (!function.optimizedScalar && function.declarationId !in analysis.recursive &&
+            function.optimizedStaticFrame = if (function.ownerType == OwnerType.NONE && !function.optimizedScalar &&
+                function.declarationId !in analysis.recursive &&
                 analysis.effects[function.declarationId]?.unknown == false) function.namespaceID.toString() else null
         }
     }
