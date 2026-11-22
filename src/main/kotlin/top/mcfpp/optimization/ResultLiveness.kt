@@ -20,6 +20,7 @@ internal object ResultLiveness {
             is Instruction.Binary -> references(instruction.left) + references(instruction.right)
             is Instruction.Promote -> references(instruction.value)
             is Instruction.Convert -> references(instruction.value)
+            is Instruction.EnumProjection -> references(instruction.value)
             is Instruction.View -> references(instruction.value)
             is Instruction.Construct -> instruction.parts.values.flatMap { references(it) }.toSet()
             is Instruction.Call -> instruction.arguments.flatMap { references(it) }.toSet()

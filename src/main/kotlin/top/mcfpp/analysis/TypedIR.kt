@@ -44,6 +44,7 @@ sealed interface Instruction {
     data class Binary(val result: Int, val operation: String, val left: ValueRef, val right: ValueRef, val type: TypeId) : Instruction
     data class Promote(val result: Int, val value: ValueRef, val type: TypeId) : Instruction
     data class Convert(val result: Int, val value: ValueRef, val type: TypeId, val place: Place? = null) : Instruction
+    data class EnumProjection(val result: Int, val value: ValueRef, val field: EnumField, val place: Place) : Instruction
     data class View(val result: Int, val value: ValueRef.TypedView) : Instruction
     data class Construct(val result: Int, val place: Place, val type: TypeId, val parts: Map<PathSegment, ValueRef>, val sequence: Boolean) : Instruction
     data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
@@ -366,6 +367,18 @@ object FlowAnalysis {
                         origins[instruction.result] = place
                         snapshots[instruction.result] = capture(place)
                     }
+                }
+                is Instruction.EnumProjection -> {
+                    val input = (value(instruction.value).value as? ValueKnowledge.Constant)?.value
+                    val descriptor = boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType
+                    val constant = if (foldIntrinsics && input != null && descriptor != null)
+                        instruction.field.constant(descriptor, input) else null
+                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.field.type),
+                        constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
+                    values[instruction.result] = fact
+                    state.write(instruction.place, fact)
+                    origins[instruction.result] = instruction.place
+                    snapshots[instruction.result] = capture(instruction.place)
                 }
             }
             values.forEach { (result, fact) -> resultFacts[id to result] = fact }

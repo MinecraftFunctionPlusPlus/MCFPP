@@ -108,6 +108,13 @@ internal object IRVerifier {
                     "Invalid raw command interpolation"
                 }
             }
+            for (projection in block.instructions.filterIsInstance<Instruction.EnumProjection>()) {
+                require(ir.boundTypes[projection.value.type] is top.mcfpp.type.MCFPPEnumType &&
+                    projection.place.path.isEmpty() &&
+                    ir.declarations[projection.place.root]?.declaredType == projection.field.type) {
+                    "Invalid enum projection"
+                }
+            }
             for (construction in block.instructions.filterIsInstance<Instruction.Construct>()) {
                 val type = ir.boundTypes[construction.type] as? MCFPPDataTemplateType ?: continue
                 val shape = requireNotNull(TypeCompositions.objectShape(type))

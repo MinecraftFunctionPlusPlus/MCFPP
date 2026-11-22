@@ -27,6 +27,7 @@ internal open class IRTransform {
         is Instruction.Binary -> i.copy(result = result(i.result), left = ref(i.left), right = ref(i.right))
         is Instruction.Promote -> i.copy(result = result(i.result), value = ref(i.value))
         is Instruction.Convert -> i.copy(result = result(i.result), value = ref(i.value), place = i.place?.let(::place))
+        is Instruction.EnumProjection -> i.copy(result = result(i.result), value = ref(i.value), place = place(i.place))
         is Instruction.View -> i.copy(result = result(i.result), value = ref(i.value) as ValueRef.TypedView)
         is Instruction.Construct -> i.copy(result = result(i.result), place = place(i.place), parts = i.parts.mapValues { ref(it.value) })
         is Instruction.Call -> i.copy(result = i.result?.let(::result), arguments = i.arguments.map(::ref), effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place))
@@ -54,6 +55,7 @@ internal fun Instruction.resultId(): Int? = when (this) {
     is Instruction.Binary -> result
     is Instruction.Promote -> result
     is Instruction.Convert -> result
+    is Instruction.EnumProjection -> result
     is Instruction.View -> result
     is Instruction.Construct -> result
     is Instruction.Call -> result

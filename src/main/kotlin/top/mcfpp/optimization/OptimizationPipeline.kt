@@ -285,6 +285,11 @@ internal class TypedMinecraftCost(private val functions: Map<SymbolId, TypedIR>)
             is Instruction.Read -> if (i.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) command("scoreboard players operation result temporary = source temporary") else ordinary(model.storage)
             is Instruction.Write -> if (i.value.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
             is Instruction.Binary -> ordinary(count = if (i.operation in setOf("+", "-", "*", "&&")) 2 else 3)
+            is Instruction.EnumProjection -> {
+                val descriptor = body.boundTypes[i.value.type] as top.mcfpp.type.MCFPPEnumType
+                val commands = if (i.field == EnumField.DATA) 1 else 2 + 3 * descriptor.enum.members.size
+                ordinary(model.storage, commands)
+            }
             is Instruction.Call -> {
                 val callee = functions[i.declaration]
                 // Recursive iteration counts are unknown, just like loop iteration counts below.

@@ -1575,6 +1575,14 @@ object PrimitiveCompiler {
             val receiver = boundValue(source)
             val name = context.Identifier().text
             val declared = types[receiver.type]
+            if (declared is MCFPPEnumType) {
+                val field = EnumField.entries.firstOrNull { it.sourceName == name }
+                    ?: unsupported(Fallback.MEMBER_ACCESS, context)
+                val result = nextResult++
+                val place = memberResult(context, result, field.type, runtime(receiver))
+                instructions += Instruction.EnumProjection(result, receiver, field, place)
+                return indexed(context, initialValue = ValueRef.Result(field.type, result))
+            }
             if (declared is MCFPPObjectType) {
                 val contract = declared.fieldsByName[name] ?: unsupported(Fallback.MEMBER_ACCESS, context)
                 if (contract.optional || !contract.readable) unsupported(Fallback.MEMBER_ACCESS, context)

@@ -137,6 +137,11 @@ internal class ScalarCallEvaluator(private val resolve: (SymbolId) -> TypedIR?) 
                                 else CompilerValue.Record(parts.mapKeys { (it.key as PathSegment.Field).name })
                             results[instruction.result] = CompilerValue.Typed(instruction.type, payload)
                         }
+                        is Instruction.EnumProjection -> {
+                            val enum = body.ir.boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType ?: return null
+                            val input = value(instruction.value) ?: return null
+                            results[instruction.result] = instruction.field.constant(enum, input) ?: return null
+                        }
                         is Instruction.Call -> {
                             if (instruction.effect != Effect.Pure || instruction.provisional || instruction.result == null) return null
                             val returnType = instruction.returnType ?: return null

@@ -18,7 +18,7 @@ import top.mcfpp.optimization.PassIds
 import top.mcfpp.util.TempPool
 
 /** Internal enum storage always contains the declared NBT binding. Only external reads need normalization. */
-internal class EnumLookup {
+internal class EnumLookup(private val emit: (Command) -> Unit = { Function.addCommands(it.buildMacroFunction()) }) {
     private fun temporary() = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
     private fun score() = MCInt().run { "$name $sbObject" }
     private val probe by lazy { temporary() }
@@ -26,7 +26,6 @@ internal class EnumLookup {
     private val valid by lazy { score() }
     private val anyMatch by lazy { score() }
 
-    private fun emit(command: Command) = Function.addCommands(command.buildMacroFunction())
     private fun remove(path: NBTPath) = emit(Command("data remove").build(path.toCommandPart()))
 
     private fun scalarCases(enum: Enum): Boolean = !Project.config.debugInfo &&

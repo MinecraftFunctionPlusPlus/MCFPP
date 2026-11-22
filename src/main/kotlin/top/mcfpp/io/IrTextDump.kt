@@ -100,6 +100,7 @@ internal object IrTextDump {
                             if (instruction.result in ir.fusedFloatResults) " [fused provider input]" else ""
                         is Instruction.Promote -> "%${instruction.result} = promote ${value(instruction.value)} to ${type(instruction.type)}"
                         is Instruction.Convert -> "%${instruction.result} = convert ${value(instruction.value)} to ${type(instruction.type)}"
+                        is Instruction.EnumProjection -> "%${instruction.result} = enum.${instruction.field.sourceName} ${value(instruction.value)}"
                         is Instruction.View -> "%${instruction.result} = ${value(instruction.value)}"
                         is Instruction.Construct -> "%${instruction.result} = construct ${type(instruction.type)} at ${place(instruction.place)} ${instruction.parts.entries.joinToString { "${it.key}=${value(it.value)}" }}"
                         is Instruction.Call -> result(instruction.result) + "call ${functions[instruction.declaration] ?: symbol(instruction.declaration)}(${instruction.arguments.joinToString(transform = ::value)}) effect=${instruction.effect.javaClass.simpleName}"

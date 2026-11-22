@@ -126,7 +126,7 @@ class PrimitiveIRTest {
 
     @Test fun templateFactoryConveysTheEnumValueAndOmitsOptionalFields() {
         MCFPPStringTest.readFromString("""
-            enum Mode { active = 7 }
+            enum Mode { idle = 3, active = 7 }
             data Setting {
                 var index: int?
                 var mode: Mode
@@ -136,10 +136,17 @@ class PrimitiveIRTest {
             func selected(): Mode { return Mode.active }
             func main() {
                 external mode: Mode = Mode.active
-                var value = Setting(echo(mode))
+                var retained = echo(mode)
+                var value = Setting(retained)
                 var selectedValue = selected()
+                external ordinal = retained.value
+                external knownOrdinal = Mode.active.value
+                var label = retained.identifier
+                var payload = retained.data
                 /data modify storage fixture:settings result set from storage mcfpp:system stack_frame[0].value
                 /data modify storage fixture:settings selectedMode set from storage mcfpp:system stack_frame[0].selectedValue
+                /data modify storage fixture:settings label set from storage mcfpp:system stack_frame[0].label
+                /data modify storage fixture:settings payload set from storage mcfpp:system stack_frame[0].payload
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
@@ -150,7 +157,9 @@ class PrimitiveIRTest {
             .filterIsInstance<Instruction.Construct>().single()
         assertEquals(setting.getType().typeId, record.type)
         val main = scope.functions.getValue("main").single()
-        assertNotNull(main.typedIR)
+        val projections = assertNotNull(main.typedIR).blocks.flatMap { it.instructions }
+            .filterIsInstance<Instruction.EnumProjection>()
+        assertEquals(4, projections.size)
         assertNotNull(scope.functions.getValue("echo").single().typedIR)
         assertNotNull(scope.functions.getValue("selected").single().typedIR)
         val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
@@ -159,6 +168,10 @@ class PrimitiveIRTest {
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), assertNotNull(result)["mode"])
         assertEquals(null, result["index"])
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readNbt("fixture:settings", "selectedMode"))
+        assertEquals(1, machine.read(main.scope.getVar("ordinal") as MCInt))
+        assertEquals(1, machine.read(main.scope.getVar("knownOrdinal") as MCInt))
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("active"), machine.readNbt("fixture:settings", "label"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readNbt("fixture:settings", "payload"))
         assertEquals(0, machine.stackDepth)
     }
 

@@ -435,6 +435,26 @@ internal class PrimitiveBackend(
         emit(command)
         constants.clear()
     }
+
+    private fun enumProjection(instruction: Instruction.EnumProjection) {
+        if (!runtime(ValueRef.Result(instruction.field.type, instruction.result))) return
+        val descriptor = types.getValue(instruction.value.type) as MCFPPEnumType
+        val input = (instruction.value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+            ?: internal("enum_input_${instruction.result}").also { encode(it, instruction.value) }
+        val destination = path(instruction.place)
+        if (instruction.field == EnumField.DATA) emit(Commands.dataSetFrom(destination, input))
+        else EnumLookup(::emit).project(descriptor.enum, input, destination) { member ->
+            when (instruction.field) {
+                EnumField.ORDINAL -> top.mcfpp.nbt.tags.primitive.IntTag(member.value)
+                EnumField.IDENTIFIER -> StringTag(member.identifier)
+                EnumField.DATA -> error("Enum payload uses a direct storage copy")
+            }
+        }
+        nbtResults[instruction.result] = destination
+        initialized.add(instruction.place)
+        materializedPlaces.add(instruction.place)
+    }
+
     private fun projection(instruction: Instruction.MapProjection, position: Int) {
         val destination = path(instruction.place)
         val entries = address(instruction.receiver).memberIndex("entries")
@@ -977,6 +997,7 @@ internal class PrimitiveBackend(
                     floatFromInt(instruction.result, source)
                 }
                 is Instruction.Convert -> convert(instruction)
+                is Instruction.EnumProjection -> enumProjection(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)
                 is Instruction.CaptureKey -> {
                     val destination = internal("map_key_${instruction.result}")
