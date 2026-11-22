@@ -37,6 +37,7 @@ import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.model.function.TemplateFactory
 import top.mcfpp.model.property.SimpleAccessor
+import top.mcfpp.model.property.SimpleMutator
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.Tag
@@ -599,7 +600,7 @@ object PrimitiveCompiler {
         private val receiver = incomingTemplateReceiver(function)?.let { value ->
             val binding = requireNotNull(value.storageBinding)
             val type = value.type
-            val symbol = Symbol(binding.place.root, "this", type.typeId, mutable = false, forceRuntime = true)
+            val symbol = Symbol(binding.place.root, "this", type.typeId, mutable = true, forceRuntime = true)
             types[symbol.declaredType] = type
             symbols[symbol.name] = symbol
             runtimeSymbols.add(symbol.id)
@@ -655,12 +656,15 @@ object PrimitiveCompiler {
             return diagnostics.toList()
         }
 
-        private fun receiverField(node: Parser.VarWithSelectorContext): ValueRef? {
-            if (initializerFields == null && receiver == null) return null
+        private fun receiverSelection(node: Parser.VarWithSelectorContext): Parser.VarWithSuffixContext? {
             val property = node.jvmAccessExpression().propertyOperator()
             if (property.propertyOperatorExpression().isNotEmpty() || property.primary().THIS() == null) return null
-            val selected = node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
+            return node.selector().singleOrNull()?.`var`()?.varWithSuffix() ?: unsupported(Fallback.MEMBER_ACCESS, node)
+        }
 
+        private fun receiverField(node: Parser.VarWithSelectorContext): ValueRef? {
+            if (initializerFields == null && receiver == null) return null
+            val selected = receiverSelection(node) ?: return null
             val name = selected.Identifier().text
             if (initializerFields == null) {
                 val owner = requireNotNull(receiver)
@@ -978,6 +982,22 @@ object PrimitiveCompiler {
             if (assignment != null) {
                 val target = assignment.varWithSelector()
                 if (target == null) { expression(assignment.expression()); return }
+                if (receiver != null) {
+                    val selected = receiverSelection(target)
+                    if (selected != null) {
+                        if (selected.identifierSuffix().isNotEmpty() ||
+                            target.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }
+                        ) unsupported(Fallback.MEMBER_ACCESS, selected)
+                        val name = selected.Identifier().text
+                        val type = types.getValue(receiver.declaredType) as MCFPPDataTemplateType
+                        val field = storedTemplateField(type, name, selected, writing = true)
+                        val destination = location(receiver).child(PathSegment.Field(name))
+                        val value = assignmentValue(assignment, destination, register(field.type).typeId, name)
+                        instructions += Instruction.Write(destination.place, value, location = destination,
+                            declaration = receiver, rebindsDeclaration = false)
+                        return
+                    }
+                }
                 val suffix = target.jvmAccessExpression().propertyOperator().primary().`var`()?.varWithSuffix()
                     ?: unsupported(Fallback.MEMBER_ACCESS, target)
                 val symbol = lookup(suffix.Identifier().text, suffix)
@@ -986,10 +1006,7 @@ object PrimitiveCompiler {
                 val indexedDestination = if (suffix.identifierSuffix().isEmpty()) null else indexed(suffix, writing = true, readFinal = operation != "=")
                 val destination = if (indexedDestination == null) location(symbol) to symbol.declaredType
                     else (indexedDestination as ValueRef.Result).let { locations.getValue(it.instruction) to sourceTypes.getValue(it.instruction) }
-                val value = promote(if (operation == "=") boundValue(expression(assignment.expression()))
-                    else binary(operation.dropLast(1), read(destination.first, destination.second, target), expression(assignment.expression())), destination.second)
-                checkOrdinary(value)
-                if (value.type != destination.second && destination.second !in erased && !(exploratory && value.type == any)) invalid("Assignment type mismatch for ${symbol.name}")
+                val value = assignmentValue(assignment, destination.first, destination.second, symbol.name)
                 if (suffix.identifierSuffix().isEmpty()) write(symbol, value)
                 else {
                     val map = (indexedDestination as? ValueRef.Result)?.let { mapDestinations[it.instruction] }
@@ -1000,6 +1017,19 @@ object PrimitiveCompiler {
                 return
             }
             if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
+        }
+
+        private fun assignmentValue(
+            assignment: Parser.StatementExpressionContext, destination: Location, type: TypeId, name: String,
+        ): ValueRef {
+            val operation = assignment.assignmentOperator().text
+            val source = assignment.expression()
+            val value = promote(if (operation == "=") boundValue(expression(source))
+                else binary(operation.dropLast(1), read(destination, type, assignment.varWithSelector()), expression(source)), type)
+            checkOrdinary(value)
+            if (value.type != type && type !in erased && !(exploratory && value.type == any))
+                invalid("Assignment type mismatch for $name")
+            return value
         }
 
         fun runtime(value: ValueRef): Boolean = when (value) {
@@ -1443,13 +1473,20 @@ object PrimitiveCompiler {
         }
 
         private fun readTemplateField(location: Location, type: MCFPPDataTemplateType, name: String, site: ParserRuleContext): ValueRef {
+            val field = storedTemplateField(type, name, site)
+            return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site)
+        }
+
+        private fun storedTemplateField(
+            type: MCFPPDataTemplateType, name: String, site: ParserRuleContext, writing: Boolean = false,
+        ): Var<*> {
             val field = type.instanceFields.firstOrNull { it.identifier == name }
                 ?: unsupported(Fallback.MEMBER_ACCESS, site)
             val property = type.template.scope.getProperty(name)
-            if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC ||
-                property != null && property.accessor !is SimpleAccessor
-            ) unsupported(Fallback.MEMBER_ACCESS, site)
-            return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site)
+            val simple = property == null || property.accessor is SimpleAccessor && (!writing || property.mutator is SimpleMutator)
+            if (field.nullable || field.accessModifier != Member.AccessModifier.PUBLIC || !simple || writing && field.isConst)
+                unsupported(Fallback.MEMBER_ACCESS, site)
+            return field
         }
         private fun member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
             val receiver = boundValue(source)

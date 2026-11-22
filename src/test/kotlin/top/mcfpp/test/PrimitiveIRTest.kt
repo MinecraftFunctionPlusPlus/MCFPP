@@ -122,27 +122,34 @@ class PrimitiveIRTest {
         assertEquals(0, machine.stackDepth)
     }
 
-    @Test fun aTemplateMethodReadsItsIncomingReceiverThroughTypedStorage() {
+    @Test fun templateMethodsReadAndUpdateTheirIncomingReceiverThroughTypedStorage() {
         MCFPPStringTest.readFromString("""
             data Gauge {
                 var reading: int
                 new() { return { reading: 7 } }
                 func readAdjusted(offset: int): int { return this.reading + offset }
+                func advance(amount: int) { this.reading += amount }
             }
             func main() {
                 var gauge = Gauge()
                 external offset: int = 2
                 var result = gauge.readAdjusted(offset)
+                gauge.advance(offset)
+                var changed = gauge.readAdjusted(offset)
             }
         """.trimIndent())
         assertEquals(0, Project.errorCount)
         val scope = GlobalScope.localNamespaces.getValue("default.test").scope
-        val method = scope.template.getValue("Gauge").scope.functions.getValue("readAdjusted").single()
-        assertNotNull(method.typedIR)
+        val members = scope.template.getValue("Gauge").scope.functions
+        assertNotNull(members.getValue("readAdjusted").single().typedIR)
+        assertTrue(assertNotNull(members.getValue("advance").single().typedIR).blocks.any { block ->
+            block.instructions.any { it is Instruction.Write && it.place.path.isNotEmpty() }
+        })
         val main = scope.functions.getValue("main").single()
         val machine = ScoreCommandExecutor(main.commands.analyzeAll(),
             FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() })
         assertEquals(9, machine.read(main.scope.getVar("result") as MCInt))
+        assertEquals(11, machine.read(main.scope.getVar("changed") as MCInt))
         assertEquals(0, machine.stackDepth)
     }
 
