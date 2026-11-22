@@ -107,6 +107,12 @@ internal object IRVerifier {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
             for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
+                if (call.scoreReferenceFactory) {
+                    val string = top.mcfpp.type.MCFPPBaseType.String.typeId
+                    require(call.result != null && call.returnType == top.mcfpp.type.MCFPPScoreRefType.typeId &&
+                        call.receiver == null && call.effect == Effect.ReadsRuntime && call.nativeReadonly.isEmpty() &&
+                        call.arguments.map { it.type } == listOf(string, string)) { "Invalid score reference factory" }
+                }
                 if (call.nativeReadonly.isNotEmpty()) {
                     require(call.receiver == null && call.effect == Effect.ReadsRuntime &&
                         call.nativeReadonly.all { argument ->

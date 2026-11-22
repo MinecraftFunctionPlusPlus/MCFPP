@@ -785,6 +785,12 @@ internal class PrimitiveBackend(
                 adapter.nbtPath = internal(name)
                 encode(adapter.nbtPath, value)
                 StorageAccess.publishNbt(adapter)
+                if (type == top.mcfpp.type.MCFPPScoreRefType && value is ValueRef.Result)
+                    facts.values[blockId to value.instruction]?.reference?.let { reference ->
+                        val binding = StorageAccess.ensure(adapter)
+                        val fact = requireNotNull(binding.data.facts.read(binding.place))
+                        binding.data.facts.refine(binding.place, fact.copy(reference = reference))
+                    }
             }
             return adapter
         }

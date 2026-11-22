@@ -191,15 +191,12 @@ object PrimitiveCompiler {
         val scalarTypes = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
         val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
         val types = scalarTypes + MCFPPBaseType.JsonText
-        val ownedScoreReference = function.returnType == MCFPPScoreRefType &&
-            function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
-            function.javaMethod.name == "scoreRef"
         if (function.caller != caller ||
             function.ownerType != OwnerType.NONE && !acceptsReceiver && !(explicitStatic && staticRoutine(function)) ||
             function.contextParams.isNotEmpty() || function.readOnlyParams.size != readonlyCount ||
             function.readOnlyParams.any { it.type !in scalarTypes } ||
             function.normalParams.any { it.type !in types } ||
-            function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && !ownedScoreReference ||
+            function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && !scoreReferenceFactory(function) ||
             EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
         ) return Fallback.NATIVE_FUNCTION
         return null
@@ -211,6 +208,10 @@ object PrimitiveCompiler {
     private fun scoreReferenceWrite(function: Function) = function is NativeFunction &&
         function.caller == MCFPPScoreRefType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
         function.javaMethod.name == "set"
+
+    private fun scoreReferenceFactory(function: Function) = function is NativeFunction &&
+        function.returnType == MCFPPScoreRefType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+        function.javaMethod.name == "scoreRef"
 
     private fun literalTeleport(function: Function) = function is NativeFunction &&
         function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
@@ -1854,7 +1855,8 @@ object PrimitiveCompiler {
             val effect = receiverEffect ?: if (target is NativeFunction) EffectAnalysis.previewCall(target) else target.runtimeEffect
             val writeback = receiverDestination?.takeIf { exploratory || receiverEffect is Effect.Writes }
             instructions += Instruction.Call(result, target.declarationId, args, effect, type,
-                provisional, resultPlace, receiver, writeback, nativeReadonly)
+                provisional, resultPlace, receiver, writeback, nativeReadonly,
+                scoreReferenceFactory = scoreReferenceFactory(target))
             if (writeback != null && receiverEffect is Effect.Writes) runtimeSymbols.add(writeback.root)
             if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
             val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
@@ -1929,6 +1931,10 @@ object PrimitiveCompiler {
             val declaredOwner = property?.declaredParentTemplate ?: field.declaredParentTemplate ?: owner
             if (function.accessTo(declaredOwner) < (property?.accessModifier ?: field.accessModifier))
                 invalid("Cannot access member $name")
+            // Direct operations use an existing initialized slot. First assignments still
+            // need the declaration's flow contract to establish that slot on every path.
+            val binding = field.storageBinding ?: return null
+            if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED) return null
             val storage = StorageLayout.Nbt("mcfpp:system", storageOwner.nbtPath.memberIndex(name).pathToCommandPart().toString())
             staticFieldOwners.add(owner)
             return StaticFieldBinding(storage, register(field.type).typeId)

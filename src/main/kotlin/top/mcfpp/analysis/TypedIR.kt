@@ -61,7 +61,8 @@ sealed interface Instruction {
                     val returnType: TypeId? = null, val provisional: Boolean = false,
                     val resultPlace: Place? = null, val receiver: ValueRef? = null,
                     val receiverDestination: Place? = null,
-                    val nativeReadonly: List<ValueRef.Constant> = emptyList()) : Instruction
+                    val nativeReadonly: List<ValueRef.Constant> = emptyList(),
+                    val scoreReferenceFactory: Boolean = false) : Instruction
     /** Literal text between consecutive source-language arguments. */
     data class RawCommand(val text: List<String>, val arguments: List<ValueRef>) : Instruction {
         constructor(command: String) : this(listOf(command), emptyList())
@@ -183,7 +184,11 @@ object FlowAnalysis {
                     val read = existing ?: ValueFacts(
                         if (instruction.type in setOf(top.mcfpp.type.MCFPPBaseType.Any.typeId, top.mcfpp.type.MCFPPBaseType.Object.typeId)) TypeKnowledge.Unknown else TypeKnowledge.Exact(instruction.type),
                         ValueKnowledge.Unknown, state.read(Place(instruction.place.root))?.state ?: ValueState.UNINITIALIZED)
-                    values[instruction.result] = if (read.state == ValueState.INITIALIZED) read
+                    values[instruction.result] = if (read.state == ValueState.INITIALIZED) {
+                        if (symbols[instruction.place.root]?.forceRuntime == true && read.reference != null)
+                            read.copy(reference = read.reference.invalidated())
+                        else read
+                    }
                         else read.copy(value = ValueKnowledge.Unknown, state = ValueState.ERROR, readableLayout = null)
                     origins[instruction.result] = resolved
                     snapshots[instruction.result] = capture(resolved)
@@ -321,6 +326,20 @@ object FlowAnalysis {
                         break
                     }
                     val returned = summary.type
+                    val reference = if (instruction.scoreReferenceFactory && foldIntrinsics &&
+                        instruction.arguments.none { it is ValueRef.Result && it.instruction in ir.runtimeValues }) {
+                        fun text(argument: ValueRef): String? {
+                            var payload = (value(argument).value as? ValueKnowledge.Constant)?.value
+                            while (payload is CompilerValue.Typed) payload = payload.payload
+                            return (payload as? CompilerValue.Text)?.value
+                        }
+                        val holder = text(instruction.arguments[0])
+                        val objective = text(instruction.arguments[1])
+                        if (holder != null && objective != null)
+                            top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(holder, objective)
+                        else null
+                    } else null
+                    val resultFact = ValueFacts(returned, ValueKnowledge.Unknown, reference = reference)
                     when (val effect = instruction.effect) {
                         is Effect.Writes -> effect.places.forEach { place ->
                             state.invalidate(place)
@@ -334,7 +353,7 @@ object FlowAnalysis {
                     }
                     instruction.resultPlace?.let {
                         state.forgetDescendants(it)
-                        state.write(it, ValueFacts(returned, ValueKnowledge.Unknown))
+                        state.write(it, resultFact)
                         summary.returned?.let { source -> state.copyFrom(source.facts, source.place, it, includeRoot = false) }
                     }
                     instruction.resultPlace?.let { place -> instruction.result?.let {
@@ -342,7 +361,7 @@ object FlowAnalysis {
                         snapshots[it] = capture(place)
                     } }
                     instruction.result?.let { result ->
-                        values[result] = ValueFacts(returned, ValueKnowledge.Unknown)
+                        values[result] = resultFact
                         instruction.resultPlace?.let(state::length)?.let { resultLengths[id to result] = it }
                             ?: resultLengths.remove(id to result)
                     }

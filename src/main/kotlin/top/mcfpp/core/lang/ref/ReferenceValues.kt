@@ -46,9 +46,22 @@ object ReferenceValues {
         fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
         val holder = text("holder") ?: return null
         val objective = text("objective") ?: return null
+        return fixedScoreLocation(holder, objective)
+    }
+
+    private fun fixedScoreLocation(holder: String, objective: String): StorageLayout.Scoreboard? {
         if (holder.isEmpty() || holder == "*" || holder.startsWith('@') || holder.any(Char::isWhitespace) ||
             !objective.matches(Regex("[A-Za-z0-9_.+\\-]+"))) return null
         return StorageLayout.Scoreboard(holder, objective)
+    }
+
+    /** Partial proof of a known scoreboard address. The backend still produces the full descriptor. */
+    internal fun scoreAddressEvidence(holder: String, objective: String): ReferenceMetadata? {
+        fixedScoreLocation(holder, objective) ?: return null
+        val kind = ReferenceKind.SCORE_HOLDER
+        val fields = CompilerValue.Record(mapOf("kind" to CompilerValue.Text(kind.key),
+            "holder" to CompilerValue.Text(holder), "objective" to CompilerValue.Text(objective)))
+        return ReferenceMetadata(setOf(ReferenceDescriptor(kind, fields)))
     }
 
     internal fun fixedStorageMembers(value: Var<*>): Pair<String, List<String>>? {
