@@ -7,10 +7,11 @@ import top.mcfpp.nbt.tags.primitive.StringTag
 
 /** Command encoding uses the visible payload, without the library's binary-list wrappers. */
 object NbtEncoding {
+    private val floating = Regex("[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?[fFdD]")
+
     /** The library parser normalizes signed floating zero; preserve the original numeric tokens. */
     fun parse(snbt: String): Tag<*> {
         val text = snbt.trim()
-        val floating = Regex("[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?[fFdD]")
         if (floating.matches(text)) return if (text.last().lowercaseChar() == 'f')
             top.mcfpp.nbt.tags.primitive.FloatTag(text.dropLast(1).toFloat())
         else top.mcfpp.nbt.tags.primitive.DoubleTag(text.dropLast(1).toDouble())

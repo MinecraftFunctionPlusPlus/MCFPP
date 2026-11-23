@@ -9,6 +9,8 @@ import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.ByteTag
 import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.optimization.mir.MirCodec
+import top.mcfpp.optimization.mir.NbtPathParser
 
 /** A backend location remains distinct from command syntax until rendering. */
 sealed interface MinecraftLocation {
@@ -51,30 +53,7 @@ sealed interface MinecraftInstruction {
 
 /** Compatibility boundary for producers which still use Command builders. Unknown text is opaque. */
 object MinecraftLowering {
-    fun tokens(text: String): List<String> {
-        val tokens = mutableListOf<String>()
-        var start = -1
-        var quote: Char? = null
-        var escaped = false
-        var depth = 0
-        for ((index, ch) in text.withIndex()) {
-            if (start < 0 && !ch.isWhitespace()) start = index
-            if (quote != null) {
-                if (ch == quote && !escaped) quote = null
-                escaped = ch == '\\' && !escaped
-            } else when (ch) {
-                '\'', '"' -> quote = ch
-                '[', '{', '(' -> depth++
-                ']', '}', ')' -> depth--
-                else -> if (ch.isWhitespace() && depth == 0 && start >= 0) {
-                    tokens.add(text.substring(start, index)); start = -1
-                }
-            }
-        }
-        if (start >= 0) tokens.add(text.substring(start))
-        return tokens
-    }
-    private val framePath = Regex("stack_frame\\[(\\d+)](.*)")
+    fun tokens(text: String): List<String> = MirCodec.tokenize(text)
 
     fun lower(text: String): MinecraftInstruction {
         val t = tokens(text)
@@ -92,9 +71,11 @@ object MinecraftLowering {
         if (t.firstOrNull() == "function" && t.size >= 2) return MinecraftInstruction.Call(t[1], t.drop(2))
         if (t.take(3) == listOf("return", "run", "function") && t.size >= 4) return MinecraftInstruction.Call(t[3], t.drop(4), true)
         if (t.firstOrNull() == "data" && t.size >= 5 && t[2] in setOf("storage", "entity")) {
-            val frame = framePath.matchEntire(t[4])
-            val location = if (t[2] == "storage" && t[3] == "mcfpp:system" && frame != null)
-                MinecraftLocation.FrameSlot(frame.groupValues[1].toInt(), frame.groupValues[2])
+            val path = t[4]
+            val frame = if (t[2] == "storage" && t[3] == "mcfpp:system" && path.startsWith("stack_frame["))
+                NbtPathParser.parse(path)?.asFrameSlot()?.first else null
+            val location = if (frame != null)
+                MinecraftLocation.FrameSlot(frame, path.substringAfter(']'))
             else MinecraftLocation.Nbt(t[2], t[3], t[4])
             return MinecraftInstruction.Data(t[1], location, t.drop(5))
         }

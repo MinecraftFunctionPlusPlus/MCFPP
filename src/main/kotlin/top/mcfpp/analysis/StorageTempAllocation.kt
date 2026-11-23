@@ -9,6 +9,7 @@ import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.SbObject
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.optimization.mir.NbtPathParser
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -180,7 +181,7 @@ internal object StorageTempAllocation {
         val first = pathList.firstOrNull() as? top.mcfpp.lib.MemberPath
         val member = first?.value as? top.mcfpp.core.lang.nbt.MCString
         val text = member?.takeIf { snapshot(it) != null }?.value?.value
-        val index = text?.let { Regex("stack_frame\\[(\\d+)]").matchEntire(it) }?.groupValues?.get(1)?.toInt()
+        val index = text?.let(NbtPathParser::parse)?.asFrameSlot()?.takeIf { (_, tail) -> tail.segments.isEmpty() }?.first
         if (index != null) {
             pathList[0] = top.mcfpp.lib.MemberPath(top.mcfpp.core.lang.nbt.MCString(
                 top.mcfpp.nbt.tags.primitive.StringTag("stack_frame[${index + offset}]")))
