@@ -1,187 +1,136 @@
-![](https://user-images.githubusercontent.com/90548686/236462051-b901f99c-bdef-435c-8ca2-0dda37b25285.png)
-[简体中文](./README_CN.md)
-------------
-# Introduction
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mcfpp-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/mcfpp-banner-light.svg">
+  <img alt="MCFPP" src="./docs/assets/mcfpp-banner-light.svg" width="560">
+</picture>
 
-MCFPP is a new object-oriented language that compiles into Minecraft data packs. It aims to simplify data pack creation with syntax similar to C-based languages, incorporating common programming concepts for convenience.
+**A statically typed, object-oriented programming language that compiles to vanilla Minecraft data packs.**
 
-**Note: This project is in early development. Features may change, and library functions are incomplete.**
+[简体中文](./README_CN.md) · [Documentation](https://www.mcfpp.top) · [Release Notes](./RELEASE-NOTES.md) · [IDE Support](https://github.com/Alumopper/mcfpp-language-support)
 
-## Quick Start
+---
 
-Install JDK 25 and extract the complete `mcfpp-0.1.0.zip` (Windows) or `mcfpp-0.1.0.tar.xz` (Linux/macOS). Set `JAVA_HOME` and add the extracted `bin` directory to PATH, then open a new terminal and run `mcfpp --version`. See [installation instructions](INSTALL.md) and [0.1.0 release notes](RELEASE-NOTES.md).
+Writing a handful of `.mcfunction` commands is straightforward, until your gameplay logic grows into nested conditions, loops, math formulas, and shared data structures—at which point half your time goes into managing temporary scoreboards, storage paths, and split files.
 
-See the [project and CLI guide](docs/cli.md). Use `mcfpp init hello` and `mcfpp build`, or `mcfpp init hello --mni` for a Kotlin MNI macro and Kotlin tests. Projects use `mcfpp.toml` and `mcfpp-packages.json`.
+MCFPP lets you write data packs with familiar C-like syntax—variables, functions, generics, `data` templates, and inline Minecraft commands—and handles scoreboard allocation, control flow lowering, and command optimization when building a standard data pack.
 
-[MCFPP API](https://www.mcfpp.top)
+> MCFPP is currently at **0.1.0** (early development). Language details and standard library APIs are still evolving.
 
-Build release artifacts with JDK 25 using `./gradlew release` (`./gradlew.bat release` on Windows); files are staged in `build/releases/0.1.0`. Source builds require the Mcfpm SDK described in the [CLI guide](docs/cli.md).
+## A Quick Look
 
-The release build prioritizes size. Use `shadowJar` or `installShadowDist` for quick local packaging; these tasks skip release compression.
+### Functions, Control Flow, and Inline Commands
 
-[Type system specification](./docs/type-system/specification.md) · [Migration status and guide](./docs/type-system/migration.md)
-
-[Compiler maintenance guide (Chinese)](./docs/compiler-architecture.md): compilation stages, package responsibilities, resource ownership, and verification.
-
-[ScoreRef / NBTRef usage and migration](./docs/type-system/reference-values.md): save and pass explicit Minecraft addresses, read with synchronous `tryRead`, and write with `set`.
-
-## [Future Plans](./TODO_CN.md)
-
-* [ ] Code optimization
-* [ ] Basic library
-
-## Related Projects
-
-### [MCSharp](https://github.com/Voziv/MCSharp)
-
-MCSharp is a CSharp library for data pack development, now discontinued due to technical issues. MCFPP inherits some of its ideas.
-
-### [JustMCF](https://github.com/XiLaiTL/JustMCF)
-
-JustMCF simplifies mcfunction projects, allowing both original and streamlined commands for efficiency.
-
-## Features
-
-### Basic Logic Statements
+Write normal expressions and branches right alongside vanilla commands. Lines starting with `/` run as raw Minecraft commands, and `/{ ... }` opens a command block where `${expr}` interpolates values and `/...` drops back into MCFPP statements:
 
 ```mcfpp
-func example(){
-  external i: int = 1
-  if(i > 0){
+func greet(kills: int) {
+  var points = kills * 5 + 10
+  if points >= 100 {
     @s.withEntityCtx { actor ->
-      /say Hello Minecraft!
+      /{
+        give @s minecraft:diamond 1
+        say Points: ${points}
+      }
     }
   }
 }
 ```
 
-### Object-Oriented Programming
+### Data Templates, Properties, and Generics
+
+Encapsulate state and behavior with `data` templates, custom getters/setters, constructors, and compile-time generics (`<T>` for types, `<N: int>` for readonly values). Use `abstract data` for shared contracts and `///` for Markdown doc comments exported by `mcfpp doc`:
 
 ```mcfpp
-data Example{
-  var i: int {
-    get {
-      return field * 2
-    }
-    set {
-      field = value
-    }
+/// # Box
+/// A typed container with custom property accessors.
+data Box<T> {
+  var value: T
+
+  new(value: T) {
+    return { value }
   }
 
-  new(i: int){
-    return { i }
-  }
-
-  func print(){
-    print(this.i)
-  }
-}
-```
-
-### Library Calls
-
-```mcfpp
-import mcfpp.lang:*
-
-func example(){
-    var i: float = 1.5
-    var out: int
-    out = toInt(i)
-    print(out)
-}
-```
-
-### Generics
-
-`<T>` declares a readonly type parameter; explicit `<T: type>` is also supported. Readonly value parameters use `<N: int>`. Ordinary values cannot have type `type`; `var t: type = int` is invalid.
-
-```mcfpp
-data Example<T>{
-  var i: T
-
-  new(i: T){
-    return { i }
-  }
-
-  public func print(){
-    print(this.i)
+  public func show() {
+    print(this.value)
   }
 }
 
-func test<T>(i: T){
-    print(i)
-}
-```
-
-### Direct Use of Minecraft Commands
-
-```mcfpp
-var qwq = "Minecraft"
-
-func test(){
-  /execute as @a run say Hello ${qwq}!
-}
-```
-
-## Functions, comments, and fields
-
-Run `mcfpp doc` to export offline HTML and JSON API documentation under the project's output directory in `docs`. Documentation supports Markdown, block tags, symbol links, and library round trips. See [documentation export](docs/documentation.md) and the runnable [example](examples/documentation).
-
-Variables, named parameters, and fields use `:` for type annotations, such as `var x: int`. Declare `const x = 1` and `external x: int = 1` directly, without `var`; variable imports retain `import var`. Function return types use `:`. Ordinary comments start with `//`; documentation comments start with `///` and contain Markdown. Consecutive documentation lines form one block. A single space after `///` is a separator; further indentation and Markdown markers are preserved. Fields in `data`, `object data`, and anonymous `data` bodies use `var` or `const`.
-
-```mcfpp
-/// # Counter
-/// Stores the current count, with **bold** and `code` documentation.
 data Counter {
-  // Fields use var or const
-  var value: int = 0
-  func read(): int { return this.value }
+  var doubled: int {
+    get { return field * 2 }
+    set { field = value }
+  }
+
+  new(initial: int) {
+    return { doubled: initial }
+  }
 }
 ```
 
-Declare shared contracts with `abstract data Name` and bodyless methods with `abstract func read(): int;`. Concrete children must implement inherited abstract methods. The `interface` and `data abstract` declarations have been removed. Replace the `dynamic` variable keyword with `external`, which still requires runtime storage.
+### Targeting Specific Minecraft Versions
 
-The old `->` return marker and `#`, `##`, `#{…}#`, and `###` comments are no longer accepted. Version directives `#if/#elif/#else/#endif` retain their syntax.
-
-## Line breaks and arithmetic expressions
-
-Newlines or semicolons separate statements; the final statement before `}` needs no semicolon. Keep semicolons between same-line statements and in SNBT arrays. Parentheses are optional around `if`, `else if`, `while`, and `do ... while` conditions, which must have type `bool`. An expression can continue on the next line when its operator ends the current line. A line starting with a single `/` after optional whitespace is a vanilla Minecraft command; put a division operator on the previous line when splitting division across lines.
-
-```mcfpp
-func calculate(){
-  var x = 12 /
-    3
-  x += 2
-  x *= 3
-  var opposite = -x
-  /say Calculation complete
-}
-```
-
-Compound assignments `+=`, `-=`, `*=`, `/=`, and `%=` read the target, apply the corresponding operation, and write the result back. `++` and `--` are not supported.
-
-## Compile for a Minecraft version
-
-Set the target version in `mcfpp.toml`, for example `version = "26.3"`. Each build produces one data pack for that target; change `version` and build again for another version. Targets `26.1`, `26.2`, `26.3`, and the previously supported older versions are available.
-
-Targeting `26.3` automatically uses native number providers and NBT floats for float arithmetic, comparisons, compound assignments, and integer conversions. Earlier targets keep XiaoDouMathLib. See the [26.3 float backend notes](docs/float-providers-26.3.md) for the implementation and storage migration details.
+Set `version` in `mcfpp.toml` (for example, `version = "26.3"`). Builds targeting `26.3` automatically use native number providers and NBT floats instead of the legacy math library, and `#if` directives let one codebase support multiple versions:
 
 ```mcfpp
 #if MC >= 26.1
-func greet(){
-  /say 26.1 or newer
+func versionTag() {
+  /say Running on 26.1+
 }
 #elif MC >= 1.21.6
-func greet(){
-  /say 1.21.6 to 1.21.8
+func versionTag() {
+  /say Running on 1.21.6 - 1.21.8
 }
 #else
-func greet(){
-  /say older version
+func versionTag() {
+  /say Running on an older version
 }
 #endif
 ```
 
-Directives may be nested and can surround imports, declarations, or function statements. A condition compares `MC` with a version using `==`, `!=`, `<`, `<=`, `>`, or `>=`; logical combinations are not supported. Versions are compared component by component. Spell older versions in full, such as `1.21.6`, rather than `21.6`. Ordinary comments use `//`.
+## Quick Start
 
-For more syntax information, refer to the [MCFPP API](https://www.mcfpp.top).
+1. **Install JDK 25+** and extract the `mcfpp-0.1.0` archive (`zip` on Windows, `tar.xz` on Linux/macOS). Set `JAVA_HOME` and add the extracted `bin` directory to your `PATH`, then verify with `mcfpp --version`. Detailed steps are in [INSTALL.md](./INSTALL.md).
+2. **Create and build a project:**
+
+```sh
+mcfpp init hello
+cd hello
+mcfpp build
+```
+
+A few other useful commands:
+- `mcfpp init hello --mni` — scaffold a project with Kotlin MNI macros and Kotlin tests
+- `mcfpp doc` — export offline HTML and JSON API docs from `///` comments (see [docs/documentation.md](./docs/documentation.md))
+- Editor integration (IntelliJ IDEA plugin & VS Code / LSP) lives in [mcfpp-language-support](https://github.com/Alumopper/mcfpp-language-support)
+
+## Documentation
+
+- [MCFPP Website & API Reference](https://www.mcfpp.top)
+- [CLI & Project Layout (`mcfpp.toml` / `mcfpp-packages.json`)](./docs/cli.md)
+- [Standard Library Guide](./docs/standard-library.md)
+- [Type System Specification](./docs/type-system/specification.md) & [Migration Guide](./docs/type-system/migration.md)
+- [ScoreRef & NBTRef Reference Values](./docs/type-system/reference-values.md)
+- [Kotlin MNI Macros & Native Interop](./docs/mni/README.md)
+- [Prebuilt Libraries & Compiler Bridge](./examples/libraries/README.md) · [Bridge API](./docs/library/compiler-bridge.md)
+- [26.3 Float Providers Backend](./docs/float-providers-26.3.md)
+- [Compiler Architecture Guide (中文)](./docs/compiler-architecture.md)
+
+## Building from Source
+
+Requires **JDK 25+** and the Mcfpm SDK setup described in [docs/cli.md](./docs/cli.md).
+
+```sh
+# Fast local packaging (skips release compression)
+./gradlew shadowJar
+./gradlew installShadowDist
+
+# Full size-optimized release archive -> build/releases/0.1.0
+./gradlew release
+```
+
+On Windows, replace `./gradlew` with `.\gradlew.bat`.
+
+## Related Projects
+
+- [MCSharp](https://github.com/Voziv/MCSharp) — A C# data pack library (now discontinued) that inspired several early ideas in MCFPP.
+- [JustMCF](https://github.com/XiLaiTL/JustMCF) — A streamlined `mcfunction` project tool combining vanilla commands with concise shorthand syntax.

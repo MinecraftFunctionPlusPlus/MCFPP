@@ -1,215 +1,140 @@
-![](https://user-images.githubusercontent.com/90548686/236462051-b901f99c-bdef-435c-8ca2-0dda37b25285.png)
-[![Stargazers over time](https://starchart.cc/MinecraftFunctionPlusPlus/MCFPP.svg?variant=adaptive)](https://starchart.cc/MinecraftFunctionPlusPlus/MCFPP)
-[English](./README.md)
-------------
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mcfpp-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/mcfpp-banner-light.svg">
+  <img alt="MCFPP" src="./docs/assets/mcfpp-banner-light.svg" width="560">
+</picture>
 
-## 介绍
+**面向 Minecraft 数据包的静态类型、面向对象编程语言。**
 
-MCFPP是一个能被编译为Minecraft数据包的全新的面向对象的语言。它旨在以类似C系语言的语法，进行数据包的编写，并引入编程中常用的概念，从而使数据包的编写更加的便利。
+[English](./README.md) · [官方文档](https://www.mcfpp.top) · [发行说明](./RELEASE-NOTES.md) · [IDE 插件](https://github.com/Alumopper/mcfpp-language-support)
 
-**这个项目仍然处于早期的开发阶段中，功能可能不稳定。部分特性可能会在未来的版本中发生变化。库函数尚不齐全。**
+---
 
-## 快速开始
+写几条原版 `mcfunction` 命令很简单，但玩法一复杂，数值公式、条件分支、循环和数据结构就会很快演变成满屏幕的临时记分板、storage 路径和拆得零碎的函数文件。
 
-安装 JDK 25，完整解压 `mcfpp-0.1.0.zip`（Windows）或 `mcfpp-0.1.0.tar.xz`（Linux/macOS），设置 `JAVA_HOME` 并将解压目录的 `bin` 加入 PATH。重新打开终端，运行 `mcfpp --version`。详见 [安装说明](INSTALL.md) 和 [0.1.0 发行说明](RELEASE-NOTES.md)。
+MCFPP 让你用熟悉的类 C 语法来写数据包——直接写变量、函数、泛型、`data` 模板，也可以随时混写原版命令；底层的记分板分配、控制流拆解和命令优化交给编译器统一处理，最终输出标准的原版 Minecraft 数据包。
 
-[统一工程与 CLI 使用指南](docs/cli.md)：`mcfpp init hello` 创建工程，`mcfpp build` 生成数据包；`mcfpp init hello --mni` 创建 Kotlin MNI 宏和 Kotlin 测试。项目配置使用 `mcfpp.toml`，依赖声明使用 `mcfpp-packages.json`。
+> 项目目前处于 **0.1.0 早期开发阶段**，语法细节与标准库仍在持续完善中。
 
-[MCFPP API](https://www.mcfpp.top)
+## 语法一览
 
-使用 JDK 25，通过 `./gradlew release`（Windows：`./gradlew.bat release`）生成发行物，位于 `build/releases/0.1.0`；源码构建所需的 Mcfpm SDK 准备步骤见 [CLI 指南](docs/cli.md#从源码构建-cli)。
+### 函数、控制流与内联命令
 
-`release` 优先缩小产物体积。日常快速打包继续使用 `shadowJar` 或 `installShadowDist`，跳过发行压缩。
-
-[类型规范](./docs/type-system/specification.md) · [迁移状态与指南](./docs/type-system/migration.md)
-
-[编译器工程维护指南](./docs/compiler-architecture.md)：编译阶段、包职责、资源所有权与验证入口。
-
-[ScoreRef / NBTRef 用法与迁移](./docs/type-system/reference-values.md)：保存和传递显式 Minecraft 地址，通过同步 `tryRead` 读取、通过 `set` 写入。
-
-[预编译库作者与消费者样例](./examples/libraries/README.md)：通过本地 Maven 打包、安装并在移走作者源码后编译消费者；嵌入接口见 [编译器桥接](./docs/library/compiler-bridge.md)。
-
-标准库默认通过 `%std` 按项目 `version` 选择对应 Minecraft 目标的实际编译产物；自定义标准库路径、资源及初始化规则见 [按 Minecraft 目标使用标准库](./docs/library/compiler-bridge.md#按-minecraft-目标使用标准库)。
-
-字符串、集合、高阶函数、常用命令和实体操作见[标准库开发指南](docs/standard-library.md)，附三个可构建的玩法示例。
-
-## [后续计划](./TODO_CN.md)
-
-* [ ] 代码优化
-* [ ] 基本库
-
-## 相关工程
-
-### [MCSharp](https://github.com/Voziv/MCSharp)
-
-MCSharp是一个CSharp库。利用MCSharp，开发者可以使用CSharp进行数据包的开发。但是，此项目因为技术问题已经被停止。MCFPP继承了部分MCSharp的思想。
-
-### [justMCF](https://github.com/XiLaiTL/JustMCF)
-
-JustMCF是一个简化mcfunction工程的项目。使用JustMCF，你不但可以使用原版的命令，还可以使用项目设计的简化命令，可以使你的命令更加简洁高效。
-
-## 特性
-
-### 基本的逻辑语句
+普通表达式与原版命令可以直接混写。以 `/` 开头的行会作为原版命令执行；需要连续写多条命令时，可以用 `/{ ... }` 命令块，支持 `${表达式}` 插值，块内再以 `/` 开头即可切回普通 MCFPP 语句：
 
 ```mcfpp
-func example(){
-  external i: int = 1
-  if(i > 0){
+func greet(kills: int) {
+  var points = kills * 5 + 10
+  if points >= 100 {
     @s.withEntityCtx { actor ->
-      /say Hello Minecraft!
+      /{
+        give @s minecraft:diamond 1
+        say Points: ${points}
+      }
     }
   }
 }
 ```
 
-### 命令语句块
+### 数据模板、属性访问器与泛型
 
-`/{ ... }` 中每个非空行默认是一条原版命令，支持 `${表达式}` 插值。以 `/` 开头时，去掉开头的 `/` 后按普通 MCFPP 语句处理。结束的 `}` 单独占一行；空块可写成 `/{}`。
-
-```mcfpp
-func commands(){
-  var count = 1
-  /{
-    say hello
-    /count += 1
-    say count: ${count}
-    /if count > 0 {
-      /say inside ordinary MCFPP block
-    }
-  }
-}
-```
-
-## 面向对象的编程
+用 `data` 封装字段和方法，支持属性 `get` / `set`、构造函数以及编译期泛型（`<T>` 为类型参数，`<N: int>` 为只读值参数）。共享抽象契约使用 `abstract data`，文档注释使用 `///`（支持 Markdown，可用 `mcfpp doc` 导出离线文档）：
 
 ```mcfpp
-data Example{
-  var i: int {
-    get {
-      return field * 2
-    }
+/// # Box
+/// 带类型参数的泛型容器。
+data Box<T> {
+  var value: T
 
-    set {
-      field = value
-    }
+  new(value: T) {
+    return { value }
   }
 
-
-  new(i: int){
-    return { i }
-  }
-
-  func print(){
-    print(this.i)
-  }
-}
-```
-
-## 库的调用
-
-```mcfpp
-import mcfpp.lang:*
-
-func example(){
-    var i: float = 1.5
-    var out: int
-    out = toInt(i)
-    print(out)
-}
-```
-
-## 泛型
-
-`<T>` 是只读类型参数，亦可显式写作 `<T: type>`；只读值参数写作 `<N: int>`。`type` 不能用于普通值声明，例如 `var t: type = int` 非法。
-
-```mcfpp
-data Example<T>{
-  var i: T
-
-  new(i: T){
-    return { i }
-  }
-
-  public func print(){
-    print(this.i)
+  public func show() {
+    print(this.value)
   }
 }
 
-func test<T>(i: T){
-    print(i)
-}
-```
-
-## 直接使用原版Minecraft命令
-
-```mcfpp
-var qwq = "Minecraft"
-
-func test(){
-  /execute as @a run say Hello ${qwq}!
-}
-```
-
-## 函数、注释与字段声明
-
-运行 `mcfpp doc` 可以导出离线 HTML 和 JSON API 文档，默认位于项目输出目录的 `docs` 子目录。支持 Markdown、`@param` 等标签、符号链接和库文档持久化。用法见 [API 文档导出](docs/documentation.md)。
-
-变量、具名参数和字段的类型标注使用 `:`，例如 `var x: int`。`const x = 1` 和 `external x: int = 1` 直接声明值，不加 `var`；导入变量仍写 `import var`。函数返回类型使用 `:`；普通注释以 `//` 开头，文档注释以 `///` 开头并使用 Markdown。连续的文档注释行组成一个文档块，`///` 后的一个空格作为分隔，其余缩进和 Markdown 标记保留。`data`、`object data` 和匿名 `data` 体内的字段使用 `var` 或 `const` 声明。
-
-```mcfpp
-/// # 计数器
-/// 保存当前计数，使用 **粗体** 和 `代码` 描述字段。
 data Counter {
-  // 字段使用 var 或 const 声明
-  var value: int = 0
-  func read(): int { return this.value }
+  var doubled: int {
+    get { return field * 2 }
+    set { field = value }
+  }
+
+  new(initial: int) {
+    return { doubled: initial }
+  }
 }
 ```
 
-共享契约使用 `abstract data Name` 声明，无方法体的方法写作 `abstract func read(): int;`。具体子模板必须实现继承的抽象方法。`interface` 和 `data abstract` 声明已移除；原有 `dynamic` 变量改用 `external`，仍要求运行期存储。
+### 面向不同 Minecraft 版本编译
 
-旧的 `->` 返回类型标记和 `#`、`##`、`#{…}#`、`###` 注释不再接受。版本条件指令 `#if/#elif/#else/#endif` 继续使用原有写法。
-
-## 换行与算术表达式
-
-语句可以用换行或分号分隔，`}` 前最后一条语句无需分号。同一行语句之间和 SNBT 数组内的分号保留。`if`、`else if`、`while` 和 `do ... while` 的条件括号可省略，条件须为 `bool`。把运算符放在行尾时，表达式可以在下一行继续。忽略行首空白后，以单个 `/` 开头的行按原版命令解析；跨行除法须把 `/` 放在上一行。
-
-```mcfpp
-func calculate(){
-  var x = 12 /
-    3
-  x += 2
-  x *= 3
-  var opposite = -x
-  /say Calculation complete
-}
-```
-
-支持 `+=`、`-=`、`*=`、`/=`、`%=`。复合赋值会读取左值、执行对应运算，并将结果写回；不支持 `++` 或 `--`。
-
-## 按 Minecraft 版本编译
-
-在项目配置 `mcfpp.toml` 中设置目标版本，例如 `version = "26.3"`。每次编译只生成该目标版本的数据包；分别修改 `version` 并编译即可得到不同版本的输出。支持目标版本 `26.1`、`26.2`、`26.3` 及已有的旧版本。
-
-目标为 `26.3` 时，浮点运算自动使用原生数值提供器及 NBT float，支持四则运算、取余、比较、复合赋值和整数转换。旧版本继续使用 XiaoDouMathLib。调研依据、实现方案和存储格式迁移说明见 [26.3 浮点后端](docs/float-providers-26.3.md)。
+在 `mcfpp.toml` 中指定目标版本（例如 `version = "26.3"`），标准库会自动按目标版本选择对应的编译产物；目标为 `26.3` 时浮点运算自动切换为原生数值提供器与 NBT float。同一套代码也可用 `#if` 条件编译适配多个版本：
 
 ```mcfpp
 #if MC >= 26.1
-func greet(){
-  /say 26.1 or newer
+func versionTag() {
+  /say Running on 26.1+
 }
 #elif MC >= 1.21.6
-func greet(){
-  /say 1.21.6 to 1.21.8
+func versionTag() {
+  /say Running on 1.21.6 - 1.21.8
 }
 #else
-func greet(){
-  /say older version
+func versionTag() {
+  /say Running on an older version
 }
 #endif
 ```
 
-条件指令可嵌套，可放在导入、声明和函数体中。条件格式为 `MC` 加 `==`、`!=`、`<`、`<=`、`>` 或 `>=` 与一个版本号，不支持逻辑组合。版本号按整数段比较；旧版本须写完整形式，例如 `1.21.6`，不能简写为 `21.6`。普通注释使用 `//`。
+## 快速开始
 
-更多语法信息，请参考文档[MCFPP API](https://www.mcfpp.top)
+1. **安装 JDK 25+**，完整解压 `mcfpp-0.1.0.zip`（Windows）或 `mcfpp-0.1.0.tar.xz`（Linux/macOS），配置 `JAVA_HOME` 并将解压目录下的 `bin` 加入 `PATH`。新开终端运行 `mcfpp --version` 确认生效，详细步骤见 [INSTALL.md](./INSTALL.md)。
+2. **初始化并构建工程：**
+
+```sh
+mcfpp init hello
+cd hello
+mcfpp build
+```
+
+其他常用命令与配套工具：
+- `mcfpp init hello --mni` — 创建包含 Kotlin MNI 宏与 Kotlin 测试的工程
+- `mcfpp doc` — 从 `///` 注释导出离线 HTML / JSON API 文档（见 [API 文档导出](./docs/documentation.md)）
+- 编辑器支持（IntelliJ IDEA 插件与 VS Code / LSP）见 [mcfpp-language-support](https://github.com/Alumopper/mcfpp-language-support)
+
+## 文档索引
+
+- [MCFPP 官网与 API 文档](https://www.mcfpp.top)
+- [统一工程与 CLI 使用指南（`mcfpp.toml` / `mcfpp-packages.json`）](./docs/cli.md)
+- [标准库开发指南（含可运行玩法示例）](./docs/standard-library.md)
+- [类型系统规范](./docs/type-system/specification.md) · [语法与类型迁移指南](./docs/type-system/migration.md)
+- [ScoreRef / NBTRef 引用值用法](./docs/type-system/reference-values.md)
+- [Kotlin MNI 宏与原生扩展](./docs/mni/README.md)
+- [预编译库样例](./examples/libraries/README.md) · [编译器桥接与标准库目标配置](./docs/library/compiler-bridge.md)
+- [26.3 原生浮点后端说明](./docs/float-providers-26.3.md)
+- [编译器工程维护指南](./docs/compiler-architecture.md)
+
+## 从源码构建
+
+需要 **JDK 25+**，以及 [CLI 指南](./docs/cli.md#从源码构建-cli) 中说明的 Mcfpm SDK 环境。
+
+```sh
+# 日常快速本地打包（跳过发行压缩）
+./gradlew shadowJar
+./gradlew installShadowDist
+
+# 构建压缩后的发行包 -> build/releases/0.1.0
+./gradlew release
+```
+
+Windows 下将 `./gradlew` 替换为 `.\gradlew.bat`。
+
+## 相关工程
+
+- [MCSharp](https://github.com/Voziv/MCSharp) — 基于 C# 的数据包开发库（现已停止维护），MCFPP 的部分早期设计受其启发。
+- [JustMCF](https://github.com/XiLaiTL/JustMCF) — 简化 `mcfunction` 工程开发的工具，兼顾原版命令与精简语法。
+
+## Star History
+
+[![Stargazers over time](https://starchart.cc/MinecraftFunctionPlusPlus/MCFPP.svg?variant=adaptive)](https://starchart.cc/MinecraftFunctionPlusPlus/MCFPP)

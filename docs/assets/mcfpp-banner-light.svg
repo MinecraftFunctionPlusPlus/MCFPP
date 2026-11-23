@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160">
+  <g transform="translate(16, 20)">
+    <polygon points="22,25 39,25 39,48 16,48 16,31" fill="#6442C9"/>
+    <rect x="45" y="25" width="23" height="23" rx="2.5" fill="#1B7D63"/>
+    <rect x="16" y="54" width="23" height="23" rx="2.5" fill="#1B7D63"/>
+    <rect x="45" y="54" width="23" height="23" rx="2.5" fill="#C27200"/>
+    <rect x="74" y="54" width="23" height="23" rx="2.5" fill="#1B7D63"/>
+    <polygon points="16,83 39,83 39,106 22,106 16,100" fill="#6442C9"/>
+    <rect x="45" y="83" width="23" height="23" rx="2.5" fill="#1B7D63"/>
+    <polygon points="74,83 97,83 97,100 91,106 74,106" fill="#6442C9"/>
+    <rect x="88.5" y="14" width="8" height="23" rx="1.8" fill="#D95314"/>
+    <rect x="81" y="21.5" width="23" height="8" rx="1.8" fill="#D95314"/>
+  </g>
+  <g transform="translate(162, 39) scale(0.38)">
+    <path transform="translate(0, 0)" d="M 0,0 L 170,0 A 25,25 0 0 0 195,25 L 195,218 L 171,218 L 171,24 L 109.5,24 L 109.5,169 L 85.5,169 L 85.5,24 L 24,24 L 24,218 L 0,218 Z" fill="#0F172A"/>
+    <path transform="translate(244, 0)" d="M 23,0 L 173,0 A 22.5,22.5 0 0 1 173,45 L 171,45 L 171,24 L 24,24 L 24,194 L 171,194 L 171,173 L 173,173 A 22.5,22.5 0 0 1 173,218 L 23,218 A 23,23 0 0 1 0,195 L 0,23 A 23,23 0 0 1 23,0 Z" fill="#0F172A"/>
+    <path transform="translate(488, 0)" d="M 109,0 L 173,0 A 22,22 0 0 1 195,22 L 195,24 L 110,24 L 110,98 L 195,98 L 195,122 L 110,122 L 110,195 A 23,23 0 0 1 87,218 L 22,218 A 22,22 0 0 1 0,196 L 0,194 L 86,194 L 86,122 L 0,122 L 0,98 L 86,98 L 86,23 A 23,23 0 0 1 109,0 Z" fill="#0F172A"/>
+    <path transform="translate(732, 0)" d="M 25,0 L 172,0 A 23,23 0 0 1 195,23 L 195,99 A 23,23 0 0 1 172,122 L 24,122 L 24,218 L 0,218 L 0,25 A 25,25 0 0 0 25,0 Z M 24,24 L 24,98 L 171,98 L 171,24 Z" fill="#D95314" fill-rule="evenodd"/>
+    <path transform="translate(976, 0)" d="M 25,0 L 172,0 A 23,23 0 0 1 195,23 L 195,99 A 23,23 0 0 1 172,122 L 24,122 L 24,218 L 0,218 L 0,25 A 25,25 0 0 0 25,0 Z M 24,24 L 24,98 L 171,98 L 171,24 Z" fill="#D95314" fill-rule="evenodd"/>
+  </g>
+</svg>
