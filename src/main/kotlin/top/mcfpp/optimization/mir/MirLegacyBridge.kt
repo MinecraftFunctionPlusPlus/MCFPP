@@ -76,10 +76,24 @@ internal class MirLegacyBridge {
         is MirLocation.Score -> listOf(player, objective)
     }
 
-    private fun NbtPath.legacySpelling() = sourceSpelling ?: render()
+    private fun NbtPath.legacySpelling() = if (asFrameSlot() != null) legacyFrameSpelling() else sourceSpelling ?: render()
 
-    private fun MirLocation.FrameSlot.legacyTail(): String = tail.sourceSpelling ?: tail.render().let {
+    private fun MirLocation.FrameSlot.legacyTail(): String = tail.legacyFrameSpelling().let {
         if (tail.segments.firstOrNull() is NbtSegment.Field) ".$it" else it
+    }
+
+    private fun NbtPath.legacyFrameSpelling(): String = buildString {
+        rootFilter?.let { append(top.mcfpp.backend.NbtEncoding.snbt(it)) }
+        for (segment in segments) when (segment) {
+            is NbtSegment.Field -> {
+                if (isNotEmpty()) append('.')
+                if (segment.name.isNotEmpty() && segment.name.all {
+                        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-"
+                    }) append(segment.name)
+                else append(NbtPath(segments = listOf(segment)).render())
+            }
+            else -> append(NbtPath(segments = listOf(segment)).render())
+        }
     }
 
     private fun MirLocation.Score.legacy() = MinecraftLocation.Score(player, objective)

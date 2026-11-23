@@ -16,7 +16,7 @@ import top.mcfpp.core.lang.context.ContextCallbackLowering
 import top.mcfpp.core.lang.entity.EntityReadCallbacks
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.optimization.ScoreReadCallback
+import top.mcfpp.optimization.mir.ScoreReadCallback
 import top.mcfpp.optimization.mir.NbtReadCallback
 import top.mcfpp.optimization.mir.MirLocation
 import top.mcfpp.optimization.mir.NbtPath

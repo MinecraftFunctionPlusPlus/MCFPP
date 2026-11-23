@@ -44,6 +44,9 @@ sealed interface MirLocation {
 
 internal const val SYSTEM_STORAGE = "mcfpp:system"
 
+/** Private callback metadata for forwarding a fixed scoreboard read. */
+internal data class ScoreReadCallback(val body: String, val parameter: String, val temporary: String)
+
 enum class StoreKind { RESULT, SUCCESS }
 enum class DataModifyMode { SET, MERGE, APPEND, PREPEND, INSERT }
 enum class DisplayKind { TELLRAW, TITLE, SUBTITLE, ACTIONBAR }

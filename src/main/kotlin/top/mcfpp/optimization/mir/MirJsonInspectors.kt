@@ -42,6 +42,20 @@ internal object MirJsonInspectors {
 
     fun compactPlainText(payload: String): String? = plainText(parse(payload))?.takeUnless { '\u00a7' in it }
 
+    fun renderProvider(value: Any?): String = when (value) {
+        null -> "null"
+        is String -> JSON.toJSONString(value)
+        is Number, is Boolean -> value.toString()
+        is Map<*, *> -> value.entries.joinToString(",", "{", "}") { (key, child) ->
+            val name = key as? String ?: return@joinToString "${JSON.toJSONString(key.toString())}:${renderProvider(child)}"
+            val encoded = if (name.isNotEmpty() && name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" })
+                name else JSON.toJSONString(name)
+            "$encoded:${renderProvider(child)}"
+        }
+        is List<*> -> value.joinToString(",", "[", "]", transform = ::renderProvider)
+        else -> JSON.toJSONString(value)
+    }
+
     fun extractNbtStorageRefs(payload: String): List<MirLocation.Nbt> = references(parse(payload)).storage
     fun extractScoreRefs(payload: String): List<MirLocation.Score> = references(parse(payload)).scores
     fun extractProviderStorageRefs(expr: String): List<MirLocation.Nbt> = references(parse(expr)).storage
@@ -120,7 +134,7 @@ internal object MirJsonInspectors {
 
     private fun providerScore(node: Map<*, *>): MirLocation.Score? {
         val target = node["target"] as? Map<*, *> ?: return null
-        if (typeName(target["type"]) != "fixed") return null
+        if (target["type"] != null && typeName(target["type"]) != "fixed") return null
         return score(target["name"], node["score"])
     }
 

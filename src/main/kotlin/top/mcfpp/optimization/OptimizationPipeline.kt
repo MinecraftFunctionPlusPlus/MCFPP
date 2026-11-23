@@ -202,12 +202,13 @@ internal object OptimizationPipeline {
         }
         if (commands && !debug) {
             val nativeProviders = FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)
-            val original = program.legacyBodies().filterKeys { it !in macroIds }
+            val original = program.bodies.filterKeys { it !in macroIds }
             val macroBodies = macroText()
-            val copies = TemporaryCopies.module(original, macroBodies, scalarReturns(functions),
+            val copies = MirCopyPropagation.module(original, macroBodies, scalarReturns(functions),
                 nativeProviders = nativeProviders,
-                staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap(), lowering = lowering)
-            program.updateLegacy(ScoreReadCallbacks.forward(functions, copies, macroBodies))
+                staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap())
+            program.replaceAll(copies)
+            MirCopyPropagation.forwardScoreReadCallbacks(program, functions)
         }
         for (function in functions) {
             val id = function.namespaceID.toString()
@@ -240,9 +241,9 @@ internal object OptimizationPipeline {
             if (textCalls != null) program.replace(id, legacy.raiseAll(textCalls.run(legacy.lowerAll(body))))
             if (cleanup && frames) MirFramePlanning.planEntry(program, id, dead && !function.hasRequiredFrameStorage(),
                 nativeText && commands && config.enabled(PassIds.CONSTANTS) && top.mcfpp.CompileSettings.foldIRConstants)
+            if (commands) MirDeadStoreAndLoad.run(program, setOf(id))
             val planned = program.bodies.getValue(id)
-            val cleaned = if (commands) legacy.raiseAll(MinecraftCleanup.run(legacy.lowerAll(planned))) else planned
-            val output = if (commands && !debug) MirFramePlanning.seedLiterals(cleaned) else cleaned
+            val output = if (commands && !debug) MirFramePlanning.seedLiterals(planned) else planned
             function.minecraftIR = legacy.lowerAll(output)
             if (!debug) {
                 function.commands.clear()
@@ -250,7 +251,7 @@ internal object OptimizationPipeline {
             }
         }
         for ((name, id) in macros) {
-            if (commands) program.replace(id, legacy.raiseAll(MinecraftCleanup.run(legacy.lowerAll(program.bodies.getValue(id)))))
+            if (commands) MirDeadStoreAndLoad.run(program, setOf(id))
             val body = program.resource(LinkedMirProgram.functionPath(id)) as LinkedMirProgram.Resource.FunctionBody
             Project.macroFunction[name] = lowering.publishMacro(body)
         }
@@ -258,15 +259,10 @@ internal object OptimizationPipeline {
 
     fun forwardLoopCopies(program: LinkedMirProgram, before: Map<String, List<MirStatement>>) {
         if (program.bodies.size >= before.size) return
-        val independent = program.ids - program.analysis.frameObservers(SYSTEM_STORAGE)
-        val legacy = program.legacy
-        val shared = TemporaryNbtCopies.sharedSlots(program.legacyBodies(), emptyList())
-        for ((id, body) in program.bodies.toMap()) if (body !== before[id]) {
-            program.replace(id, legacy.raiseAll(TemporaryCopies.run(legacy.lowerAll(body), shared, independent)))
-        }
+        MirCopyPropagation.forwardLoopCopies(program, before)
     }
 
-    private fun scalarReturns(functions: List<Function>): Map<String, MinecraftLocation.Score> = buildMap {
+    private fun scalarReturns(functions: List<Function>): Map<String, MirLocation.Score> = buildMap {
         for (function in functions) {
             if (!function.optimizedScalar || !function.bodyCompiled || function.backendValid != true) continue
             val objective = when (function.returnType) {
@@ -276,16 +272,17 @@ internal object OptimizationPipeline {
             }
             val binding = function.returnVar.storageBinding ?: continue
             if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED) continue
-            put(function.namespaceID.toString(), MinecraftLocation.Score(scoreName(function, "\$return"), objective))
+            put(function.namespaceID.toString(), MirLocation.Score(scoreName(function, "\$return"), objective))
         }
     }
 
-    private fun staticFloatFrames(functions: List<Function>): Map<String, MinecraftLocation.Nbt> = buildMap {
+    private fun staticFloatFrames(functions: List<Function>): Map<String, MirLocation.Nbt> = buildMap {
         for (function in functions) {
             if (function.returnType != MCFPPBaseType.Float || function.backendValid != true) continue
             val frame = staticFrame(function) ?: continue
             val storage = (frame.source as StorageSource).storage
-            put(function.namespaceID.toString(), MinecraftLocation.Nbt("storage", storage, frame.pathToCommandPart().toString()))
+            val path = NbtPathParser.parse(frame.pathToCommandPart().toString()) ?: continue
+            put(function.namespaceID.toString(), MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(storage)), path))
         }
     }
 }

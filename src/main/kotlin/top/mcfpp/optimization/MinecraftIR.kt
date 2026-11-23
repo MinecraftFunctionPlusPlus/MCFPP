@@ -116,22 +116,6 @@ class MinecraftCostEstimator(val model: CommandCostModel) {
     }
 }
 
-object MinecraftCleanup {
-    fun run(input: List<MinecraftInstruction>): List<MinecraftInstruction> {
-        val output = mutableListOf<MinecraftInstruction>()
-        for (i in input) {
-            if (i is MinecraftInstruction.ScoreOperation && i.operation == "=" && i.source == i.target) continue
-            if (i == output.lastOrNull() && i is MinecraftInstruction.Execute && i.loadsStorageScore()) continue
-            // Only adjacent unconditional sets are safe: conditional success/result is observable.
-            if (i is MinecraftInstruction.ScoreSet && output.lastOrNull() is MinecraftInstruction.ScoreSet &&
-                (output.last() as MinecraftInstruction.ScoreSet).target == i.target) output.removeAt(output.lastIndex)
-            output.add(TextCommandRendering.compact(i))
-        }
-        return output
-    }
-
-}
-
 internal fun MinecraftInstruction.Execute.loadsStorageScore(): Boolean {
     val source = body as? MinecraftInstruction.Data ?: return false
     return clauses.size == 5 && clauses.take(3) == listOf("store", "result", "score") &&

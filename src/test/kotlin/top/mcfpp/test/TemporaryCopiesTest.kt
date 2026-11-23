@@ -9,7 +9,28 @@ import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.ContextCommandExecutor
 
 class TemporaryCopiesTest {
-    private fun optimize(vararg lines: String) = TemporaryCopies.run(lines.map(MinecraftLowering::lower)).map { it.render() }
+    private fun optimize(vararg lines: String) = MirCopyPropagation.run(lines.map(MirCodec::parse)).map(MirCodec::render)
+
+    private fun module(
+        functions: Map<String, List<MirStatement>>,
+        macros: Collection<String>,
+        scalarReturns: Map<String, MinecraftLocation.Score> = emptyMap(),
+        nativeProviders: Boolean = false,
+        staticFloatFrames: Map<String, MinecraftLocation.Nbt> = emptyMap(),
+    ) = MirCopyPropagation.module(
+        functions,
+        macros,
+        scalarReturns.mapValues { (_, score) -> MirLocation.Score(score.player, score.objective) },
+        nativeProviders,
+        staticFloatFrames.mapValues { (_, frame) ->
+            val target = when (frame.kind) {
+                "storage" -> MirLocation.NbtTarget.Storage(StorageId.normalize(frame.target))
+                "entity" -> MirLocation.NbtTarget.Entity(frame.target)
+                else -> error("Unsupported test NBT frame target: ${frame.kind}")
+            }
+            MirLocation.Nbt(target, NbtPathParser.parse(frame.path)!!)
+        },
+    )
 
     @Test fun forwardsPrivateFloatArgumentsWhenTheProducerCannotReadTheResetFrame() {
         val stack = "storage mcfpp:system stack_frame[0]"
@@ -26,7 +47,7 @@ class TemporaryCopiesTest {
         )
         fun forward(files: Map<String, String> = fixture): Map<String, ByteArray> {
             val program = LinkedMirProgram.fromBytes(files.mapValues { it.value.encodeToByteArray() })
-            StaticFloatArguments.run(program, setOf("sample:animate"), mapOf("sample:curve" to setOf("time")))
+            MirCopyPropagationFloat.forwardStaticFloatArguments(program, setOf("sample:animate"), mapOf("sample:curve" to setOf("time")))
             return files.mapNotNull { (path, before) ->
                 val after = program.resource(path)!!.encode()
                 if (before == after.decodeToString()) null else path to after
@@ -51,8 +72,8 @@ class TemporaryCopiesTest {
             "data modify $source.return set from $source.temp_1",
             "return 1",
         )
-        fun lower(body: List<String>) = TemporaryCopies.module(mapOf("test:read" to body.map(MinecraftLowering::lower)), emptyList())
-            .getValue("test:read").map { it.render() }
+        fun lower(body: List<String>) = module(mapOf("test:read" to body.map(MirCodec::parse)), emptyList())
+            .getValue("test:read").map { MirCodec.render(it) }
         assertEquals(commands("return"), lower(commands("return")))
         assertEquals(commands("box.number").take(2).map { it.replace(".temp_1", ".return") } + "return 1", lower(commands("box.number")))
     }
@@ -114,8 +135,8 @@ class TemporaryCopiesTest {
         val leaf = "storage mcfpp:system stack_frame[0].temp_1"
         val result = "storage mcfpp:system stack_frame[0].temp_2"
         val source = "storage in:values value"
-        fun lowered(lines: List<String>) = TemporaryCopies.module(mapOf("out:main" to lines.map(MinecraftLowering::lower)), emptyList())
-            .getValue("out:main").map { it.render() }
+        fun lowered(lines: List<String>) = module(mapOf("out:main" to lines.map(MirCodec::parse)), emptyList())
+            .getValue("out:main").map { MirCodec.render(it) }
         for ((op, index) in listOf("append" to 1, "prepend" to 0)) {
             val commands = listOf(
                 """data modify $leaf set value [{"text":"","type":"text"}]""",
@@ -160,28 +181,28 @@ class TemporaryCopiesTest {
     @Test fun keepsScoreLoadsReadByComparisonsOrOtherFunctions() {
         val load = "execute store result score temp_1 scores run data get storage source:state input"
         val unused = "execute store result score temp_2 scores run data get storage source:state other"
-        val functions = mapOf("load" to listOf(load, unused).map(MinecraftLowering::lower),
-            "read" to listOf("execute if score x scores < temp_1 scores run say matched").map(MinecraftLowering::lower))
-        val result = TemporaryCopies.deadLoads(functions, emptyList())
-        assertEquals(listOf(load), result.getValue("load").map { it.render() })
+        val functions = mapOf("load" to listOf(load, unused).map(MirCodec::parse),
+            "read" to listOf("execute if score x scores < temp_1 scores run say matched").map(MirCodec::parse))
+        val result = MirDeadStoreAndLoad.removeDeadLoads(functions, emptyList())
+        assertEquals(listOf(load), result.getValue("load").map(MirCodec::render))
     }
 
     @Test fun collapsesRepeatedStorageReadsIntoTheSameFixedScore() {
-        val load = MinecraftLowering.lower("execute store result score value numbers run data get storage source:state input")
-        assertEquals(listOf(load), MinecraftCleanup.run(listOf(load, load)))
+        val load = MirCodec.parse("execute store result score value numbers run data get storage source:state input")
+        assertEquals(listOf(load), MirDeadStoreAndLoad.compact(listOf(load, load)))
 
-        val selector = MinecraftLowering.lower("execute store result score @e[limit=1,scores={numbers=1}] numbers run data get storage source:state input")
-        assertEquals(listOf(selector, selector), MinecraftCleanup.run(listOf(selector, selector)))
+        val selector = MirCodec.parse("execute store result score @e[limit=1,scores={numbers=1}] numbers run data get storage source:state input")
+        assertEquals(listOf(selector, selector), MirDeadStoreAndLoad.compact(listOf(selector, selector)))
     }
 
     @Test fun retainsCallerSlotsReadByHelpersAndScoreNamesInsideProviders() {
         val functions = mapOf("caller" to listOf(
             "data modify storage mcfpp:system stack_frame[0].temp_1 set from storage source:state input",
             "execute store result score temp_2 scores run data get storage mcfpp:system stack_frame[0].temp_1",
-            "function helper:read").map(MinecraftLowering::lower),
+            "function helper:read").map(MirCodec::parse),
             "helper:read" to listOf("data modify storage out:value result set from storage mcfpp:system stack_frame[0].temp_1",
-                "data modify storage out:value computed set compute default float {type:\"minecraft:score\",target:{name:\"temp_2\"},score:\"scores\"}").map(MinecraftLowering::lower))
-        assertEquals(functions, TemporaryCopies.module(functions, emptyList()))
+                "data modify storage out:value computed set compute default float {type:\"minecraft:score\",target:{name:\"temp_2\"},score:\"scores\"}").map(MirCodec::parse))
+        assertEquals(functions, module(functions, emptyList()))
     }
 
     @Test fun writesSingleUseLiteralsAndLoadsDirectlyIntoTheDestination() {
@@ -190,14 +211,14 @@ class TemporaryCopiesTest {
             "scoreboard players operation argument scores = temp_1 scores",
             "execute store result score temp_2 scores run data get storage source:state input 1",
             "scoreboard players operation value scores = temp_2 scores",
-        ).map(MinecraftLowering::lower))
+        ).map(MirCodec::parse))
         assertEquals(listOf(
             "scoreboard players set argument scores 7",
             "execute store result score value scores run data get storage source:state input 1",
-        ), TemporaryCopies.module(functions, emptyList()).getValue("caller").map { it.render() })
+        ), module(functions, emptyList()).getValue("caller").map { MirCodec.render(it) })
 
         val macro = "\$execute if score temp_2 scores matches 0 run say \$(message)"
-        assertEquals(functions.getValue("caller").drop(2), TemporaryCopies.module(functions, listOf(macro)).getValue("caller").drop(1))
+        assertEquals(functions.getValue("caller").drop(2), module(functions, listOf(macro)).getValue("caller").drop(1))
     }
 
     @Test fun sendsFreshStorageValuesToTheirConsumer() {
@@ -206,15 +227,15 @@ class TemporaryCopiesTest {
             "execute store result score points values run data get storage mcfpp:system stack_frame[0].temp_1 1",
             "data modify storage mcfpp:system stack_frame[0].temp_2 set compute default float 2.5",
             "data modify storage out:value result set from storage mcfpp:system stack_frame[0].temp_2",
-        ).map(MinecraftLowering::lower)
+        ).map(MirCodec::parse)
         val functions = mapOf("caller" to caller)
         assertEquals(listOf(
             "scoreboard players set points values 12",
             "data modify storage out:value result set compute default float 2.5",
-        ), TemporaryCopies.module(functions, emptyList()).getValue("caller").map { it.render() })
+        ), module(functions, emptyList()).getValue("caller").map { MirCodec.render(it) })
 
         val macro = "\$data get storage mcfpp:system stack_frame[1].temp_2 \$(scale)"
-        assertEquals(caller.takeLast(2), TemporaryCopies.module(functions, listOf(macro)).getValue("caller").takeLast(2))
+        assertEquals(caller.takeLast(2), module(functions, listOf(macro)).getValue("caller").takeLast(2))
     }
 
     @Test fun seedsFrameArgumentsWhilePreservingCopiesFromTheCaller() {
@@ -246,8 +267,8 @@ class TemporaryCopiesTest {
         for (operation in listOf("merge", "append", "prepend")) {
             val mutation = "data modify storage out:value destination $operation"
             val caller = listOf("data modify $temporary set value $tag", "$mutation from $temporary")
-            val result = TemporaryCopies.module(mapOf("caller" to caller.map(MinecraftLowering::lower)), emptyList())
-            assertEquals(listOf("$mutation value $tag"), result.getValue("caller").map(MinecraftInstruction::render))
+            val result = module(mapOf("caller" to caller.map(MirCodec::parse)), emptyList())
+            assertEquals(listOf("$mutation value $tag"), result.getValue("caller").map(MirCodec::render))
         }
     }
 
@@ -260,9 +281,9 @@ class TemporaryCopiesTest {
         val guard = "execute unless data entity @s transformation.translation run data merge entity @s {transformation:{translation:[0f,0f,0f]}}"
         val copy = "data modify $target set from $slot"
         val program = mapOf("out:update" to listOf(compute, call), "out:display_write" to listOf(guard, copy))
-        fun optimize(input: Map<String, List<String>>, macros: List<String> = emptyList()) = TemporaryCopies.module(
-            input.mapValues { (_, body) -> body.map(MinecraftLowering::lower) }, macros, nativeProviders = true,
-        ).mapValues { (_, body) -> body.map(MinecraftInstruction::render) }
+        fun optimize(input: Map<String, List<String>>, macros: List<String> = emptyList()) = module(
+            input.mapValues { (_, body) -> body.map(MirCodec::parse) }, macros, nativeProviders = true,
+        ).mapValues { (_, body) -> body.map(MirCodec::render) }
         assertEquals(mapOf("out:update" to listOf(call), "out:display_write" to listOf(guard,
             "data modify $target set compute default float $expression")), optimize(program))
         val random = program + ("out:update" to listOf(compute.replace(expression, "{type:\"minecraft:uniform\",min:0.0,max:1.0}"), call))
@@ -278,9 +299,9 @@ class TemporaryCopiesTest {
             "data modify storage mcfpp:system stack_frame[0].temp_1 set compute default float $producer",
             "$destination $result",
         )
-        fun optimize(commands: List<String>) = TemporaryCopies.module(
-            mapOf("out:update" to commands.map(MinecraftLowering::lower)), emptyList(), nativeProviders = true,
-        ).getValue("out:update").map(MinecraftInstruction::render)
+        fun optimize(commands: List<String>) = module(
+            mapOf("out:update" to commands.map(MirCodec::parse)), emptyList(), nativeProviders = true,
+        ).getValue("out:update").map(MirCodec::render)
 
         for ((denominator, expected) in listOf("2.0" to 10.0f, "0.0" to 0.0f)) {
             val divide = FloatProviders.arithmeticProvider("5.0", denominator, "/")
@@ -316,10 +337,10 @@ class TemporaryCopiesTest {
             "out:left" to listOf("data modify $result set value 2.5f", "return 0"),
             "out:right" to listOf("data modify $result set compute default float 1.5", "return 0"),
         )
-        fun optimize(program: Map<String, List<String>>) = TemporaryCopies.module(
-            program.mapValues { (_, body) -> body.map(MinecraftLowering::lower) }, emptyList(), nativeProviders = true,
+        fun optimize(program: Map<String, List<String>>) = module(
+            program.mapValues { (_, body) -> body.map(MirCodec::parse) }, emptyList(), nativeProviders = true,
             staticFloatFrames = mapOf("out:source" to frame),
-        ).mapValues { (_, body) -> body.map(MinecraftInstruction::render) }
+        ).mapValues { (_, body) -> body.map(MirCodec::render) }
 
         val optimized = optimize(program)
         val direct = FloatProviders.storageProvider(frame.target, "${frame.path}.return")
@@ -337,20 +358,20 @@ class TemporaryCopiesTest {
             "scoreboard players set temp_8 flags 0",
             "execute unless score present flags matches 1 run scoreboard players set temp_8 flags 1",
             "execute if score temp_8 flags matches 1 run return run function out:missing",
-        ).map(MinecraftLowering::lower)
+        ).map(MirCodec::parse)
         val functions = mapOf("caller" to caller)
-        val result = TemporaryCopies.module(functions, emptyList()).getValue("caller")
+        val result = module(functions, emptyList()).getValue("caller")
         assertEquals(listOf("execute unless score present flags matches 1 run return run function out:missing"),
-            result.map { it.render() })
-        assertEquals(functions, TemporaryCopies.module(functions, listOf("\$scoreboard players get temp_8 flags")))
+            result.map { MirCodec.render(it) })
+        assertEquals(functions, module(functions, listOf("\$scoreboard players get temp_8 flags")))
     }
 
     @Test fun storesAComparisonDirectlyInItsBooleanScoreUnlessTheResetChangesAnOperand() {
         val destination = "predicate.return mcfpp_boolean"
         fun optimize(condition: String): List<String> {
             val body = listOf("scoreboard players set $destination 0",
-                "execute $condition run scoreboard players set $destination 1").map(MinecraftLowering::lower)
-            return TemporaryCopies.module(mapOf("predicate" to body), emptyList()).getValue("predicate").map { it.render() }
+                "execute $condition run scoreboard players set $destination 1").map(MirCodec::parse)
+            return module(mapOf("predicate" to body), emptyList()).getValue("predicate").map { MirCodec.render(it) }
         }
         val independent = "if score temp_8 mcfpp_default matches 0"
         assertEquals(listOf("execute store success score $destination $independent"), optimize(independent))
@@ -370,15 +391,15 @@ class TemporaryCopiesTest {
             "data modify storage mcfpp:system stack_frame[0].temp_2 set from storage mcfpp:system stack_frame[0].temp_1",
             "execute store result score temp_4 values run data get storage mcfpp:system stack_frame[0].temp_2 1",
             computation("temp_4"),
-        ).map(MinecraftLowering::lower)
+        ).map(MirCodec::parse)
         val functions = mapOf("caller" to caller)
-        assertEquals(listOf(caller.first().render(), computation("temp_1")),
-            TemporaryCopies.module(functions, emptyList()).getValue("caller").map { it.render() })
+        assertEquals(listOf(MirCodec.render(caller.first()), computation("temp_1")),
+            module(functions, emptyList()).getValue("caller").map { MirCodec.render(it) })
 
         val macro = "\$data get storage mcfpp:system stack_frame[0].temp_1 \$(scale)"
-        val observed = TemporaryCopies.module(functions, listOf(macro)).getValue("caller")
+        val observed = module(functions, listOf(macro)).getValue("caller")
         assertTrue(caller[1] in observed)
-        assertEquals(computation("temp_4"), observed.last().render())
+        assertEquals(computation("temp_4"), MirCodec.render(observed.last()))
     }
 
     @Test fun storesAnUnobservedBooleanComparisonDirectlyAsNbt() {
@@ -387,14 +408,14 @@ class TemporaryCopiesTest {
             "execute if score frame values matches ..48 run scoreboard players set temp_8 flags 1",
             "execute store result storage mcfpp:system stack_frame[0].temp_8 byte 1 run scoreboard players get temp_8 flags",
             "data modify storage mcfpp:system stack_frame[0].return set from storage mcfpp:system stack_frame[0].temp_8",
-        ).map(MinecraftLowering::lower)
+        ).map(MirCodec::parse)
         val functions = mapOf("caller" to caller)
         assertEquals(listOf("execute store success storage mcfpp:system stack_frame[0].return byte 1 if score frame values matches ..48"),
-            TemporaryCopies.module(functions, emptyList()).getValue("caller").map { it.render() })
-        val observed = TemporaryCopies.module(functions, listOf("\$scoreboard players get temp_8 flags")).getValue("caller")
-        assertEquals(caller.take(2).map { it.render() } +
+            module(functions, emptyList()).getValue("caller").map { MirCodec.render(it) })
+        val observed = module(functions, listOf("\$scoreboard players get temp_8 flags")).getValue("caller")
+        assertEquals(caller.take(2).map { MirCodec.render(it) } +
             "execute store result storage mcfpp:system stack_frame[0].return byte 1 run scoreboard players get temp_8 flags",
-            observed.map { it.render() })
+            observed.map { MirCodec.render(it) })
     }
 
     @Test fun sendsAProvenScalarReturnToItsStorageConsumer() {
@@ -408,9 +429,9 @@ class TemporaryCopiesTest {
         val assign = "data modify storage out:values accumulator set from $address"
         val returns = mapOf("source:callback" to score)
         fun optimize(consumer: String, compute: Boolean, macros: List<String> = emptyList(), proven: Boolean = true): List<String> {
-            val functions = mapOf("caller" to listOf(call, copy, save, consumer).map(MinecraftLowering::lower))
-            return TemporaryCopies.module(functions, macros, if (proven) returns else emptyMap(), compute)
-                .getValue("caller").map { it.render() }
+            val functions = mapOf("caller" to listOf(call, copy, save, consumer).map(MirCodec::parse))
+            return module(functions, macros, if (proven) returns else emptyMap(), compute)
+                .getValue("caller").map { MirCodec.render(it) }
         }
 
         assertEquals(listOf(call, "data modify storage out:values result append compute default integer " +
@@ -438,8 +459,8 @@ class TemporaryCopiesTest {
         val callback = listOf("scoreboard players set computed values 7", write, assign, "return 1")
         fun optimize(consumer: List<String>, callee: List<String> = callback, macros: List<String> = emptyList()): List<String> {
             val functions = mapOf("caller" to (listOf(push, call, copy, pop) + consumer), "source:callback" to callee)
-                .mapValues { (_, lines) -> lines.map(MinecraftLowering::lower) }
-            return TemporaryCopies.module(functions, macros).getValue("caller").map { it.render() }
+                .mapValues { (_, lines) -> lines.map(MirCodec::parse) }
+            return module(functions, macros).getValue("caller").map { MirCodec.render(it) }
         }
 
         assertEquals(listOf(push, call, "data modify storage mcfpp:system stack_frame[1].output append from $result", pop),
@@ -459,13 +480,13 @@ class TemporaryCopiesTest {
         val producer = "data modify storage mcfpp:system $path set compute default float "
         fun consume(input: String) = "data modify storage out:value result set compute default float " +
             FloatProviders.arithmeticProvider(input, "50.0", "/")
-        val input = mapOf("caller" to listOf(producer + conversion, consume(stored)).map(MinecraftLowering::lower))
-        val optimized = TemporaryCopies.module(input, emptyList()).getValue("caller")
-        assertEquals(listOf(consume(conversion)), optimized.map { it.render() })
-        assertEquals(input, TemporaryCopies.module(input, listOf("\$data get storage mcfpp:system $path \$(scale)")))
+        val input = mapOf("caller" to listOf(producer + conversion, consume(stored)).map(MirCodec::parse))
+        val optimized = module(input, emptyList()).getValue("caller")
+        assertEquals(listOf(consume(conversion)), optimized.map { MirCodec.render(it) })
+        assertEquals(input, module(input, listOf("\$data get storage mcfpp:system $path \$(scale)")))
 
         val division = FloatProviders.arithmeticProvider("1.0", "0.0", "/")
-        val guarded = mapOf("caller" to listOf(producer + division, consume(stored)).map(MinecraftLowering::lower))
-        assertEquals(guarded, TemporaryCopies.module(guarded, emptyList()))
+        val guarded = mapOf("caller" to listOf(producer + division, consume(stored)).map(MirCodec::parse))
+        assertEquals(guarded, module(guarded, emptyList()))
     }
 }

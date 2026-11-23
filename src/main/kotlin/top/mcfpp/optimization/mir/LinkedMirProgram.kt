@@ -14,7 +14,6 @@ import top.mcfpp.optimization.MinecraftInstruction
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.optimization.ScalarCallbackInlining
-import top.mcfpp.optimization.StaticFloatArguments
 import top.mcfpp.type.MCFPPBaseType
 import java.util.IdentityHashMap
 
@@ -204,7 +203,7 @@ internal class LinkedMirProgram private constructor(
                     if (fields.isNotEmpty()) parameters[id] = fields
                 }
             }
-            StaticFloatArguments.run(this, callbacks, parameters)
+            MirCopyPropagationFloat.forwardStaticFloatArguments(this, callbacks, parameters)
         }
         if (config.enabled(PassIds.COMMANDS)) MirFramePlanning.link(this, remaining, functions, config)
         return inlined.omitted.mapTo(linkedSetOf(), ::functionPath)

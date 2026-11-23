@@ -70,7 +70,7 @@ open class Function : Member, FieldContainer, WithDocument {
     @Transient internal var callbackFrameType: top.mcfpp.core.lang.context.MCFPPExecutionContextType? = null
     @Transient internal var contextRegion: top.mcfpp.optimization.mir.ContextRegionInfo? = null
     @Transient internal var contextGenerated: Boolean = false
-    @Transient internal var scoreReadCallback: top.mcfpp.optimization.ScoreReadCallback? = null
+    @Transient internal var scoreReadCallback: top.mcfpp.optimization.mir.ScoreReadCallback? = null
     @Transient internal var nbtReadCallback: top.mcfpp.optimization.mir.NbtReadCallback? = null
     @Transient internal var nativeResultSlots: Set<String> = emptySet()
 

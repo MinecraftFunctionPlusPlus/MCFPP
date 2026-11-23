@@ -1,0 +1,424 @@
+package top.mcfpp.optimization.mir
+
+import top.mcfpp.analysis.Presence
+import top.mcfpp.analysis.Presence.Absent
+import top.mcfpp.analysis.Presence.Present
+import top.mcfpp.analysis.Presence.Unknown
+import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.nbt.tags.Tag
+
+/** Forward must-facts for NBT shape and boolean scoreboard predicates. */
+internal class MirStorageFacts(
+    private val program: Map<String, List<MirStatement>>,
+    entry: String,
+) {
+    private data class Root(val target: MirLocation.NbtTarget, val frame: Int? = null)
+
+    private data class Shape(
+        val presence: Presence,
+        val compound: Boolean? = null,
+        val complete: Boolean = false,
+        val fields: Map<String, Shape> = emptyMap(),
+    ) {
+        private val missingByDefault get() = complete || presence == Absent || compound == false
+        fun member(name: String) = fields[name] ?: if (missingByDefault) missing else unknown
+
+        fun read(path: NbtPath): Shape = path.fixedFieldChain()?.fold(this) { parent, key -> parent.member(key) } ?: unknown
+
+        fun update(path: NbtPath, transform: (Shape) -> Shape): Shape {
+            val fields = path.fixedFieldChain() ?: return unknown
+            fun write(shape: Shape, index: Int): Shape {
+                if (index == fields.size) return transform(shape)
+                if (shape.compound == false) return shape
+                val key = fields[index]
+                val parent = when {
+                    shape.compound == true -> shape
+                    shape.presence == Absent -> emptyRecord
+                    else -> shape.copy(presence = Present, compound = true)
+                }
+                val result = parent.copy(fields = parent.fields + (key to write(parent.member(key), index + 1)))
+                return if (shape.compound == null && shape.presence != Absent) shape.join(result) else result
+            }
+            return write(this, 0)
+        }
+
+        fun write(path: NbtPath, value: Shape): Shape = update(path) { value }
+
+        fun markAbsent(path: NbtPath): Shape {
+            val fields = path.fixedFieldChain() ?: return unknown
+            fun remove(shape: Shape, index: Int): Shape {
+                if (index == fields.size) return missing
+                if (shape.presence == Absent || shape.compound == false) return shape
+                val key = fields[index]
+                return shape.copy(fields = shape.fields + (key to remove(shape.member(key), index + 1)))
+            }
+            return remove(this, 0)
+        }
+
+        fun refine(path: NbtPath, value: Shape): Shape {
+            val fields = path.fixedFieldChain() ?: return unknown
+            if (value.presence == Absent) return markAbsent(path)
+            fun present(shape: Shape, index: Int): Shape {
+                if (index == fields.size) return value
+                if (shape.presence == Absent || shape.compound == false) return shape
+                val parent = if (shape.compound == true) shape else shape.copy(presence = Present, compound = true)
+                val key = fields[index]
+                return parent.copy(fields = parent.fields + (key to present(parent.member(key), index + 1)))
+            }
+            return present(this, 0)
+        }
+
+        fun join(other: Shape): Shape {
+            if (this == other) return this
+            val common = (fields.keys + other.fields.keys).associateWith { member(it).join(other.member(it)) }
+            return Shape(if (presence == other.presence) presence else Unknown,
+                compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common)
+        }
+    }
+
+    private data class Address(val root: Root, val path: NbtPath)
+
+    private data class Facts(
+        val roots: Map<Root, Shape> = emptyMap(),
+        val predicates: Map<MirLocation.Score, Boolean> = emptyMap(),
+        val frameListUsable: Boolean = true,
+    ) {
+        private fun root(key: Root): Shape = roots[key] ?: if (key.frame == null) openRecord else unknown
+        fun read(address: Address) = root(address.root).read(address.path)
+        fun update(address: Address, transform: (Shape) -> Shape): Facts = copy(
+            roots = roots + (address.root to root(address.root).update(address.path, transform)))
+
+        fun refine(address: Address, value: Shape): Facts = copy(
+            roots = roots + (address.root to root(address.root).refine(address.path, value)))
+
+        fun remove(address: Address): Facts = copy(
+            roots = roots + (address.root to root(address.root).markAbsent(address.path)))
+
+        fun write(address: Address, value: Shape): Facts {
+            val current = root(address.root)
+            if (address.root.frame != null && current.presence == Absent) return this
+            return copy(roots = roots + (address.root to current.write(address.path, value)))
+        }
+
+        fun shift(delta: Int, top: Shape? = null): Facts {
+            if (!frameListUsable) return copy(roots = roots.filterKeys { it.frame == null })
+            val shifted = roots.mapNotNull { (key, value) ->
+                val frame = key.frame ?: return@mapNotNull key to value
+                if (frame + delta < 0 || frame == Int.MAX_VALUE) null else key.copy(frame = frame + delta) to value
+            }.toMap()
+            return copy(roots = if (top == null) shifted else shifted + (Root(system, 0) to top))
+        }
+
+        fun forget(storage: MirLocation.NbtTarget): Facts = copy(
+            roots = roots.filterKeys { it.target != storage },
+            frameListUsable = frameListUsable && storage != system,
+        )
+
+        fun score(target: MirLocation.Score, value: Boolean? = null): Facts = copy(predicates = when {
+            target.isSelectorOrWildcard || "$(" in target.render() -> emptyMap()
+            value == null -> predicates - target
+            else -> predicates + (target to value)
+        })
+
+        fun join(other: Facts): Facts = if (this == other) this else Facts(
+            (roots.keys + other.roots.keys).associateWith { root(it).join(other.root(it)) },
+            predicates.filter { (score, value) -> other.predicates[score] == value },
+            frameListUsable && other.frameListUsable,
+        )
+
+        fun unknownEffects(): Facts = copy(roots = roots.mapValues { unknown }, predicates = emptyMap(), frameListUsable = false)
+    }
+
+    private data class Flow(val next: Facts?, val returned: Facts? = null)
+    private data class Condition(val size: Int, val value: Boolean?, val address: Address? = null, val positive: Boolean = true) {
+        fun refine(facts: Facts, selected: Boolean): Facts = address?.let { target ->
+            facts.refine(target, if (positive == selected) Shape(Present) else missing)
+        } ?: facts
+    }
+
+    private val active = hashSetOf(entry)
+    private var remaining = 0
+    private var flow = Flow(Facts())
+
+    fun presence(location: MirLocation): Presence = address(location)?.let { flow.next?.read(it)?.presence } ?: Unknown
+
+    fun hasCompoundParent(location: MirLocation): Boolean {
+        val target = address(location) ?: return false
+        val fields = target.path.fixedFieldChain() ?: return false
+        if (fields.isEmpty()) return false
+        return flow.next?.read(target.copy(path = NbtPath(segments = fields.dropLast(1).map(NbtSegment::Field))))?.compound == true
+    }
+
+    fun advance(statement: MirStatement) {
+        val facts = flow.next ?: return
+        remaining = 128
+        flow = transfer(statement.op, facts)
+    }
+
+    /** Fold known presence tests, stored predicates, and literal-default reads. */
+    fun simplify(body: List<MirStatement>): List<MirStatement> = buildList {
+        var index = 0
+        while (index < body.size) {
+            val statement = body[index++]
+            val next = body.getOrNull(index)
+            val facts = flow.next
+            val folded = (next?.op as? MirInstruction.Execute)?.takeIf { execute ->
+                statement.op is MirInstruction.ScoreSet && statement.op.value == 0 &&
+                    execute.body == statement.op.copy(value = 1) && execute.clauses.size == 1
+            }?.let { execute -> facts?.let { condition(execute.clauses, it)?.value } }
+            if (folded != null) {
+                val reset = statement.op as MirInstruction.ScoreSet
+                add(statement.copy(op = reset.copy(value = if (folded) 1 else 0),
+                    tags = statement.tags + next!!.tags,
+                    comment = statement.comment ?: next.comment))
+                flow = Flow(facts!!.score(reset.target, folded))
+                index++
+                continue
+            }
+            val default = statement.op as? MirInstruction.DataModify
+            val copy = next?.op as? MirInstruction.DataModify
+            val source = (copy?.source as? DataSource.From)?.location?.let(::address)
+            val target = default?.target?.let(::address)
+            if (default?.mode == DataModifyMode.SET && default.source is DataSource.Value &&
+                copy?.mode == DataModifyMode.SET && copy.source is DataSource.From && default.target == copy.target &&
+                source != null && target != null && !overlaps(target, source)) {
+                when (facts?.read(source)?.presence) {
+                    Present -> {
+                        add(withMetadata(next!!, statement))
+                        advance(statement)
+                        advance(next)
+                        index++
+                        continue
+                    }
+                    Absent -> {
+                        val fallback = withMetadata(statement, next!!)
+                        simplify(fallback, facts)?.let(::add)
+                        advance(statement)
+                        advance(next)
+                        index++
+                        continue
+                    }
+                    else -> Unit
+                }
+            }
+            simplify(statement, facts)?.let(::add)
+            advance(statement)
+        }
+    }
+
+    private fun simplify(statement: MirStatement, facts: Facts?): MirStatement? {
+        if (facts == null || statement.op is MirInstruction.Opaque && "$(" in statement.op.text) return statement
+        val execute = statement.op as? MirInstruction.Execute ?: return statement
+        val test = condition(execute.clauses, facts) ?: return statement
+        if (test.value == false) return statement.takeIf { it.tags.isNotEmpty() }
+        if (test.value == true) {
+            val conditionIndex = test.size - 1
+            val rest = execute.clauses.filterIndexed { index, _ -> index != conditionIndex }
+            val replacement = if (rest.isEmpty()) execute.body else execute.copy(clauses = rest)
+            return statement.copy(op = replacement)
+        }
+        return statement
+    }
+
+    private fun transfer(op: MirInstruction, facts: Facts): Flow {
+        when (op) {
+            is MirInstruction.Comment -> return Flow(facts)
+            is MirInstruction.Frame -> return Flow(facts.shift(if (op.enter) 1 else -1,
+                if (op.enter) parseShape(op.initialCompound) ?: unknown else null))
+            is MirInstruction.Return -> return Flow(null, facts)
+            else -> Unit
+        }
+        return when (op) {
+            is MirInstruction.DataGet, is MirInstruction.ScoreGet, is MirInstruction.ConditionResult, is MirInstruction.Tellraw -> Flow(facts)
+            is MirInstruction.ScoreSet -> Flow(facts.score(op.target).let { if (op.value == 0 || op.value == 1) it.score(op.target, op.value == 1) else it })
+            is MirInstruction.ScoreAdd -> Flow(facts.score(op.target))
+            is MirInstruction.ScoreOp -> Flow(facts.score(op.target).let {
+                when (op.op) {
+                    "><" -> it.score(op.source)
+                    "=" -> it.score(op.target, facts.predicates[op.source])
+                    else -> it
+                }
+            })
+            is MirInstruction.DataRemove -> address(op.target)?.let { Flow(facts.remove(it)) }
+                ?: Flow(facts.unknownEffects())
+            is MirInstruction.DataModify -> Flow(data(op, facts))
+            is MirInstruction.Execute -> execute(op, facts)
+            is MirInstruction.Call -> {
+                val after = call(op, facts)
+                Flow(after, if (op.returning) after else null)
+            }
+            is MirInstruction.ReturnRun -> {
+                val result = transfer(op.body, facts)
+                val after = join(result.next, result.returned)
+                Flow(null, after)
+            }
+            is MirInstruction.Opaque -> opaque(op, facts)
+            is MirInstruction.Compute -> Flow(facts.unknownEffects())
+            is MirInstruction.Frame, is MirInstruction.Comment, is MirInstruction.Return -> Flow(facts)
+        }
+    }
+
+    private fun data(command: MirInstruction.DataModify, facts: Facts): Facts {
+        val target = address(command.target) ?: return facts.unknownEffects()
+        if (isFrameRootMutation(target)) return facts.forget(system)
+        if (command.mode == DataModifyMode.SET) when (val source = command.source) {
+            is DataSource.Value -> return parseShape(source.snbt)?.let { facts.write(target, it) } ?: facts.forget(target.root.target)
+            is DataSource.From -> {
+                val read = address(source.location)?.let(facts::read) ?: unknown
+                if (read.presence == Absent) return facts
+                val written = facts.write(target, read.copy(presence = Present))
+                return if (read.presence == Present) written else facts.join(written)
+            }
+            else -> Unit
+        }
+        return facts.forget(target.root.target)
+    }
+
+    private fun execute(command: MirInstruction.Execute, facts: Facts): Flow {
+        val test = condition(command.clauses, facts)
+        if (test != null) {
+            if (test.value == false) return Flow(facts)
+            val conditionIndex = test.size - 1
+            val remaining = command.clauses.filterIndexed { index, _ -> index != conditionIndex }
+            val branch = if (remaining.isEmpty()) command.body else command.copy(clauses = remaining)
+            val selected = transfer(branch, test.refine(facts, true))
+            return if (test.value == true) selected
+            else Flow(join(selected.next, test.refine(facts, false)), selected.returned)
+        }
+        val inner = transfer(command.body, facts)
+        var next = inner.next
+        var returned = inner.returned
+        for (clause in command.clauses) when (clause) {
+            is ExecuteClause.StoreScore -> {
+                val result = if (command.body == MirInstruction.ConditionResult) conditionValue(command.clauses, facts) else null
+                next = next?.score(clause.score, result)
+                returned = returned?.score(clause.score, result)
+            }
+            is ExecuteClause.StoreNbt -> address(clause.location)?.let { target ->
+                val sourcePresence = (command.body as? MirInstruction.DataGet)?.target?.let(::address)
+                    ?.let(facts::read)?.presence
+                val stored = scalar
+                if (sourcePresence == Absent && clause.kind == StoreKind.RESULT) Unit
+                else {
+                    val after = next?.write(target, stored)
+                    next = if (sourcePresence == Unknown && clause.kind == StoreKind.RESULT) join(next, after) else after
+                    val returnedAfter = returned?.write(target, stored)
+                    returned = if (sourcePresence == Unknown && clause.kind == StoreKind.RESULT) join(returned, returnedAfter) else returnedAfter
+                }
+            } ?: run { next = next?.unknownEffects(); returned = returned?.unknownEffects() }
+            else -> Unit
+        }
+        return Flow(next, returned)
+    }
+
+    private fun conditionValue(clauses: List<ExecuteClause>, facts: Facts): Boolean? {
+        val tests = clauses.filter { it is ExecuteClause.IfData || it is ExecuteClause.IfScoreMatches }
+        if (tests.isEmpty() || clauses.any { it !in tests && it !is ExecuteClause.StoreNbt && it !is ExecuteClause.StoreScore }) return null
+        val values = tests.map { condition(listOf(it), facts)?.value ?: return null }
+        return values.all { it }
+    }
+
+    private fun call(command: MirInstruction.Call, facts: Facts): Facts {
+        val target = StorageId.normalize(command.target)
+        val body = program[target] ?: return facts.unknownEffects()
+        if (command.withClause != null || active.size >= 16 || !active.add(target)) return facts.unknownEffects()
+        try {
+            var next: Facts? = facts
+            var returned: Facts? = null
+            for (statement in body) {
+                val current = next ?: break
+                if (--remaining < 0) return facts.unknownEffects()
+                val step = transfer(statement.op, current)
+                returned = join(returned, step.returned)
+                next = step.next
+            }
+            return join(next, returned) ?: facts.unknownEffects()
+        } finally {
+            active.remove(target)
+        }
+    }
+
+    private fun opaque(op: MirInstruction.Opaque, facts: Facts): Flow {
+        if (op.isMacro) return Flow(facts.unknownEffects())
+        val tokens = MirCodec.tokenize(op.text)
+        return when {
+            tokens.take(2) == listOf("return", "run") -> {
+                val inner = transfer(MirCodec.parse(tokens.drop(2).joinToString(" ")).op, facts)
+                val after = join(inner.next, inner.returned)
+                Flow(null, after)
+            }
+            tokens.firstOrNull() == "return" -> Flow(null, facts)
+            tokens.firstOrNull() in setOf("say", "tellraw", "title") -> Flow(facts)
+            tokens.take(3) == listOf("scoreboard", "players", "get") -> Flow(facts)
+            tokens.size == 6 && tokens.take(2) == listOf("scoreboard", "players") &&
+                tokens[2] in setOf("add", "remove") -> Flow(facts.score(MirLocation.Score(tokens[3], tokens[4])))
+            else -> Flow(facts.unknownEffects())
+        }
+    }
+
+    private fun condition(clauses: List<ExecuteClause>, facts: Facts): Condition? {
+        val index = clauses.indexOfFirst { it is ExecuteClause.IfData || it is ExecuteClause.IfScoreMatches }
+        if (index < 0 || clauses.take(index).any { it !is ExecuteClause.StoreScore && it !is ExecuteClause.StoreNbt }) return null
+        val first = clauses[index]
+        return when (first) {
+            is ExecuteClause.IfData -> {
+                val address = address(MirLocation.Nbt(first.target, first.path)) ?: return Condition(index + 1, null)
+                val known = facts.read(address).presence
+                Condition(index + 1, when (known) {
+                    Present -> !first.negated
+                    Absent -> first.negated
+                    Unknown -> null
+                }, address, !first.negated)
+            }
+            is ExecuteClause.IfScoreMatches -> if (first.range in setOf("0", "1")) {
+                val value = facts.predicates[first.score]?.let { ((first.range == "1") == it) != first.negated }
+                Condition(index + 1, value)
+            } else Condition(index + 1, null)
+            else -> null
+        }
+    }
+
+    private fun withMetadata(replacement: MirStatement, removed: MirStatement) = replacement.copy(
+        tags = replacement.tags + removed.tags,
+        comment = replacement.comment ?: removed.comment,
+    )
+
+    private fun address(location: MirLocation): Address? {
+        val frame = location.frameSlot()
+        if (frame != null) return Address(Root(system, frame.frame), frame.tail)
+        val nbt = location.nbtAddress() ?: return null
+        val target = when (val address = nbt.target) {
+            is MirLocation.NbtTarget.Storage -> MirLocation.NbtTarget.Storage(StorageId.normalize(address.storage))
+            else -> address
+        }
+        return Address(Root(target), nbt.path)
+    }
+
+    private fun isFrameRootMutation(address: Address): Boolean = address.root.target == system &&
+        address.root.frame == null && address.path.fixedFieldChain()?.firstOrNull() == "stack_frame"
+
+    private fun overlaps(left: Address, right: Address): Boolean = left.root == right.root &&
+        (left.path.isPrefixOf(right.path) || right.path.isPrefixOf(left.path))
+
+    private fun parseShape(text: String): Shape? = runCatching { shape(NbtEncoding.parse(text)) }.getOrNull()
+
+    private fun shape(tag: Tag<*>): Shape = if (tag is CompoundTag) {
+        Shape(Present, compound = true, complete = true, fields = tag.value.mapValues { shape(it.value) })
+    } else scalar
+
+    private fun join(left: Facts?, right: Facts?): Facts? = when {
+        left == null -> right
+        right == null -> left
+        else -> left.join(right)
+    }
+
+    private companion object {
+        val system = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
+        val unknown = Shape(Unknown)
+        val missing = Shape(Absent)
+        val scalar = Shape(Present, compound = false)
+        val openRecord = Shape(Present, compound = true)
+        val emptyRecord = openRecord.copy(complete = true)
+    }
+}

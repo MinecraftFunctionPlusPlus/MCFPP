@@ -27,7 +27,6 @@ class ArchitectureGuardrailsTest {
             "src/main/kotlin/top/mcfpp/mni/expand/InlineExpander.kt" to 1038,
             "src/main/kotlin/top/mcfpp/analysis/PreparedTemplateHeaderReader.kt" to 1016,
             "src/main/kotlin/top/mcfpp/analysis/SignaturePreparation.kt" to 996,
-            "src/main/kotlin/top/mcfpp/optimization/TemporaryCopies.kt" to 917,
             "src/main/kotlin/top/mcfpp/mni/expand/BindingEnvironment.kt" to 890,
             "src/main/kotlin/top/mcfpp/mni/expand/CodeValidator.kt" to 814,
             "src/main/kotlin/top/mcfpp/analysis/lambda/LambdaBinding.kt" to 810,

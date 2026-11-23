@@ -31,7 +31,7 @@ class LinkedFramePlanningTest {
             styled, live, legacy,
         )
         assertEquals(listOf("tellraw @a \"sum=15\"", "execute if score check out matches 1 run title @a actionbar \"left right\"",
-            styled, live, legacy), MinecraftCleanup.run(commands.map(MinecraftLowering::lower)).map(MinecraftInstruction::render))
+            styled, live, legacy), MirDeadStoreAndLoad.compact(commands.map(MirCodec::parse)).map(MirCodec::render))
     }
 
     @Test fun guardsAnIndependentReadAndPreparesLiteralArgumentsWithoutACallerFrame() {

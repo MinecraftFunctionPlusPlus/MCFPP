@@ -1,8 +1,6 @@
 package top.mcfpp.optimization.mir
 
 import top.mcfpp.model.function.Function
-import top.mcfpp.optimization.FrameValues
-import top.mcfpp.optimization.MinecraftInstruction
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.optimization.hasRequiredFrameStorage
@@ -72,17 +70,7 @@ internal object MirFramePlanning {
             if (entry in writable && program.analysis.exactlyCalls(entry, 1)) moveRead(program, writable, entry, callback)
         }
 
-        val legacy = program.legacyBodies().mapValuesTo(linkedMapOf()) { (_, body) ->
-            body.filterNot { it is MinecraftInstruction.Opaque && it.text.isBlank() }
-        }
-        val original = legacy.toMap()
-        FrameValues.run(legacy, writable, config) { id, member ->
-            // FrameValues may be testing a speculative rewrite of the active body.
-            program.analysis.checkFrameIsolation(id, unusedMember = member) { call ->
-                legacy[call]?.takeUnless { it === original[call] }?.let(program.legacy::raiseAll)
-            }
-        }
-        program.updateLegacy(legacy.filter { (id, body) -> id in writable && body != original[id] })
+        MirFrameElision.run(program, writable, config)
 
         if (!config.enabled(PassIds.FRAMES)) return
         val required = functions.filter { it.hasRequiredFrameStorage() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
@@ -265,15 +253,4 @@ internal object MirFramePlanning {
         else -> op
     }
 
-    /** FrameValues and StoragePresence still read legacy instructions. */
-    fun pushedLiteral(instruction: MinecraftInstruction): String? {
-        if (instruction == MinecraftInstruction.Frame(true)) return "{}"
-        val data = instruction as? MinecraftInstruction.Data ?: return null
-        if (data.operation != "modify" || data.target != legacyStack ||
-            data.suffix.size != 3 || data.suffix.take(2) != listOf("prepend", "value")) return null
-        val value = data.suffix[2]
-        return value.takeIf { "$(" !in it && MirJsonInspectors.parseObject(it) != null }
-    }
-
-    private val legacyStack = top.mcfpp.optimization.MinecraftLocation.Nbt("storage", SYSTEM_STORAGE, "stack_frame")
 }
