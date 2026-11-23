@@ -16,7 +16,11 @@ import top.mcfpp.optimization.PassIds
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.StringHelper.toSnakeCase
 import top.mcfpp.util.Utils
-import java.io.IOException
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.optimization.mir.LinkedMirProgram
+import top.mcfpp.optimization.mir.LinkedMirProgram.Resource
+import top.mcfpp.optimization.mir.MirCodec
+import top.mcfpp.optimization.mir.MirInstruction
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -77,186 +81,168 @@ object DatapackCreator {
     private fun generateDatapack(path: String) {
         LogProcessor.debug("Creating datapack...")
         val data = Paths.get(path, Project.config.name, "data")
-        //生成
-        val datapackMcMetaJson = packMcMetaJson(Project.config.version, Project.config.description)
-        //创建文件夹
-        try {
-            val emitted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-            Files.createDirectories(data)
-            //创建pack.mcmeta
-            Files.write(Paths.get("$path/${Project.config.name}/pack.mcmeta"), datapackMcMetaJson.toByteArray())
-            //写入函数文件
-            for(namespace in GlobalScope.localNamespaces){
-                genNamespace(Paths.get(path), namespace, emitted)
-            }
-            for (namespace in GlobalScope.stdNamespaces){
-                genNamespace(Paths.get(path), namespace, emitted)
-            }
-            genCompiledLibraryFunctions(Paths.get(path), emitted)
-            //写入宏函数
-            for ((function, command) in Project.macroFunction){
-                val currPath = Paths.get(path, Project.config.name, "data", "mcfpp", "function", "dynamic", "${function}.mcfunction")
-                LogProcessor.debug("Writing File: $currPath")
-                Files.createDirectories(currPath.parent)
-                Files.write(currPath, command.toByteArray())
-            }
-            //写入标签json文件
-            for (tag in GlobalScope.functionTags.values) {
-                val tagPath = data.resolve("${tag.namespace}/tags/function/${tag.identifier}.json")
-                LogProcessor.debug("Writing File: $tagPath")
-                Files.createDirectories(tagPath.parent)
-                Files.writeString(tagPath, renderTag(tag, data))
-            }
-        } catch (e: IOException) {
-            throw e
+        val lowering = CompilationSession.currentState.mirLowering
+        Files.createDirectories(data)
+        Files.writeString(data.parent.resolve("pack.mcmeta"), packMcMetaJson(Project.config.version, Project.config.description))
+        val generated = GeneratedFunctions(data, lowering).collect(Paths.get(path))
+        for ((name, command) in Project.macroFunction)
+            generated[LinkedMirProgram.functionPath("mcfpp:dynamic/$name")] = lowering.macro(command)
+        for (tag in GlobalScope.functionTags.values) {
+            val path = "${tag.namespace}/tags/function/${tag.identifier}.json"
+            generated[path] = lowering.json(renderTag(tag, generated))
         }
-        PackAssembly.mergeData(data)
-        DatapackLinker.link(data)
+        DatapackLinker.link(data, generated)
     }
 
-    private fun renderTag(tag: FunctionTag, data: Path): String {
+    private fun renderTag(tag: FunctionTag, resources: Map<String, Resource>): String {
         val config = Project.config
         if (config.debugInfo || !config.optimization.enabled(PassIds.COMMANDS)) return tag.tagJSON
         val generated = Project.generatedHook(tag) ?: return tag.tagJSON
-        val id = generated.namespaceID
-        val relative = "${id.namespace}/function/${id.identifier}.mcfunction"
-        val file = data.resolve(relative)
-        if (relative in config.resourceOverrides || !Files.isRegularFile(file)) return tag.tagJSON
-        if (Files.readString(file).lineSequence().map(String::trimStart).any { it.isNotBlank() && !it.startsWith('#') })
+        val relative = LinkedMirProgram.functionPath(generated.namespaceID.toString())
+        val file = resources[relative] as? Resource.FunctionBody ?: return tag.tagJSON
+        if (relative in config.resourceOverrides || file.body.any { it.op !is MirInstruction.Comment && MirCodec.render(it).isNotBlank() })
             return tag.tagJSON
-        // Omit only the generated hook. Authored and imported tag entries are merged later.
         return tag.render(tag.functions.filterNot { it === generated })
     }
 
-    private fun genFunction(currPath: Path, f: Function, emitted: MutableSet<Function>){
-        if (f is Native || !emitted.add(f)) return
-        if (!f.bodyCompiled && f.commands.isEmpty() && f.namespace !in GlobalScope.localNamespaces) return
-        f.commands.analyzeAll()
-        val directory = if (f is ExtensionFunction) currPath.resolve("ex") else currPath
-        val output = directory.resolve("${f.identifierWithParamType.toSnakeCase()}.mcfunction")
-        LogProcessor.debug("Writing File: $output")
-        Files.createDirectories(directory)
-        Files.write(output, f.cmdStr.toByteArray())
-    }
+    private class GeneratedFunctions(val data: Path, val lowering: LinkedMirProgram.Lowering) {
+        private val resources = linkedMapOf<String, Resource>()
+        private val emitted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
 
-    /** Imported bodies are generated in the consumer pack at their actual call targets. */
-    private fun genCompiledLibraryFunctions(path: Path, emitted: MutableSet<Function>) {
-        val functions = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-        val compounds = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
+        fun collect(path: Path): MutableMap<String, Resource> {
+            for (namespace in GlobalScope.localNamespaces) genNamespace(path, namespace, emitted)
+            for (namespace in GlobalScope.stdNamespaces) genNamespace(path, namespace, emitted)
+            genCompiledLibraryFunctions(path, emitted)
+            return resources
+        }
 
-        fun exportFunction(function: Function, generated: Boolean = false) {
-            if (!functions.add(function)) return
-            if (function !is Native && (function.bodyCompiled || generated) && emitted.add(function)) {
-                function.commands.analyzeAll()
-                val id = function.namespaceID
-                val output = path.resolve(Project.config.name).resolve("data")
-                    .resolve(id.namespace).resolve("function").resolve("${id.identifier}.mcfunction")
-                // A local declaration at this target already owns the generated resource.
-                if (!Files.exists(output)) {
-                    LogProcessor.debug("Writing File: $output")
-                    Files.createDirectories(output.parent)
-                    Files.write(output, function.cmdStr.toByteArray())
+        private fun relative(path: Path) = data.relativize(path).joinToString("/")
+
+        private fun genFunction(currPath: Path, f: Function, emitted: MutableSet<Function>){
+            if (f is Native || !emitted.add(f)) return
+            if (!f.bodyCompiled && f.commands.isEmpty() && f.namespace !in GlobalScope.localNamespaces) return
+            val directory = if (f is ExtensionFunction) currPath.resolve("ex") else currPath
+            val output = directory.resolve("${f.identifierWithParamType.toSnakeCase()}.mcfunction")
+            LogProcessor.debug("Writing File: $output")
+            resources[relative(output)] = lowering.function(f)
+        }
+
+        /** Imported bodies are generated in the consumer pack at their actual call targets. */
+        private fun genCompiledLibraryFunctions(path: Path, emitted: MutableSet<Function>) {
+            val functions = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
+            val compounds = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
+
+            fun exportFunction(function: Function, generated: Boolean = false) {
+                if (!functions.add(function)) return
+                if (function !is Native && (function.bodyCompiled || generated) && emitted.add(function)) {
+                    val id = function.namespaceID
+                    val output = path.resolve(Project.config.name).resolve("data")
+                        .resolve(id.namespace).resolve("function").resolve("${id.identifier}.mcfunction")
+                    // A local declaration at this target already owns the generated resource.
+                    if (relative(output) !in resources) {
+                        LogProcessor.debug("Writing File: $output")
+                        resources[relative(output)] = lowering.function(function)
+                    }
+                }
+                function.compiledFunctions.values.forEach { exportFunction(it) }
+                function.innerFunction.forEach { exportFunction(it, generated = true) }
+                function.child.filter { it is top.mcfpp.model.function.InternalFunction || it is top.mcfpp.model.function.NoStackFunction }
+                    .forEach { exportFunction(it, generated = true) }
+            }
+
+            fun exportCompound(compound: CompoundData) {
+                if (!compounds.add(compound)) return
+                if (compound is DataTemplate && compound.hasDeferredLibraryMembers) {
+                    compound.companionObject?.let(::exportCompound)
+                    return
+                }
+                compound.scope.forEachFunction { exportFunction(it) }
+                if (compound is DataTemplate) {
+                    compound.constructors.forEach { exportFunction(it) }
+                    compound.companionObject?.let(::exportCompound)
+                }
+                if (compound is GenericDataTemplate) {
+                    compound.compiledTemplates.values.forEach(::exportCompound)
                 }
             }
-            function.compiledFunctions.values.forEach { exportFunction(it) }
-            function.innerFunction.forEach { exportFunction(it, generated = true) }
-            function.child.filter { it is top.mcfpp.model.function.InternalFunction || it is top.mcfpp.model.function.NoStackFunction }
-                .forEach { exportFunction(it, generated = true) }
-        }
 
-        fun exportCompound(compound: CompoundData) {
-            if (!compounds.add(compound)) return
-            if (compound is DataTemplate && compound.hasDeferredLibraryMembers) {
-                compound.companionObject?.let(::exportCompound)
-                return
-            }
-            compound.scope.forEachFunction { exportFunction(it) }
-            if (compound is DataTemplate) {
-                compound.constructors.forEach { exportFunction(it) }
-                compound.companionObject?.let(::exportCompound)
-            }
-            if (compound is GenericDataTemplate) {
-                compound.compiledTemplates.values.forEach(::exportCompound)
+            // The session inventory includes private declarations, initializers and tag targets
+            // which deliberately do not appear in public namespace lookup tables.
+            emitted.toList().forEach { exportFunction(it) }
+            Project.libraryImportSession?.functions()?.forEach { exportFunction(it) }
+            for (namespace in GlobalScope.libNamespaces.values) {
+                val scope = namespace.scope
+                scope.forEachFunction { exportFunction(it) }
+                scope.template.values.forEach(::exportCompound)
+                scope.genericTemplate.values.forEach(::exportCompound)
+                scope.objects.forEach(::exportCompound)
             }
         }
 
-        // The session inventory includes private declarations, initializers and tag targets
-        // which deliberately do not appear in public namespace lookup tables.
-        emitted.toList().forEach { exportFunction(it) }
-        Project.libraryImportSession?.functions()?.forEach { exportFunction(it) }
-        for (namespace in GlobalScope.libNamespaces.values) {
-            val scope = namespace.scope
-            scope.forEachFunction { exportFunction(it) }
-            scope.template.values.forEach(::exportCompound)
-            scope.genericTemplate.values.forEach(::exportCompound)
-            scope.objects.forEach(::exportCompound)
+        private fun genTemplateFunction(currPath: Path, f: Function, emitted: MutableSet<Function>){
+            if (f is Native) return
+            genFunction(currPath, f, emitted)
+            f.compiledFunctions.values.forEach { genFunction(currPath, it, emitted) }
+        }
+
+        private fun genObject(currPath: Path, obj: CompoundData, emitted: MutableSet<Function>){
+            //成员
+            obj.scope.forEachFunction {
+                genFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), it, emitted)
+                it.compiledFunctions.values.forEach {qwq ->
+                    genFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), qwq, emitted)
+                }
+            }
+            if (obj is DataTemplate) obj.constructors.forEach {
+                genTemplateFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), it, emitted)
+            }
+        }
+
+        private fun genTemplate(currPath: Path, t: DataTemplate, emitted: MutableSet<Function>){
+            //成员
+            t.scope.forEachFunction {
+                genTemplateFunction(currPath.resolve("function").resolve(t.identifier.toSnakeCase()), it, emitted)
+            }
+            t.constructors.forEach {
+                genTemplateFunction(currPath.resolve("function").resolve(t.identifier.toSnakeCase()), it, emitted)
+            }
+        }
+
+        private fun genNamespace(path: Path, namespace: MutableMap.MutableEntry<String, Namespace>, emitted: MutableSet<Function>) {
+            val currPath = path.resolve(Project.config.name).resolve("data").resolve(namespace.key)
+            val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
+            fun exportCompound(compound: CompoundData) {
+                if (!visited.add(compound)) return
+                if (compound is DataTemplate && compound.hasDeferredLibraryMembers) {
+                    compound.companionObject?.let(::exportCompound)
+                    return
+                }
+                when (compound) {
+                    is ObjectCompoundData -> genObject(currPath, compound, emitted)
+                    is DataTemplate -> genTemplate(currPath, compound, emitted)
+                }
+                if (compound is GenericDataTemplate) compound.compiledTemplates.values.forEach(::exportCompound)
+            }
+
+            namespace.value.scope.forEachFunction {
+                genFunction(currPath.resolve("function"), it, emitted)
+                it.compiledFunctions.values.forEach { qwq ->
+                    genFunction(currPath.resolve("function"), qwq, emitted)
+                }
+            }
+
+            namespace.value.scope.forEachTemplate {
+                exportCompound(it)
+            }
+            // Generic declarations have a separate registry. Their bound instances own
+            // their methods and constructor stages, and must retain those exact targets.
+            namespace.value.scope.genericTemplate.values.forEach(::exportCompound)
+
+            namespace.value.scope.forEachObject {
+                exportCompound(it)
+            }
         }
     }
-
-    private fun genTemplateFunction(currPath: Path, f: Function, emitted: MutableSet<Function>){
-        if (f is Native) return
-        genFunction(currPath, f, emitted)
-        f.compiledFunctions.values.forEach { genFunction(currPath, it, emitted) }
-    }
-
-    private fun genObject(currPath: Path, obj: CompoundData, emitted: MutableSet<Function>){
-        //成员
-        obj.scope.forEachFunction {
-            genFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), it, emitted)
-            it.compiledFunctions.values.forEach {qwq ->
-                genFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), qwq, emitted)
-            }
-        }
-        if (obj is DataTemplate) obj.constructors.forEach {
-            genTemplateFunction(currPath.resolve("function").resolve(obj.identifier.toSnakeCase()).resolve("static"), it, emitted)
-        }
-    }
-
-    private fun genTemplate(currPath: Path, t: DataTemplate, emitted: MutableSet<Function>){
-        //成员
-        t.scope.forEachFunction {
-            genTemplateFunction(currPath.resolve("function").resolve(t.identifier.toSnakeCase()), it, emitted)
-        }
-        t.constructors.forEach {
-            genTemplateFunction(currPath.resolve("function").resolve(t.identifier.toSnakeCase()), it, emitted)
-        }
-    }
-
-    private fun genNamespace(path: Path, namespace: MutableMap.MutableEntry<String, Namespace>, emitted: MutableSet<Function>) {
-        val currPath = path.resolve(Project.config.name).resolve("data").resolve(namespace.key)
-        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
-        fun exportCompound(compound: CompoundData) {
-            if (!visited.add(compound)) return
-            if (compound is DataTemplate && compound.hasDeferredLibraryMembers) {
-                compound.companionObject?.let(::exportCompound)
-                return
-            }
-            when (compound) {
-                is ObjectCompoundData -> genObject(currPath, compound, emitted)
-                is DataTemplate -> genTemplate(currPath, compound, emitted)
-            }
-            if (compound is GenericDataTemplate) compound.compiledTemplates.values.forEach(::exportCompound)
-        }
-
-        namespace.value.scope.forEachFunction {
-            genFunction(currPath.resolve("function"), it, emitted)
-            it.compiledFunctions.values.forEach { qwq ->
-                genFunction(currPath.resolve("function"), qwq, emitted)
-            }
-        }
-
-        namespace.value.scope.forEachTemplate {
-            exportCompound(it)
-        }
-        // Generic declarations have a separate registry. Their bound instances own
-        // their methods and constructor stages, and must retain those exact targets.
-        namespace.value.scope.genericTemplate.values.forEach(::exportCompound)
-
-        namespace.value.scope.forEachObject {
-            exportCompound(it)
-        }
-    }
-
 
     /**
      * 数据包的元数据。用于创建pack.mcmeta文件。

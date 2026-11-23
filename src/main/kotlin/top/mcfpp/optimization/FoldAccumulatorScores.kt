@@ -1,5 +1,8 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.optimization.mir.LinkedMirProgram
+import top.mcfpp.optimization.mir.MirAnalysis
+
 /** Keep an integer fold accumulator in a score across the private loop's back edge. */
 internal object FoldAccumulatorScores {
     private val accumulator = MinecraftLocation.FrameSlot(0, ".accumulator")
@@ -11,21 +14,21 @@ internal object FoldAccumulatorScores {
     private val scoreWord = Regex("""[^\s@*]+""")
     private const val objective = "mcfpp_default"
 
-    fun replacements(resources: Map<String, ByteArray>, wrappers: Set<String>, inlinedLoops: Set<String>): Map<String, ByteArray> {
-        if (wrappers.isEmpty() || inlinedLoops.isEmpty()) return emptyMap()
-        val text = resources.filterKeys { it.endsWith(".mcfunction") || it.endsWith(".json") }
-            .mapValues { (_, bytes) -> bytes.decodeToString() }
-        val references = LinkedFunctionReferences(text)
-        val changed = linkedMapOf<String, ByteArray>()
+    fun run(program: LinkedMirProgram, wrappers: Set<String>, inlinedLoops: Set<String>) {
+        if (wrappers.isEmpty() || inlinedLoops.isEmpty()) return
+        val analysis = program.analysis
+        fun code(id: String) = program.bodies[id]?.let(program.legacy::lowerAll)
+            ?.filterNot { it is MinecraftInstruction.Comment || it is MinecraftInstruction.Opaque && it.text.isBlank() }
+        val changed = linkedMapOf<String, List<MinecraftInstruction>>()
         for (path in wrappers) {
-            val wrapper = text[path]?.let(::code) ?: continue
+            val wrapper = code(path) ?: continue
             if (wrapper.size !in 4..5 || wrapper[0] != copy(accumulator, initial) || wrapper[wrapper.lastIndex - 1] != copy(result, accumulator) ||
                 wrapper.last() != MinecraftInstruction.Opaque("return 1")) continue
             val callIndex = wrapper.lastIndex - 2
             val call = wrapper[callIndex] as? MinecraftInstruction.Call ?: continue
-            val loopPath = ScalarCallbackInlining.functionPath(call.target)
-            if (call.returning || call.arguments.isNotEmpty() || loopPath !in inlinedLoops || !references.exactly(call.target, 2)) continue
-            val loop = text[loopPath]?.let(::code) ?: continue
+            val loopPath = call.target
+            if (call.returning || call.arguments.isNotEmpty() || loopPath !in inlinedLoops || !analysis.exactlyCalls(call.target, 2)) continue
+            val loop = code(loopPath) ?: continue
             if (loop.size < 6 || loop.last() != call.copy(returning = true)) continue
             val remove = loop[loop.lastIndex - 1] as? MinecraftInstruction.Data ?: continue
             val entry = remove.target as? MinecraftLocation.FrameSlot ?: continue
@@ -41,23 +44,23 @@ internal object FoldAccumulatorScores {
             val returned = saved(loop[loop.lastIndex - 2]) ?: continue
             val work = loop.subList(2, loop.size - 3)
             if (!work.all { load(it, entry) != null || scoreOperation(it) }) continue
-            if (text.any { (owner, body) -> owner != loopPath && carry.player in body }) continue
+            if (analysis.exactScoreHolderCounts[carry.player] != analysis.scoreHolderCount(loopPath, carry.player) || analysis.hasBroadScoreAccess(objective)) continue
 
-            val reduction = foldCopies(work, carry, returned, loopPath, text)
+            val reduction = foldCopies(work, carry, returned, loopPath, analysis)
             val carryWrite = if (carry == returned) emptyList() else listOf(MinecraftInstruction.ScoreOperation(carry, "=", returned))
-            changed[loopPath] = render(listOf(guard) + (reduction ?: work + carryWrite) + loop.takeLast(2))
+            changed[loopPath] = listOf(guard) + (reduction ?: work + carryWrite) + loop.takeLast(2)
             val initialLoad = MinecraftInstruction.Execute(listOf("store", "result", "score", carry.player, carry.objective),
                 MinecraftInstruction.Data("get", initial, listOf("1")))
             val saveResult = MinecraftInstruction.Execute(listOf("store", "result") + MinecraftLowering.tokens(result.render()) + listOf("int", "1"),
                 MinecraftInstruction.Opaque("scoreboard players get ${carry.render()}"))
-            changed[path] = render(listOf(initialLoad) + setup + listOf(call, saveResult, wrapper.last()))
+            changed[path] = listOf(initialLoad) + setup + listOf(call, saveResult, wrapper.last())
         }
-        return changed
+        program.updateLegacy(changed)
     }
 
     private fun foldCopies(
         work: List<MinecraftInstruction>, carry: MinecraftLocation.Score, returned: MinecraftLocation.Score,
-        path: String, text: Map<String, String>,
+        path: String, analysis: MirAnalysis,
     ): List<MinecraftInstruction>? {
         val arithmetic = work.lastOrNull() as? MinecraftInstruction.ScoreOperation ?: return null
         if (arithmetic.target != returned || arithmetic.operation !in setOf("+=", "-=", "*=", "/=", "%=")) return null
@@ -73,16 +76,10 @@ internal object FoldAccumulatorScores {
         if (copies.isEmpty() || arithmetic.source in copies) return null
         for (score in copies) {
             val uses = if (score == returned) 3 else 2
-            if (text.any { (owner, body) -> owner != path && score.player in body } ||
-                Regex.fromLiteral(score.player).findAll(text.getValue(path)).count() != uses) return null
+            if (analysis.exactScoreHolderCounts[score.player] != uses || analysis.scoreHolderCount(path, score.player) != uses) return null
         }
         return work.take(start) + arithmetic.copy(target = carry)
     }
-
-    private fun code(body: String) = body.lineSequence().filter { it.isNotBlank() && !it.trimStart().startsWith('#') }
-        .map(MinecraftLowering::lower).toList()
-
-    private fun render(code: List<MinecraftInstruction>) = code.joinToString("\n", postfix = "\n") { it.render() }.toByteArray()
 
     private fun copy(target: MinecraftLocation.FrameSlot, source: MinecraftLocation.FrameSlot) =
         MinecraftInstruction.Data("modify", target, listOf("set", "from") + MinecraftLowering.tokens(source.render()))

@@ -2,8 +2,8 @@ package top.mcfpp.test
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import top.mcfpp.optimization.DeadReferenceDescriptors
-import top.mcfpp.optimization.MinecraftLowering
+import top.mcfpp.command.CommandTag
+import top.mcfpp.optimization.mir.*
 
 class DeadReferenceDescriptorsTest {
     private val write = "data modify storage mcfpp:system stack_frame[0].reference set value " +
@@ -29,10 +29,12 @@ class DeadReferenceDescriptorsTest {
     }
 
     private fun optimize(body: String): List<String> {
-        val input = mapOf("out:main" to listOf(write, "function out:body"), "out:body" to listOf(body))
-            .mapValues { (_, lines) -> lines.map(MinecraftLowering::lower) }
-        val macros = mapOf("macro_0" to "\$data get storage \$(storage) \$(path)")
-        return DeadReferenceDescriptors.run(input, macros, mapOf("out:main" to setOf(0)))
-            .getValue("out:main").map { it.render() }
+        val program = LinkedMirProgram.fromBodies(mapOf(
+            "out:main" to listOf(MirCodec.parse(write, setOf(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT)), MirCodec.parse("function out:body")),
+            "out:body" to listOf(MirCodec.parse(body)),
+            "mcfpp:dynamic/macro_0" to listOf(MirCodec.parse("\$data get storage \$(storage) \$(path)")),
+        ))
+        MirDeadReferenceDescriptors.run(program)
+        return program.bodies.getValue("out:main").map(MirCodec::render)
     }
 }

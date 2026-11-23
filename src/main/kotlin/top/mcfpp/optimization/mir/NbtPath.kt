@@ -14,6 +14,13 @@ sealed interface NbtSegment {
 }
 
 data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSegment>) {
+    internal var sourceSpelling: String? = null
+        private set
+
+    private constructor(rootFilter: CompoundTag?, segments: List<NbtSegment>, source: String?) : this(rootFilter, segments) {
+        sourceSpelling = source
+    }
+
     fun render(): String = buildString {
         rootFilter?.let { append(NbtEncoding.snbt(it)) }
         for (segment in segments) when (segment) {
@@ -35,23 +42,39 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
     }
 
     /** A filter may match any candidate at its depth. A shorter address may contain the longer one. */
-    fun overlaps(other: NbtPath): Boolean =
-        (0 until minOf(segments.size, other.segments.size)).all { index ->
-            val left = segments[index]
-            val right = other.segments[index]
-            left == right || left.isListMatch() && right.isElement() || right.isListMatch() && left.isElement()
+    fun overlaps(other: NbtPath): Boolean {
+        var left = 0
+        var right = 0
+        while (left < segments.size && right < other.segments.size) {
+            val a = segments[left]
+            val b = other.segments[right]
+            if (a.isCompoundMatch()) left++
+            else if (b.isCompoundMatch()) right++
+            else {
+                if (a != b && !(a.isListMatch() && b.isElement()) && !(b.isListMatch() && a.isElement())) return false
+                left++
+                right++
+            }
         }
+        return true
+    }
 
     /** Exact structural ancestry. An unconstrained root contains every filtered root. */
-    fun isPrefixOf(other: NbtPath): Boolean =
-        (rootFilter == null || rootFilter == other.rootFilter) && segments.size <= other.segments.size &&
-            segments.indices.all { segments[it] == other.segments[it] }
+    fun isPrefixOf(other: NbtPath): Boolean {
+        if (rootFilter != null && rootFilter != other.rootFilter) return false
+        var index = 0
+        for (segment in segments) {
+            while (other.segments.getOrNull(index)?.isCompoundMatch() == true && other.segments[index] != segment) index++
+            if (other.segments.getOrNull(index++) != segment) return false
+        }
+        return true
+    }
 
     fun asFrameSlot(): Pair<Int, NbtPath>? {
         if (firstField() != "stack_frame") return null
         val index = (segments.getOrNull(1) as? NbtSegment.Index)?.index ?: return null
         if (index < 0) return null
-        return index to NbtPath(segments = segments.drop(2))
+        return index to NbtPath(null, segments.drop(2), sourceSpelling?.substringAfter(']'))
     }
 
     fun fixedFieldChain(): List<String>? {
@@ -62,7 +85,8 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
     fun firstField(): String? =
         if (rootFilter == null) (segments.firstOrNull() as? NbtSegment.Field)?.name else null
 
-    private fun NbtSegment.isListMatch() = this is NbtSegment.AllElements || this is NbtSegment.Filter
+    private fun NbtSegment.isCompoundMatch() = this is NbtSegment.Filter && placement != NbtSegment.Filter.Placement.LIST
+    private fun NbtSegment.isListMatch() = this is NbtSegment.AllElements || this is NbtSegment.Filter && !isCompoundMatch()
     private fun NbtSegment.isElement() = this is NbtSegment.Index || isListMatch()
 
     private fun StringBuilder.appendField(name: String) {
@@ -83,6 +107,10 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
             }
         }
         append('"')
+    }
+
+    internal companion object {
+        fun parsed(root: CompoundTag?, segments: List<NbtSegment>, source: String) = NbtPath(root, segments, source)
     }
 }
 
@@ -110,7 +138,7 @@ object NbtPathParser {
                 } ?: return null
                 segments += segment
             }
-            return NbtPath(root, segments.toList())
+            return NbtPath.parsed(root, segments.toList(), text)
         }
 
         private fun field(): NbtSegment.Field? {

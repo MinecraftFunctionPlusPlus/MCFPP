@@ -2,6 +2,7 @@ package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.command.CommandTag
+import top.mcfpp.command.Comment
 
 sealed interface MirLocation {
     fun render(): String
@@ -110,15 +111,23 @@ sealed interface MirInstruction {
 
     data class Frame(val enter: Boolean, val initialCompound: String = "{}") : MirInstruction
     data class Comment(val text: String) : MirInstruction
-    data class Opaque(val text: String, val isMacro: Boolean = false) : MirInstruction
+    data class Opaque(val text: String, val isMacro: Boolean = false) : MirInstruction {
+        internal val macroBody by lazy {
+            if (isMacro) MirCodec.parse(text.trimStart().drop(1)).op else null
+        }
+    }
 }
 
-internal data class MirStatement(val op: MirInstruction, val tags: Set<CommandTag> = emptySet()) {
+internal data class MirStatement(
+    val op: MirInstruction,
+    val tags: Set<CommandTag> = emptySet(),
+    val comment: Comment? = null,
+) {
     // Source spelling belongs to a parsed statement. A copy renders from its structured instruction.
     internal var originalLine: String? = null
         private set
 
-    internal constructor(op: MirInstruction, tags: Set<CommandTag>, originalLine: String) : this(op, tags) {
+    internal constructor(op: MirInstruction, tags: Set<CommandTag>, originalLine: String, comment: Comment?) : this(op, tags, comment) {
         this.originalLine = originalLine
     }
 }

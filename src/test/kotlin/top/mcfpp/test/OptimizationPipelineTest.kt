@@ -10,6 +10,7 @@ import top.mcfpp.io.FunctionInventory
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.optimization.*
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import kotlin.test.*
@@ -30,7 +31,6 @@ class OptimizationPipelineTest {
             }
         } finally { Project.config = previous }
     }
-
     @Test fun dumpNamesPassesFunctionsAndTheSelectedCallingConvention() {
         val previous = Project.config
         val output = java.nio.file.Files.createTempDirectory("mcfpp-optimization-dump-")
@@ -62,7 +62,6 @@ class OptimizationPipelineTest {
         assertEquals(0, machine.stackDepth)
         return main to machine
     }
-
     @Test fun scalarCallsBecomeStacklessAndInlineAcrossLevels() {
         val previous = Project.config
         try {
@@ -86,7 +85,6 @@ class OptimizationPipelineTest {
             assertTrue(counts[2] < counts[1], "$counts")
         } finally { Project.config = previous }
     }
-
     @Test fun recursiveCallsAndEarlierResultsRemainIndependent() {
         val previous = Project.config
         try {
@@ -115,7 +113,6 @@ class OptimizationPipelineTest {
             }
         } finally { Project.config = previous }
     }
-
     @Test fun recursiveSubtractionKeepsTheOperandsInSourceOrder() {
         val previous = Project.config
         try {
@@ -129,7 +126,6 @@ class OptimizationPipelineTest {
             assertEquals(7, machine.read(main.scope.getVar("result") as MCInt))
         } finally { Project.config = previous }
     }
-
     @Test fun immediateScalarArgumentsReadRegistersBeforeAnyParameterChanges() {
         val previous = Project.config
         try {
@@ -152,7 +148,6 @@ class OptimizationPipelineTest {
             assertEquals(10, machine.read(main.scope.getVar("shifted") as MCInt))
         } finally { Project.config = previous }
     }
-
     @Test fun mutualScalarRecursionPreservesLiveParametersAndResults() {
         val previous = Project.config
         try {
@@ -175,7 +170,6 @@ class OptimizationPipelineTest {
             assertTrue(machine.stackOperations > 0)
         } finally { Project.config = previous }
     }
-
     @Test fun scalarRecursionWithoutLiveRegistersNeedsNoSpillFrame() {
         val previous = Project.config
         try {
@@ -190,7 +184,6 @@ class OptimizationPipelineTest {
             assertEquals(0, machine.stackOperations)
         } finally { Project.config = previous }
     }
-
     @Test fun disablingInliningKeepsTheCallAndOtherOptimizations() {
         val previous = Project.config
         try {
@@ -203,7 +196,6 @@ class OptimizationPipelineTest {
             assertTrue(main.commands.any { it.toString().contains("function default.test:add") })
         } finally { Project.config = previous }
     }
-
     @Test fun closedScalarCallsFoldLoopsAndRecursionWithRuntimeArithmetic() {
         val previous = Project.config
         try {
@@ -231,7 +223,6 @@ class OptimizationPipelineTest {
             assertFalse(main.commands.any { ":total_int" in it.toString() || ":factorial_int" in it.toString() })
         } finally { Project.config = previous }
     }
-
     @Test fun knownCallsFallBackForLongRunningOrOverriddenBodies() {
         val previous = Project.config
         try {
@@ -252,7 +243,6 @@ class OptimizationPipelineTest {
             }
         } finally { Project.config = previous }
     }
-
     @Test fun constantEvaluationKeepsFloatCallsWithNonFiniteIntermediates() {
         val previous = Project.config
         try {
@@ -269,7 +259,6 @@ class OptimizationPipelineTest {
             assertTrue(main.commands.any { "function default.test:calculate_float" in it.toString() }, main.commands.toString())
         } finally { Project.config = previous }
     }
-
     @Test fun commandCostsIncludeNbtKindsAndMacroFunctionSurcharge() {
         val estimator = MinecraftCostEstimator(CommandCostModel())
         assertEquals(1.0, estimator.cost(MinecraftLowering.lower("scoreboard players set x values 2")))
@@ -291,11 +280,10 @@ class OptimizationPipelineTest {
             inlineEstimator.cost(typed, CommandCostModel(macroFunctionCommand = 0.0)), 0.000001)
         assertFailsWith<IllegalArgumentException> { OptimizationConfig(level = 3) }
         assertFailsWith<IllegalArgumentException> { OptimizationConfig(disabledPasses = setOf("typo")) }
-        assertEquals(emptyList(), MinecraftFramePlanning.run(listOf(MinecraftInstruction.Frame(true), MinecraftInstruction.Frame(false))))
-        val observesFrame = listOf(MinecraftInstruction.Frame(true), MinecraftLowering.lower("data get storage mcfpp:system stack_frame[0].x"), MinecraftInstruction.Frame(false))
-        assertEquals(observesFrame, MinecraftFramePlanning.run(observesFrame))
+        assertEquals(emptyList(), MirFramePlanning.run(listOf(MirStatement(MirInstruction.Frame(true)), MirStatement(MirInstruction.Frame(false)))))
+        val observesFrame = listOf(MirStatement(MirInstruction.Frame(true)), MirCodec.parse("data get storage mcfpp:system stack_frame[0].x"), MirStatement(MirInstruction.Frame(false)))
+        assertEquals(observesFrame, MirFramePlanning.run(observesFrame))
     }
-
     @Test fun literalOutputDiscardsUnreadFrameButNbtTextKeepsIt() {
         val literal = """tellraw @a [{text:"2.5",color:"gold"},{text:"f",color:"red"}]"""
         val dynamic = """tellraw @a {text:"",extra:[{nbt:"stack_frame[0].value",storage:"mcfpp:system"}]}"""
@@ -304,37 +292,35 @@ class OptimizationPipelineTest {
             "data modify storage mcfpp:system stack_frame[0].value set value 2.5f",
             command,
             "data remove storage mcfpp:system stack_frame[0]",
-        ).map(MinecraftLowering::lower)
+        ).map { MirCodec.parse(it) }
 
-        assertEquals(listOf(MinecraftLowering.lower(literal)), MinecraftFramePlanning.run(frame(literal), true))
-        assertEquals(frame(literal), MinecraftFramePlanning.run(frame(literal)))
-        assertEquals(frame(dynamic), MinecraftFramePlanning.run(frame(dynamic), true))
+        assertEquals(listOf(MirCodec.parse(literal)), MirFramePlanning.run(frame(literal), true))
+        assertEquals(frame(literal), MirFramePlanning.run(frame(literal)))
+        assertEquals(frame(dynamic), MirFramePlanning.run(frame(dynamic), true))
     }
-
     @Test fun frameDiscardsStoredTextOnlyWhenEveryReadCanBeRewritten() {
         val label = """[{type:"text",text:"ready",color:"gold",bold:1b,hover_event:{action:"show_text",value:"hint"}}]"""
         val output = """tellraw @a {"type":"nbt","storage":"mcfpp:system","nbt":"stack_frame[0].label","interpret":true}"""
         val condition = "execute if score #points example matches 25 run say ready"
-        fun plan(value: String, read: String = output): List<MinecraftInstruction> = listOf(
+        fun plan(value: String, read: String = output): List<MirStatement> = listOf(
             "data modify storage mcfpp:system stack_frame prepend value {}",
             "data modify storage mcfpp:system stack_frame[0].label set value $value",
             read,
             condition,
             "data remove storage mcfpp:system stack_frame[0]",
-        ).map(MinecraftLowering::lower)
+        ).map { MirCodec.parse(it) }
 
         val content = plan(label)
         assertEquals(
-            listOf("tellraw @a $label", condition).map(MinecraftLowering::lower),
-            MinecraftFramePlanning.run(content, removeLocalWrites = true, inlineStoredText = true),
+            listOf("tellraw @a $label", condition).map { MirCodec.parse(it) },
+            MirFramePlanning.run(content, removeLocalWrites = true, inlineStoredText = true),
         )
-        assertEquals(content, MinecraftFramePlanning.run(content, removeLocalWrites = true))
+        assertEquals(content, MirFramePlanning.run(content, removeLocalWrites = true))
         val observesStorage = plan(label, "execute if data storage mcfpp:system {stack_frame:[]} run say empty")
-        assertEquals(observesStorage, MinecraftFramePlanning.run(observesStorage, true, true))
+        assertEquals(observesStorage, MirFramePlanning.run(observesStorage, true, true))
         val nested = plan("""[{text:"",extra:[{type:"nbt",nbt:"stack_frame[0].label",storage:"mcfpp:system"}]}]""")
-        assertEquals(nested, MinecraftFramePlanning.run(nested, true, true))
+        assertEquals(nested, MirFramePlanning.run(nested, true, true))
     }
-
     @Test fun foldsKnownTemplateReadsAndKeepsGettersAndMutationsAtRuntime() {
         MCFPPStringTest.readFromString("""
             data Sample {
@@ -370,7 +356,6 @@ class OptimizationPipelineTest {
         assertTrue(commands.any { it.startsWith("function default.test:sample/increment") }, commands.toString())
         assertTrue(commands.any { it.startsWith("function default.test:sample/scaled") }, commands.toString())
     }
-
     @Test fun foldsClosedFactoriesAndOptionalFieldsWhileKeepingEffectfulFactories() {
         MCFPPStringTest.readFromString("""
             data Named { var name: string }
@@ -410,7 +395,6 @@ class OptimizationPipelineTest {
         assertEquals(7, machine.read(main.scope.getVar("runtimeValue") as MCInt))
         assertEquals(1, machine.values["visits mcfpp_default"])
     }
-
     @Test fun unrelatedScoreboardWritesKeepKnownInterpolationValues() {
         MCFPPStringTest.readFromString("""
             func main() {
@@ -438,7 +422,6 @@ class OptimizationPipelineTest {
         assertTrue(updated.commands.analyzeAll().any { "function mcfpp:dynamic/" in it })
         assertEquals(26, top.mcfpp.test.util.executePublishedFunctions(updated).values["#points showcase"])
     }
-
     @Test fun disablingConstantPropagationKeepsInliningAndRuntimeArithmetic() {
         val previous = Project.config
         try {
@@ -454,7 +437,6 @@ class OptimizationPipelineTest {
             assertTrue(machine.executedCommands > 1)
         } finally { Project.config = previous }
     }
-
     @Test fun repeatedExpressionsAndWritesPreserveSnapshotsAndEffectOrder() {
         val previous = Project.config
         try {
@@ -480,7 +462,6 @@ class OptimizationPipelineTest {
             }
         } finally { Project.config = previous }
     }
-
     @Test fun multipleReturnsAndLoopCallsPreserveEarlierExpressionValues() {
         val previous = Project.config
         try {

@@ -78,6 +78,18 @@ class MirCodecAndNbtPathTest {
     }
 
     @Test
+    fun compoundFiltersKeepFollowingFieldsAligned() {
+        val plain = path("foo.bar")
+        for (filtered in listOf(path("""foo{Tags:["a"]}.bar"""), path("""foo.{Tags:["a"]}.bar"""))) {
+            assertTrue(filtered.overlaps(plain))
+            assertTrue(plain.overlaps(filtered))
+            assertFalse(filtered.overlaps(path("foo.other")))
+            assertTrue(plain.isPrefixOf(filtered))
+            assertFalse(filtered.isPrefixOf(plain))
+        }
+    }
+
+    @Test
     fun executeConsumesRunOperandsAtTheirExactArity() {
         val holder = "execute if score run obj matches 1 run say ok"
         val op = assertIs<MirInstruction.Execute>(MirCodec.parse(holder).op)

@@ -5,6 +5,7 @@ import kotlin.test.Test
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.nbt.tags.primitive.FloatTag
 import top.mcfpp.optimization.*
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.ContextCommandExecutor
 
 class TemporaryCopiesTest {
@@ -23,8 +24,14 @@ class TemporaryCopiesTest {
             callback to commands.joinToString("\n"),
             "sample/function/curve.mcfunction" to "return 0",
         )
-        fun forward(files: Map<String, String> = fixture) = StaticFloatArguments.replacements(
-            files.mapValues { it.value.encodeToByteArray() }, setOf("sample:animate"), mapOf("sample:curve" to setOf("time")))
+        fun forward(files: Map<String, String> = fixture): Map<String, ByteArray> {
+            val program = LinkedMirProgram.fromBytes(files.mapValues { it.value.encodeToByteArray() })
+            StaticFloatArguments.run(program, setOf("sample:animate"), mapOf("sample:curve" to setOf("time")))
+            return files.mapNotNull { (path, before) ->
+                val after = program.resource(path)!!.encode()
+                if (before == after.decodeToString()) null else path to after
+            }.toMap()
+        }
         assertEquals(listOf(commands[1], "data modify $frame.time set compute default float 0.25", commands[3], commands[4]),
             forward().getValue(callback).decodeToString().lines())
 
@@ -134,9 +141,11 @@ class TemporaryCopiesTest {
         val loop = listOf(guard, copy, read, "function test:predicate", append)
         fun optimize(callee: String, body: List<String> = loop): List<String> {
             val functions = mapOf("test:loop" to body, "test:predicate" to listOf("function test:check"), "test:check" to listOf(callee))
-                .mapValues { (_, body) -> body.map(MinecraftLowering::lower) }
+                .mapValues { (_, body) -> body.map { MirCodec.parse(it) } }
             val before = functions + mapOf("test:loop" to emptyList(), "test:loop_body" to emptyList())
-            return TemporaryCopies.afterLoopInlining(functions, before, emptyMap()).getValue("test:loop").map { it.render() }
+            val program = LinkedMirProgram.fromBodies(functions)
+            OptimizationPipeline.forwardLoopCopies(program, before)
+            return program.bodies.getValue("test:loop").map(MirCodec::render)
         }
         val score = "scoreboard players set accepted numbers 1"
         assertEquals(listOf(guard, read.replace(temporary, source), "function test:predicate", append.replace(temporary, source)), optimize(score))
@@ -215,7 +224,7 @@ class TemporaryCopiesTest {
         val copy = "data modify $stack[0].receiver set from $stack[1].parent"
         val original = listOf("$push {}", parent, "$push {}", copy,
             "data modify $stack[0].x set value 3", "data modify $stack[0].name set value \"spawn point\"")
-        fun optimize(commands: List<String>) = FrameLiterals.run(commands.map(MinecraftLowering::lower)).map(MinecraftInstruction::render)
+        fun optimize(commands: List<String>) = MirFramePlanning.seedLiterals(commands.map { MirCodec.parse(it) }).map(MirCodec::render)
         val seeded = optimize(original)
         assertEquals(listOf("$push {parent:{amount:7}}", "$push {x:3,name:\"spawn point\"}", copy), seeded)
         for (commands in listOf(original, seeded)) {

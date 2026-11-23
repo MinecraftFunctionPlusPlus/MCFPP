@@ -3,9 +3,7 @@ package top.mcfpp.optimization
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.backend.SchedulerRuntime
-import top.mcfpp.command.Command
-import top.mcfpp.command.CommandTag
-import top.mcfpp.command.Comment
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.command.TargetCapabilities
 import top.mcfpp.io.FunctionInventory
@@ -16,8 +14,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.Function.Companion.OwnerType
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPPrivateType
-import java.util.Collections
-import java.util.IdentityHashMap
+import top.mcfpp.optimization.mir.*
 
 internal object OptimizationPipeline {
     private val scalars get() = setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)
@@ -161,108 +158,111 @@ internal object OptimizationPipeline {
         }
     }
 
-    /** Command text is the cache key because stage hooks can mutate commands in place. */
-    class LoweredCommands {
-        private val instructions = hashMapOf<String, MinecraftInstruction>()
-        fun lower(text: String): MinecraftInstruction = instructions.getOrPut(text) { MinecraftLowering.lower(text) }
-    }
-
     /** Publish the region and native result rewrites that determine runtime dependencies. */
-    fun prepareRuntimeLink(): LoweredCommands = LoweredCommands().also { optimizeCommands(it, cleanup = false) }
+    fun prepareRuntimeLink(): LinkedMirProgram.Lowering = CompilationSession.currentState.mirLowering.also {
+        optimizeCommands(it, cleanup = false)
+    }
 
     /** Last common boundary, including bodies and commands added by initialization or stage hooks. */
-    fun finish(commands: LoweredCommands = LoweredCommands()) {
+    fun finish(lowering: LinkedMirProgram.Lowering = CompilationSession.currentState.mirLowering) {
         emitPendingBodies()
-        optimizeCommands(commands, cleanup = true)
+        optimizeCommands(lowering, cleanup = true)
     }
 
-    private fun optimizeCommands(commands: LoweredCommands, cleanup: Boolean) {
-        // Local declarations are discovered first. One runtime target owns one command body.
+    private fun optimizeCommands(lowering: LinkedMirProgram.Lowering, cleanup: Boolean) {
         val functions = FunctionInventory.all().distinctBy { it.namespaceID.toString() }
         val config = Project.config.optimization
-        val contextOptimization = !Project.config.debugInfo && config.enabled(PassIds.CONTEXTS)
-        val original = functions.associate { function -> function.namespaceID.toString() to
-            function.commands.map { commands.lower(it.analyze()) }
-        }
-        val lowered = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.DEAD)) {
-            val descriptors = functions.mapNotNull { function ->
-                val indices = function.commands.indices.filter {
-                    function.commands[it].hasTag(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT)
-                }.toSet()
-                if (indices.isEmpty()) null else function.namespaceID.toString() to indices
-            }.toMap()
-            DeadReferenceDescriptors.run(original, Project.macroFunction, descriptors)
-        } else original
-        val deadResults = !Project.config.debugInfo && config.enabled(PassIds.DEAD) && functions.any { it.nativeResultSlots.isNotEmpty() }
-        val independentCalls = if (deadResults) MinecraftFrameObservations(lowered, lower = commands::lower)
-            .frameIndependentCalls() else emptySet()
-        val inputs = functions.associate { function ->
-            val id = function.namespaceID.toString()
-            id to if (deadResults) DeadCommandResults.run(lowered.getValue(id), function.nativeResultSlots, independentCalls) else lowered.getValue(id)
-        }
-        val fusion = if (contextOptimization) ContextRegionFusion.run(functions, inputs, commands::lower)
-            else ContextFusionResult(inputs, Project.macroFunction.toMap())
-        val regions = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS)) {
-            val nativeProviders = FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)
-            val copies = TemporaryCopies.module(fusion.functions, fusion.macros.values, scalarReturns(functions),
-                nativeProviders = nativeProviders,
-                staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap())
-            ScoreReadCallbacks.forward(functions, copies, fusion.macros.values)
-        } else fusion.functions
-        if (contextOptimization) Project.macroFunction.putAll(fusion.macros)
-        if (Project.config.irOutputPath != null) functions.forEach { function ->
-            val id = function.namespaceID.toString()
-            if (regions[id] != inputs[id]) function.optimizationTrace += buildString {
-                appendLine("pass ${PassIds.CONTEXTS} | changed=true")
-                appendLine("before\n${inputs.getValue(id).joinToString("\n") { it.render() }}")
-                appendLine("after\n${regions.getValue(id).joinToString("\n") { it.render() }}")
+        val debug = Project.config.debugInfo
+        val contexts = !debug && config.enabled(PassIds.CONTEXTS)
+        val dead = !debug && config.enabled(PassIds.DEAD)
+        val commands = cleanup && config.enabled(PassIds.COMMANDS)
+        val frames = config.enabled(PassIds.FRAMES)
+        val hasResults = dead && functions.any { it.nativeResultSlots.isNotEmpty() }
+        if (!cleanup && !contexts && !hasResults) return
+        val macros = Project.macroFunction.keys.associateWith { "mcfpp:dynamic/$it" }
+        val macroIds = macros.values.toSet()
+        val program = LinkedMirProgram.fromResources(buildMap {
+            functions.forEach { put(LinkedMirProgram.functionPath(it.namespaceID.toString()), lowering.function(it)) }
+            macros.forEach { (name, id) -> put(LinkedMirProgram.functionPath(id), lowering.macro(Project.macroFunction.getValue(name))) }
+        }, lowering.legacy)
+        val legacy = lowering.legacy
+        if (dead && cleanup) MirDeadReferenceDescriptors.run(program)
+        if (hasResults) {
+            val analysis = program.analysis
+            val independent = analysis.frameIndependentCalls()
+            for (function in functions) if (function.nativeResultSlots.isNotEmpty()) {
+                val id = function.namespaceID.toString()
+                program.replace(id, MirDeadCommandResults.run(program.bodies.getValue(id), function.nativeResultSlots, analysis, independent))
             }
         }
-        val pruned = contextOptimization && ContextRegionFusion.prune(functions, regions, commands::lower)
-        val loopBodies = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.CONTROL))
-            LoopReturns.inlineTerminalBranches(functions, regions, fusion.macros.values) else regions
-        val forwarded = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.COMMANDS))
-            TemporaryCopies.afterLoopInlining(loopBodies, regions, fusion.macros) else loopBodies
-        val scheduler = if (!Project.config.debugInfo && cleanup && config.enabled(PassIds.FRAMES) &&
-            Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }) SchedulerRuntime.current.nativeTickBody() else null
-        val framePlanned = if (scheduler != null) SchedulerFrameElision.run(forwarded, scheduler) else forwarded
-        // Both SNBT command text and direct NBT text interpretation arrived with heterogeneous lists.
-        val nativeTextComponents = TargetCapabilities.forVersion(Project.config.version)?.heterogeneousLists == true
-        val textCalls = if (cleanup && config.enabled(PassIds.COMMANDS) && canEvaluateConstantCalls(config) && nativeTextComponents) {
+        val traceInput = if (Project.config.irOutputPath != null) program.bodies.toMap() else emptyMap()
+        if (contexts) MirContextRegionFusion.run(functions, program, frames)
+        fun macroText() = macroIds.map { id ->
+            (program.resource(LinkedMirProgram.functionPath(id)) as LinkedMirProgram.Resource.FunctionBody).render()
+        }
+        if (commands && !debug) {
+            val nativeProviders = FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)
+            val original = program.legacyBodies().filterKeys { it !in macroIds }
+            val macroBodies = macroText()
+            val copies = TemporaryCopies.module(original, macroBodies, scalarReturns(functions),
+                nativeProviders = nativeProviders,
+                staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap(), lowering = lowering)
+            program.updateLegacy(ScoreReadCallbacks.forward(functions, copies, macroBodies))
+        }
+        for (function in functions) {
+            val id = function.namespaceID.toString()
+            val before = traceInput[id] ?: continue
+            val after = program.bodies.getValue(id)
+            if (before != after) function.optimizationTrace += buildString {
+                appendLine("pass ${PassIds.CONTEXTS} | changed=true")
+                appendLine("before\n${before.joinToString("\n", transform = MirCodec::render)}")
+                appendLine("after\n${after.joinToString("\n", transform = MirCodec::render)}")
+            }
+        }
+        if (contexts) MirContextRegionFusion.prune(functions, program)
+        val regions = if (!debug && cleanup && config.enabled(PassIds.CONTROL)) program.bodies.toMap() else emptyMap()
+        if (regions.isNotEmpty()) {
+            MirLoopReturns.inlineTerminalBranches(functions, program)
+            if (commands) forwardLoopCopies(program, regions)
+        }
+        val scheduler = if (!debug && cleanup && frames && Project.config.resourceOverrides.none { it.endsWith(".mcfunction") })
+            SchedulerRuntime.current.nativeTickBody() else null
+        if (scheduler != null) MirFramePlanning.elideScheduler(program, scheduler)
+        val nativeText = TargetCapabilities.forVersion(Project.config.version)?.heterogeneousLists == true
+        val textCalls = if (commands && canEvaluateConstantCalls(config) && nativeText) {
             val builders = functions.filter { it.returnType == MCFPPBaseType.JsonText && it.backendValid != false }
                 .mapTo(hashSetOf()) { it.namespaceID.toString() }
-            LiteralTextCalls(forwarded, builders)
-        } else null
-        val retained = if (pruned || loopBodies.size < regions.size) Collections.newSetFromMap(IdentityHashMap<Function, Boolean>()).apply {
-            addAll(FunctionInventory.all())
+            LiteralTextCalls(program.legacyBodies(), builders)
         } else null
         for (function in functions) {
-            if (retained != null && function !in retained) continue
-            val body = framePlanned.getValue(function.namespaceID.toString())
-            val input = textCalls?.run(body) ?: body
-            val planned = if (cleanup && config.enabled(PassIds.FRAMES)) MinecraftFramePlanning.run(input,
-                removeLocalWrites = !Project.config.debugInfo && config.enabled(PassIds.DEAD) &&
-                    !function.hasRequiredFrameStorage(),
-                inlineStoredText = nativeTextComponents && config.enabled(PassIds.COMMANDS) && config.enabled(PassIds.CONSTANTS) &&
-                    top.mcfpp.CompileSettings.foldIRConstants) else input
-            val output = if (cleanup && config.enabled(PassIds.COMMANDS)) {
-                val cleaned = MinecraftCleanup.run(planned)
-                if (Project.config.debugInfo) cleaned else FrameLiterals.run(cleaned)
-            } else planned
-            function.minecraftIR = output
-            if (Project.config.debugInfo) continue
-            // Preserve comment levels and the provenance of surviving literal assignments for the linker.
-            val annotatedCommands = function.commands.filter {
-                it is Comment || it.hasTag(CommandTag.SCORE_LITERAL_ASSIGNMENT) ||
-                    it.hasTag(CommandTag.REFERENCE_DESCRIPTOR_ASSIGNMENT)
+            val id = function.namespaceID.toString()
+            val body = program.bodies[id] ?: continue
+            if (textCalls != null) program.replace(id, legacy.raiseAll(textCalls.run(legacy.lowerAll(body))))
+            if (cleanup && frames) MirFramePlanning.planEntry(program, id, dead && !function.hasRequiredFrameStorage(),
+                nativeText && commands && config.enabled(PassIds.CONSTANTS) && top.mcfpp.CompileSettings.foldIRConstants)
+            val planned = program.bodies.getValue(id)
+            val cleaned = if (commands) legacy.raiseAll(MinecraftCleanup.run(legacy.lowerAll(planned))) else planned
+            val output = if (commands && !debug) MirFramePlanning.seedLiterals(cleaned) else cleaned
+            function.minecraftIR = legacy.lowerAll(output)
+            if (!debug) {
+                function.commands.clear()
+                output.forEach { function.commands.add(lowering.publish(it)) }
             }
-                .associateBy { it.toString() }
-            function.commands.clear()
-            output.forEach { function.commands.add(annotatedCommands[it.render()] ?: Command(it.render())) }
         }
-        Project.macroFunction.replaceAll { _, body ->
-            val ir = body.lines().map(commands::lower)
-            (if (cleanup && Project.config.optimization.enabled(PassIds.COMMANDS)) MinecraftCleanup.run(ir) else ir).joinToString("\n") { it.render() }
+        for ((name, id) in macros) {
+            if (commands) program.replace(id, legacy.raiseAll(MinecraftCleanup.run(legacy.lowerAll(program.bodies.getValue(id)))))
+            val body = program.resource(LinkedMirProgram.functionPath(id)) as LinkedMirProgram.Resource.FunctionBody
+            Project.macroFunction[name] = lowering.publishMacro(body)
+        }
+    }
+
+    fun forwardLoopCopies(program: LinkedMirProgram, before: Map<String, List<MirStatement>>) {
+        if (program.bodies.size >= before.size) return
+        val independent = program.ids - program.analysis.frameObservers(SYSTEM_STORAGE)
+        val legacy = program.legacy
+        val shared = TemporaryNbtCopies.sharedSlots(program.legacyBodies(), emptyList())
+        for ((id, body) in program.bodies.toMap()) if (body !== before[id]) {
+            program.replace(id, legacy.raiseAll(TemporaryCopies.run(legacy.lowerAll(body), shared, independent)))
         }
     }
 

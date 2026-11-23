@@ -349,6 +349,7 @@ object Project {
      * 初始化
      */
     fun init() {
+        CompilationSession.currentState.mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
         top.mcfpp.io.FunctionInventory.clearCallGraph()
         closeLibraryImports()
         top.mcfpp.io.PackEntrypoints.reset()

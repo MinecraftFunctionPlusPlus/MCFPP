@@ -1,6 +1,7 @@
 package top.mcfpp.optimization.mir
 
 import top.mcfpp.command.CommandTag
+import top.mcfpp.command.Comment
 import java.util.Locale
 
 internal object MirCodec {
@@ -8,7 +9,7 @@ internal object MirCodec {
         scanTokens(line) { text, _ -> add(text) }
     }
 
-    fun parse(line: String, tags: Set<CommandTag> = emptySet()): MirStatement {
+    fun parse(line: String, tags: Set<CommandTag> = emptySet(), comment: Comment? = null): MirStatement {
         val trimmed = line.trimStart()
         val op = when {
             trimmed.startsWith('$') -> MirInstruction.Opaque(line, isMacro = true)
@@ -18,7 +19,7 @@ internal object MirCodec {
                 else -> parsed
             }
         }
-        return MirStatement(op, tags.toSet(), line)
+        return MirStatement(op, tags.toSet(), line, comment)
     }
 
     fun render(stmt: MirStatement): String = stmt.originalLine ?: render(stmt.op)
@@ -66,7 +67,7 @@ internal object MirCodec {
         is DataSource.Compute -> "compute default ${source.valueType} ${source.expr}"
     }
 
-    private fun render(clause: ExecuteClause): String = when (clause) {
+    internal fun render(clause: ExecuteClause): String = when (clause) {
         is ExecuteClause.As -> "as ${clause.target}"
         is ExecuteClause.IfScoreMatches -> "${condition(clause.negated)} score ${clause.score.render()} matches ${clause.range}"
         is ExecuteClause.IfScoreCompare ->
@@ -124,7 +125,7 @@ internal object MirCodec {
 
         fun instruction(): MirInstruction? {
             val start = index
-            val op = when (take()) {
+            val op = when (take()?.removePrefix("minecraft:")) {
                 "scoreboard" -> scoreboard()
                 "data" -> data()
                 "execute" -> execute()

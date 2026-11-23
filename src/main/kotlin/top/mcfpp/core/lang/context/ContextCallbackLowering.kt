@@ -120,7 +120,7 @@ internal object ContextCallbackLowering {
                     declarationFile = creator.declarationFile
                     bodyCompiled = true
                     contextGenerated = true
-                    contextRegion = top.mcfpp.optimization.ContextRegionInfo(
+                    contextRegion = top.mcfpp.optimization.mir.ContextRegionInfo(
                         targetFunction.namespaceID.toString(), parent.components, child.components,
                         ordinary.isNotEmpty(), containsReturn(call.lambda().lambdaBody()))
                 }

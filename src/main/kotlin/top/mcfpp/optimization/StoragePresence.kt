@@ -204,7 +204,7 @@ internal class StoragePresence(private val program: Map<String, List<MinecraftIn
 
     private fun data(command: MinecraftInstruction.Data, facts: Facts): Facts {
         if (command.operation == "get") return facts
-        FrameLiterals.pushedLiteral(command)?.let { return facts.shift(1, shape(NbtEncoding.parse(it))) }
+        top.mcfpp.optimization.mir.MirFramePlanning.pushedLiteral(command)?.let { return facts.shift(1, shape(NbtEncoding.parse(it))) }
         val target = address(command.target) ?: return when (val location = command.target) {
             is MinecraftLocation.FrameSlot -> facts.forget(system)
             is MinecraftLocation.Nbt -> if (location.kind == "storage") facts.forget(storageId(location.target)) else facts

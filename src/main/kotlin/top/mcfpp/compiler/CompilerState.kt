@@ -41,6 +41,7 @@ internal class CompilerState {
     val effects = EffectAnalysis.State()
     val expressionReturns = ExpressionReturns.State()
     val scheduler = SchedulerRuntime()
+    var mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
     val structuredContexts = IdentityHashMap<ParserRuleContext, ProjectedSyntax>()
 
     fun checkpoint(additionalRoots: List<Any> = emptyList()): CompilerSavepoint =

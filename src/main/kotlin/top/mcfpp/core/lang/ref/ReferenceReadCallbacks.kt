@@ -17,8 +17,11 @@ import top.mcfpp.core.lang.entity.EntityReadCallbacks
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.optimization.ScoreReadCallback
-import top.mcfpp.optimization.NbtReadCallback
-import top.mcfpp.optimization.MinecraftLocation
+import top.mcfpp.optimization.mir.NbtReadCallback
+import top.mcfpp.optimization.mir.MirLocation
+import top.mcfpp.optimization.mir.NbtPath
+import top.mcfpp.optimization.mir.NbtSegment
+import top.mcfpp.optimization.mir.StorageId
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -175,7 +178,8 @@ internal object ReferenceReadCallbacks {
             if (canInlineRead && type !is MCFPPEnumType) ReferenceValues.fixedStorageMembers(receiver)?.let { (storage, fields) ->
                 if (storage != "mcfpp:system") nbtReadCallback = NbtReadCallback(target.namespaceID.toString(),
                     parameter, value.identifier,
-                    MinecraftLocation.Nbt("storage", storage, fields.joinToString(".", transform = StorageAccess::quotedKey)))
+                    MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(storage)),
+                        NbtPath(segments = fields.map(NbtSegment::Field))))
             }
         }
         GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)

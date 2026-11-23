@@ -8,12 +8,14 @@ import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.optimization.mir.MirFramePlanning
 
 /** Inline straight-line frame calls and materialize their values at the destination. */
 internal object FrameValues {
     private val field = Regex("""\.(?:([A-Za-z0-9_+-]+)|("(?:[^"\\]|\\.)*"))""")
     private val frame = Regex("""stack_frame\[([0-9]+)](\..+)""")
     private val temporary = Regex("temp_[0-9]+")
+    private val scoreWord = Regex("""[\w.+-]+""")
     private val literal = listOf("set", "value")
     private val copy = listOf("set", "from", "storage", "mcfpp:system")
     private val pop = MinecraftInstruction.Frame(false)
@@ -45,7 +47,8 @@ internal object FrameValues {
     private data class Rewrite(val end: Int, val commands: List<MinecraftInstruction>)
     private val returned = Slot(0, listOf("return"))
 
-    fun run(program: MutableMap<String, List<MinecraftInstruction>>, writable: Set<String>, config: OptimizationConfig) {
+    fun run(program: MutableMap<String, List<MinecraftInstruction>>, writable: Set<String>, config: OptimizationConfig,
+            isolated: (String, String?) -> Boolean) {
         val cost = MinecraftCostEstimator(config.costs)
         val callees = if (config.enabled(PassIds.INLINE, 2) && config.enabled(PassIds.FRAMES)) {
             program.filterKeys { it in writable }.mapNotNull { (id, body) -> summarize(body, cost)?.let { id to it } }.toMap()
@@ -56,11 +59,11 @@ internal object FrameValues {
             for (id in writable) program[id] = inline(input.getValue(id), callees, cost,
                 if (control) StoragePresence(input, id) else null)
         }
-        if (config.enabled(PassIds.COPIES)) for (id in writable) sinkValues(program, id)
+        if (config.enabled(PassIds.COPIES)) for (id in writable) sinkValues(program, id, isolated)
         if (control) {
             val input = program.toMap()
             for (id in writable) program[id] = StoragePresence(input, id).simplify(input.getValue(id))
-            if (config.enabled(PassIds.COPIES)) for (id in writable) forwardStoredScores(program, id)
+            if (config.enabled(PassIds.COPIES)) for (id in writable) forwardStoredScores(program, id, isolated)
         }
     }
 
@@ -111,7 +114,7 @@ internal object FrameValues {
 
     private fun inlineCall(body: List<MinecraftInstruction>, start: Int, callees: Map<String, Callee>,
                            cost: MinecraftCostEstimator, presence: StoragePresence?): Rewrite? {
-        val seed = FrameLiterals.pushedLiteral(body[start]) ?: return null
+        val seed = MirFramePlanning.pushedLiteral(body[start]) ?: return null
         var state = parse(seed) as? Value.Record ?: return null
         var index = start + 1
         while (true) {
@@ -157,7 +160,8 @@ internal object FrameValues {
         return Rewrite(end, replacement).takeIf { cost.cost(replacement) < cost.cost(original) + callee.cost }
     }
 
-    private fun sinkValues(program: MutableMap<String, List<MinecraftInstruction>>, id: String) {
+    private fun sinkValues(program: MutableMap<String, List<MinecraftInstruction>>, id: String,
+                           isolated: (String, String?) -> Boolean) {
         // Resolve a record's consumer first so its fields are final destinations for earlier producers.
         var index = program.getValue(id).lastIndex
         while (index >= 0) {
@@ -179,7 +183,7 @@ internal object FrameValues {
                 continue
             }
             program[id] = body.take(index) + replacement.commands + body.drop(replacement.end)
-            if (!FrameIsolation.check(program, id, unusedMember = member)) {
+            if (!isolated(id, member)) {
                 program[id] = body
                 index--
             }
@@ -189,7 +193,8 @@ internal object FrameValues {
     private fun temporary(slot: Slot): Boolean = slot.frame == 0 && slot.fields.singleOrNull()?.let(temporary::matches) == true
 
     /** Transfer a score to its consumer after branch simplification selects the storage read. */
-    private tailrec fun forwardStoredScores(program: MutableMap<String, List<MinecraftInstruction>>, id: String) {
+    private tailrec fun forwardStoredScores(program: MutableMap<String, List<MinecraftInstruction>>, id: String,
+                           isolated: (String, String?) -> Boolean) {
         val input = program.getValue(id)
         val presence = StoragePresence(program, id)
         var index = 0
@@ -210,9 +215,9 @@ internal object FrameValues {
                     val target = MinecraftLocation.Score(load.clauses[3], load.clauses[4])
                     if (read.target == (copy?.target ?: store.target).location &&
                         read.suffix in listOf(emptyList(), listOf("1")) && fixedScore(target.player, target.objective)) {
-                        forwardScore(program, id, input, index, loadIndex, store, copy, target)
+                        forwardScore(program, id, input, index, loadIndex, store, copy, target, isolated)
                         // Revisit the rewritten body so later candidates see its actual commands and indices.
-                        return forwardStoredScores(program, id)
+                        return forwardStoredScores(program, id, isolated)
                     }
                 }
             }
@@ -237,17 +242,18 @@ internal object FrameValues {
 
     private fun forwardScore(program: MutableMap<String, List<MinecraftInstruction>>, id: String,
                              body: List<MinecraftInstruction>, storeIndex: Int, loadIndex: Int,
-                             store: ScoreStore, copy: Step.Write?, target: MinecraftLocation.Score) {
+                             store: ScoreStore, copy: Step.Write?, target: MinecraftLocation.Score,
+                             isolated: (String, String?) -> Boolean) {
         val commands = body.toMutableList()
         val display = forwardDisplay(body.getOrNull(loadIndex + 1), target, store.score)
-        if (display != null && scoreUsedOnlyHere(program, target) && FrameIsolation.check(program, id)) {
+        if (display != null && scoreUsedOnlyHere(program, target) && isolated(id, null)) {
             commands[loadIndex + 1] = display
             commands.removeAt(loadIndex)
         } else commands[loadIndex] = MinecraftInstruction.ScoreOperation(target, "=", store.score)
         fun discard(start: Int, end: Int, member: String) {
             val removed = commands.subList(start, end).toList()
             commands.subList(start, end).clear()
-            if (!FrameIsolation.check(program, id, unusedMember = member)) commands.addAll(start, removed)
+            if (!isolated(id, member)) commands.addAll(start, removed)
         }
         program[id] = commands
         if (copy != null) discard(storeIndex + 1, storeIndex + 2, copy.target.fields.single())
@@ -273,12 +279,11 @@ internal object FrameValues {
 
     private fun scoreUsedOnlyHere(program: Map<String, List<MinecraftInstruction>>, score: MinecraftLocation.Score): Boolean {
         if (!temporary.matches(score.player)) return false
-        val name = Regex("""(?<![\w.+-])${Regex.escape(score.player)}(?![\w.+-])""")
         var uses = 0
         for (body in program.values) for (command in body) {
             val text = command.render()
             if ("scoreboard players list" in text || "scoreboard" in text && '*' in text) return false
-            uses += name.findAll(text).count()
+            uses += scoreWord.findAll(text).count { it.value == score.player }
             if (uses > 2) return false
         }
         return uses == 2

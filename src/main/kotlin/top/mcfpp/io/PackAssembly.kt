@@ -1,6 +1,9 @@
 package top.mcfpp.io
 
 import com.alibaba.fastjson2.JSON
+import com.alibaba.fastjson2.JSONObject
+import top.mcfpp.optimization.mir.LinkedMirProgram
+import top.mcfpp.optimization.mir.LinkedMirProgram.Resource
 import top.mcfpp.Project
 import top.mcfpp.api.resources.PackResources
 import java.nio.file.AccessDeniedException
@@ -16,32 +19,30 @@ internal object PackAssembly {
             .associate { root.relativize(it).joinToString("/") to Files.readAllBytes(it) } }
     }
 
-    fun mergeData(data: Path) {
-        val generated = read(data) + PackEntrypoints.resources().also { entries ->
-            entries.keys.forEach { require(!Files.exists(data.resolve(it))) { "Entrypoint conflicts with generated resource: $it" } }
-        }
-        val user = read(Project.config.dataPath)
-        val libraries = DatapackLinker.libraryResources()
+    fun mergeData(
+        emitted: Map<String, Resource>,
+        libraries: Map<String, Resource>,
+        user: Map<String, Resource>,
+        entrypoints: Map<String, Resource>,
+    ): Map<String, Resource> {
+        entrypoints.keys.forEach { require(it !in emitted) { "Entrypoint conflicts with generated resource: $it" } }
+        val generated = emitted + entrypoints
         val result = generated.toMutableMap()
-        user.forEach { (path, bytes) ->
+        user.forEach { (path, resource) ->
             val lower = generated[path] ?: libraries[path]
             if (lower != null && "/tags/" in path && path.endsWith(".json")) {
-                val upper = JSON.parseObject(bytes)
-                val required = JSON.parseObject(lower).getJSONArray("values").orEmpty()
-                upper["values"] = (required + upper.getJSONArray("values").orEmpty()).distinctBy(JSON::toJSONString)
-                result[path] = JSON.toJSONBytes(upper)
+                val lowerTag = (lower as Resource.Json).value as? JSONObject ?: error("Invalid inherited tag: $path")
+                val upperTag = (resource as Resource.Json).value as? JSONObject ?: error("Invalid project tag: $path")
+                result[path] = LinkedMirProgram.combineTags(lowerTag, upperTag, inheritReplacement = false)
             } else {
                 require(lower == null || path in Project.config.resourceOverrides) {
                     "Resource conflicts with compiler output: $path. Rename it or explicitly list it in resourceOverrides."
                 }
-                require(path !in PackEntrypoints.resources()) { "Cannot replace exported entrypoint: $path" }
-                result[path] = bytes
+                require(path !in entrypoints) { "Cannot replace exported entrypoint: $path" }
+                result[path] = resource
             }
         }
-        result.forEach { (relative, bytes) ->
-            val file = data.resolve(relative)
-            Files.createDirectories(file.parent); Files.write(file, bytes)
-        }
+        return result.toSortedMap()
     }
 
     fun validate(data: Path, assets: Path?) {

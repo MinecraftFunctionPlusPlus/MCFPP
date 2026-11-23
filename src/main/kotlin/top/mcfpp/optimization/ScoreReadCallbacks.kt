@@ -8,6 +8,7 @@ internal data class ScoreReadCallback(val body: String, val parameter: String, v
 internal object ScoreReadCallbacks {
     private val concreteFrameMember = Regex("""stack_frame\[\d+\]\.([\w+-]+)(?:[.\[].*)?""")
     private val scoreTemporary = Regex("temp_[0-9]+")
+    private val temporaryMention = Regex("""stack_frame\[\d+\]\.(temp_\d+)\b""")
 
     fun forward(
         functions: List<Function>, input: Map<String, List<MinecraftInstruction>>, macros: Collection<String>,
@@ -64,9 +65,8 @@ internal object ScoreReadCallbacks {
             // storage access elsewhere cannot depend on the transport being removed.
             val emitted = output.values.asSequence().flatten().filterNot { it is MinecraftInstruction.Comment }
                 .map { it.render() }.toList() + macros
-            val temporaryMention = Regex("""stack_frame\[\d+\]\.${Regex.escape(callback.temporary)}\b""")
             if (emitted.count { entryId in it } != 1 || emitted.count { callback.body in it } != 1 ||
-                emitted.sumOf { temporaryMention.findAll(it).count() } != 3) continue
+                emitted.sumOf { temporaryMention.findAll(it).count { match -> match.groupValues[1] == callback.temporary } } != 3) continue
             val slots = setOf(callback.parameter, callback.temporary)
             if (!frameSlotsUnobserved(body.filterIndexed { index, _ -> index != load.index } +
                     transfers.filter { it != transfer }.map { it.value }, slots, output)) continue
@@ -111,7 +111,7 @@ internal object ScoreReadCallbacks {
             if (instruction is MinecraftInstruction.Opaque && tokens.take(2) == listOf("return", "run") &&
                 !safe(MinecraftLowering.lower(tokens.drop(2).joinToString(" ")))) return false
             if (instruction is MinecraftInstruction.Execute && !safe(instruction.body)) return false
-            return ContextRegionFusion.calls(instruction).all { target ->
+            return tokens.zipWithNext().filter { it.first == "function" }.map { it.second }.all { target ->
                 !target.startsWith('#') && (!visited.add(target) || program[target]?.all(::safe) == true)
             }
         }

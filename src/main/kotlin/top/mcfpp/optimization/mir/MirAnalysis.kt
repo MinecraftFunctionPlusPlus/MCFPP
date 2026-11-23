@@ -17,21 +17,25 @@ internal class MirAnalysis(
     functions: Map<String, List<MirStatement>>,
     macros: Map<String, String> = emptyMap(),
     jsonResources: Map<String, String> = emptyMap(),
+    decodedResources: Map<String, LinkedMirProgram.Resource.Json> = emptyMap(),
 ) {
     private val bodies = macros.mapKeys { (id, _) ->
         if (':' in id) id else "mcfpp:dynamic/$id"
-    }.mapValues { (_, body) -> body.lineSequence().map { MirCodec.parse(it) }.toList() } +
-        functions.entries.associate { (id, body) -> StorageId.normalize(id) to body.toList() }
+    }.mapValues { (_, body) -> body.lineSequence().map { MirCodec.parse(it) }.toList() }.toMutableMap()
 
-    private val resources = jsonResources.mapValues { (_, text) -> MirJsonInspectors.parse(text) }
+    private val resources = jsonResources.mapValues { (_, text) ->
+        LinkedMirProgram.Resource.Json(MirJsonInspectors.parse(text))
+    } + decodedResources
     private val predicates = resources.entries.mapNotNull { (key, node) ->
-        predicateId(key)?.let { it to node }
+        predicateId(key)?.let { it to node.value }
     }.toMap()
 
     private class Counts {
         val scores = mutableMapOf<String, Int>()
         val fields = mutableMapOf<String, Int>()
         val functions = mutableMapOf<String, Int>()
+        val objectives = mutableMapOf<String, Int>()
+        val broadScores = mutableMapOf<String, Int>()
 
         fun score(name: String) = add(scores, name)
         fun field(name: String) = add(fields, name)
@@ -42,47 +46,110 @@ internal class MirAnalysis(
         }
     }
 
-    val instructionEffects: Map<String, List<MirEffects>>
-    val exactScoreHolderCounts: Map<String, Int>
-    val exactFrameFieldCounts: Map<String, Int>
-    val functionReferenceCounts: Map<String, Int>
-    private val callers: Map<String, Set<String>>
+    private data class Summary(val effects: MirEffects, val counts: Counts)
+    private val cache = java.util.IdentityHashMap<MirInstruction, Summary>()
+    private val counts = Counts()
+    private val indexed = mutableMapOf<String, List<MirEffects>>()
+    private val incoming = mutableMapOf<String, MutableSet<String>>()
+    val instructionEffects: Map<String, List<MirEffects>> get() = indexed
+    val exactScoreHolderCounts: Map<String, Int> get() = counts.scores
+    val exactFrameFieldCounts: Map<String, Int> get() = counts.fields
+    val functionReferenceCounts: Map<String, Int> get() = counts.functions
+    val resourceEffects: List<MirEffects>
+    private val dynamicPrefixes = mutableMapOf<String, Int>()
 
     init {
-        val counts = Counts()
-        instructionEffects = bodies.mapValues { (_, body) -> body.map { summarize(it.op, counts) } }
-        for ((key, resource) in resources) {
+        val initial = bodies.toMap() + functions.mapKeys { StorageId.normalize(it.key) }
+        bodies.clear()
+        initial.forEach { (id, body) -> replace(id, body) }
+        resourceEffects = resources.map { (key, resource) ->
+            val refs = resource.references
             val collector = Collector(counts)
-            collector.references(MirJsonInspectors.references(resource), record = true)
-            if (key.contains("/tags/function/") || key.contains("/tags/functions/")) {
-                val values = (resource as? Map<*, *>)?.get("values") as? List<*>
-                for (value in values.orEmpty()) {
-                    val id = (if (value is Map<*, *>) value["id"] else value) as? String ?: continue
-                    // A known target has already been counted in the generic resource walk.
-                    if (resourceId(id) !in bodies) resourceId(id)?.let(counts::function)
+            collector.references(refs, record = true)
+            if (key.contains("/tags/function/") || key.contains("/tags/functions/"))
+                for (target in refs.strings) if (':' !in target) resourceId(target)?.let(counts::function)
+            collector.result()
+        }
+    }
+
+    fun replace(id: String, body: List<MirStatement>?) {
+        val old = bodies.remove(id)
+        old.orEmpty().forEach { record(it, -1) }
+        indexed.remove(id).orEmpty().forEach { effect ->
+            effect.calledTargets.forEach { target ->
+                incoming[target]?.let { owners -> if (owners.remove(id) && owners.isEmpty()) incoming.remove(target) }
+            }
+        }
+        if (body != null) {
+            bodies[id] = body
+            indexed[id] = body.map {
+                record(it, 1).also { effect ->
+                    effect.calledTargets.forEach { target -> incoming.getOrPut(target) { mutableSetOf() }.add(id) }
                 }
             }
         }
-        exactScoreHolderCounts = counts.scores.toMap()
-        exactFrameFieldCounts = counts.fields.toMap()
-        functionReferenceCounts = counts.functions.toMap()
-        val incoming = bodies.keys.associateWith { mutableSetOf<String>() }
-        instructionEffects.forEach { (id, effects) ->
-            effects.forEach { effect -> effect.calledTargets.forEach { target -> incoming[target]?.add(id) } }
-        }
-        callers = incoming
     }
 
-    fun effects(op: MirInstruction): MirEffects = summarize(op, null)
+    private fun summary(op: MirInstruction): Summary = cache.getOrPut(op) {
+        val own = Counts()
+        Summary(summarize(op, own), own)
+    }
+
+    private fun record(statement: MirStatement, sign: Int): MirEffects {
+        val (effect, own) = summary(statement.op)
+        fun adjust(target: MutableMap<String, Int>, key: String, delta: Int) {
+            val total = target.getOrDefault(key, 0) + delta
+            if (total == 0) target.remove(key) else target[key] = total
+        }
+        fun merge(target: MutableMap<String, Int>, source: Map<String, Int>) {
+            source.forEach { (key, count) -> adjust(target, key, sign * count) }
+        }
+        merge(counts.scores, own.scores)
+        merge(counts.fields, own.fields)
+        merge(counts.functions, own.functions)
+        merge(counts.objectives, own.objectives)
+        merge(counts.broadScores, own.broadScores)
+        effect.dynamicCallPrefixes.forEach { adjust(dynamicPrefixes, it, sign) }
+        return effect
+    }
+
+    fun exactlyCalls(target: String, count: Int): Boolean =
+        functionReferenceCounts[target] == count && dynamicPrefixes.keys.none(target::startsWith)
+
+    fun mayCallDynamically(target: String) = dynamicPrefixes.keys.any(target::startsWith)
+
+    fun usesObjective(objective: String) = objective in counts.objectives
+
+    fun hasBroadScoreAccess(objective: String) = objective in counts.broadScores || "*" in counts.broadScores
+
+    fun directCallers(target: String): Set<String> = incoming[target].orEmpty()
+
+    fun referencesFrom(id: String): Set<String> = bodies[id].orEmpty()
+        .flatMapTo(linkedSetOf()) { summary(it.op).counts.functions.keys }
+
+    fun scoreHolderCount(id: String, holder: String): Int =
+        bodies[id].orEmpty().sumOf { summary(it.op).counts.scores.getOrDefault(holder, 0) }
+
+    fun callersOf(entries: Set<String>): Set<String> {
+        val reachable = entries.toMutableSet()
+        val pending = ArrayDeque(entries)
+        while (pending.isNotEmpty()) incoming[pending.removeFirst()].orEmpty().forEach {
+            if (reachable.add(it)) pending.add(it)
+        }
+        return reachable
+    }
+
+    fun effects(op: MirInstruction): MirEffects = summary(op).effects
 
     private fun summarize(op: MirInstruction, counts: Counts?): MirEffects =
         Collector(counts).apply { inspect(op) }.result()
 
-    fun frameObservers(storage: String): Set<String> = observers(StorageId.normalize(storage), frameOnly = false)
+    fun frameObservers(storage: String, ignore: (MirInstruction) -> Boolean = { false }): Set<String> =
+        observers(StorageId.normalize(storage), frameOnly = false, ignore = ignore)
 
     fun frameIndependentCalls(): Set<String> = bodies.keys - observers(SYSTEM_STORAGE, frameOnly = true)
 
-    private fun observers(storage: String, frameOnly: Boolean): Set<String> {
+    private fun observers(storage: String, frameOnly: Boolean, ignore: (MirInstruction) -> Boolean = { false }): Set<String> {
         val observed = mutableSetOf<String>()
         val pending = ArrayDeque<String>()
         fun mark(id: String) {
@@ -95,13 +162,15 @@ internal class MirAnalysis(
         }
         instructionEffects.forEach { (id, instructions) ->
             instructions.forEachIndexed { index, effect ->
-                val frameSetup = frameOnly && bodies.getValue(id)[index].op is MirInstruction.Frame
+                val op = bodies.getValue(id)[index].op
+                if (ignore(op)) return@forEachIndexed
+                val frameSetup = frameOnly && op is MirInstruction.Frame
                 if (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty() ||
                     effect.calledTargets.any { it !in bodies } || effect.nbtReads.any(::observes) ||
                     !frameSetup && effect.nbtWrites.any(::observes)) mark(id)
             }
         }
-        while (pending.isNotEmpty()) callers[pending.removeFirst()].orEmpty().forEach(::mark)
+        while (pending.isNotEmpty()) directCallers(pending.removeFirst()).forEach(::mark)
         return observed
     }
 
@@ -110,6 +179,9 @@ internal class MirAnalysis(
         framedTarget: String? = null,
         unusedMember: String? = null,
         checkFrameDepth: Boolean = true,
+        replacements: Map<String, List<MirStatement>> = emptyMap(),
+        allowContextModifiers: Boolean = false,
+        replacementBody: (String) -> List<MirStatement>? = { replacements[it] },
     ): Boolean {
         val requiredFrame = framedTarget?.let(StorageId::normalize)
         val trackDepth = checkFrameDepth || requiredFrame != null
@@ -132,12 +204,13 @@ internal class MirAnalysis(
             val (id, incoming) = call
             // Same-depth recursion shares a proof. Recursion opening frames can expose ancestors.
             if (incoming > 32 || id == requiredFrame && incoming == 0) return false
-            val body = bodies[id] ?: return false
+            val replacement = replacementBody(id)
+            val body = replacement ?: bodies[id] ?: return false
             val summaries = instructionEffects.getValue(id)
             var depth = incoming
             for ((index, statement) in body.withIndex()) {
                 val op = statement.op
-                val effect = summaries[index]
+                val effect = if (replacement != null) effects(op) else summaries[index]
                 if (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty()) return false
                 if (effect.nbtReads.any { !safeAccess(it, depth) }) return false
                 if (op is MirInstruction.Frame) {
@@ -148,7 +221,7 @@ internal class MirAnalysis(
                     continue
                 }
                 if (effect.nbtWrites.any { !safeAccess(it, depth) } ||
-                    !validControl(op, depth == incoming)) return false
+                    !validControl(op, depth == incoming, allowContextModifiers)) return false
                 effect.calledTargets.forEach { pending.addLast(it to depth) }
             }
             if (depth != incoming) return false
@@ -156,18 +229,18 @@ internal class MirAnalysis(
         return true
     }
 
-    private fun validControl(op: MirInstruction, balanced: Boolean): Boolean = when (op) {
+    private fun validControl(op: MirInstruction, balanced: Boolean, allowContextModifiers: Boolean): Boolean = when (op) {
         is MirInstruction.Execute -> op.clauses.all { clause ->
             when (clause) {
-                is ExecuteClause.As -> clause.target == "@s" || isUuid(clause.target)
-                is ExecuteClause.OpaqueClause -> false
+                is ExecuteClause.As -> allowContextModifiers || clause.target == "@s" || isUuid(clause.target)
+                is ExecuteClause.OpaqueClause -> allowContextModifiers && clause.tokens.firstOrNull() in contextModifiers
                 else -> true
             }
-        } && validControl(op.body, balanced)
+        } && validControl(op.body, balanced, allowContextModifiers)
         is MirInstruction.Call -> op.withClause == null && (!op.returning || balanced)
         is MirInstruction.Tellraw -> !op.returning || balanced
         is MirInstruction.Return, is MirInstruction.ReturnRun ->
-            balanced && (op !is MirInstruction.ReturnRun || validControl(op.body, balanced))
+            balanced && (op !is MirInstruction.ReturnRun || validControl(op.body, balanced, allowContextModifiers))
         is MirInstruction.Frame -> false // An execute or return may skip the matching push or pop.
         else -> true
     }
@@ -189,8 +262,15 @@ internal class MirAnalysis(
         private fun score(location: MirLocation.Score, read: Boolean, write: Boolean = false, record: Boolean = true) {
             if (read) scoreReads += location
             if (write) scoreWrites += location
-            if (location.isSelectorOrWildcard) wildcardObjectives += location.objective
-            if ("$(" in location.player || "$(" in location.objective) unknown = true
+            val dynamicObjective = "$(" in location.objective
+            val dynamicHolder = "$(" in location.player
+            if (location.isSelectorOrWildcard || dynamicObjective || dynamicHolder) {
+                val objective = if (dynamicObjective) "*" else location.objective
+                wildcardObjectives += objective
+                counts?.broadScores?.merge(objective, 1, Int::plus)
+            }
+            if (record) counts?.objectives?.merge(location.objective, 1, Int::plus)
+            if (dynamicHolder || dynamicObjective) unknown = true
             else if (record) counts?.score(location.player)
         }
 
@@ -232,7 +312,7 @@ internal class MirAnalysis(
         private fun embeddedFunction(raw: String) {
             if (counts == null) return
             val id = resourceId(raw)
-            if (id != null && id in bodies) counts.function(id)
+            if (id != null && ':' in raw) counts.function(id)
         }
 
         fun references(refs: MirJsonInspectors.References, record: Boolean) {
@@ -325,7 +405,8 @@ internal class MirAnalysis(
                 is ExecuteClause.StoreScore -> score(clause.score, read = false, write = true)
                 is ExecuteClause.StoreNbt -> nbt(clause.location, read = false, write = true)
                 is ExecuteClause.OpaqueClause -> {
-                    unknown = true
+                    if (clause.tokens.firstOrNull() !in contextModifiers ||
+                        clause.tokens.any { "$(" in it }) unknown = true
                     if (clause.tokens.firstOrNull() in setOf("if", "unless") && clause.tokens.getOrNull(1) == "function")
                         clause.tokens.getOrNull(2)?.let(::call)
                 }
@@ -335,17 +416,34 @@ internal class MirAnalysis(
 
         private fun opaque(op: MirInstruction.Opaque) {
             if (op.isMacro) {
-                val raw = op.text.trimStart().drop(1)
-                val body = MirCodec.parse(raw).op
-                if (body !is MirInstruction.Opaque || !body.isMacro) inspect(body)
+                val body = op.macroBody
+                if (body is MirInstruction.Opaque && MirCodec.tokenize(body.text).firstOrNull() == "say") return
+                if (body != null && (body !is MirInstruction.Opaque || !body.isMacro)) inspect(body)
                 unknown = true
                 return
             }
             val tokens = MirCodec.tokenize(op.text)
-            val first = tokens.firstOrNull()
-            if (first == null || first == "say") return
-            if (first == "scoreboard" && tokens.size in 5..6 &&
-                tokens[1] == "objectives" && tokens[2] == "add" && tokens[4] == "dummy") return
+            val first = tokens.firstOrNull()?.removePrefix("minecraft:")
+            if (first == null || first in frameIndependentCommands) return
+            if (first == "scoreboard") {
+                val group = tokens.getOrNull(1)
+                val action = tokens.getOrNull(2)
+                if (group == "objectives" && action in setOf("add", "remove", "modify", "setdisplay")) {
+                    val objective = tokens.getOrNull(if (action == "setdisplay") 4 else 3)
+                    if (objective != null) counts?.objectives?.merge(objective, 1, Int::plus)
+                    if (action == "add" && tokens.getOrNull(4) == "dummy") return
+                }
+                if (group == "players") {
+                    val offset = if (action == "display") 4 else 3
+                    val holder = tokens.getOrNull(offset)
+                    val objective = tokens.getOrNull(offset + 1)
+                    if (holder != null && objective != null) score(MirLocation.Score(holder, objective), read = true)
+                    if (action == "list" || holder != null && (holder == "*" || action == "reset" && objective == null)) {
+                        counts?.broadScores?.merge(objective ?: "*", 1, Int::plus)
+                        wildcardObjectives += objective ?: "*"
+                    }
+                }
+            }
             unknown = true
             if (first == "schedule") {
                 when (tokens.getOrNull(1)) {
@@ -358,6 +456,8 @@ internal class MirAnalysis(
     private companion object {
         val systemStorage = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
         val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
+        val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
+        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport")
 
         fun MirLocation.address(): MirLocation.Nbt? = when (this) {
             is MirLocation.FrameSlot -> address()

@@ -4,7 +4,8 @@ import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.project.ProjectTemplates
 import top.mcfpp.model.function.FunctionTag
-import top.mcfpp.optimization.ScoreLiteralPooling
+import top.mcfpp.optimization.mir.*
+import top.mcfpp.command.CommandTag
 import top.mcfpp.optimization.ScalarCallbackInlining
 import top.mcfpp.optimization.FoldAccumulatorScores
 import top.mcfpp.test.util.MCFPPStringTest
@@ -18,6 +19,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
+    private fun rewrite(resources: Map<String, ByteArray>, pass: (LinkedMirProgram) -> Unit): Map<String, ByteArray> {
+        val program = LinkedMirProgram.fromBytes(resources)
+        pass(program)
+        return resources.mapNotNull { (path, before) ->
+            val bytes = program.resource(path)?.encode() ?: return@mapNotNull null
+            if (bytes.contentEquals(before)) null else path to bytes
+        }.toMap()
+    }
+
     @Test fun linkingMergesLifecycleTagsAndHonorsAnExplicitReplacement() {
         val path = "minecraft/tags/function/load.json"
         val library = mapOf(path to "{\"values\":[\"lib:initialize\"]}".toByteArray())
@@ -54,8 +64,16 @@ class DatapackExperienceTest {
                 val index = path.substringAfterLast('_').substringBefore('.')
                 "$definition\nscoreboard players operation value mcfpp_default %= temp_$index mcfpp_default\n"
             }).mapValues { it.value.toByteArray() }
-        val assignments = definitions.mapValues { (_, definition) -> setOf(definition) }
-        fun replacements(input: Map<String, ByteArray>) = ScoreLiteralPooling.replacements(input, assignments, "demo:load")
+        fun replacements(input: Map<String, ByteArray>) = rewrite(input) { program ->
+            for ((path, definition) in definitions) {
+                val id = LinkedMirProgram.functionId(path)!!
+                program.replace(id, program.bodies.getValue(id).map { statement ->
+                    if (MirCodec.render(statement) == definition) statement.copy(tags = setOf(CommandTag.SCORE_LITERAL_ASSIGNMENT))
+                    else statement
+                })
+            }
+            MirScoreLiteralPooling.run(program, program.ids, "demo:load")
+        }
 
         val pooled = replacements(resources)
         assertEquals("scoreboard objectives add mcfpp_const dummy\nscoreboard players set #2 mcfpp_const 2\nsay started\n",
@@ -78,23 +96,29 @@ class DatapackExperienceTest {
         val predicate = "execute store success score $holder mcfpp_boolean if score value mcfpp_default matches 0\n"
         val resources = mapOf(loop to "function $target\n$tail", callback to "${predicate}return 0\n")
             .mapValues { (_, text) -> text.toByteArray() }
-        fun optimize(input: Map<String, ByteArray>) = ScalarCallbackInlining.run(input, mapOf(target to callback), setOf(loop))
+        fun optimize(input: Map<String, ByteArray>): Pair<Set<String>, Map<String, ByteArray>> {
+            lateinit var result: ScalarCallbackInlining.Result
+            val replacements = rewrite(input) {
+                result = ScalarCallbackInlining.run(it, setOf(target), setOf(LinkedMirProgram.functionId(loop)!!))
+            }
+            return result.omitted.mapTo(hashSetOf(), LinkedMirProgram::functionPath) to replacements
+        }
 
         val result = optimize(resources)
-        assertEquals(setOf(callback), result.omitted)
-        assertEquals(predicate + tail, result.replacements.getValue(loop).decodeToString())
+        assertEquals(setOf(callback), result.first)
+        assertEquals(predicate + tail, result.second.getValue(loop).decodeToString())
 
         val other = "demo/function/other.mcfunction"
         val branch = "execute if score $holder mcfpp_boolean matches 1 run say even\n"
         val sequence = resources + (loop to "function $target\n$branch$tail".toByteArray())
         assertEquals("execute if score value mcfpp_default matches 0 run say even\n$tail",
-            optimize(sequence).replacements.getValue(loop).decodeToString())
+            optimize(sequence).second.getValue(loop).decodeToString())
         assertEquals("$predicate$branch$tail", optimize(sequence +
-            (other to "scoreboard players get $holder mcfpp_boolean\n".toByteArray())).replacements.getValue(loop).decodeToString())
+            (other to "scoreboard players get $holder mcfpp_boolean\n".toByteArray())).second.getValue(loop).decodeToString())
 
-        assertTrue(optimize(resources + (other to "function $target\n".toByteArray())).omitted.isEmpty())
-        assertTrue(optimize(resources + (other to "\$function demo:lambda_\$(suffix)\n".toByteArray())).omitted.isEmpty())
-        assertTrue(optimize(resources + (loop to "execute store result score out scores run function $target\n$tail".toByteArray())).omitted.isEmpty())
+        assertTrue(optimize(resources + (other to "function $target\n".toByteArray())).first.isEmpty())
+        assertTrue(optimize(resources + (other to "\$function demo:lambda_\$(suffix)\n".toByteArray())).first.isEmpty())
+        assertTrue(optimize(resources + (loop to "execute store result score out scores run function $target\n$tail".toByteArray())).first.isEmpty())
     }
 
     @Test fun keepsAnIntegerFoldInScoreStorageAndReturnsTheInitialValueWhenEmpty() {
@@ -115,7 +139,9 @@ class DatapackExperienceTest {
                 "execute store result $frame.accumulator int 1 run scoreboard players get $returned",
                 "data remove $frame.temp_1[0]", "return run function demo:loop_header_1")
         ).mapValues { (_, lines) -> lines.joinToString("\n", postfix = "\n").toByteArray() }
-        fun optimize(input: Map<String, ByteArray>) = FoldAccumulatorScores.replacements(input, setOf(wrapper), setOf(loop))
+        fun optimize(input: Map<String, ByteArray>) = rewrite(input) {
+            FoldAccumulatorScores.run(it, setOf(LinkedMirProgram.functionId(wrapper)!!), setOf(LinkedMirProgram.functionId(loop)!!))
+        }
         val folded = optimize(resources)
         val loopBody = folded.getValue(loop).decodeToString()
         assertTrue("scoreboard players operation $carry += element mcfpp_default" in loopBody)

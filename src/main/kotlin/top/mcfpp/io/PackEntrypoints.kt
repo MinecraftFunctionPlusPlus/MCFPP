@@ -9,6 +9,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.ExtensionFunction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.MCFPPPrivateType
+import top.mcfpp.optimization.mir.LinkedMirProgram
 import top.mcfpp.util.LogProcessor
 
 /** Export through the ordinary call convention, including frame setup and cleanup. */
@@ -50,7 +51,7 @@ internal object PackEntrypoints {
         }
     }
 
-    fun resources(): Map<String, ByteArray> = wrappers.mapKeys { (id, _) ->
-        "${id.substringBefore(':')}/function/${id.substringAfter(':')}.mcfunction"
-    }.mapValues { (_, function) -> function.cmdStr.toByteArray() }
+    fun mirResources(lowering: LinkedMirProgram.Lowering) = wrappers
+        .mapKeys { (id, _) -> LinkedMirProgram.functionPath(id) }
+        .mapValues { (_, function) -> lowering.function(function) }
 }

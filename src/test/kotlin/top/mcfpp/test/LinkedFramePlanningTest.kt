@@ -3,6 +3,7 @@ package top.mcfpp.test
 import com.alibaba.fastjson2.JSON
 import top.mcfpp.model.function.Function
 import top.mcfpp.optimization.*
+import top.mcfpp.optimization.mir.*
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -10,6 +11,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LinkedFramePlanningTest {
+    private fun planFrames(resources: Map<String, ByteArray>, writable: Set<String>,
+                           functions: List<Function>, config: OptimizationConfig): Map<String, ByteArray> {
+        val program = LinkedMirProgram.fromBytes(resources)
+        MirFramePlanning.link(program, writable.mapNotNull(LinkedMirProgram::functionId).toSet(), functions, config)
+        return writable.mapNotNull { path ->
+            val after = program.resource(path)!!.encode()
+            if (after.contentEquals(resources.getValue(path))) null else path to after
+        }.toMap()
+    }
+
     @Test fun compactsPlainTextAtDisplayAndRetainsStyledOrLiveComponents() {
         val styled = """tellraw @a [{text:"sum="},{text:"15",color:"green"}]"""
         val live = """tellraw @a {text:"sum=",extra:[{score:{name:"sum",objective:"out"}}]}"""
@@ -79,7 +90,7 @@ class LinkedFramePlanningTest {
                 return 1
             """.trimIndent(),
         ).mapValues { it.value.encodeToByteArray() }
-        val replacement = LinkedFramePlanning.replacements(resources, resources.keys, emptyList(), OptimizationConfig())
+        val replacement = planFrames(resources, resources.keys, emptyList(), OptimizationConfig())
             .getValue(main).decodeToString()
         assertContains(replacement, "stack_frame[0].output set value 7\n" +
             "data modify storage mcfpp:system stack_frame[0].output set from storage mcfpp:system stack_frame[0].input.amount")
@@ -166,7 +177,7 @@ class LinkedFramePlanningTest {
         val path = "demo/function/main.mcfunction"
         val resources = (helpers.mapKeys { "demo/function/${it.key}.mcfunction" } + (path to main))
             .mapValues { it.value.encodeToByteArray() }
-        val output = resources + LinkedFramePlanning.replacements(resources, resources.keys, emptyList(), config)
+        val output = resources + planFrames(resources, resources.keys, emptyList(), config)
         return output.getValue(path).decodeToString().lineSequence().filter(String::isNotBlank).map(MinecraftLowering::lower).toList()
     }
 
@@ -195,13 +206,13 @@ class LinkedFramePlanningTest {
             """.trimIndent(),
         ).mapValues { it.value.encodeToByteArray() }
         val config = OptimizationConfig(disabledPasses = setOf(PassIds.CONSTANTS))
-        val output = LinkedFramePlanning.replacements(resources, resources.keys, emptyList(), config).getValue(main).decodeToString()
+        val output = planFrames(resources, resources.keys, emptyList(), config).getValue(main).decodeToString()
         assertContains(output, "run data get storage mcfpp:system stack_frame[0].input.left 1")
         assertContains(output, "run data get storage mcfpp:system stack_frame[0].input.right 1")
         assertContains(output, "execute store result storage mcfpp:system stack_frame[0].sum.value int 1 run scoreboard players get left out")
         assertFalse("function demo:sum" in output || "temp_1" in output || "temp_2" in output)
         val noInline = config.copy(disabledPasses = config.disabledPasses + PassIds.INLINE)
-        val retained = resources + LinkedFramePlanning.replacements(resources, resources.keys, emptyList(), noInline)
+        val retained = resources + planFrames(resources, resources.keys, emptyList(), noInline)
         assertContains(retained.getValue(main).decodeToString(), "function demo:sum")
     }
 
@@ -232,7 +243,7 @@ class LinkedFramePlanningTest {
             """.trimIndent(),
         ).mapValues { it.value.encodeToByteArray() }
         val writable = if (writableFactory) resources.keys else setOf(main)
-        val output = resources + LinkedFramePlanning.replacements(resources, writable, emptyList(), OptimizationConfig())
+        val output = resources + planFrames(resources, writable, emptyList(), OptimizationConfig())
         return output.getValue(main).decodeToString()
     }
 
@@ -240,7 +251,7 @@ class LinkedFramePlanningTest {
         val main = "demo/function/main.mcfunction"
         val entry = "demo/function/entry.mcfunction"
         val callback = Function("entry", "demo", null).apply {
-            nbtReadCallback = NbtReadCallback("demo:callback", "value", "temp_1", MinecraftLocation.Nbt("storage", "in:values", "number"))
+            nbtReadCallback = NbtReadCallback("demo:callback", "value", "temp_1", MirLocation.Nbt(MirLocation.NbtTarget.Storage("in:values"), NbtPathParser.parse("number")!!))
         }
         val resources = mapOf(
             main to """
@@ -272,7 +283,7 @@ class LinkedFramePlanningTest {
                 data modify storage mcfpp:frames "demo:half".return set from storage mcfpp:frames "demo:half".value
             """.trimIndent(),
         ).mapValues { it.value.encodeToByteArray() }
-        val output = resources + LinkedFramePlanning.replacements(resources, setOf(main, entry), listOf(callback), OptimizationConfig())
+        val output = resources + planFrames(resources, setOf(main, entry), listOf(callback), OptimizationConfig())
         return output.getValue(main).decodeToString() to output.getValue(entry).decodeToString()
     }
 }

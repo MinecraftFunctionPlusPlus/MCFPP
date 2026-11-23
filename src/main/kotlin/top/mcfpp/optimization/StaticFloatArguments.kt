@@ -1,29 +1,26 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.optimization.mir.*
+
 /** Send a private callback's one-use float directly to its callee's parameter. */
 internal object StaticFloatArguments {
     private val floatCompute = listOf("set", "compute", "default", "float")
 
-    fun replacements(resources: Map<String, ByteArray>, callbacks: Set<String>,
-                     floatParameters: Map<String, Set<String>>): Map<String, ByteArray> {
-        if (callbacks.isEmpty() || floatParameters.isEmpty()) return emptyMap()
-        val text = resources.filterKeys { it.endsWith(".mcfunction") || it.endsWith(".json") }
-            .mapValues { (_, bytes) -> bytes.decodeToString() }
-        val bodies = text.filterKeys { "/function/" in it && it.endsWith(".mcfunction") }.mapKeys { (path, _) ->
-            path.substringBefore("/function/") + ":" + path.substringAfter("/function/").removeSuffix(".mcfunction")
-        }.mapValues { (_, code) -> code.trimEnd().lines().map(MinecraftLowering::lower) }.toMutableMap()
-        val references = LinkedFunctionReferences(text)
+    fun run(program: LinkedMirProgram, callbacks: Set<String>, floatParameters: Map<String, Set<String>>) {
+        if (callbacks.isEmpty() || floatParameters.isEmpty()) return
+        val bodies = program.legacyBodies()
+        val analysis = program.analysis
         val parents = mutableMapOf<String, String>()
         for ((parent, body) in bodies) for (command in body) {
             val call = command as? MinecraftInstruction.Call ?: continue
             if (!call.returning && call.arguments.isEmpty() && call.target in callbacks) parents[call.target] = parent
         }
 
-        return buildMap {
+        run {
             for (id in callbacks) {
                 val original = bodies[id] ?: continue
                 val parent = parents[id] ?: continue
-                if (!references.exactly(id, 1)) continue
+                if (!analysis.exactlyCalls(id, 1)) continue
                 val body = original.toMutableList()
                 var index = 3
                 while (index < body.size) {
@@ -32,20 +29,19 @@ internal object StaticFloatArguments {
                         val rewritten = body.toMutableList()
                         rewritten.removeAt(index - 3)
                         rewritten[index - 2] = argument.write
-                        bodies[id] = rewritten
                         // The caller opens and closes the frame, and all transitively called
                         // functions must leave the removed slot unobserved.
-                        if (FrameIsolation.check(bodies, parent, framedTarget = id, unusedMember = argument.member)) {
+                        if (analysis.checkFrameIsolation(parent, framedTarget = id, unusedMember = argument.member,
+                                replacements = mapOf(id to program.legacy.raiseAll(rewritten)))) {
                             body.clear()
                             body.addAll(rewritten)
                             continue
                         }
-                        bodies[id] = body.toList()
                     }
                     index++
                 }
                 if (body != original) {
-                    put(ScalarCallbackInlining.functionPath(id), body.joinToString("\n") { it.render() }.encodeToByteArray())
+                    program.replace(id, program.legacy.raiseAll(body))
                 }
             }
         }
@@ -68,11 +64,17 @@ internal object StaticFloatArguments {
             slot.path.removePrefix("${frame.path}.") !in fields || copy.operation != "modify") return null
         val producer = body[index - 3] as? MinecraftInstruction.Data ?: return null
         val local = producer.target as? MinecraftLocation.FrameSlot ?: return null
-        if (local.frame != 0 || !FrameStorageAccess.namedMember.matches(local.path) ||
+        val member = NbtPathParser.parse(local.path.removePrefix("."))?.fixedFieldChain()?.singleOrNull() ?: return null
+        if (local.frame != 0 ||
             copy.suffix != listOf("set", "from") + MinecraftLowering.tokens(local.render()) ||
             producer.operation != "modify" || producer.suffix.size != 5 || producer.suffix.take(4) != floatCompute ||
-            !FrameIsolation.readsOutsideStorage(producer.suffix.last(), frame.target)) return null
+            !independentProvider(producer.suffix.last(), frame.target)) return null
 
-        return Argument(local.path.drop(1).removeSurrounding("\""), producer.copy(target = slot))
+        return Argument(member, producer.copy(target = slot))
+    }
+    private fun independentProvider(expression: String, storage: String): Boolean {
+        val node = MirJsonInspectors.parse(expression)
+        return MirJsonInspectors.isContextFreeProvider(node) &&
+            MirJsonInspectors.references(node).storage.none { it.target == MirLocation.NbtTarget.Storage(storage) }
     }
 }
