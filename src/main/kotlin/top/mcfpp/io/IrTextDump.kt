@@ -24,7 +24,7 @@ internal object IrTextDump {
                 else append(render(ir, names).prependIndent("  ")).appendLine()
                 function.optimizedIR?.let { appendLine("  optimized CFG {"); appendLine(render(it, names).prependIndent("    ")); appendLine("  }") }
                 appendLine("  calling-convention ${if (function.optimizedScalar) "score-registers" else if (function.optimizedStaticFrame != null) "static-nbt" else "stack-frame"}")
-                function.minecraftIR?.filterIsInstance<top.mcfpp.optimization.MinecraftInstruction.Opaque>()?.forEach {
+                function.mirBody?.mapNotNull { it.op as? top.mcfpp.optimization.mir.MirInstruction.Opaque }?.forEach {
                     appendLine("  opaque ${it.text}")
                 }
                 if (function.optimizationTrace.isNotEmpty()) appendLine(function.optimizationTrace.prependIndent("  "))

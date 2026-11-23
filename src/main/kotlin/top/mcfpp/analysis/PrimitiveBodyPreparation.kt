@@ -255,7 +255,9 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
     if (specializations.any { it.function.declarationId !in prepared })
         throw PrimitiveUnsupported(Fallback.GENERIC_CALL, context)
     val collectionFunctions = preparedBodies.collections.functions().filter { it.declarationId in reachable }
-    if (collectionFunctions.any { it.declarationId !in prepared }) throw PrimitiveUnsupported(Fallback.LAMBDA_CALL, context)
+    if (collectionFunctions.any { it.declarationId !in prepared } ||
+        preparedBodies.collections.unpreparedTargets(reachable, graph))
+        throw PrimitiveUnsupported(Fallback.LAMBDA_CALL, context)
     val entries = prepared.filterKeys { it in reachable }.values.toList()
     if (entries.any { entry -> entry.lowering.staticTargets.keys.any {
             it !in graph && entry.lowering.calls[it] !is NativeFunction

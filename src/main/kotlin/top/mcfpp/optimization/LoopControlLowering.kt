@@ -20,7 +20,7 @@ internal object LoopReturns {
             if ('\n' in line || '\r' in line) return null
             if (command is Comment || line.isEmpty() || line.startsWith('#')) continue
             if (exit != null || command.isMacro || !canMove(line, bodyId)) return null
-            val tokens = MinecraftLowering.tokens(line)
+            val tokens = top.mcfpp.optimization.mir.MirCodec.tokenize(line)
             if (tokens == normalExit) exit = index
             else if (hasReturn(tokens)) return null
         }
@@ -62,7 +62,7 @@ internal object LoopReturns {
                 if (command is Comment) continue
                 if (command.isMacro) return null
                 for (line in command.toString().lineSequence()) {
-                    val tokens = MinecraftLowering.tokens(line)
+                    val tokens = top.mcfpp.optimization.mir.MirCodec.tokenize(line)
                     val head = tokens.firstOrNull() ?: continue
                     if (head.startsWith('$')) return null
                     val offset = when (head) {

@@ -273,7 +273,14 @@ object FlowAnalysis {
                     if (!instruction.operation.query && !writable(MapFacts.resolve(state, instruction.receiver), instruction.declaration, true)) continue
                     val source = instruction.argument?.let(::snapshot)
                     val argument = instruction.argument?.let(::value)
-                    if (instruction.operation.search) {
+                    if (instruction.operation == ListOperation.SIZE) {
+                        val type = top.mcfpp.type.MCFPPBaseType.Int.typeId
+                        val known = state.length(instruction.receiver.place)?.takeIf { foldIntrinsics }
+                            ?.let { ValueKnowledge.Constant(CompilerValue.Integral(it.toLong())) }
+                        val fact = ValueFacts(TypeKnowledge.Exact(type), known ?: ValueKnowledge.Unknown)
+                        values[instruction.result!!] = fact
+                        instruction.resultPlace?.let { state.write(it, fact); origins[instruction.result] = it }
+                    } else if (instruction.operation.search) {
                         val found = ListFacts.find(state, instruction, argument!!)
                         if (instruction.operation == ListOperation.REMOVE) {
                             if (found != -1) ListFacts.edit(state, instruction.copy(operation = ListOperation.REMOVE_AT,

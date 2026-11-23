@@ -2,8 +2,6 @@ package top.mcfpp.test
 
 import top.mcfpp.command.CommandTag
 import top.mcfpp.optimization.CommandCostModel
-import top.mcfpp.optimization.MinecraftCostEstimator
-import top.mcfpp.optimization.MinecraftLowering
 import top.mcfpp.optimization.mir.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -226,8 +224,9 @@ class MirCodecAndNbtPathTest {
         )
         val model = CommandCostModel()
         val estimator = MirCostEstimator(model)
-        assertEquals(MinecraftCostEstimator(model).cost(commands.map(MinecraftLowering::lower)),
-            estimator.cost(commands.map { MirCodec.parse(it).op }), 1e-9)
+        val macroCost = model.storage + model.macroBase + commands[3].length * model.macroCharacter + model.macroArgument
+        val mixedCost = model.command + model.playerNbt + model.storage + macroCost + 3 * model.macroFunctionCommand
+        assertEquals(mixedCost, estimator.cost(commands.map { MirCodec.parse(it).op }), 1e-9)
         assertEquals(model.entityNbt, estimator.cost(MirCodec.parse("data get block ~ ~ ~ Items[0]").op))
     }
 

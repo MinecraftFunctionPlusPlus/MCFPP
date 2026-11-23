@@ -121,23 +121,29 @@ class LinkedFramePlanningTest {
         """.trimIndent()
         val pop = "data remove storage mcfpp:system stack_frame[0]"
         val output = linked("$commands\n$pop", config, mapOf("optional" to optional))
-        val sum = output.filterIsInstance<MinecraftInstruction.ScoreOperation>().single { it.operation == "+=" }
-        val print = output.single { it.render().startsWith("tellraw ") }
-        val score = JSON.parseObject(MinecraftLowering.tokens(print.render()).last()).getJSONObject("score")
-        assertEquals(sum.target, MinecraftLocation.Score(score.getString("name"), score.getString("objective")))
-        assertFalse(output.any { ".reward" in it.render() || "set value 7" in it.render() }, output.toString())
-        assertEquals(2, output.filterIsInstance<MinecraftInstruction.Execute>().count { it.loadsStorageScore() })
+        val sum = output.filterIsInstance<MirInstruction.ScoreOp>().single { it.op == "+=" }
+        val print = output.filterIsInstance<MirInstruction.Tellraw>().single()
+        val score = JSON.parseObject(print.payload).getJSONObject("score")
+        assertEquals(sum.target, MirLocation.Score(score.getString("name"), score.getString("objective")))
+        assertFalse(output.map(MirCodec::render).any { ".reward" in it || "set value 7" in it }, output.toString())
+        assertEquals(2, output.filterIsInstance<MirInstruction.Execute>().count {
+            val store = it.clauses.singleOrNull() as? ExecuteClause.StoreScore
+            val load = it.body as? MirInstruction.DataGet
+            store?.kind == StoreKind.RESULT && !store.score.isSelectorOrWildcard &&
+                load?.target?.nbtAddress()?.target is MirLocation.NbtTarget.Storage
+        })
 
         val observed = linked("$commands\ndata get storage mcfpp:system stack_frame[0].reward.amount\n$pop", config,
             mapOf("optional" to optional))
-        assertTrue(observed.any { it.render().startsWith("execute store result storage") && ".reward.amount" in it.render() })
-        assertEquals(print, observed.single { it.render().startsWith("tellraw ") })
+        assertTrue(observed.map(MirCodec::render).any { it.startsWith("execute store result storage") && ".reward.amount" in it })
+        assertEquals(print, observed.filterIsInstance<MirInstruction.Tellraw>().single())
 
         val noControl = config.copy(disabledPasses = config.disabledPasses + PassIds.CONTROL)
         val retained = linked("$commands\n$pop", noControl, mapOf("optional" to optional))
-        val seed = retained.filterIsInstance<MinecraftInstruction.Data>().single { it.suffix == listOf("set", "value", "7") }
-        assertTrue(retained.filterIsInstance<MinecraftInstruction.Data>().any {
-            it.target == seed.target && it.suffix.lastOrNull()?.endsWith(".reward.amount") == true
+        val writes = retained.filterIsInstance<MirInstruction.DataModify>().filter { it.mode == DataModifyMode.SET }
+        val seed = writes.single { it.source == DataSource.Value("7") }
+        assertTrue(writes.any {
+            it.target == seed.target && (it.source as? DataSource.From)?.location?.render()?.endsWith(".reward.amount") == true
         })
     }
 
@@ -163,7 +169,7 @@ class LinkedFramePlanningTest {
             execute if score flag out matches 0 run return 0
             data modify $frame.item set value {amount:1}
         """.trimIndent()
-        val output = linked(source, helpers = mapOf("rewrite" to rewrite)).map(MinecraftInstruction::render)
+        val output = linked(source, helpers = mapOf("rewrite" to rewrite)).map(MirCodec::render)
         assertContains(output, "say present")
         assertFalse(output.any { "say wrong" in it })
         assertContains(output, "say joined")
@@ -172,13 +178,35 @@ class LinkedFramePlanningTest {
         assertContains(output, "say deleted")
     }
 
+    @Test fun failedDataConditionPreservesItsPrecedingStore() {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val store = "execute store success score s obj if data $frame.missing run say unreachable"
+        val storeNbt = "execute store result $frame.stored int 1 if data $frame.missing run say unreachable"
+        val source = """
+            data modify storage mcfpp:system stack_frame prepend value {stored:{previous:1}}
+            scoreboard players set s obj 1
+            $store
+            execute if score s obj matches 1 run say wrong
+            execute if score s obj matches 0 run say cleared
+            $storeNbt
+            execute if data $frame.stored.previous run say previous
+            data remove $frame
+        """.trimIndent().lines().map(MirCodec::parse)
+        val output = MirStorageFacts(emptyMap(), "demo:main").simplify(source).map(MirCodec::render)
+        assertContains(output, store)
+        assertContains(output, storeNbt)
+        assertContains(output, "say cleared")
+        assertFalse(output.any { "say wrong" in it })
+        assertFalse("say previous" in output)
+    }
+
     private fun linked(main: String, config: OptimizationConfig = OptimizationConfig(),
-                       helpers: Map<String, String> = emptyMap()): List<MinecraftInstruction> {
+                       helpers: Map<String, String> = emptyMap()): List<MirInstruction> {
         val path = "demo/function/main.mcfunction"
         val resources = (helpers.mapKeys { "demo/function/${it.key}.mcfunction" } + (path to main))
             .mapValues { it.value.encodeToByteArray() }
         val output = resources + planFrames(resources, resources.keys, emptyList(), config)
-        return output.getValue(path).decodeToString().lineSequence().filter(String::isNotBlank).map(MinecraftLowering::lower).toList()
+        return output.getValue(path).decodeToString().lineSequence().filter(String::isNotBlank).map { MirCodec.parse(it).op }.toList()
     }
 
     @Test fun inlinesRuntimeScoreComputationWithoutConstantPropagation() {

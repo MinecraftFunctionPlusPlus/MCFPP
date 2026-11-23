@@ -260,15 +260,15 @@ class OptimizationPipelineTest {
         } finally { Project.config = previous }
     }
     @Test fun commandCostsIncludeNbtKindsAndMacroFunctionSurcharge() {
-        val estimator = MinecraftCostEstimator(CommandCostModel())
-        assertEquals(1.0, estimator.cost(MinecraftLowering.lower("scoreboard players set x values 2")))
-        assertEquals(10.0, estimator.cost(MinecraftLowering.lower("data get storage test:values x")))
-        assertEquals(60.0, estimator.cost(MinecraftLowering.lower("data get entity @e[limit=1] Health")))
-        assertEquals(150.0, estimator.cost(MinecraftLowering.lower("data get entity @p Health")))
-        assertEquals(1.0, estimator.cost(MinecraftLowering.lower("execute if entity @p run say hello")))
-        assertEquals(150.0, estimator.cost(MinecraftLowering.lower("execute store result entity @p Health float 1 run scoreboard players get health values")))
-        val ordinary = MinecraftLowering.lower("say hello")
-        val macro = MinecraftLowering.lower("\$say \$(message)")
+        val estimator = MirCostEstimator(CommandCostModel())
+        assertEquals(1.0, estimator.cost(MirCodec.parse("scoreboard players set x values 2").op))
+        assertEquals(10.0, estimator.cost(MirCodec.parse("data get storage test:values x").op))
+        assertEquals(60.0, estimator.cost(MirCodec.parse("data get entity @e[limit=1] Health").op))
+        assertEquals(150.0, estimator.cost(MirCodec.parse("data get entity @p Health").op))
+        assertEquals(1.0, estimator.cost(MirCodec.parse("execute if entity @p run say hello").op))
+        assertEquals(150.0, estimator.cost(MirCodec.parse("execute store result entity @p Health float 1 run scoreboard players get health values").op))
+        val ordinary = MirCodec.parse("say hello").op
+        val macro = MirCodec.parse("\$say \$(message)").op
         assertEquals(estimator.cost(macro) + 2.0, estimator.cost(listOf(ordinary, macro)))
         val typed = top.mcfpp.analysis.TypedIR(0, listOf(top.mcfpp.analysis.BasicBlock(0,
             listOf(top.mcfpp.analysis.Instruction.RawCommand("say hello"),

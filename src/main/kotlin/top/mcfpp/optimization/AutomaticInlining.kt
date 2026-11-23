@@ -23,12 +23,16 @@ internal class AutomaticInlining(
     private val moduleSize by lazy { graph.values.sumOf(::size) }
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val prepared = mutableMapOf<SymbolId, TypedIR>()
+        val listTraversals = mutableMapOf<SymbolId, Boolean>()
         fun eligible(body: TypedIR) = body.blocks.none { block -> block.instructions.any {
             it is Instruction.RawCommand && it.effect == Effect.Unknown || it.isContextBoundary() ||
                 it is EntityAddress && it.target is EntityOperand.Borrow || it is Instruction.Call && it.borrowedArguments.isNotEmpty()
         } }
         fun optimize(input: TypedIR, localContext: PassContext): TypedIR {
             var current = input
+            val opaqueCommands = input.blocks.any { block -> block.instructions.any {
+                it is Instruction.RawCommand && it.effect == Effect.Unknown
+            } }
             // Inlining is optional. Bound each prepared body by the original input/module size
             // so a shared call DAG cannot turn preparation itself into exponential code growth.
             val budget = moduleSize + size(input)
@@ -44,6 +48,15 @@ internal class AutomaticInlining(
                     } ?: continue
                 val callee = graph[call.declaration] ?: continue
                 if (call.provisional || call.receiver != null || call.declaration in analysis.recursive || !eligible(callee)) continue
+                // Raw commands can observe the caller's frame. Complete private list
+                // traversals before resuming that frame, releasing their function depth.
+                if (opaqueCommands && listTraversals.getOrPut(call.declaration) {
+                        callee.blocks.any { block ->
+                            val test = block.terminator as? Terminator.PresenceBranch
+                            test?.source?.path?.singleOrNull() == PathSegment.Index(0) &&
+                                callee.declarations[test.source.root]?.compilerTemporary == true
+                        }
+                    }) continue
                 val body = prepared.getOrPut(call.declaration) {
                     val initial = FlowFacts().apply { callee.parameters.forEach { parameter ->
                         val type = callee.declarations.getValue(parameter).declaredType

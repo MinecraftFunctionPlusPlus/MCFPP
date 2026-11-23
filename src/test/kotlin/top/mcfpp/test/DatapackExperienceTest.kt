@@ -1,13 +1,14 @@
 package top.mcfpp.test
 
+import top.mcfpp.Project
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.project.ProjectTemplates
 import top.mcfpp.model.function.FunctionTag
 import top.mcfpp.optimization.mir.*
 import top.mcfpp.command.CommandTag
-import top.mcfpp.optimization.ScalarCallbackInlining
-import top.mcfpp.optimization.FoldAccumulatorScores
+import top.mcfpp.analysis.Instruction
+import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import java.io.PrintWriter
@@ -87,73 +88,84 @@ class DatapackExperienceTest {
         assertTrue(replacements(resources + (observer to "scoreboard players reset #2".toByteArray())).isEmpty())
     }
 
-    @Test fun inlinesOnlyScoreCallbacksWithOneUnconditionalCallInTheLinkedPack() {
-        val loop = "demo/function/loop_header_1.mcfunction"
-        val callback = "demo/function/lambda_2_int.mcfunction"
-        val target = "demo:lambda_2_int"
-        val tail = "return run function demo:loop_header_1\n"
-        val holder = "lambda_2.return.a"
-        val predicate = "execute store success score $holder mcfpp_boolean if score value mcfpp_default matches 0\n"
-        val resources = mapOf(loop to "function $target\n$tail", callback to "${predicate}return 0\n")
-            .mapValues { (_, text) -> text.toByteArray() }
-        fun optimize(input: Map<String, ByteArray>): Pair<Set<String>, Map<String, ByteArray>> {
-            lateinit var result: ScalarCallbackInlining.Result
-            val replacements = rewrite(input) {
-                result = ScalarCallbackInlining.run(it, setOf(target), setOf(LinkedMirProgram.functionId(loop)!!))
-            }
-            return result.omitted.mapTo(hashSetOf(), LinkedMirProgram::functionPath) to replacements
+    @Test fun inlinesTheCollectionPredicateAndRetainsExplicitCommandReferences() {
+        MCFPPStringTest.readFromString("""
+            func even(value: int): bool { return value % 2 == 0; }
+            func select(values: list<int>): list<int> { return values.filter(even); }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val callback = functions.single { it.identifier == "even" }
+        val traversal = functions.single { it.identifier.startsWith("collection_filter_") }
+        assertTrue(traversal.typedIR!!.blocks.any { block ->
+            block.instructions.any { it is Instruction.Call && it.declaration == callback.declarationId }
+        })
+        assertFalse(traversal.optimizedIR!!.blocks.any { block ->
+            block.instructions.any { it is Instruction.Call && it.declaration == callback.declarationId }
+        })
+        val bodies = functions.filter { it.mirBody != null }.associate { it.namespaceID.toString() to it.mirBody!! }
+        val select = functions.single { it.identifier == "select" }.namespaceID.toString()
+        val target = callback.namespaceID.toString()
+        val analysis = MirAnalysis(bodies)
+        assertEquals(0, analysis.functionReferenceCounts.getOrDefault(target, 0))
+        assertTrue(bodies.filterKeys { it != target }.values.flatten().map { it.op }.any { it is MirInstruction.Execute &&
+            it.clauses.any { clause -> clause is ExecuteClause.IfScoreMatches && clause.range == "0" } })
+        assertTrue(bodies.filterKeys { it != target }.values.flatten().any {
+            (it.op as? MirInstruction.ScoreOp)?.op == "%="
+        })
+
+        val entry = LinkedMirProgram.functionPath(select)
+        val referenced = LinkedMirProgram.functionPath(target)
+        val observer = "default.test/function/observer.mcfunction"
+        val resources = bodies.mapKeys { LinkedMirProgram.functionPath(it.key) }
+            .mapValues { LinkedMirProgram.Resource.FunctionBody(it.value, true) }
+        for (command in listOf("function $target", "\$function ${target.substringBefore(':')}:even\$(suffix)",
+            "execute store result score out scores run function $target", "scoreboard players get observer scores")) {
+            val program = LinkedMirProgram.fromResources(resources + (observer to LinkedMirProgram.parseBody(command)))
+            val plan = program.resolve(mapOf(entry to "entry", observer to "observer"))
+            assertEquals(command != "scoreboard players get observer scores", referenced in plan.retained)
+            assertEquals(command, (program.resource(observer) as LinkedMirProgram.Resource.FunctionBody).render())
         }
-
-        val result = optimize(resources)
-        assertEquals(setOf(callback), result.first)
-        assertEquals(predicate + tail, result.second.getValue(loop).decodeToString())
-
-        val other = "demo/function/other.mcfunction"
-        val branch = "execute if score $holder mcfpp_boolean matches 1 run say even\n"
-        val sequence = resources + (loop to "function $target\n$branch$tail".toByteArray())
-        assertEquals("execute if score value mcfpp_default matches 0 run say even\n$tail",
-            optimize(sequence).second.getValue(loop).decodeToString())
-        assertEquals("$predicate$branch$tail", optimize(sequence +
-            (other to "scoreboard players get $holder mcfpp_boolean\n".toByteArray())).second.getValue(loop).decodeToString())
-
-        assertTrue(optimize(resources + (other to "function $target\n".toByteArray())).first.isEmpty())
-        assertTrue(optimize(resources + (other to "\$function demo:lambda_\$(suffix)\n".toByteArray())).first.isEmpty())
-        assertTrue(optimize(resources + (loop to "execute store result score out scores run function $target\n$tail".toByteArray())).first.isEmpty())
     }
 
     @Test fun keepsAnIntegerFoldInScoreStorageAndReturnsTheInitialValueWhenEmpty() {
-        val wrapper = "demo/function/fold.mcfunction"
-        val loop = "demo/function/loop_header_1.mcfunction"
-        val frame = "storage mcfpp:system stack_frame[0]"
-        val carry = "callback.total mcfpp_default"
-        val returned = "callback.return mcfpp_default"
-        val resources = mapOf(
-            wrapper to listOf("data modify $frame.accumulator set from $frame.initial", "data modify $frame.temp_1 set from $frame.source",
-                "function demo:loop_header_1", "data modify $frame.return set from $frame.accumulator", "return 1"),
-            loop to listOf("execute unless data $frame.temp_1[0] run return 0",
-                "execute store result score $carry run data get $frame.accumulator 1",
-                "execute store result score element mcfpp_default run data get $frame.temp_1[0] 1",
-                "scoreboard players operation temp_2 mcfpp_default = $carry",
-                "scoreboard players operation $returned = temp_2 mcfpp_default",
-                "scoreboard players operation $returned += element mcfpp_default",
-                "execute store result $frame.accumulator int 1 run scoreboard players get $returned",
-                "data remove $frame.temp_1[0]", "return run function demo:loop_header_1")
-        ).mapValues { (_, lines) -> lines.joinToString("\n", postfix = "\n").toByteArray() }
-        fun optimize(input: Map<String, ByteArray>) = rewrite(input) {
-            FoldAccumulatorScores.run(it, setOf(LinkedMirProgram.functionId(wrapper)!!), setOf(LinkedMirProgram.functionId(loop)!!))
+        MCFPPStringTest.readFromString("""
+            func total(values: list<int>, initial: int): int {
+                return values.fold(initial) { accumulator, element -> accumulator + element };
+            }
+            func main() {
+                external empty: list<int> = [];
+                external entries: list<int> = [2, 3];
+                var a = total(empty, 7);
+                var b = total(entries, 7);
+                /data modify storage demo:results empty set from storage mcfpp:system stack_frame[0].a
+                /data modify storage demo:results populated set from storage mcfpp:system stack_frame[0].b
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val fold = functions.single { it.identifier.startsWith("collection_fold_") }
+        val ir = fold.optimizedIR!!
+        val accumulator = ir.declarations.values.single { it.name == "accumulator" }
+        assertTrue(ir.blocks.any { block -> block.instructions.any {
+            it is Instruction.Write && it.place.root == accumulator.id
+        } })
+        val bodies = functions.filter { it.mirBody != null }.associate { it.namespaceID.toString() to it.mirBody!! }
+        val loops = bodies.filterValues { body -> body.any {
+            val op = it.op as? MirInstruction.ScoreOp
+            op?.op == "+=" && "accumulator" in op.target.player
+        } }
+        assertTrue(loops.isNotEmpty())
+        val accesses = MirAnalysis(loops).instructionEffects.values.flatten().flatMap { it.nbtReads + it.nbtWrites }
+        assertFalse(accesses.any { location ->
+            location.nbtAddress()?.path?.segments?.any { it is NbtSegment.Field && "accumulator" in it.name } == true
+        })
+        val commands = bodies.mapValues { (_, body) -> body.map(MirCodec::render) } +
+            top.mcfpp.Project.macroFunction.map { (name, body) -> "mcfpp:dynamic/$name" to body.lines() }
+        val runtime = ScoreCommandExecutor(listOf("function default.test:main"), commands)
+        for ((field, expected) in listOf("empty" to 7, "populated" to 12)) {
+            assertEquals(expected, (runtime.readNbt("demo:results", field) as top.mcfpp.nbt.tags.primitive.IntTag).value)
         }
-        val folded = optimize(resources)
-        val loopBody = folded.getValue(loop).decodeToString()
-        assertTrue("scoreboard players operation $carry += element mcfpp_default" in loopBody)
-        assertFalse(".accumulator" in loopBody || "temp_2" in loopBody)
-        val functions = mapOf("demo:fold" to folded.getValue(wrapper).decodeToString().lines(), "demo:loop_header_1" to loopBody.lines())
-        for ((source, expected) in listOf("[]" to 7, "[2,3]" to 12)) {
-            val runtime = ScoreCommandExecutor(listOf("data modify storage mcfpp:system stack_frame prepend value {}",
-                "data modify $frame.initial set value 7", "data modify $frame.source set value $source", "function demo:fold"), functions)
-            assertEquals(expected, (runtime.readNbt("mcfpp:system", "stack_frame[0].return") as top.mcfpp.nbt.tags.primitive.IntTag).value)
-        }
-        val additionalCaller = "demo/function/other.mcfunction" to "function demo:loop_header_1\n".toByteArray()
-        assertTrue(optimize(resources + additionalCaller).isEmpty())
     }
 
     @Test fun helloBuildProducesOneSmallPackAndReadablePipelineDumps() {

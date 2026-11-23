@@ -440,7 +440,8 @@ internal object ClosedCallEvaluator {
         private fun callsFrom(function: Function): Set<String> = emittedCalls.getOrPut(function) {
             function.commands.mapNotNullTo(hashSetOf()) { command ->
                 charge()
-                (MinecraftLowering.lower(command.toString()) as? MinecraftInstruction.Call)?.target
+                (top.mcfpp.optimization.mir.MirCodec.parse(command.toString()).op as?
+                    top.mcfpp.optimization.mir.MirInstruction.Call)?.target
             }
         }
 

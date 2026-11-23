@@ -105,6 +105,7 @@ internal class PrimitiveLowering(
     val exportedSymbols = mutableListOf<Symbol>()
     var depth = 0
     val loops = ArrayDeque<Pair<Int, Int>>()
+    val borrowedListElements = mutableMapOf<SymbolId, Location>()
     val runtimeResults = hashSetOf<Int>()
     val runtimeSymbols = hashSetOf<SymbolId>()
     val initialFacts = FlowFacts()
@@ -390,6 +391,7 @@ internal class PrimitiveLowering(
     internal fun read(symbol: Symbol, site: ParserRuleContext? = null): ValueRef {
         closedEntityLocals[symbol.id]?.let { return it }
         if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL, site)
+        borrowedListElements[symbol.id]?.let { return read(it, symbol.declaredType, site) }
         return read(location(symbol), symbol.declaredType, site).also { value ->
             val result = (value as ValueRef.Result).instruction
             accessDeclarations[result] = symbol

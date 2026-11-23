@@ -8,19 +8,14 @@ import top.mcfpp.command.Comment
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.NoStackFunction
-import top.mcfpp.optimization.FoldAccumulatorScores
-import top.mcfpp.optimization.MinecraftInstruction
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
-import top.mcfpp.optimization.ScalarCallbackInlining
 import top.mcfpp.type.MCFPPBaseType
 import java.util.IdentityHashMap
 
 /** The compiler and pack linker share this representation for commands and resource references. */
 internal class LinkedMirProgram private constructor(
     resources: Map<String, Resource>,
-    val legacy: MirLegacyBridge,
 ) {
     sealed interface Resource {
         fun encode(): ByteArray
@@ -50,7 +45,6 @@ internal class LinkedMirProgram private constructor(
         private val macros = mutableMapOf<String, Resource.FunctionBody>()
         private val resources = mutableMapOf<String, MutableList<Pair<ByteArray, Resource>>>()
         private val json = mutableMapOf<String, Resource.Json>()
-        val legacy = MirLegacyBridge()
 
         fun lower(command: Command): MirStatement {
             val text = command.analyze()
@@ -132,12 +126,6 @@ internal class LinkedMirProgram private constructor(
 
     fun resource(path: String): Resource? = files[path]
 
-    fun legacyBodies(): Map<String, List<MinecraftInstruction>> = bodies.mapValues { (_, body) -> legacy.lowerAll(body) }
-
-    fun updateLegacy(bodies: Map<String, List<MinecraftInstruction>>) {
-        bodies.forEach { (id, body) -> replace(id, legacy.raiseAll(body)) }
-    }
-
     /** Keep the historically conservative resource edges, including custom resource payloads. */
     fun resolve(roots: Map<String, String>): DatapackLinker.Plan {
         val byId = files.keys.groupBy(::resourceId)
@@ -173,30 +161,15 @@ internal class LinkedMirProgram private constructor(
         functions: List<Function>,
         load: String?,
         config: OptimizationConfig,
-    ): Set<String> {
+    ) {
         if (load in writable && config.enabled(PassIds.COPIES)) MirScoreLiteralPooling.run(this, writable, load!!)
         val local = writable.intersect(localFunctions)
-        val inlined = if (config.enabled(PassIds.INLINE, 2)) {
-            val callbacks = functions.filter { it.optimizedScalar && it.isDerivedImplementation }
-                .map { it.namespaceID.toString() }.filter { it in local }.toSet()
-            val loops = functions.filterIsInstance<NoStackFunction>().filter { it.identifier.startsWith("loop_header_") }
-                .map { it.namespaceID.toString() }.filter { it in local }.toSet()
-            ScalarCallbackInlining.run(this, callbacks, loops)
-        } else ScalarCallbackInlining.Result()
-        val remaining = writable - inlined.omitted
-        if (inlined.changed.isNotEmpty() && config.enabled(PassIds.COPIES)) {
-            val wrappers = functions.asSequence().filter {
-                it.isCollectionHelper && it.actualCallBody && it.identifier.startsWith("list_fold_") &&
-                    it.returnType == MCFPPBaseType.Int
-            }.map { it.namespaceID.toString() }.filter { it in remaining }.toSet()
-            FoldAccumulatorScores.run(this, wrappers, inlined.changed)
-        }
         if (FloatProviders.enabled && config.enabled(PassIds.COPIES) && config.enabled(PassIds.PROVIDERS)) {
             val callbacks = mutableSetOf<String>()
             val parameters = mutableMapOf<String, Set<String>>()
             for (function in functions) {
                 val id = function.namespaceID.toString()
-                if (id !in local || id !in remaining) continue
+                if (id !in local) continue
                 if (function.isDerivedImplementation && function.identifier.startsWith("lambda_")) callbacks.add(id)
                 if (function.optimizedStaticFrame != null) {
                     val fields = function.normalParams.filter { it.type == MCFPPBaseType.Float }.mapTo(hashSetOf()) { it.identifier }
@@ -205,8 +178,7 @@ internal class LinkedMirProgram private constructor(
             }
             MirCopyPropagationFloat.forwardStaticFloatArguments(this, callbacks, parameters)
         }
-        if (config.enabled(PassIds.COMMANDS)) MirFramePlanning.link(this, remaining, functions, config)
-        return inlined.omitted.mapTo(linkedSetOf(), ::functionPath)
+        if (config.enabled(PassIds.COMMANDS)) MirFramePlanning.link(this, writable, functions, config)
     }
 
     companion object {
@@ -244,13 +216,12 @@ internal class LinkedMirProgram private constructor(
             else -> Resource.Binary(bytes)
         }
 
-        fun fromResources(resources: Map<String, Resource>, legacy: MirLegacyBridge = MirLegacyBridge()) =
-            LinkedMirProgram(resources, legacy)
+        fun fromResources(resources: Map<String, Resource>) = LinkedMirProgram(resources)
 
         fun fromBytes(resources: Map<String, ByteArray>) = fromResources(resources.mapValues { (path, bytes) -> decode(path, bytes) })
 
-        fun fromBodies(bodies: Map<String, List<MirStatement>>, legacy: MirLegacyBridge = MirLegacyBridge()) =
-            fromResources(bodies.mapKeys { functionPath(it.key) }.mapValues { Resource.FunctionBody(it.value, true) }, legacy)
+        fun fromBodies(bodies: Map<String, List<MirStatement>>) =
+            fromResources(bodies.mapKeys { functionPath(it.key) }.mapValues { Resource.FunctionBody(it.value, true) })
 
         fun merge(lower: Resource?, upper: Resource): Resource {
             val upperTag = (upper as? Resource.Json)?.value as? JSONObject ?: return upper

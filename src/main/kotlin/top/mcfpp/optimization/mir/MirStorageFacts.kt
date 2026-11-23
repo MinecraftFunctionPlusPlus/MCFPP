@@ -211,9 +211,11 @@ internal class MirStorageFacts(
         if (facts == null || statement.op is MirInstruction.Opaque && "$(" in statement.op.text) return statement
         val execute = statement.op as? MirInstruction.Execute ?: return statement
         val test = condition(execute.clauses, facts) ?: return statement
-        if (test.value == false) return statement.takeIf { it.tags.isNotEmpty() }
+        if (test.value == false) return statement.takeIf { test.size > 1 || it.tags.isNotEmpty() }
         if (test.value == true) {
             val conditionIndex = test.size - 1
+            if (execute.body == MirInstruction.ConditionResult && conditionIndex == execute.clauses.lastIndex)
+                return statement
             val rest = execute.clauses.filterIndexed { index, _ -> index != conditionIndex }
             val replacement = if (rest.isEmpty()) execute.body else execute.copy(clauses = rest)
             return statement.copy(op = replacement)
@@ -278,13 +280,21 @@ internal class MirStorageFacts(
     private fun execute(command: MirInstruction.Execute, facts: Facts): Flow {
         val test = condition(command.clauses, facts)
         if (test != null) {
-            if (test.value == false) return Flow(facts)
             val conditionIndex = test.size - 1
+            fun failed(): Facts = command.clauses.take(conditionIndex).fold(test.refine(facts, false)) { state, clause ->
+                when (clause) {
+                    is ExecuteClause.StoreScore -> state.score(clause.score, false)
+                    is ExecuteClause.StoreNbt -> address(clause.location)?.let { state.forget(it.root.target) }
+                        ?: state.unknownEffects()
+                    else -> state
+                }
+            }
+            if (test.value == false) return Flow(failed())
             val remaining = command.clauses.filterIndexed { index, _ -> index != conditionIndex }
             val branch = if (remaining.isEmpty()) command.body else command.copy(clauses = remaining)
             val selected = transfer(branch, test.refine(facts, true))
             return if (test.value == true) selected
-            else Flow(join(selected.next, test.refine(facts, false)), selected.returned)
+            else Flow(join(selected.next, failed()), selected.returned)
         }
         val inner = transfer(command.body, facts)
         var next = inner.next

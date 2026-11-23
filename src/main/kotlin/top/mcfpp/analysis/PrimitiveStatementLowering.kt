@@ -44,6 +44,28 @@ internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
     }
 }
 
+private fun PrimitiveLowering.writeTextStyle(target: Parser.VarWithSelectorContext,
+                                             assignment: Parser.StatementExpressionContext): Boolean {
+    if (assignment.assignmentOperator().text != "=") return false
+    val selector = target.selector().singleOrNull()?.takeIf { it.SAFE_DOT() == null && it.EXCL().isEmpty() }
+        ?.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return false
+    val style = TextStyle.named(selector.Identifier().text) ?: return false
+    val root = target.jvmAccessExpression().propertyOperator().takeIf { it.propertyOperatorExpression().isEmpty() }
+        ?.primary()?.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return false
+    val text = MCFPPBaseType.JsonText
+    val symbol = visible[root.Identifier().text]?.takeIf { it.declaredType == text.typeId } ?: return false
+    val builder = text.instanceData.scope.getFunctionCandidates(style.key)
+        .filterIsInstance<top.mcfpp.model.function.NativeFunction>().singleOrNull {
+            it.javaMethod.declaringClass == top.mcfpp.mni.JsonTextData::class.java &&
+                it.normalParams.singleOrNull()?.type == style.type
+        } ?: unsupported(Fallback.MEMBER_ACCESS, selector)
+    val receiver = read(symbol, root)
+    val value = assignmentValue(assignment, location(symbol), style.type.typeId, style.key)
+    val result = emitCall(selector, builder, listOf(value), text, Effect.ReadsRuntime, receiver = receiver)
+    write(symbol, result)
+    return true
+}
+
 private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
     if (current.terminator != null) current = newBlock() // Check unreachable source too.
     context.ifStatement()?.let { conditional(it); return }
@@ -155,6 +177,7 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
             return
         }
         if (writeOptionalField(target, assignment)) return
+        if (writeTextStyle(target, assignment)) return
         if (receiver != null) {
             val selected = receiverSelection(target)
             if (selected != null) {
@@ -199,7 +222,7 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
 }
 
 private fun PrimitiveLowering.rawLoopControl(text: List<String>, arguments: List<ValueRef>, site: Parser.OrgCommandContext): Boolean {
-    val tokens = top.mcfpp.optimization.MinecraftLowering.tokens(text.joinToString(""))
+    val tokens = top.mcfpp.optimization.mir.MirCodec.tokenize(text.joinToString(""))
     if (!top.mcfpp.optimization.LoopReturns.hasReturn(tokens)) return false
     if (arguments.isNotEmpty() ||
         top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)

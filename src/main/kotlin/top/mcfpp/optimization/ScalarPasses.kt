@@ -119,9 +119,7 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
 
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val instructions = ir.blocks.flatMap { it.instructions }
-        if (instructions.none { it is Instruction.Call } || instructions.any {
-                it is Instruction.RawCommand && it.effect == Effect.Unknown
-            }) return ir
+        if (instructions.none { it is Instruction.Call }) return ir
 
         val observed = hashSetOf<SymbolId>()
         val collect = object : IRTransform() {
@@ -135,7 +133,7 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
         val valueFacts by lazy { context.flow(ir).values.entries.associate { it.key.second to it.value } }
         return substituteBlocks(ir) { instruction ->
             val call = instruction as? Instruction.Call ?: return@substituteBlocks null
-            if (call.result == null || call.provisional ||
+            if (call.result == null || call.provisional || call.receiverDestination != null ||
                 call.resultPlace?.root in observed) return@substituteBlocks null
             val type = call.returnType ?: return@substituteBlocks null
             val text = type == MCFPPBaseType.JsonText.typeId
@@ -152,20 +150,23 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
                 else -> null
             }
             val inputs = call.arguments.map { known(it) ?: return@substituteBlocks null }
+            val receiverValue = call.receiver?.let { known(it) ?: return@substituteBlocks null }
             val callee = context.module[call.declaration]
             val result = if (callee != null) {
                 if (call.effect != Effect.Pure && !(text && call.effect == Effect.ReadsRuntime)) return@substituteBlocks null
-                val receiver = call.receiver?.let { argument ->
+                val receiver = receiverValue?.let { value ->
                     val root = callee.externalRoots.singleOrNull() ?: return@substituteBlocks null
-                    val value = known(argument) ?: return@substituteBlocks null
                     root to value
                 }
                 evaluator.evaluate(call.declaration, inputs, type, receiver)
             } else {
-                if (call.receiver != null) return@substituteBlocks null
                 val function = (if (target == null) available[call.declaration] else target(call.declaration))
                     ?: return@substituteBlocks null
-                ClosedCallEvaluator.foldKnown(function, inputs)
+                if (function is top.mcfpp.model.function.NativeFunction)
+                    evaluator.evaluateNative(call, inputs, receiverValue)
+                else if (receiverValue == null && call.effect == Effect.Pure)
+                    ClosedCallEvaluator.foldKnown(function, inputs)
+                else null
             }
             result?.let { ValueRef.Constant(type, it) }
         }

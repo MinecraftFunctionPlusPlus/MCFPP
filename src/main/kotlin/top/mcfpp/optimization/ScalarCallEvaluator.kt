@@ -33,6 +33,15 @@ internal class ScalarCallEvaluator(
                  receiver: Pair<SymbolId, CompilerValue>? = null): CompilerValue? =
         Evaluation().invoke(declaration, arguments, type, receiver)
 
+    fun evaluateNative(call: Instruction.Call, arguments: List<CompilerValue>, receiver: CompilerValue?): CompilerValue? {
+        if (call.effect != Effect.Pure && call.effect != Effect.ReadsRuntime ||
+            call.nativeReadonly.isNotEmpty() || call.borrowedArguments.isNotEmpty() ||
+            call.receiverDestination != null) return null
+        val method = nativeMethods.getOrPut(call.declaration) { (target(call.declaration) as? NativeFunction)?.javaMethod }
+            ?: return null
+        return StandardTextOperations.foldKnown(method, receiver, arguments)
+    }
+
     private fun supported(type: TypeId) = type == int || type == bool || type == float && floats
     private val listTypes = setOf(TypeId.Builtin("list"), TypeId.Builtin("ImmutableList"))
     private fun list(type: TypeId) = (type as? TypeId.Applied)?.constructor in listTypes
@@ -169,6 +178,10 @@ internal class ScalarCallEvaluator(
                             val owner = local(instruction.receiver.place)?.takeIf(::interpretable) ?: return null
                             if (instruction.receiver != Location(Place(owner.id)) || owner.declaredType != instruction.type) return null
                             val current = (locals[owner.id] as? CompilerValue.Typed)?.payload as? CompilerValue.Sequence ?: return null
+                            if (instruction.operation == ListOperation.SIZE) {
+                                results[instruction.result!!] = CompilerValue.Integral(current.elements.size.toLong())
+                                continue
+                            }
                             val updated = when (instruction.operation) {
                                 ListOperation.APPEND -> current.elements + (instruction.argument?.let(::value) ?: return null)
                                 ListOperation.REMOVE_AT -> {
@@ -198,19 +211,16 @@ internal class ScalarCallEvaluator(
                         is Instruction.Call -> {
                             if (instruction.provisional || instruction.result == null) return null
                             val returnType = instruction.returnType ?: return null
-                            if (instruction.effect != Effect.Pure &&
-                                !(returnType == text && instruction.effect == Effect.ReadsRuntime)) return null
                             val arguments = instruction.arguments.map { value(it) ?: return null }
                             val receiverValue = instruction.receiver?.let { value(it) ?: return null }
                             val callee = resolve(instruction.declaration)
-                            val result = if (returnType == text && callee == null && instruction.nativeReadonly.isEmpty()) {
-                                val method = nativeMethods.getOrPut(instruction.declaration) {
-                                    (target(instruction.declaration) as? NativeFunction)?.javaMethod
-                                } ?: return null
-                                StandardTextOperations.foldKnown(method, receiverValue, arguments) ?: return null
+                            val result = if (callee == null) {
+                                evaluateNative(instruction, arguments, receiverValue) ?: return null
                             } else {
+                                if (instruction.receiverDestination != null || instruction.effect != Effect.Pure &&
+                                    !(returnType == text && instruction.effect == Effect.ReadsRuntime)) return null
                                 val receiver = receiverValue?.let { input ->
-                                    (callee?.externalRoots?.singleOrNull() ?: return null) to input
+                                    (callee.externalRoots.singleOrNull() ?: return null) to input
                                 }
                                 invoke(instruction.declaration, arguments, returnType, receiver) ?: return null
                             }

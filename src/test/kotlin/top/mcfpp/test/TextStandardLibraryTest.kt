@@ -257,6 +257,37 @@ class TextStandardLibraryTest {
         assertTrue("function default.test:label" in dynamic || "set string storage" in dynamic, dynamic)
     }
 
+    @Test fun foldsConstantTextComponentsAndEventsAcrossAnUnrelatedRawCommand() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func label(): text {
+                var styled = Text.keybind("key.jump").font("minecraft:uniform").insertion("inserted");
+                styled.bold = true;
+                var translation = Text.translatable("demo.greeting", [Text.of(styled.bold)], "fallback");
+                return Text.join([styled.openUrl("https://example.com"), translation.copyToClipboard("copied"),
+                    Text.score("player", "objective").changePage(2),
+                    Text.nbtStorage("demo:storage", "value", false)], Text.of(" | "));
+            }
+            func main() {
+                /scoreboard objectives add showcase dummy
+                print(label());
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val mir = assertNotNull(main.mirBody)
+        val output = mir.map { it.op }.filterIsInstance<top.mcfpp.optimization.mir.MirInstruction.Tellraw>().single()
+        assertTrue(listOf("key.jump", "minecraft:uniform", "inserted", "true", "demo.greeting", "fallback",
+            "https://example.com", "copied", "objective", "change_page", "demo:storage", " | ").all { it in output.payload },
+            buildString {
+                appendLine(output.payload)
+                val label = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("label").single()
+                label.optimizedIR?.let { appendLine(top.mcfpp.io.IrTextDump.render(it)) }
+                label.typedCallTargets.values.forEach { appendLine("${it.namespaceID} typed=${it.typedIR != null} ${it.runtimeEffect}") }
+            })
+        assertTrue(mir.none { (it.op as? top.mcfpp.optimization.mir.MirInstruction.Call)?.target?.startsWith("default.test:label") == true })
+    }
+
     @Test fun invalidJsonColorsAndDynamicParsingHaveSourceDiagnostics() {
         for (body in listOf("Text.fromJson(\"{oops\");", "Text.of(\"x\").color(\"#12\");", "Text.of(\"x\").changePage(0);",
             "Text.fromJson(\"{\\\"text\\\":\\\"x\\\",\\\"bold\\\":1}\");")) {

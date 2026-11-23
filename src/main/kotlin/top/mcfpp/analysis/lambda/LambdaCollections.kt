@@ -26,15 +26,28 @@ internal object LambdaCollections {
     data class Parameter(val name: String, val type: MCFPPType)
     data class Plan(val result: MCFPPType, val parameters: List<Parameter>, val body: String,
                     val helperResult: MCFPPType = result, val writeBack: Boolean = false)
-    private val lists = BuiltinCollectionMember.entries.map { it.memberName }.toSet() +
+    internal val listMembers = BuiltinCollectionMember.entries.map { it.memberName }.toSet() +
         setOf("foreach", "forEach", "forEachIndexed", "mapIndexed", "flatMap",
         "filterNot", "onEach", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "firstOrElse", "lastOrElse",
         "getOrElse", "tryFirst", "sum", "sumOf", "takeWhile", "dropWhile", "take", "drop", "slice", "reversed", "distinct", "toList", "toImmutableList")
     private val scopes = setOf("let", "also")
     private val bounds = setOf("coerceIn", "coerceAtLeast", "coerceAtMost")
     private val maps = setOf("getOrElse", "getOrPut", "values", "entries")
-    private val names = lists + scopes + bounds + maps + setOf("toIntOrElse", "get", "set")
+    private val names = listMembers + scopes + bounds + maps + setOf("toIntOrElse", "get", "set")
     private val privateListTraversal = Regex("list_(?:filter|map|fold)_[0-9]+-call-.*")
+
+    fun inlineLambda(node: ParserRuleContext): P.InlineLambdaContext? = when (node) {
+        is P.InlineLambdaContext -> node
+        is P.BucketExpressionContext -> node.expression()?.let(::inlineLambda)
+        else -> (node.children?.singleOrNull() as? ParserRuleContext)?.let(::inlineLambda)
+    }
+
+    fun functionReference(node: ParserRuleContext): String? {
+        var reference: org.antlr.v4.runtime.tree.ParseTree = node
+        while (reference !is P.PrimaryContext && reference.childCount == 1) reference = reference.getChild(0)
+        return (reference as? P.PrimaryContext)?.`var`()?.varWithSuffix()
+            ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text
+    }
 
     /** The generated traversal only changes its frame when the callback has no external writes. */
     fun frameLocalEffect(target: Function, arguments: Map<String, Var<*>>): Effect? {
@@ -62,7 +75,7 @@ internal object LambdaCollections {
         name in scopes -> type != MCFPPPrivateType.Void
         name in bounds -> type == MCFPPBaseType.Int || type == MCFPPBaseType.Float
         name == "toIntOrElse" -> type == MCFPPBaseType.String
-        type is MCFPPListType || type is MCFPPImmutableListType -> name in lists
+        type is MCFPPListType || type is MCFPPImmutableListType -> name in listMembers
         type is MCFPPMapType -> name in maps
         else -> false
     }
@@ -101,13 +114,9 @@ internal object LambdaCollections {
         }
         fun callback(index: Int, key: String, inputs: List<MCFPPType>, output: MCFPPType? = null): MCFPPType {
             val node = call.arguments[index]
-            val lambda = node as? P.InlineLambdaContext ?: (node as? P.ExpressionContext)?.primary()?.inlineLambda()
+            val lambda = inlineLambda(node)
             var target = output?.let { MCFPPFunctionType(inputs, it) }
-            var referenceNode: org.antlr.v4.runtime.tree.ParseTree = node
-            while (referenceNode !is P.PrimaryContext && referenceNode.childCount == 1)
-                referenceNode = referenceNode.getChild(0)
-            val reference = (referenceNode as? P.PrimaryContext)?.`var`()?.varWithSuffix()
-                ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text
+            val reference = functionReference(node)
             if (target != null && reference != null) {
                 val signatures = (environment.symbolTypes[reference] as? MCFPPFunctionType)?.let(::listOf)
                     ?: environment.functions(reference).mapNotNull { LambdaBinding.functionType(it) }

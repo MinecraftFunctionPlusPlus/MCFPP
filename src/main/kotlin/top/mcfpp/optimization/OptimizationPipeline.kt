@@ -184,8 +184,7 @@ internal object OptimizationPipeline {
         val program = LinkedMirProgram.fromResources(buildMap {
             functions.forEach { put(LinkedMirProgram.functionPath(it.namespaceID.toString()), lowering.function(it)) }
             macros.forEach { (name, id) -> put(LinkedMirProgram.functionPath(id), lowering.macro(Project.macroFunction.getValue(name))) }
-        }, lowering.legacy)
-        val legacy = lowering.legacy
+        })
         if (dead && cleanup) MirDeadReferenceDescriptors.run(program)
         if (hasResults) {
             val analysis = program.analysis
@@ -230,21 +229,15 @@ internal object OptimizationPipeline {
             SchedulerRuntime.current.nativeTickBody() else null
         if (scheduler != null) MirFramePlanning.elideScheduler(program, scheduler)
         val nativeText = TargetCapabilities.forVersion(Project.config.version)?.heterogeneousLists == true
-        val textCalls = if (commands && canEvaluateConstantCalls(config) && nativeText) {
-            val builders = functions.filter { it.returnType == MCFPPBaseType.JsonText && it.backendValid != false }
-                .mapTo(hashSetOf()) { it.namespaceID.toString() }
-            LiteralTextCalls(program.legacyBodies(), builders)
-        } else null
         for (function in functions) {
             val id = function.namespaceID.toString()
-            val body = program.bodies[id] ?: continue
-            if (textCalls != null) program.replace(id, legacy.raiseAll(textCalls.run(legacy.lowerAll(body))))
+            if (id !in program.bodies) continue
             if (cleanup && frames) MirFramePlanning.planEntry(program, id, dead && !function.hasRequiredFrameStorage(),
                 nativeText && commands && config.enabled(PassIds.CONSTANTS) && top.mcfpp.CompileSettings.foldIRConstants)
             if (commands) MirDeadStoreAndLoad.run(program, setOf(id))
             val planned = program.bodies.getValue(id)
             val output = if (commands && !debug) MirFramePlanning.seedLiterals(planned) else planned
-            function.minecraftIR = legacy.lowerAll(output)
+            function.mirBody = output
             if (!debug) {
                 function.commands.clear()
                 output.forEach { function.commands.add(lowering.publish(it)) }
@@ -299,7 +292,7 @@ internal class TypedMinecraftCost(
         .filter { it.size > 1 || it.single() in calls[it.single()].orEmpty() }.flatten().toSet()
 
     override fun cost(ir: TypedIR, model: CommandCostModel): Double {
-        val estimator = MinecraftCostEstimator(model)
+        val estimator = MirCostEstimator(model)
         val completed = hashMapOf<SymbolId, Double>()
         lateinit var estimate: (TypedIR) -> Double
         estimate = { body ->
@@ -308,7 +301,7 @@ internal class TypedMinecraftCost(
             } }
             fun ordinary(weight: Double = model.command, count: Int = 1) =
                 count * (weight + if (macroFunction) model.macroFunctionCommand else 0.0)
-            fun command(text: String) = estimator.cost(MinecraftLowering.lower(text)) +
+            fun command(text: String) = estimator.cost(MirCodec.parse(text).op) +
                 if (macroFunction && !text.trimStart().startsWith('$')) model.macroFunctionCommand else 0.0
             fun instruction(i: Instruction): Double = when (i) {
             is Instruction.Declare, is SourceMark -> 0.0

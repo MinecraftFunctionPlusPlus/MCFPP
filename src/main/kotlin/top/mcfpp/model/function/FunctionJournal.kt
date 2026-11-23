@@ -52,7 +52,7 @@ internal fun Function.captureFunctionState(
         save(this::ast), save(this::bodyHandle), save(this::bodyCompiled), save(this::bodyBeingCompiled), save(this::runtimeEffect),
         save(this::context), save(this::typedIR), save(this::typedCallTargets), save(this::optimizedIR),
         save(this::backendValid), save(this::optimizedScalar), save(this::optimizedRegisters),
-        save(this::optimizedStaticFrame), save(this::optimizationTrace), save(this::minecraftIR), save(this::pendingBackend), save(this::isFinal), save(this::document),
+        save(this::optimizedStaticFrame), save(this::optimizationTrace), save(this::mirBody), save(this::pendingBackend), save(this::isFinal), save(this::document),
         save(this::isOverride), save(this::superFunction), save(rawOwnerType),
         save(this::constructedReceiver), save(this::actualCallBody), save(this::initializesReceiver), save(boundReceiver),
         save(this::accessorField), save(this::boundReadonlyNames),

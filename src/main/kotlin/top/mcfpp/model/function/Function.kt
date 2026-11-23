@@ -172,7 +172,7 @@ open class Function : Member, FieldContainer, WithDocument {
     @Transient var optimizedRegisters: Boolean = false
     @Transient var optimizedStaticFrame: String? = null
     @Transient var optimizationTrace: String = ""
-    @Transient var minecraftIR: List<top.mcfpp.optimization.MinecraftInstruction>? = null
+    @Transient internal var mirBody: List<top.mcfpp.optimization.mir.MirStatement>? = null
     @Transient internal var pendingBackend: (() -> Unit)? = null
 
     @Transient

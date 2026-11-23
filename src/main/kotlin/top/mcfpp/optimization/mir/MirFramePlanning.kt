@@ -3,7 +3,14 @@ package top.mcfpp.optimization.mir
 import top.mcfpp.model.function.Function
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
-import top.mcfpp.optimization.hasRequiredFrameStorage
+
+/** A source declaration can require its runtime location even when no generated command reads it. */
+internal fun Function.hasRequiredFrameStorage(): Boolean = scope.vars.values.any { value ->
+    val binding = value.storageBinding ?: return@any false
+    val requiresStorage = value.symbol?.forceRuntime == true || binding.data.declarations[binding.place]?.forceRuntime == true
+    requiresStorage && binding.data.layoutAt(binding.place) is top.mcfpp.analysis.StorageLayout.Nbt &&
+        binding.path.toCommandPart().analyze().startsWith("storage mcfpp:system stack_frame[0].")
+}
 
 internal data class NbtReadCallback(
     val body: String,

@@ -44,6 +44,26 @@ sealed interface MirLocation {
 
 internal const val SYSTEM_STORAGE = "mcfpp:system"
 
+internal fun MirLocation.nbtAddress(): MirLocation.Nbt? = when (this) {
+    is MirLocation.FrameSlot -> address()
+    is MirLocation.Nbt -> this
+    is MirLocation.Score -> null
+}
+
+internal fun MirLocation.frameSlot(): MirLocation.FrameSlot? {
+    if (this is MirLocation.FrameSlot) return this
+    val address = nbtAddress() ?: return null
+    if (address.target != MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)) return null
+    val (depth, tail) = address.path.asFrameSlot() ?: return null
+    return MirLocation.FrameSlot(depth, tail)
+}
+
+internal fun frameMember(frame: Int, field: String) =
+    MirLocation.FrameSlot(frame, NbtPath(segments = listOf(NbtSegment.Field(field))))
+
+internal fun String.isSimpleNbtField() = isNotEmpty() && all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" }
+internal fun String.isTemporaryHolder() = startsWith("temp_") && length > 5 && drop(5).all { it in '0'..'9' }
+
 /** Private callback metadata for forwarding a fixed scoreboard read. */
 internal data class ScoreReadCallback(val body: String, val parameter: String, val temporary: String)
 

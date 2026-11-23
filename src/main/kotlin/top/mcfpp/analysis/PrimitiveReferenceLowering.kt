@@ -26,7 +26,7 @@ internal fun PrimitiveLowering.referenceLambdaCall(node: Parser.LambdaCallExpres
     val name = member?.functionCall()?.namespaceID()?.text ?: member?.varWithSuffix()?.Identifier()?.text
         ?: final.memberKeyword()?.text
     if (name == null || name != "tryRead" && !ContextCallbacks.recognizes(name) &&
-        top.mcfpp.analysis.lambda.BuiltinCollectionMember.entries.none { it.memberName == name })
+        name !in top.mcfpp.analysis.lambda.LambdaCollections.listMembers)
         unsupported(Fallback.LAMBDA_CALL, node)
     return selectValue(selectedExpression(operand, before, lambda), selectors.drop(before.size))
 }

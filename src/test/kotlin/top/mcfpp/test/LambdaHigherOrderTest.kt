@@ -3,8 +3,11 @@ package top.mcfpp.test
 import top.mcfpp.Project
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
+import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.MCInt
+import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.MCFPPStringTest
 import java.nio.file.Files
 import java.nio.file.Path
@@ -16,44 +19,75 @@ class LambdaHigherOrderTest {
     fun runtimeListsMapFilterFoldAndForeachExportForExecution() {
         MCFPPStringTest.readFromString(Files.readString(Path.of("examples/lambda/collections/main.mcfpp")), version = "26.3")
         assertEquals(0, Project.errorCount)
+        exportCollections()
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
-        val commands = functions.flatMap { it.commands.analyzeAll() }
-        assertTrue(commands.any { it.contains("function default.test:lambda_") }, "Callbacks must execute actual function code")
-        assertTrue(functions.any { it.identifier.startsWith("while") || it.identifier.startsWith("loop") }, "A runtime list must use existing traversal")
-        val directElementRead = Regex("""execute store result score \S+ \S+ run data get storage mcfpp:system stack_frame\[0]\.source\[0] 1""")
-        val loopCommands = functions.filter { it.identifier.startsWith("loop_header_") }.flatMap { it.commands.analyzeAll() }
-        assertTrue(loopCommands.any(directElementRead::matches), "A scalar callback can read the guarded list element directly")
-        assertTrue(loopCommands.any {
-            it.startsWith("execute if score ") && " run data modify storage mcfpp:system stack_frame[0].output append from " in it
-        }, "A terminal filter branch can append directly from the loop header")
-        val remainder = Regex("""scoreboard players operation (\S+ \S+) %= \S+ \S+""")
-        val predicate = functions.single { it.identifier.startsWith("lambda_") && it.commands.analyzeAll().any(remainder::matches) }
-        assertTrue(commands.none { ".callback set value" in it && predicate.namespaceID.toString() in it },
-            "A generated collection helper binds a fixed callback without a payload in its frame")
-        assertTrue(commands.any { ".callback set from storage" in it }, "Callbacks with runtime captures still pass their environment")
-        val predicateCommands = predicate.commands.analyzeAll()
-        val score = predicateCommands.firstNotNullOf { remainder.matchEntire(it)?.groupValues?.get(1) }
-        assertTrue(predicate.optimizedScalar, "The integer predicate uses the scalar calling convention")
+        fun calls(function: Function) = function.typedIR!!.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>()
+        val traversals = functions.filter { it.identifier.startsWith("collection_") && !it.identifier.startsWith("collection_callback_") }
+        assertTrue(traversals.all { it.typedIR!!.blocks.any { block -> block.terminator is Terminator.PresenceBranch } })
+        val doubled = functions.single { it.identifier == "doubled" }
+        assertTrue(traversals.any { helper -> calls(helper).any { it.declaration == doubled.declarationId } })
+        val callbacks = functions.filter { it.identifier.startsWith("collection_callback_") }
+        val captured = callbacks.single { it.normalParams.any { parameter -> parameter.identifier.startsWith("mcfpp-capture-") } }
+        assertTrue(traversals.any { helper -> calls(helper).any { it.declaration == captured.declarationId && it.arguments.size == 2 } })
+        assertTrue(traversals.filter { it.identifier.startsWith("collection_fold_") }.any { helper ->
+            calls(helper).any { call ->
+                callbacks.singleOrNull { it.declarationId == call.declaration }?.typedIR?.blocks
+                    ?.count { it.terminator is Terminator.Return } == 2
+            }
+        }, "An early return in the fold callback is represented in the CFG")
+
+        val predicate = callbacks.single { callback -> callback.mirBody.orEmpty().any {
+            (it.op as? MirInstruction.ScoreOp)?.op == "%="
+        } }
+        val filter = traversals.single { helper -> calls(helper).any { it.declaration == predicate.declarationId } }
+        val optimized = filter.optimizedIR!!.blocks.flatMap { it.instructions }
+        assertTrue(optimized.none { it is Instruction.Call && it.declaration == predicate.declarationId })
+        assertTrue(optimized.any { it is Instruction.Binary && it.operation == "%" })
+        assertTrue(optimized.any { it is Instruction.ListMember && it.operation == ListOperation.APPEND })
+        assertTrue(optimized.any { it is Instruction.ListMember && it.operation == ListOperation.REMOVE_AT })
+        assertTrue(predicate.optimizedScalar)
         val parameter = predicate.scope.getVar("it") as MCInt
-        assertEquals("${parameter.name} ${parameter.sbObject}", score, "The last use of the argument can evaluate the remainder in place")
-        assertTrue(predicateCommands.any { it.startsWith("execute store success score ${predicate.identifier}.return.") &&
-            it.endsWith("if score $score matches 0") }, "The filter stores the comparison on the return score directly")
-        assertTrue(predicateCommands.none { "stack_frame" in it }, "The predicate receives and returns scores")
-        val predicateCall = functions.single { it.identifier.startsWith("loop_header_") &&
-            "function ${predicate.namespaceID}" in it.commands.analyzeAll() }
-        val predicateLoop = predicateCall.commands.analyzeAll()
-        assertTrue(predicateLoop.none { it == "data modify storage mcfpp:system stack_frame prepend value {}" },
-            "The filter calls the predicate without allocating a stack frame")
-        assertTrue(predicateLoop.any { it.startsWith("execute if score ${predicate.identifier}.return.") &&
-            " mcfpp_boolean matches 1 run " in it }, "The loop tests the predicate's return score directly")
-        val input = predicateLoop.single(directElementRead::matches).substringAfter(" run data get ").removeSuffix(" 1")
-        assertTrue(predicateLoop.any { it.endsWith(" append from $input") }, "The predicate and append read the same guarded element")
-        assertTrue(predicateLoop.none { " set from $input" in it }, "The filter no longer copies the element into an NBT slot")
-        assertTrue(predicateLoop.any { it == "data remove $input" }, "The filter consumes its own input list")
-        assertTrue(functions.filter { it.identifier.startsWith("list_onEach_") }.any { helper ->
-            helper.commands.analyzeAll().any { it.startsWith("data modify storage mcfpp:system stack_frame[0].temp_") &&
-                it.endsWith(" set from storage mcfpp:system stack_frame[0].source") }
-        }, "onEach retains a traversal copy so it can return its source")
+        val predicateOps = predicate.mirBody!!.map { it.op }
+        val remainder = predicateOps.filterIsInstance<MirInstruction.ScoreOp>().single { it.op == "%=" }
+        assertEquals(MirLocation.Score(parameter.name, parameter.sbObject.toString()), remainder.target)
+        assertFalse(predicateOps.any { it is MirInstruction.Frame || it is MirInstruction.DataModify })
+
+        val namespace = functions.associate { it.namespaceID.toString() to it.mirBody.orEmpty() }
+        val analysis = MirAnalysis(namespace)
+        val pending = ArrayDeque(listOf(filter.namespaceID.toString()))
+        val visited = hashSetOf<String>()
+        val loopOps = buildList {
+            while (pending.isNotEmpty()) {
+                val id = pending.removeFirst()
+                if (!visited.add(id)) continue
+                val body = namespace.getValue(id)
+                addAll(body.map { it.op })
+                val targets = analysis.instructionEffects.getValue(id).flatMap { it.calledTargets }
+                pending.addAll(targets.filter { it in namespace })
+            }
+        }
+        val loads = loopOps.filterIsInstance<MirInstruction.Execute>().mapNotNull { execute ->
+            (execute.body as? MirInstruction.DataGet)?.target?.takeIf {
+                execute.clauses.singleOrNull() is ExecuteClause.StoreScore
+            }
+        }
+        val appends = loopOps.flatMap { listOf(it, (it as? MirInstruction.Execute)?.body) }
+            .filterIsInstance<MirInstruction.DataModify>().filter { it.mode == DataModifyMode.APPEND }
+        val input = appends.mapNotNull { (it.source as? DataSource.From)?.location }.single { it in loads }
+        assertTrue(loopOps.any { it == MirInstruction.DataRemove(input) })
+        assertFalse(loopOps.filterIsInstance<MirInstruction.DataModify>().any {
+            it.mode == DataModifyMode.SET && it.source == DataSource.From(input)
+        })
+        assertFalse(loopOps.any { it is MirInstruction.Frame })
+        val onEach = traversals.single { it.identifier.startsWith("collection_onEach_") }.typedIR!!
+        val source = onEach.parameters.first()
+        assertTrue(onEach.blocks.any { block ->
+            val returned = (block.terminator as? Terminator.Return)?.value as? ValueRef.Result
+            block.instructions.any { it is Instruction.Read && it.result == returned?.instruction && it.place.root == source }
+        }, "onEach returns its source while consuming a private traversal copy")
+    }
+
+    private fun exportCollections() {
         LambdaCallTest().export("collections", linkedMapOf(
             "mappedFirst" to 11, "mappedLast" to 14, "selectedFirst" to 2, "selectedLast" to 4,
             "selectedSize" to 2, "folded" to 15, "skipped" to 13, "referencedLast" to 8,
@@ -105,7 +139,16 @@ class LambdaHigherOrderTest {
         assertTrue("tellraw @a \"30\"" in commands, commands.toString())
         assertTrue(commands.none { it.startsWith("function default.test:rewards_") }, commands.toString())
         assertTrue(commands.any { it.startsWith("tellraw @a") && "score" in it }, commands.toString())
-        assertTrue(commands.any { it.startsWith("function default.test:touch_") }, commands.toString())
+        val main = functions.single { it.identifier == "main" }
+        // The score executor renders literal chat only. The command checks above cover live chat.
+        fun executable(function: Function) = function.commands.analyzeAll().filterNot {
+            it.startsWith("tellraw ") && "\"type\":\"score\"" in it
+        }
+        val bodies = functions.associate { it.namespaceID.toString() to executable(it) } +
+            Project.macroFunction.map { (name, body) -> "mcfpp:dynamic/$name" to body.lines() }
+        val runtime = top.mcfpp.test.util.ScoreCommandExecutor(executable(main), bodies,
+            initialScores = mapOf("visits mcfpp_default" to 0))
+        assertEquals(1, runtime.values["visits mcfpp_default"], "The effectful filter callback runs once")
         assertTrue("tellraw @a \"-3\"" in commands, commands.toString())
     }
 

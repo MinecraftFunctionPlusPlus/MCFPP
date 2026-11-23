@@ -21,6 +21,7 @@ import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.ByteTag
+import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.LogProcessor
@@ -57,17 +58,30 @@ object StandardTextOperations {
             return when (method.name) {
                 "empty" -> if (arguments.isEmpty()) snapshot(leaf()) else null
                 "ofString", "ofInt", "ofBool" -> scalarText(arguments.singleOrNull())?.let { snapshot(leaf(it)) }
-                else -> null
+                "fromJson" -> scalarText(arguments.singleOrNull())?.let { runCatching { snapshot(parseJson(it)) }.getOrNull() }
+                else -> foldComponent(method.name, arguments)
             }
         }
         if (method.declaringClass != JsonTextData::class.java) return null
         val source = closedText(receiver) ?: return null
         val argument = arguments.singleOrNull()
         val result = when (method.name) {
+            "toText" -> return snapshot(source)
+            "toJson" -> return CompilerValue.Text(json(source))
             "color" -> {
                 val color = (payload(argument) as? CompilerValue.Text)?.value ?: return null
                 if (!validColor(color) || color.startsWith("#") && beforeMinecraft116()) return null
                 styled(source, "color", StringTag(color))
+            }
+            "colorRgb" -> {
+                val rgb = (payload(argument) as? CompilerValue.Integral)?.value ?: return null
+                if (rgb !in 0..0xffffff || beforeMinecraft116()) return null
+                styled(source, "color", StringTag("#${rgb.toString(16).padStart(6, '0')}"))
+            }
+            "font", "insertion" -> {
+                val value = (payload(argument) as? CompilerValue.Text)?.value ?: return null
+                if (method.name == "font" && beforeMinecraft116()) return null
+                styled(source, method.name, StringTag(value))
             }
             "bold", "italic", "underlined", "strikethrough", "obfuscated" ->
                 if (arguments.isEmpty()) styled(source, method.name, ByteTag(1)) else return null
@@ -76,16 +90,63 @@ object StandardTextOperations {
                 styled(source, method.name.removeSuffix("Value"), ByteTag(if (flag) 1 else 0))
             }
             "append", "plusText" -> joined(source, closedText(argument) ?: return null)
+            "appendString", "plusString" -> {
+                val value = (payload(argument) as? CompilerValue.Text)?.value ?: return null
+                joined(source, ListTag().apply { add(leaf(value)) })
+            }
             "hover" -> styled(source, hoverProperty(), textEvent("show_text", hoverValueKey(), closedText(argument) ?: return null))
-            "suggestCommand", "runCommand" -> {
-                val command = (payload(argument) as? CompilerValue.Text)?.value ?: return null
-                if (!validClickCommand(command)) return null
-                val action = if (method.name == "suggestCommand") "suggest_command" else "run_command"
-                styled(source, clickProperty(), textEvent(action, clickValueKey(action), StringTag(command)))
+            "suggestCommand", "runCommand", "openUrl", "copyToClipboard", "changePage" -> {
+                val action = when (method.name) {
+                    "suggestCommand" -> "suggest_command"
+                    "runCommand" -> "run_command"
+                    "openUrl" -> "open_url"
+                    "copyToClipboard" -> "copy_to_clipboard"
+                    else -> "change_page"
+                }
+                val value = if (action == "change_page") {
+                    val page = (payload(argument) as? CompilerValue.Integral)?.value ?: return null
+                    if (page !in 1..Int.MAX_VALUE.toLong()) return null
+                    if (modernEvents) IntTag(page.toInt()) else StringTag(page.toString())
+                } else {
+                    val string = (payload(argument) as? CompilerValue.Text)?.value ?: return null
+                    if (!validClickArgument(action, string)) return null
+                    StringTag(string)
+                }
+                styled(source, clickProperty(), textEvent(action, clickValueKey(action), value))
             }
             else -> return null
         }
         return snapshot(result)
+    }
+
+    private fun foldComponent(name: String, arguments: List<CompilerValue>): CompilerValue? {
+        val (kind, fields) = when (name) {
+            "keybind" -> "keybind" to listOf("keybind")
+            "translateKey" -> "translatable" to listOf("translate")
+            "translateArgs" -> "translatable" to listOf("translate", "with")
+            "translateFallback" -> "translatable" to listOf("translate", "with", "fallback")
+            "selector" -> "selector" to listOf("selector")
+            "selectorSeparator" -> "selector" to listOf("selector", "separator")
+            "score" -> "score" to listOf("name", "objective")
+            "nbtStorage" -> "nbt" to listOf("storage", "nbt", "interpret")
+            else -> return null
+        }
+        if (fields.size != arguments.size) return null
+        val component = CompoundTag("type" to StringTag(kind))
+        val destination = if (kind == "score") CompoundTag().also { component.put("score", it) } else component
+        for ((key, value) in fields.zip(arguments)) {
+            val tag = when (key) {
+                "with" -> {
+                    val type = top.mcfpp.type.MCFPPListType(MCFPPBaseType.JsonText)
+                    StorageAccess.snapshotTag(value, type.typeId, mapOf(type.typeId to type))
+                }
+                "separator" -> closedText(value)
+                "interpret" -> (payload(value) as? CompilerValue.Bool)?.let { ByteTag(if (it.value) 1 else 0) }
+                else -> (payload(value) as? CompilerValue.Text)?.let { StringTag(it.value) }
+            } ?: return null
+            destination.put(key, tag)
+        }
+        return snapshot(component)
     }
 
     private fun closedText(value: CompilerValue?): ListTag? {
@@ -188,7 +249,8 @@ object StandardTextOperations {
 
     private val colors = setOf("black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
         "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white")
-    internal fun validColor(value: String) = value in colors || value.matches(Regex("#[0-9a-fA-F]{6}"))
+    private val rgbColor = Regex("#[0-9a-fA-F]{6}")
+    internal fun validColor(value: String) = value in colors || rgbColor.matches(value)
 
     fun readStyle(source: JsonText, style: TextStyle): Var<*> {
         val fallback = StorageAccess.literal(style.type, style.default)
@@ -244,6 +306,14 @@ object StandardTextOperations {
         else -> "value"
     }
     private fun validClickCommand(value: String) = value.none { it.code < 32 || it == '\u007f' || it == '\u00a7' }
+    private fun validClickArgument(action: String, value: String): Boolean = when (action) {
+        "open_url" -> runCatching { java.net.URI(value) }.getOrNull()?.let {
+            it.scheme?.lowercase() in setOf("http", "https") && !it.host.isNullOrEmpty()
+        } == true
+        "suggest_command", "run_command" -> validClickCommand(value)
+        "copy_to_clipboard" -> TargetCapabilities.forVersion(Project.config.version)?.legacyPackFormat != 4
+        else -> true
+    }
     private fun textEvent(action: String, key: String, value: Tag<*>) = CompoundTag("action" to StringTag(action), key to value)
 
     fun click(context: NativeCallContext, action: String) = context.withAdapters { receiver, args ->
@@ -251,8 +321,7 @@ object StandardTextOperations {
         val valueKey = clickValueKey(action)
         knownString(args[0])?.let { value ->
             if (action == "open_url") {
-                val uri = runCatching { java.net.URI(value) }.getOrNull()
-                if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrEmpty()) {
+                if (!validClickArgument(action, value)) {
                     LogProcessor.error("text.openUrl requires an http or https URL"); return@withAdapters
                 }
             }
@@ -335,6 +404,11 @@ object StandardTextOperations {
         val source = knownString(args[0])
         if (source == null) { LogProcessor.error("Text.fromJson requires compile-time JSON; use Text.of for runtime strings"); return@withArguments }
         try {
+            context.publishResult(literal(parseJson(source)))
+        } catch (failure: IllegalArgumentException) { LogProcessor.error("Text.fromJson: ${failure.message}") }
+    }
+
+    private fun parseJson(source: String): Tag<*> {
             require(JSON.isValid(source)) { "invalid JSON syntax" }
             fun component(value: Any?): MutableMap<String, Any?> = when (value) {
                 is String -> linkedMapOf("type" to "text", "text" to value)
@@ -361,7 +435,6 @@ object StandardTextOperations {
                 else -> throw IllegalArgumentException("a component must be a string, object or array")
             }
             val root = component(JSON.parse(source))
-            context.publishResult(literal(NbtEncoding.parse(JSON.toJSONString(root))))
-        } catch (failure: IllegalArgumentException) { LogProcessor.error("Text.fromJson: ${failure.message}") }
+            return NbtEncoding.parse(JSON.toJSONString(root))
     }
 }

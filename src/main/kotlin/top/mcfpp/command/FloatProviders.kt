@@ -62,15 +62,25 @@ object FloatProviders {
         else -> error("Unsupported float operation: $operation")
     }
 
-    fun comparisonClause(left: String, right: String, operation: String): String {
+    fun comparisonClause(left: String, right: String, operation: String): String =
+        "${if (negatedComparison(operation)) "unless" else "if"} predicate ${comparisonSource(left, right, operation)}"
+
+    internal fun comparisonPredicate(left: String, right: String, operation: String): top.mcfpp.optimization.mir.ExecuteClause.IfPredicate {
+        val raw = comparisonSource(left, right, operation)
+        return top.mcfpp.optimization.mir.ExecuteClause.IfPredicate(negatedComparison(operation), raw,
+            top.mcfpp.optimization.mir.MirJsonInspectors.parseObject(raw))
+    }
+
+    private fun negatedComparison(operation: String) = operation == ">" || operation == "<" || operation == "!="
+
+    private fun comparisonSource(left: String, right: String, operation: String): String {
         val test = when (operation) {
             ">", "<=" -> "{max:$right}"
             "<", ">=" -> "{min:$right}"
             "==", "!=" -> right
             else -> error("Unsupported float comparison: $operation")
         }
-        val clause = if (operation in listOf(">", "<", "!=")) "unless" else "if"
-        return "$clause predicate {type:\"minecraft:float_value_check\",value:$left,test:$test}"
+        return "{type:\"minecraft:float_value_check\",value:$left,test:$test}"
     }
 
     private fun provider(value: MCFloat): String {

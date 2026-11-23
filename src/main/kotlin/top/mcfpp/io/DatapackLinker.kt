@@ -79,7 +79,7 @@ internal object DatapackLinker {
             PackEntrypoints.mirResources(lowering)
         resources.putAll(mergeResources(resources, raw))
         raw.keys.forEach { roots[it] = "project resource or exported entrypoint" }
-        val program = LinkedMirProgram.fromResources(resources, lowering.legacy)
+        val program = LinkedMirProgram.fromResources(resources)
         val plan = program.resolve(roots)
         return plan.retained.keys.mapNotNull { program.resource(it) as? Resource.FunctionBody }
             .joinToString("\n", transform = Resource.FunctionBody::render)
@@ -92,7 +92,7 @@ internal object DatapackLinker {
         val user = PackAssembly.read(config.dataPath).mapValues { (path, bytes) -> lowering.resource(path, bytes) }
         val entrypoints = PackEntrypoints.mirResources(lowering)
         val generated = PackAssembly.mergeData(emitted, libraries, user, entrypoints)
-        val program = LinkedMirProgram.fromResources(mergeResources(libraries, generated), lowering.legacy)
+        val program = LinkedMirProgram.fromResources(mergeResources(libraries, generated))
         val internalHelpers = if (config.debugInfo) emptySet() else top.mcfpp.backend.ReferenceAccessHelpers.helperFunctionPaths()
         val roots = generated.keys.filter { path ->
             path in user || path in entrypoints ||
@@ -100,21 +100,20 @@ internal object DatapackLinker {
         }.associateWith { if (it in user) "project resource" else "project function or event tag" }
         val plan = program.resolve(roots)
         program.retain(plan.retained.keys)
-        val omitted = if (!config.debugInfo) {
+        if (!config.debugInfo) {
             val overrides = user.keys + config.resourceOverrides
             val writable = generated.keys.intersect(plan.retained.keys).asSequence().filter { it !in overrides }
                 .mapNotNull(LinkedMirProgram::functionId).toSet()
             val functions = FunctionInventory.all().toList()
             val local = functions.filter { it.namespace in GlobalScope.localNamespaces }.mapTo(hashSetOf()) { it.namespaceID.toString() }
             program.optimize(writable, local, functions, Project.projectLoadOrNull?.namespaceID?.toString(), config.optimization)
-        } else emptySet()
-        val retained = plan.retained - omitted
-        retained.keys.forEach { path ->
+        }
+        plan.retained.keys.forEach { path ->
             val output = data.resolve(path).normalize()
             require(output.startsWith(data.normalize())) { "Invalid datapack resource path: $path" }
             Files.createDirectories(output.parent)
             Files.write(output, program.resource(path)!!.encode())
         }
-        IrTextDump.link(Plan(retained, plan.omitted + omitted))
+        IrTextDump.link(plan)
     }
 }

@@ -243,7 +243,7 @@ internal fun Function.bindCallSiteBody(
     try {
         compileBody(body, ast)
         // MNI can bind a new body in a projected block of an already emitted frame.
-        if (body.pendingBackend != null && currFunction.enclosingFrame().minecraftIR != null)
+        if (body.pendingBackend != null && currFunction.enclosingFrame().mirBody != null)
             top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
     } finally {
         if (reentryKey != null && active != null) {

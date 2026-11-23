@@ -55,6 +55,47 @@ class CollectionIRTest {
         assertEquals(50, execute(main).read(main.scope.getVar("result") as MCInt))
     }
 
+    @Test fun listHelpersLowerToTypedTraversals() {
+        val helpers = linkedMapOf(
+            "filterNot" to "values.filterNot { it < 2 }",
+            "any" to "values.any { it == 2 }",
+            "all" to "values.all { it > 0 }",
+            "none" to "values.none()",
+            "count" to "values.count { it > 1 }",
+            "sum" to "values.sum()",
+            "sumOf" to "values.sumOf { it * 2 }",
+            "indexOfFirst" to "values.indexOfFirst { it == 2 }",
+            "indexOfLast" to "values.indexOfLast { it == 2 }",
+            "takeWhile" to "values.takeWhile { it < 3 }",
+            "dropWhile" to "values.dropWhile { it < 3 }",
+            "take" to "values.take(2)",
+            "drop" to "values.drop(2)",
+            "slice" to "values.slice(1, 3)",
+            "reversed" to "values.reversed()",
+            "distinct" to "values.distinct()",
+            "toList" to "values.toList()",
+            "toImmutableList" to "values.toImmutableList()",
+            "getOrElse" to "values.getOrElse(1) { 9 }",
+            "firstOrElse" to "values.firstOrElse({ it > 1 }, { 9 })",
+            "lastOrElse" to "values.lastOrElse { 9 }",
+            "tryFirst" to "values.tryFirst({ it > 1 }, { var found = it; })",
+            "flatMap" to "values.flatMap { [it, it] }",
+            "forEach" to "values.forEach { var element = it; }",
+            "forEachIndexed" to "values.forEachIndexed { index, element -> var result = index + element; }",
+        )
+        val source = helpers.entries.mapIndexed { index, (_, expression) ->
+            "func helper$index(values: list<int>) { $expression; }"
+        }.joinToString("\n")
+        compile("$source\nfunc main() {}")
+        val traversals = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        for ((index, name) in helpers.keys.withIndex()) {
+            assertNotNull(function("helper$index").typedIR, name)
+            val traversal = traversals.single { it.identifier.startsWith("collection_${name}_") }
+            assertNotNull(traversal.typedIR, name)
+            assertNotNull(traversal.mirBody, name)
+        }
+    }
+
     @Test fun listLoopKeepsActualElementTypesAndUnchangedSiblingFacts() = modes {
         for (version in listOf("26.3", "1.20.2", "1.20")) {
             val main = compile("""

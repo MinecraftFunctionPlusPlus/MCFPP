@@ -1,5 +1,8 @@
 package top.mcfpp.command
 
+import top.mcfpp.optimization.mir.ExecuteClause
+import top.mcfpp.optimization.mir.MirLocation
+
 internal object ScoreComparison {
     fun between(left: String, right: String, operation: String): String {
         val test = if (operation == "!=") "unless" else "if"
@@ -9,6 +12,17 @@ internal object ScoreComparison {
 
     /** Keep the score test for inclusive extremes, since the score can be absent. */
     fun againstLiteral(operation: String, value: Int, literalOnLeft: Boolean = false, score: () -> String): String? {
+        val (range, negated) = literalTest(operation, value, literalOnLeft) ?: return null
+        return "${if (negated) "unless" else "if"} score ${score()} matches $range"
+    }
+
+    fun matches(operation: String, value: Int, literalOnLeft: Boolean = false,
+                score: () -> MirLocation.Score): ExecuteClause.IfScoreMatches? {
+        val (range, negated) = literalTest(operation, value, literalOnLeft) ?: return null
+        return ExecuteClause.IfScoreMatches(negated, score(), range)
+    }
+
+    private fun literalTest(operation: String, value: Int, literalOnLeft: Boolean): Pair<String, Boolean>? {
         val relation = if (literalOnLeft) when (operation) {
             "<" -> ">"
             "<=" -> ">="
@@ -24,7 +38,6 @@ internal object ScoreComparison {
             ">=" -> "$value.."
             else -> return null
         }
-        val test = if (relation == "!=") "unless" else "if"
-        return "$test score ${score()} matches $range"
+        return range to (relation == "!=")
     }
 }

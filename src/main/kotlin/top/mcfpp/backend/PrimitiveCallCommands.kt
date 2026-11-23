@@ -12,6 +12,7 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.type.*
 import top.mcfpp.util.TempPool
 import top.mcfpp.util.LogProcessor
@@ -57,7 +58,7 @@ internal abstract class PrimitiveCallCommands(
             } else emptyMap()
         if (saved.isNotEmpty()) {
             // Reentry can overwrite this invocation's registers. Keep the spill in its own stack frame.
-            emit(Commands.stackIn())
+            emit(MirInstruction.Frame(true))
             storeRegisters(saved)
         }
         val parameters = target.normalParams.map { physical(target.scope.getVar(it.identifier)!!)!! }
@@ -70,14 +71,14 @@ internal abstract class PrimitiveCallCommands(
             val source = argument.source
             if (source in written) snapshots.getOrPut(source) {
                 Score(TempPool.getVarIdentify(), source.objective).also {
-                    commands += "scoreboard players operation $it = $source"
+                    scoreOp(it, "=", source)
                 }
             }
             written.add(destination)
         }
         for ((destination, argument) in transfers)
             assignScore(destination, snapshots[argument.source] ?: argument.source, argument.delta)
-        commands += "function ${target.namespaceID}"
+        emit(MirInstruction.Call(target.namespaceID.toString()))
         val resultPlace = instruction.resultPlace?.takeIf {
             !optimizeCopies || Project.config.debugInfo || it in storagePlaces
         }
@@ -85,15 +86,15 @@ internal abstract class PrimitiveCallCommands(
             val returned = returnScore(target)
             val destination = if (resultPlace == null && returned !in saved && mayUseReturnRegister(instruction, block, position, returned))
                 returned else temporary(instruction.returnType!!)
-            if (destination != returned) commands += "scoreboard players operation $destination = $returned"
+            if (destination != returned) scoreOp(destination, "=", returned)
             results[result] = destination
         }
         if (saved.isNotEmpty()) {
             restoreRegisters(saved)
-            emit(Commands.stackOut())
+            emit(MirInstruction.Frame(false))
         }
         if (resultPlace != null && instruction.result != null) {
-            commands += "scoreboard players operation ${place(resultPlace)} = ${results.getValue(instruction.result)}"
+            scoreOp(place(resultPlace), "=", results.getValue(instruction.result))
             scorePlaces.add(resultPlace); initialized.add(resultPlace); materializedPlaces.add(resultPlace)
         }
     }
@@ -127,33 +128,33 @@ internal abstract class PrimitiveCallCommands(
         } else emptyMap()
         storeRegisters(saved)
         val staticTarget = top.mcfpp.optimization.OptimizationPipeline.staticFrame(target)
-        if (staticTarget == null) emit(Commands.stackIn())
-        else emit(Commands.dataSetValue(staticTarget, top.mcfpp.nbt.tags.CompoundTag()))
+        if (staticTarget == null) emit(MirInstruction.Frame(true))
+        else dataSetValue(staticTarget, top.mcfpp.nbt.tags.CompoundTag())
         instruction.receiver?.let {
             check(staticTarget == null) { "An instance call requires its own stack frame" }
-            emit(Commands.dataSetFrom(calleeFrame(target).memberIndex("this"), internal("receiver_$id", 1)))
+            dataSetFrom(calleeFrame(target).memberIndex("this"), internal("receiver_$id", 1))
         }
         target.normalParams.forEachIndexed { index, parameter ->
             val destination = calleeFrame(target).memberIndex(parameter.identifier)
-            emit(Commands.dataSetFrom(destination, internal("arg_${id}_$index", if (staticTarget == null) 1 else 0)))
+            dataSetFrom(destination, internal("arg_${id}_$index", if (staticTarget == null) 1 else 0))
             physical(target.scope.getVar(parameter.identifier)!!)?.let { score ->
-                commands += "execute store result score $score run data get ${destination.toCommandPart()} 1"
+                loadScore(score, destination)
             }
         }
-        commands += "function ${target.namespaceID}"
+        emit(MirInstruction.Call(target.namespaceID.toString()))
         // Unknown implementations may use registers from an independently compiled pack.
         // Recreate literals on demand instead of spilling their cached registers to NBT.
         if (program.effects[instruction.declaration]?.unknown != false) constants.clear()
         instruction.result?.let {
             val destination = internal("result_$id", if (staticTarget == null) 1 else 0)
-            emit(Commands.dataSetFrom(destination, calleeFrame(target).memberIndex("return")))
+            dataSetFrom(destination, calleeFrame(target).memberIndex("return"))
         }
         instruction.receiverDestination?.let { destination ->
-            emit(Commands.dataSetFrom(address(Location(destination, frameOffset = 1)), calleeFrame(target).memberIndex("this")))
+            dataSetFrom(address(Location(destination, frameOffset = 1)), calleeFrame(target).memberIndex("this"))
             initialized.add(destination)
             materializedPlaces.add(destination)
         }
-        if (staticTarget == null) emit(Commands.stackOut())
+        if (staticTarget == null) emit(MirInstruction.Frame(false))
         restoreRegisters(saved)
         if (instruction.result != null) bindCallResult(instruction, internal("result_$id"))
         return true
@@ -313,12 +314,12 @@ internal abstract class PrimitiveCallCommands(
         val returnType = requireNotNull(instruction.returnType)
         if (nbt(returnType)) nbtResults[result] = location
         else results[result] = temporary(returnType).also {
-            commands += "execute store result score $it run data get ${location.toCommandPart()} 1"
+            loadScore(it, location)
         }
         instruction.resultPlace?.let { place ->
-            emit(Commands.dataSetFrom(path(place), location))
+            dataSetFrom(path(place), location)
             if (!nbt(returnType)) {
-                commands += "scoreboard players operation ${place(place)} = ${results.getValue(result)}"
+                scoreOp(place(place), "=", results.getValue(result))
                 scorePlaces.add(place)
             }
             initialized.add(place)
@@ -330,8 +331,8 @@ internal abstract class PrimitiveCallCommands(
         val type = if (instruction.operation == ListOperation.CONTAINS) bool else int
         if (instruction.operation.query && !runtime(ValueRef.Result(type, instruction.result!!))) return
         val workspace = internal("list_search_${callNumber++}")
-        emit(Commands.dataSetValue(workspace, top.mcfpp.nbt.tags.CompoundTag()))
-        emit(Commands.dataSetFrom(workspace.memberIndex("source"), address(instruction.receiver)))
+        dataSetValue(workspace, top.mcfpp.nbt.tags.CompoundTag())
+        dataSetFrom(workspace.memberIndex("source"), address(instruction.receiver))
         encode(workspace.memberIndex("needle"), instruction.argument!!)
         val state = typeFacts.beforeWrites.getValue(blockId to position)
         val needle = (instruction.argument as? ValueRef.Result)?.let { typeFacts.values[blockId to it.instruction]?.type as? TypeKnowledge.Exact }?.type
@@ -346,8 +347,9 @@ internal abstract class PrimitiveCallCommands(
                 .build(Commands.dataSetFrom(address(instruction.receiver), workspace.memberIndex("output"))))
         } else if (instruction.operation == ListOperation.CONTAINS) {
             val result = temporary(bool)
-            commands += "scoreboard players set $result 0"
-            commands += "execute if score ${ListSearch.key(index)} matches 0.. run scoreboard players set $result 1"
+            scoreSet(result, 0)
+            execute(ExecuteClause.IfScoreMatches(false, MirLocation.Score(index.name, index.sbObject.toString()), "0.."),
+                MirInstruction.ScoreSet(result.mir, 1))
             results[instruction.result!!] = result
         } else results[instruction.result!!] = Score(index.name, index.sbObject.toString())
     }

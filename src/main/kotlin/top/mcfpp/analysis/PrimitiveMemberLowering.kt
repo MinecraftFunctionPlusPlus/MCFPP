@@ -391,6 +391,7 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
             "lastIndexOf" -> ListOperation.LAST_INDEX_OF
             "contains" -> ListOperation.CONTAINS
             "remove" -> ListOperation.REMOVE
+            "size" -> ListOperation.SIZE
             else -> unsupported(Fallback.COLLECTION_OPERATION, context)
         }
         val index = arguments.firstOrNull()?.takeIf { operation == ListOperation.INSERT || operation == ListOperation.REMOVE_AT }

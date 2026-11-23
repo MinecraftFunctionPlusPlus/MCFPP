@@ -240,7 +240,10 @@ private fun PrimitiveLowering.listIteration(context: Parser.ForeachStatementCont
     current = header
     terminate(Terminator.PresenceBranch(head.place, elementType, body.id, exit.id))
     current = body
-    write(item, read(head, elementType, null))
+    // Generated traversals read their item and own the list being consumed.
+    if (!top.mcfpp.Project.config.debugInfo && preparedBodies.collections.borrowsListElements(function, callEffects))
+        borrowedListElements[item.id] = head
+    else write(item, read(head, elementType, null))
     loops.addLast(advance.id to exit.id)
     try { scoped(context.block(), mapOf(name to item)) } finally { loops.removeLast() }
     jump(advance)

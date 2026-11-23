@@ -117,11 +117,14 @@ internal fun callSignatureFallback(function: Function, acceptsReceiver: Boolean 
     val scalarTypes = PrimitiveTypes.scalarFrameArguments
     val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
     val types = scalarTypes + MCFPPBaseType.JsonText
+    val textFactory = function.javaMethod.declaringClass == top.mcfpp.mni.TextData::class.java
     if (function.caller != caller ||
         function.ownerType != OwnerType.NONE && !acceptsReceiver && !(explicitStatic && staticRoutine(function)) ||
         function.contextParams.isNotEmpty() || function.readOnlyParams.size != readonlyCount ||
         function.readOnlyParams.any { it.type !in scalarTypes } ||
-        function.normalParams.any { it.type !in types } ||
+        function.normalParams.any {
+            it.type !in types && !(textFactory && (it.type as? MCFPPListType)?.generic?.single() == MCFPPBaseType.JsonText)
+        } ||
         function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && !scoreReferenceFactory(function) ||
         EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
     ) return Fallback.NATIVE_FUNCTION

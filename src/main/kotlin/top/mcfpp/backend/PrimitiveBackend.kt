@@ -8,7 +8,6 @@ import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.command.Command
-import top.mcfpp.command.Commands
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.MCFloat
 import top.mcfpp.core.lang.MCInt
@@ -16,10 +15,12 @@ import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.lib.NBTPath
+import top.mcfpp.lib.StorageSource
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.optimization.PassIds
-import top.mcfpp.command.CommandTag
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.optimization.references
 import top.mcfpp.optimization.resultReferences
 import top.mcfpp.optimization.successors
@@ -78,6 +79,8 @@ internal class PrimitiveBackend(
             helperScope!!.addFunction(destination, false)
         }
         val hasControlFlow = ir.blocks.size > 1
+        val system = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
+        val branchStack = MirLocation.Nbt(system, NbtPath(segments = listOf(NbtSegment.Field("ir_branch_stack"))))
         val inlineLoopBodies = if (supportsReturn && !Project.config.debugInfo &&
             Project.config.optimization.enabled(PassIds.CONTROL)) {
             val blocks = reachable.associateBy { it.id }
@@ -98,12 +101,13 @@ internal class PrimitiveBackend(
         for (block in reachable) {
             blockId = block.id
             commands.clear()
-            literalAssignments.clear()
             val comparison = branchComparison(block)
-            var branchClause: String? = null
+            var branchClause: ExecuteClause? = null
             var immediateArgument: Pair<Int, ScoreArgument>? = null
             val debugCommands = linkedMapOf<Int, top.mcfpp.debug.DebugPoint?>()
-            if (block.id == 0 && hasControlFlow && !supportsReturn) commands.add("execute unless data storage mcfpp:system ir_branch_stack run data modify storage mcfpp:system ir_branch_stack set value []")
+            if (block.id == 0 && hasControlFlow && !supportsReturn)
+                execute(ExecuteClause.IfData(true, system, branchStack.path),
+                    MirInstruction.DataModify(branchStack, DataModifyMode.SET, source = DataSource.Value("[]")))
             results.clear()
             nbtResults.clear()
             viewResults.clear()
@@ -123,7 +127,7 @@ internal class PrimitiveBackend(
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
                 it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } })) {
                 scratchInitialization = function.commands.size + commands.size
-                emit(Commands.dataSetValue(scratch(), top.mcfpp.nbt.tags.CompoundTag()))
+                dataSetValue(scratch(), top.mcfpp.nbt.tags.CompoundTag())
             }
             var debugSite: PrimitiveDebugSite? = null
             for ((position, instruction) in block.instructions.withIndex()) {
@@ -142,11 +146,11 @@ internal class PrimitiveBackend(
                 is Instruction.Read -> if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
                     val source = address(instruction.location)
                     nbtResults[instruction.result] = if (instruction.result in ir.borrowedFloatReads || mayBorrowNbtRead(instruction, block, position)) source
-                    else internal("read_${instruction.result}").also { emit(Commands.dataSetFrom(it, source)) }
+                    else internal("read_${instruction.result}").also { dataSetFrom(it, source) }
                 } else if (runtime(ValueRef.Result(instruction.type, instruction.result))) {
                     val source = place(instruction.place)
                     val snapshot = if (mayReuseRead(instruction, block, position, comparison)) source else temporary(instruction.type)
-                    if (snapshot != source) commands += "scoreboard players operation $snapshot = $source"
+                    if (snapshot != source) scoreOp(snapshot, "=", source)
                     results[instruction.result] = snapshot
                 }
                 is Instruction.Write -> {
@@ -154,7 +158,7 @@ internal class PrimitiveBackend(
                     if (instruction.removesField) {
                         materializedPlaces.add(instruction.place)
                         initialized.remove(instruction.place)
-                        emit(Command("data remove").build(address(instruction.location).toCommandPart()))
+                        dataRemove(address(instruction.location))
                         continue
                     }
                     if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
@@ -167,10 +171,10 @@ internal class PrimitiveBackend(
                     materializedPlaces.add(instruction.place)
                     val destination = place(instruction.place)
                     val known = constant(instruction.value)
-                    if (known != null && (instruction.value !is ValueRef.Result || instruction.value.instruction !in backendRuntime)) commands += "scoreboard players set $destination ${number(known)}"
+                    if (known != null && (instruction.value !is ValueRef.Result || instruction.value.instruction !in backendRuntime)) scoreSet(destination, number(known))
                     else {
                         val source = score(instruction.value)
-                        if (!optimizeCopies || source != destination) commands += "scoreboard players operation $destination = $source"
+                        if (!optimizeCopies || source != destination) scoreOp(destination, "=", source)
                     }
                     initialized.add(instruction.place)
                     scorePlaces.add(instruction.place)
@@ -180,7 +184,7 @@ internal class PrimitiveBackend(
                     if (!runtime(ValueRef.Result(instruction.type, instruction.result))) continue
                     if (instruction === comparison) {
                         branchClause = if (instruction.left.type == float)
-                            FloatProviders.comparisonClause(floatProvider(instruction.left), floatProvider(instruction.right), instruction.operation)
+                            FloatProviders.comparisonPredicate(floatProvider(instruction.left), floatProvider(instruction.right), instruction.operation)
                         else scoreComparison(instruction)
                         continue
                     }
@@ -192,7 +196,7 @@ internal class PrimitiveBackend(
                                 FloatProviders.arithmeticProvider(left, right, instruction.operation))
                             else {
                                 val result = temporary(bool)
-                                commands += "execute store success score $result ${FloatProviders.comparisonClause(left, right, instruction.operation)}"
+                                storeSuccess(result, FloatProviders.comparisonPredicate(left, right, instruction.operation))
                                 results[instruction.result] = result
                             }
                         } else {
@@ -225,8 +229,8 @@ internal class PrimitiveBackend(
                     if (condition != null) {
                         val result = scoreDestinations[instruction.result] ?: temporary(instruction.type)
                         results[instruction.result] = result
-                        commands += "scoreboard players set $result 0"
-                        commands += "execute $condition run scoreboard players set $result 1"
+                        scoreSet(result, 0)
+                        execute(condition, MirInstruction.ScoreSet(result.mir, 1))
                         continue
                     }
                     val left = score(instruction.left)
@@ -238,14 +242,14 @@ internal class PrimitiveBackend(
                             val swap = optimizeCopies && result == right && instruction.operation in commutativeArithmetic
                             val initial = if (swap) right else left
                             val operand = if (swap) left else right
-                            if (!optimizeCopies || result != initial) commands += "scoreboard players operation $result = $initial"
+                            if (!optimizeCopies || result != initial) scoreOp(result, "=", initial)
                             val operation = if (instruction.operation == "&&") "*" else instruction.operation
-                            commands += "scoreboard players operation $result $operation= $operand"
+                            scoreOp(result, "$operation=", operand)
                         }
                         "||" -> {
-                            commands += "scoreboard players set $result 0"
-                            commands += "execute if score $left matches 1 run scoreboard players set $result 1"
-                            commands += "execute if score $right matches 1 run scoreboard players set $result 1"
+                            scoreSet(result, 0)
+                            execute(ExecuteClause.IfScoreMatches(false, left.mir, "1"), MirInstruction.ScoreSet(result.mir, 1))
+                            execute(ExecuteClause.IfScoreMatches(false, right.mir, "1"), MirInstruction.ScoreSet(result.mir, 1))
                         }
                         else -> error("Unsupported score operation ${instruction.operation}")
                     }
@@ -284,7 +288,7 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.CaptureKey -> {
                     val destination = internal("map_key_${instruction.result}")
-                    emit(Commands.dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag()))
+                    dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
                     encode(destination.memberIndex("key"), instruction.value)
                 }
                 is Instruction.MapMember -> map(instruction)
@@ -292,9 +296,14 @@ internal class PrimitiveBackend(
                 is Instruction.ListMember -> {
                     if (instruction.operation.search) { search(instruction, position); continue }
                     val destination = address(instruction.receiver)
+                    if (instruction.operation == ListOperation.SIZE) {
+                        if (runtime(ValueRef.Result(int, instruction.result!!)))
+                            results[instruction.result] = temporary(int).also { loadScore(it, destination, scale = null) }
+                        continue
+                    }
                     val id = callNumber++
-                    val source = internal("list_value_$id")
-                    instruction.argument?.let { encode(source, it) }
+                    val source = (instruction.argument as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+                        ?: internal("list_value_$id").also { target -> instruction.argument?.let { encode(target, it) } }
                     val index = instruction.index?.let { value ->
                         instruction.knownIndex?.let(::MCInt) ?: MCInt("list_index_$id").apply {
                             nbtPath = internal(identifier); isDataOnly = true
@@ -303,37 +312,39 @@ internal class PrimitiveBackend(
                         }
                     }
                     when (instruction.operation) {
-                        ListOperation.CLEAR -> emit(Commands.dataSetValue(destination, ListTag()))
-                        ListOperation.REMOVE_AT -> emit(Command("data remove").build(destination.intIndex(index!!).toCommandPart()))
+                        ListOperation.CLEAR -> dataSetValue(destination, ListTag())
+                        ListOperation.REMOVE_AT -> dataRemove(destination.intIndex(index!!))
                         else -> {
-                            val command = Command("data modify").build(destination.toCommandPart())
-                            when (instruction.operation) {
-                                ListOperation.APPEND, ListOperation.APPEND_ALL -> command.build("append")
-                                ListOperation.PREPEND, ListOperation.PREPEND_ALL -> command.build("prepend")
-                                ListOperation.INSERT -> {
-                                    command.build("insert")
-                                    if (instruction.knownIndex != null) command.build(instruction.knownIndex.toString()) else command.buildMacro(index!!)
-                                }
+                            val input = if (instruction.operation.bulk) source.iteratorIndex() else source
+                            val mode = when (instruction.operation) {
+                                ListOperation.APPEND, ListOperation.APPEND_ALL -> DataModifyMode.APPEND
+                                ListOperation.PREPEND, ListOperation.PREPEND_ALL -> DataModifyMode.PREPEND
+                                ListOperation.INSERT -> DataModifyMode.INSERT
                                 else -> error("Not an insertion")
                             }
-                            emit(command.build("from").build((if (instruction.operation.bulk) source.iteratorIndex() else source).toCommandPart()))
+                            if (mode == DataModifyMode.INSERT && instruction.knownIndex == null)
+                                emit(Command("data modify").build(destination.toCommandPart()).build("insert").buildMacro(index!!)
+                                    .build("from").build(input.toCommandPart()))
+                            else dataModifyFrom(destination, mode, input, instruction.knownIndex)
                         }
                     }
                 }
                 is Instruction.DictionaryMember -> {
                     val destination = address(instruction.receiver)
                     when (instruction.operation) {
-                        DictionaryOperation.CLEAR -> emit(Commands.dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag()))
-                        DictionaryOperation.REMOVE -> emit(Command("data remove").build(destination.memberIndex(StorageAccess.quotedKey(instruction.key!!)).toCommandPart()))
+                        DictionaryOperation.CLEAR -> dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
+                        DictionaryOperation.REMOVE -> dataRemove(destination.memberIndex(StorageAccess.quotedKey(instruction.key!!)))
                         DictionaryOperation.MERGE -> {
                             val source = internal("merge_${callNumber++}")
                             encode(source, instruction.argument!!)
-                            emit(Command("data modify").build(destination.toCommandPart()).build("merge from").build(source.toCommandPart()))
+                            dataModifyFrom(destination, DataModifyMode.MERGE, source)
                         }
                         DictionaryOperation.CONTAINS_KEY -> {
                             val result = temporary(bool)
-                            emit(Command("execute store success score $result if data")
-                                .build(destination.memberIndex(StorageAccess.quotedKey(instruction.key!!)).toCommandPart()))
+                            val key = destination.memberIndex(StorageAccess.quotedKey(instruction.key!!))
+                            val location = storageLocation(key)?.nbtAddress()
+                            if (location == null) emit(Command("execute store success score $result if data").build(key.toCommandPart()))
+                            else storeSuccess(result, ExecuteClause.IfData(false, location.target, location.path))
                             results[instruction.result!!] = result
                         }
                     }
@@ -341,28 +352,27 @@ internal class PrimitiveBackend(
                 is Instruction.CaptureIndex -> {
                     val index = temporary(int)
                     val length = temporary(int)
-                    commands += "scoreboard players operation $index = ${score(instruction.value)}"
-                    emit(Command("execute store result score $length run data get")
-                        .build(address(instruction.container).toCommandPart()).build("1"))
-                    commands += "execute if score $index matches ..-1 run scoreboard players operation $index += $length"
-                    commands += "execute store result ${internal("index_${instruction.result}").toCommandPart()} int 1 run scoreboard players get $index"
+                    scoreOp(index, "=", score(instruction.value))
+                    loadScore(length, address(instruction.container))
+                    execute(ExecuteClause.IfScoreMatches(false, index.mir, "..-1"), MirInstruction.ScoreOp(index.mir, "+=", length.mir))
+                    storeScore(internal("index_${instruction.result}"), index, "int")
                 }
                 is Instruction.Construct -> {
                     val destination = path(instruction.place)
                     val literal = constant(ValueRef.Result(instruction.type, instruction.result))?.takeUnless { instruction.result in backendRuntime }
                         ?.let { StorageAccess.snapshotTag(it, instruction.type, types) }
-                    if (literal != null) emit(Commands.dataSetValue(destination, literal))
+                    if (literal != null) dataSetValue(destination, literal)
                     else if (instruction.sequence) {
                         val empty = if (TypeRelations.arrayElementType(instruction.type) != null)
                             types.getValue(instruction.type).defaultValue() as Tag<*> else ListTag()
-                        emit(Commands.dataSetValue(destination, empty))
+                        dataSetValue(destination, empty)
                         for ((segment, value) in instruction.parts) {
                             val source = internal("part_${instruction.result}_${(segment as PathSegment.Index).index}")
                             encode(source, value)
-                            commands += "data modify ${destination.toCommandPart()} append from ${source.toCommandPart()}"
+                            dataModifyFrom(destination, DataModifyMode.APPEND, source)
                         }
                     } else {
-                        emit(Commands.dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag()))
+                        dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
                         instruction.parts.forEach { (segment, value) ->
                             encode(destination.memberIndex(StorageAccess.quotedKey((segment as PathSegment.Field).name)), value)
                         }
@@ -394,16 +404,17 @@ internal class PrimitiveBackend(
                 if (block.terminator is Terminator.Jump) null
                 else debugPoint(debugSite, block.id, block.instructions.size)
             fun jump(target: Int) {
-                val prefix = if (supportsReturn) "return run function" else "function"
-                commands += "$prefix ${destinations.getValue(target).namespaceID}"
+                emit(MirInstruction.Call(destinations.getValue(target).namespaceID.toString(), returning = supportsReturn))
             }
             fun guardedBranch(condition: Score, whenTrue: Int, whenFalse: Int) {
                 // Each recursive branch owns a guard so loops cannot change the caller's choice.
-                commands += "data modify storage mcfpp:system ir_branch_stack prepend value {condition:0b}"
-                commands += "execute store result storage mcfpp:system ir_branch_stack[0].condition byte 1 run scoreboard players get $condition"
-                commands += "execute if data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(whenTrue).namespaceID}"
-                commands += "execute unless data storage mcfpp:system ir_branch_stack[0]{condition:1b} run function ${destinations.getValue(whenFalse).namespaceID}"
-                commands += "data remove storage mcfpp:system ir_branch_stack[0]"
+                val top = NBTPath(StorageSource(SYSTEM_STORAGE)).memberIndex("ir_branch_stack").intIndex(0)
+                emit(MirInstruction.DataModify(branchStack, DataModifyMode.PREPEND, source = DataSource.Value("{condition:0b}")))
+                storeScore(top.memberIndex("condition"), condition, "byte")
+                val guard = "data storage $SYSTEM_STORAGE ir_branch_stack[0]{condition:1b}"
+                emit(MirInstruction.Opaque("execute if $guard run function ${destinations.getValue(whenTrue).namespaceID}"))
+                emit(MirInstruction.Opaque("execute unless $guard run function ${destinations.getValue(whenFalse).namespaceID}"))
+                dataRemove(top)
             }
             when (val terminator = block.terminator) {
                 is Terminator.Jump -> jump(terminator.block)
@@ -412,8 +423,8 @@ internal class PrimitiveBackend(
                     if (known != null && (terminator.condition !is ValueRef.Result || terminator.condition.instruction !in backendRuntime)) jump(if (known.value) terminator.whenTrue else terminator.whenFalse)
                     else if (!supportsReturn) guardedBranch(score(terminator.condition), terminator.whenTrue, terminator.whenFalse)
                     else {
-                        val clause = branchClause ?: "if score ${score(terminator.condition)} matches 1"
-                        commands += "execute $clause run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
+                        val clause = branchClause ?: ExecuteClause.IfScoreMatches(false, score(terminator.condition).mir, "1")
+                        execute(clause, MirInstruction.Call(destinations.getValue(terminator.whenTrue).namespaceID.toString(), returning = true))
                         jump(terminator.whenFalse)
                     }
                 }
@@ -423,25 +434,26 @@ internal class PrimitiveBackend(
                     when {
                         present !in destinations -> jump(absent)
                         absent !in destinations -> jump(present)
-                        block.id in inlineLoopBodies -> emit(Command("execute unless data").build(path(terminator.source).toCommandPart())
-                            .build("run return run function ${destinations.getValue(absent).namespaceID}"))
+                        block.id in inlineLoopBodies -> execute(ifData(path(terminator.source), negated = true),
+                            MirInstruction.Call(destinations.getValue(absent).namespaceID.toString(), returning = true))
                         supportsReturn -> {
-                            emit(Command("execute if data").build(path(terminator.source).toCommandPart())
-                                .build("run return run function ${destinations.getValue(present).namespaceID}"))
+                            execute(ifData(path(terminator.source)),
+                                MirInstruction.Call(destinations.getValue(present).namespaceID.toString(), returning = true))
                             jump(absent)
                         }
                         else -> {
                             val condition = temporary(bool)
-                            commands += "scoreboard players set $condition 0"
-                            emit(Command("execute if data").build(path(terminator.source).toCommandPart())
-                                .build("run scoreboard players set $condition 1"))
+                            scoreSet(condition, 0)
+                            execute(ifData(path(terminator.source)), MirInstruction.ScoreSet(condition.mir, 1))
                             guardedBranch(condition, present, absent)
                         }
                     }
                 }
                 is Terminator.ScoreBranch -> {
                     check(supportsReturn) { "Raw scoreboard loop control requires function return commands" }
-                    commands += "execute ${terminator.clause} run return run function ${destinations.getValue(terminator.whenTrue).namespaceID}"
+                    val score = MirLocation.Score(terminator.score.player, terminator.score.objective)
+                    execute(ExecuteClause.IfScoreMatches(terminator.negated, score, terminator.range),
+                        MirInstruction.Call(destinations.getValue(terminator.whenTrue).namespaceID.toString(), returning = true))
                     jump(terminator.whenFalse)
                 }
                 is Terminator.Return -> {
@@ -451,18 +463,18 @@ internal class PrimitiveBackend(
                             val destinationScore = returnScore(function)
                             val known = constant(value)
                             if (known != null && (value !is ValueRef.Result || value.instruction !in backendRuntime))
-                                commands += "scoreboard players set $destinationScore ${number(known)}"
+                                scoreSet(destinationScore, number(known))
                             else {
                                 val source = score(value)
-                                if (!optimizeCopies || source != destinationScore) commands += "scoreboard players operation $destinationScore = $source"
+                                if (!optimizeCopies || source != destinationScore) scoreOp(destinationScore, "=", source)
                             }
                         }
                         else if (!FloatProviders.enabled && function.returnVar is MCFloat)
-                            emit(Commands.dataSetFrom(destination, legacyFloat(value)))
+                            dataSetFrom(destination, legacyFloat(value))
                         else encode(destination, value)
                     }
                     if ((hasControlFlow || terminator.value != null || terminator.commandStatus != null) && supportsReturn) {
-                        commands += "return ${terminator.commandStatus ?: 0}"
+                        emit(MirInstruction.Return(terminator.commandStatus ?: 0))
                         val destination = destinations.getValue(block.id)
                         exits.add(Function.FrameExit(destination, destination.commands.size + commands.size - 1))
                     }
@@ -470,18 +482,22 @@ internal class PrimitiveBackend(
                 Terminator.Unreachable -> error("Reachable block without terminator")
             }
             val destination = destinations.getValue(block.id)
-            destination.runInFunction { commands.forEachIndexed { index, command ->
-                if (command.toString() in literalAssignments) command.tagged(CommandTag.SCORE_LITERAL_ASSIGNMENT)
+            val prefix = mirLowering.function(destination).body
+            destination.runInFunction { commands.forEachIndexed { index, statement ->
+                val command = mirLowering.publish(statement)
                 if (Project.config.debugInfo) {
                     command.debugPointCaptured = true
                     command.debugPoint = debugCommands.entries.lastOrNull { it.key <= index }?.value
                 }
                 Function.addCommand(command)
             } }
+            destination.mirBody = prefix + commands
         }
         for ((header, body) in inlineLoopBodies) {
             val absorbed = destinations.getValue(body)
-            destinations.getValue(header).commands.addAll(absorbed.commands)
+            val destination = destinations.getValue(header)
+            destination.commands.addAll(absorbed.commands)
+            destination.mirBody = destination.mirBody.orEmpty() + absorbed.mirBody.orEmpty()
             requireNotNull(helperScope).removeFunction(absorbed)
         }
         // Use the generated addresses across every block, including macro arguments. A raw
@@ -490,7 +506,10 @@ internal class PrimitiveBackend(
             !scratchReferenced && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.DEAD) &&
                 program.effects[function.declarationId]?.unknown == false
         }
-        if (unusedInitialization != null) function.commands.removeAt(unusedInitialization)
+        if (unusedInitialization != null) {
+            function.commands.removeAt(unusedInitialization)
+            function.mirBody = mirLowering.function(function).body
+        }
         function.frameExits.addAll(exits.map { exit ->
             if (unusedInitialization != null && exit.function === function) exit.copy(commandIndex = exit.commandIndex - 1)
             else exit

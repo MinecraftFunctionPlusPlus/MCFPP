@@ -14,22 +14,15 @@ class TemporaryCopiesTest {
     private fun module(
         functions: Map<String, List<MirStatement>>,
         macros: Collection<String>,
-        scalarReturns: Map<String, MinecraftLocation.Score> = emptyMap(),
+        scalarReturns: Map<String, MirLocation.Score> = emptyMap(),
         nativeProviders: Boolean = false,
-        staticFloatFrames: Map<String, MinecraftLocation.Nbt> = emptyMap(),
+        staticFloatFrames: Map<String, MirLocation.Nbt> = emptyMap(),
     ) = MirCopyPropagation.module(
         functions,
         macros,
-        scalarReturns.mapValues { (_, score) -> MirLocation.Score(score.player, score.objective) },
+        scalarReturns,
         nativeProviders,
-        staticFloatFrames.mapValues { (_, frame) ->
-            val target = when (frame.kind) {
-                "storage" -> MirLocation.NbtTarget.Storage(StorageId.normalize(frame.target))
-                "entity" -> MirLocation.NbtTarget.Entity(frame.target)
-                else -> error("Unsupported test NBT frame target: ${frame.kind}")
-            }
-            MirLocation.Nbt(target, NbtPathParser.parse(frame.path)!!)
-        },
+        staticFloatFrames,
     )
 
     @Test fun forwardsPrivateFloatArgumentsWhenTheProducerCannotReadTheResetFrame() {
@@ -295,7 +288,7 @@ class TemporaryCopiesTest {
         val input = FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].temp_1")
         val destination = "data modify storage out:height value set compute default float"
         fun commands(producer: String, result: String) = listOf(
-            MinecraftInstruction.Frame(true).render(),
+            MirCodec.render(MirInstruction.Frame(true)),
             "data modify storage mcfpp:system stack_frame[0].temp_1 set compute default float $producer",
             "$destination $result",
         )
@@ -320,7 +313,8 @@ class TemporaryCopiesTest {
     }
 
     @Test fun consumesStaticFloatReturnsWhenEveryBranchPublishesTheValue() {
-        val frame = MinecraftLocation.Nbt("storage", "mcfpp:frames", "\"out:source\"")
+        val storage = MirLocation.NbtTarget.Storage("mcfpp:frames")
+        val frame = MirLocation.Nbt(storage, NbtPathParser.parse("\"out:source\"")!!)
         val result = "${frame.render()}.return"
         val reset = "data modify ${frame.render()} set value {}"
         val temporary = "storage mcfpp:system stack_frame[0].temp_1"
@@ -328,7 +322,7 @@ class TemporaryCopiesTest {
         val input = FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].temp_1")
         val use = "data modify storage out:result value set compute default float " +
             FloatProviders.arithmeticProvider(input, "4.0", "*")
-        val caller = listOf(MinecraftInstruction.Frame(true).render(), reset,
+        val caller = listOf(MirCodec.render(MirInstruction.Frame(true)), reset,
             "data modify ${frame.render()}.input set value 1.0f", "function out:source", snapshot, use)
         val predicate = "{type:\"minecraft:float_value_check\",value:1.0,test:1.0}"
         val program = mapOf(
@@ -343,7 +337,7 @@ class TemporaryCopiesTest {
         ).mapValues { (_, body) -> body.map(MirCodec::render) }
 
         val optimized = optimize(program)
-        val direct = FloatProviders.storageProvider(frame.target, "${frame.path}.return")
+        val direct = FloatProviders.storageProvider(storage.storage, "${frame.path.render()}.return")
         assertEquals(caller.dropLast(2) + use.replace(input, direct), optimized.getValue("out:use"))
         for (functions in listOf(program, optimized))
             assertEquals(FloatTag(10.0f), ContextCommandExecutor(functions.getValue("out:use"), functions)
@@ -420,7 +414,7 @@ class TemporaryCopiesTest {
 
     @Test fun sendsAProvenScalarReturnToItsStorageConsumer() {
         val call = "function source:callback"
-        val score = MinecraftLocation.Score("callback.return.1", "mcfpp_default")
+        val score = MirLocation.Score("callback.return.1", "mcfpp_default")
         val scratch = "collection_expression_temp_1 mcfpp_default"
         val address = "storage mcfpp:system stack_frame[0].temp_1"
         val copy = "scoreboard players operation $scratch = ${score.render()}"

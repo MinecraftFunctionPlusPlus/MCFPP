@@ -240,7 +240,7 @@ object EffectAnalysis {
         if ('$' in literal || '\n' in literal || '\r' in literal) return Effect.Unknown
         if (literal == "say" || literal.startsWith("say ")) return Effect.ReadsRuntime
         if (literal.startsWith("execute if block ")) {
-            val parts = top.mcfpp.optimization.MinecraftLowering.tokens(literal)
+            val parts = top.mcfpp.optimization.mir.MirCodec.tokenize(literal)
             if (parts.getOrNull(7) == "run" && parts.getOrNull(8) == "say") return Effect.ReadsRuntime
         }
         return Effect.Unknown
