@@ -157,3 +157,7 @@ internal fun scoreboardObjectiveCommand(function: Function) = function is Native
 internal fun storageReferenceFactory(function: Function) = function is NativeFunction &&
     function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
     function.javaMethod.name in setOf("nbtStorageRef", "nbtBlockRef")
+
+internal fun nbtStorageReferenceFactory(function: Function) = function is NativeFunction &&
+    function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
+    function.javaMethod.name == "nbtStorageRef"

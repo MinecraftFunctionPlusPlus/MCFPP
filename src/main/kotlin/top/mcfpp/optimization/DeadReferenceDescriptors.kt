@@ -60,7 +60,7 @@ internal object DeadReferenceDescriptors {
 /** Find named frame slots, including paths embedded in provider and text compounds. */
 internal object FrameStorageAccess {
     private const val storage = "mcfpp:system"
-    private const val key = "[\\p{L}\\p{N}_+-]+"
+    private const val key = "[\\p{L}\\p{N}_+\$-]+"
     val namedMember = Regex("""\.(?:$key|"$key")""")
     private val frameField = Regex("""^(?:stack_frame|"stack_frame"|'stack_frame')\[-?\d+]\.(?:($key)|"($key)"|'($key)')(?=$|[.\[\{])""")
     private val rootField = Regex("""^(?:($key)|"($key)"|'($key)')(?=$|[.\[\{])""")
@@ -100,6 +100,7 @@ internal object FrameStorageAccess {
     }
 
     private fun inspectPath(path: String, observed: MutableSet<String>): Boolean {
+        if ("$(" in path) return false
         val member = frameField.find(path)?.groupValues?.drop(1)?.firstOrNull(String::isNotEmpty)
         if (member != null) {
             observed.add(member)

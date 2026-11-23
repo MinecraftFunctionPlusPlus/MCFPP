@@ -34,6 +34,27 @@ class CollectionIRTest {
         } finally { CompileSettings.foldIRConstants = original }
     }
 
+    @Test fun runtimeCollectionCallbacksParticipateInTypedInlining() {
+        val main = compile("""
+            func rewards(values: list<int>, multiplier: int): int {
+                var selected = values.filter { it % 2 == 0 }.map { it * multiplier }
+                return selected.fold(0) { total, value -> total + value }
+            }
+            func main() {
+                external values: list<int> = [3, 4, 6]
+                external multiplier = 5
+                external result = rewards(values, multiplier)
+            }
+        """)
+        assertNotNull(function("rewards").typedIR)
+        assertTrue(main.commands.analyzeAll().none { "function default.test:rewards_" in it })
+        val collectionTargets = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values
+            .flatten().filter { it.identifier.startsWith("collection_") }.map { it.declarationId }.toSet()
+        val optimizedCalls = assertNotNull(main.optimizedIR).blocks.flatMap { it.instructions.filterIsInstance<Instruction.Call>() }
+        assertTrue(optimizedCalls.none { it.declaration in collectionTargets }, optimizedCalls.toString())
+        assertEquals(50, execute(main).read(main.scope.getVar("result") as MCInt))
+    }
+
     @Test fun listLoopKeepsActualElementTypesAndUnchangedSiblingFacts() = modes {
         for (version in listOf("26.3", "1.20.2", "1.20")) {
             val main = compile("""

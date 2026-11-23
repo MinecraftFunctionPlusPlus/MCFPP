@@ -16,6 +16,9 @@ internal class AutomaticInlining(
 ) : FunctionPass {
     override val id = PassIds.INLINE
     override val requires = setOf(AnalysisKind.CALL_GRAPH, AnalysisKind.EFFECTS)
+    private companion object {
+        private val inlinePrefix = Regex("""^(?:\${'$'}inline_[0-9]+_)+""")
+    }
     private fun size(ir: TypedIR): Long = ir.blocks.size.toLong() + ir.blocks.sumOf { it.instructions.size.toLong() }
     private val moduleSize by lazy { graph.values.sumOf(::size) }
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
@@ -30,9 +33,15 @@ internal class AutomaticInlining(
             // so a shared call DAG cannot turn preparation itself into exponential code growth.
             val budget = moduleSize + size(input)
             // Every inserted callee is prepared bottom-up. Recursive SCCs are never unfolded.
-            val sites = input.blocks.flatMap { b -> b.instructions.filterIsInstance<Instruction.Call>().map { b.id to it } }
-            for ((_, call) in sites) {
-                if (current.blocks.none { call in it.instructions }) continue
+            val sites = input.blocks.flatMap { it.instructions.filterIsInstance<Instruction.Call>() }
+            for (original in sites) {
+                // Splicing and simplification can rewrite the arguments of a later call.
+                // Its result still identifies the call in this body.
+                val call = current.blocks.asSequence().flatMap { it.instructions.asSequence() }
+                    .filterIsInstance<Instruction.Call>().firstOrNull {
+                        it == original || original.result != null && it.result == original.result &&
+                            it.declaration == original.declaration
+                    } ?: continue
                 val callee = graph[call.declaration] ?: continue
                 if (call.provisional || call.receiver != null || call.declaration in analysis.recursive || !eligible(callee)) continue
                 val body = prepared.getOrPut(call.declaration) {
@@ -68,7 +77,8 @@ internal class AutomaticInlining(
         val results = callee.blocks.flatMap { it.instructions }.mapNotNull { it.resultId() }.associateWith { nextResult++ }
         var nextLocal = caller.declarations.size
         val symbols = callee.declarations.filterKeys { it !in callee.externalRoots }.mapValues { (_, symbol) ->
-            symbol.copy(id = SymbolId.fresh(), name = "\$inline_${nextLocal++}_${symbol.name}")
+            val base = symbol.name.replaceFirst(inlinePrefix, "")
+            symbol.copy(id = SymbolId.fresh(), name = "\$inline_${nextLocal++}_$base")
         }
         val rewrite = object : IRTransform() {
             override fun symbol(value: SymbolId) = symbols[value]?.id ?: value
@@ -113,6 +123,7 @@ internal class AutomaticInlining(
             BasicBlock(blocks.getValue(original.id), instructions, terminator)
         }
         val resume = buildList {
+            prefix.filterIsInstance<SourceMark>().lastOrNull()?.let(::add)
             captures.forEach { (id, symbol) -> add(Instruction.Read(reloads.getValue(id), Place(symbol.id), symbol.declaredType)) }
             if (call.result != null) add(Instruction.Read(call.result, returnPlace!!, call.returnType!!))
             addAll(suffix.map(resumeRewrite::instruction))

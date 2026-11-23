@@ -49,6 +49,7 @@ internal object StorageLiveness {
                 for ((index, instruction) in block.instructions.withIndex().reversed()) {
                     if (record(instruction)) points[block.id to index] = live.toSet()
                     when (instruction) {
+                        is SourceMark -> instruction.site?.variables?.forEach { live.add(Place(it.id)) }
                         is Instruction.Read -> live.add(instruction.place)
                         is Instruction.Elvis -> live.add(instruction.source)
                         is Instruction.Write -> live.remove(instruction.place)

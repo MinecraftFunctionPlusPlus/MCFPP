@@ -102,6 +102,7 @@ object ProjectCli {
             ProjectPackages(progress).prepare(project, root.offline, root.locked, mode = "build").use { prepared ->
                 prepared.commit()
                 val output = when {
+                    (flags.runInfo ?: fileFlags.runInfo) == true -> project.output
                     (flags.renderInfo ?: fileFlags.renderInfo) == true -> project.output.resolve("preview")
                     (flags.debugInfo ?: fileFlags.debugInfo) == true -> project.output.resolve("debug")
                     else -> project.output
@@ -117,7 +118,8 @@ object ProjectCli {
                         it.maxWhileInline = flags.maxWhileInline; it.printAll = flags.printAll; it.level = flags.level
                         it.dumpIR = flags.dumpIR
                         it.debugInfo = flags.debugInfo
-                    it.renderInfo = flags.renderInfo
+                        it.renderInfo = flags.renderInfo
+                        it.runInfo = flags.runInfo
                         it.optimizationLevel = flags.optimizationLevel; it.disabledPasses = flags.disabledPasses
                         it.macroMaxDepth = flags.macroMaxDepth; it.macroMaxNodes = flags.macroMaxNodes; it.dumpMacroExpansion = flags.dumpMacroExpansion
                     }
@@ -207,6 +209,8 @@ object ProjectCli {
         var debugInfo = false
         @Option(names = ["--render-info"], description = ["Compile optimized source tests with render entry metadata."])
         var renderInfo = false
+        @Option(names = ["-O", "--optimization-level"], description = ["Optimization level: 0, 1 or 2."])
+        var optimizationLevel: Int? = null
         @Option(names = ["--dsb-jar"], description = ["Datapack Sandbox CLI JAR (default: DSB_JAR)."])
         var jar: Path? = System.getenv("DSB_JAR")?.takeIf { it.isNotBlank() }?.let(Path::of)
         @Option(names = ["--dsb-java"], description = ["Java executable for DSB (default: DSB_JAVA or the current JDK)."])
@@ -226,7 +230,7 @@ object ProjectCli {
                 prepared.commit()
                 if (project.mniEnabled && mode == "test") root.out.println("Java tests completed.")
                 top.mcfpp.testing.McfppTestRunner(root.out, root.err, teamcity).run(project, prepared,
-                    jar?.let { root.directory.resolve(it).normalize() }, java, filter, list, debugInfo, reuseBuild, renderInfo)
+                    jar?.let { root.directory.resolve(it).normalize() }, java, filter, list, debugInfo, reuseBuild, renderInfo, optimizationLevel)
             }
         }
     }

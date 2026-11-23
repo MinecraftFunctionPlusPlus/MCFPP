@@ -129,7 +129,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcf
         callSummary = module.summarize,
         declarations = optimized.declarations, boundTypes = optimized.boundTypes)
     val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
-        lowering.debugSites, lowering.debugExits, lowering.contextBorrows, lowering.contextCallbacks)
+        lowering.contextBorrows, lowering.contextCallbacks)
     val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
         requireNotNull(module.targets[id] ?: FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
     }

@@ -13,6 +13,8 @@ data class TypedIR(val entry: Int, val blocks: List<BasicBlock>, val runtimeValu
                    val borrowedFloatReads: Set<Int> = emptySet())
 data class BasicBlock(val id: Int, val instructions: List<Instruction>, val terminator: Terminator)
 
+internal data class SourceMark(val site: top.mcfpp.debug.PrimitiveDebugSite?) : Instruction
+
 sealed interface Instruction {
     data class Declare(val symbol: Symbol) : Instruction
     data class Read(val result: Int, val place: Place, val type: TypeId, val location: Location = Location(place),
@@ -70,6 +72,7 @@ sealed interface Instruction {
                     val receiverDestination: Place? = null,
                     val nativeReadonly: List<ValueRef.Constant> = emptyList(),
                     val scoreReferenceFactory: Boolean = false,
+                    val nbtStorageReferenceFactory: Boolean = false,
                     /** Native parameter index to a capability in the current body's backend bindings. */
                     val borrowedArguments: Map<Int, Int> = emptyMap()) : Instruction
     /** Literal text between consecutive source-language arguments. */
@@ -190,6 +193,7 @@ object FlowAnalysis {
                 return Snapshot(source.place, facts)
             }
             for ((position, instruction) in block.instructions.withIndex()) when (instruction) {
+                is SourceMark -> Unit
                 is Instruction.Declare -> {
                     val place = Place(instruction.symbol.id)
                     state.forgetDescendants(place)
@@ -354,18 +358,20 @@ object FlowAnalysis {
                         break
                     }
                     val returned = summary.type
-                    val reference = if (instruction.scoreReferenceFactory && foldIntrinsics &&
+                    val reference = if ((instruction.scoreReferenceFactory || instruction.nbtStorageReferenceFactory) && foldIntrinsics &&
                         instruction.arguments.none { it is ValueRef.Result && it.instruction in ir.runtimeValues }) {
                         fun text(argument: ValueRef): String? {
                             var payload = (value(argument).value as? ValueKnowledge.Constant)?.value
                             while (payload is CompilerValue.Typed) payload = payload.payload
                             return (payload as? CompilerValue.Text)?.value
                         }
-                        val holder = text(instruction.arguments[0])
-                        val objective = text(instruction.arguments[1])
-                        if (holder != null && objective != null)
-                            top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(holder, objective)
-                        else null
+                        val first = text(instruction.arguments[0])
+                        val second = text(instruction.arguments[1])
+                        if (first != null && second != null) {
+                            if (instruction.scoreReferenceFactory)
+                                top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(first, second)
+                            else top.mcfpp.core.lang.ref.ReferenceValues.storageAddressEvidence(first, second)
+                        } else null
                     } else null
                     val resultFact = ValueFacts(returned, ValueKnowledge.Unknown, reference = reference)
                     when (val effect = instruction.effect) {
@@ -394,7 +400,10 @@ object FlowAnalysis {
                             ?: resultLengths.remove(id to result)
                     }
                 }
-                is Instruction.ReferenceWrite -> barrier()
+                is Instruction.ReferenceWrite -> {
+                    val descriptor = value(instruction.reference).reference?.staticDescriptor
+                    if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(descriptor)) barrier()
+                }
                 is EntityAddress -> values[instruction.result] =
                     ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown)
                 is ContextRegion, is BorrowedContextCall -> barrier()

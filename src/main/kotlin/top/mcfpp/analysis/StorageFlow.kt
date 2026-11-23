@@ -174,7 +174,9 @@ internal object StorageFlow {
     fun flush(values: Collection<Var<*>>) {
         values.filter { value -> value.storageBinding?.let { binding ->
             binding.data.facts.read(binding.place)?.state == ValueState.INITIALIZED &&
-                binding.data.layoutAt(binding.place) != StorageLayout.CompilerOnly && hasRuntimeRepresentation(value)
+                binding.data.layoutAt(binding.place) != StorageLayout.CompilerOnly &&
+                !(binding.data.layout == StorageLayout.Constant && (value.isConst || value.symbol?.mutable == false)) &&
+                hasRuntimeRepresentation(value)
         } == true }
             .map { ensure(it).data }.distinct().forEach(StoredData::materialize)
     }

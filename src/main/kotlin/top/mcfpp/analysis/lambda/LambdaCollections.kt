@@ -26,7 +26,8 @@ internal object LambdaCollections {
     data class Parameter(val name: String, val type: MCFPPType)
     data class Plan(val result: MCFPPType, val parameters: List<Parameter>, val body: String,
                     val helperResult: MCFPPType = result, val writeBack: Boolean = false)
-    private val lists = setOf("map", "filter", "fold", "foreach", "forEach", "forEachIndexed", "mapIndexed", "flatMap",
+    private val lists = BuiltinCollectionMember.entries.map { it.memberName }.toSet() +
+        setOf("foreach", "forEach", "forEachIndexed", "mapIndexed", "flatMap",
         "filterNot", "onEach", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "firstOrElse", "lastOrElse",
         "getOrElse", "tryFirst", "sum", "sumOf", "takeWhile", "dropWhile", "take", "drop", "slice", "reversed", "distinct", "toList", "toImmutableList")
     private val scopes = setOf("let", "also")

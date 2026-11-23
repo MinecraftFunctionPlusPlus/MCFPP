@@ -204,6 +204,15 @@ internal abstract class PrimitiveCallCommands(
         val known = constant(value)
         if (known != null && !runtime(value)) {
             StorageAccess.initializeLiteral(adapter, known, types)
+        } else if (!Project.config.debugInfo && (type == MCFPPBaseType.Int || type == MCFPPBaseType.Bool)) {
+            val reg = score(value)
+            if (adapter is top.mcfpp.core.lang.MCInt) {
+                adapter.sbObject = top.mcfpp.lib.SbObject(reg.objective)
+                StorageAccess.publishScore(adapter, StorageLayout.Scoreboard(reg.name, reg.objective))
+            } else if (adapter is top.mcfpp.core.lang.bool.ScoreBool) {
+                adapter.boolObject = top.mcfpp.lib.SbObject(reg.objective)
+                StorageAccess.publishBoolean(adapter, StorageLayout.Scoreboard(reg.name, reg.objective))
+            }
         } else {
             adapter.nbtPath = internal(name)
             encode(adapter.nbtPath, value)
@@ -240,9 +249,10 @@ internal abstract class PrimitiveCallCommands(
             nativeArgument(parameter.type, value, "reference_capture_${id}_$index")
         }
         val errors = Project.errorCount
-        val success = emitInDestination { top.mcfpp.core.lang.ref.ReferenceReadCallbacks.emitOwned(reference, callback, captures) }
+        val discard = !Project.config.debugInfo && resultUses.getOrDefault(instruction.result, 0) == 0
+        val success = emitInDestination { top.mcfpp.core.lang.ref.ReferenceReadCallbacks.emitOwned(reference, callback, captures, discard) }
         if (success.isError || Project.errorCount != errors) return false
-        results[instruction.result] = Score(success.name, success.boolObject.toString())
+        if (!discard) results[instruction.result] = Score(success.name, success.boolObject.toString())
         constants.clear()
         return true
     }

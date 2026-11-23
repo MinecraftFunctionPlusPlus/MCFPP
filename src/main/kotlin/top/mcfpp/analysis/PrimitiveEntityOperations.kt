@@ -71,6 +71,7 @@ internal fun PrimitiveLowering.selectValue(
     return selectors.foldIndexed(value) { index, receiver, selector ->
         val lambda = trailing.takeIf { index == selectors.lastIndex } ?: selector.inlineLambda()
         referenceRead(receiver, selector, lambda)?.let { return@foldIndexed it }
+        collectionSelection(receiver, selector, lambda)?.let { return@foldIndexed it }
         if (lambda != null) unsupported(Fallback.LAMBDA_CALL, selector)
         if (selector.memberKeyword()?.text == "set" && types[receiver.type] is MCFPPReferenceType)
             return@foldIndexed member(receiver, KeywordMemberCalls.call(selector) ?: unsupported(Fallback.MEMBER_ACCESS, selector))

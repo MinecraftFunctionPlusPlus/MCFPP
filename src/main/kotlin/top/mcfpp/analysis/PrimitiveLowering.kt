@@ -292,12 +292,28 @@ internal class PrimitiveLowering(
     fun jump(block: Block) { if (current.terminator == null) terminate(Terminator.Jump(block.id)) }
     fun finish(): TypedIR {
         if (current.terminator == null) terminate(Terminator.Return(null))
-        return TypedIR(0, blocks.map { BasicBlock(it.id, it.instructions, it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
+        return TypedIR(0, blocks.map { BasicBlock(it.id, markedInstructions(it), it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
             function.normalParams.filterNot { boundContextParameter(function, it.identifier) ||
                 callbacks[it.identifier]?.hasEnvironment == false }
                 .map { symbols.getValue(it.identifier).id } + listOfNotNull(newCaptureEnvironment?.id),
             externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
             declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
+    }
+
+    private fun markedInstructions(block: Block): List<Instruction> {
+        if (!Project.config.debugInfo) return block.instructions
+        return buildList {
+            add(SourceMark(null))
+            var previous: PrimitiveDebugSite? = null
+            block.instructions.forEachIndexed { index, instruction ->
+                val site = debugSites[block.id to index]
+                if (site != previous) add(SourceMark(site))
+                add(instruction)
+                previous = site
+            }
+            val exit = debugExits[block.id]
+            if (exit != previous) add(SourceMark(exit))
+        }
     }
 
     internal var nextResult = 0

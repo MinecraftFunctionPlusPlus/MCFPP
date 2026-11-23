@@ -314,7 +314,7 @@ internal class TypedMinecraftCost(
             fun command(text: String) = estimator.cost(MinecraftLowering.lower(text)) +
                 if (macroFunction && !text.trimStart().startsWith('$')) model.macroFunctionCommand else 0.0
             fun instruction(i: Instruction): Double = when (i) {
-            is Instruction.Declare -> 0.0
+            is Instruction.Declare, is SourceMark -> 0.0
             is Instruction.Read -> if (i.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) command("scoreboard players operation result temporary = source temporary") else ordinary(model.storage)
             is Instruction.Write -> if (i.value.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
             is Instruction.Binary -> ordinary(count = if (i.operation in setOf("+", "-", "*", "&&")) 2 else 3)
@@ -347,23 +347,25 @@ internal class TypedMinecraftCost(
             val components = graphComponents(blocks.keys) { blocks.getValue(it).terminator.successors() }
             val componentOf = components.flatMapIndexed { index, ids -> ids.map { it to index } }.toMap()
             val costs = DoubleArray(components.size)
-            // Components arrive dependency-first. Shared branch tails are evaluated once.
+            // Components arrive dependency-first. Charge one static copy of each loop block
+            // so calls repeated inside a loop still have a cost when its trip count is unknown.
             components.forEachIndexed { index, ids ->
-                val loop = ids.size > 1 || ids.single() in blocks.getValue(ids.single()).terminator.successors()
-                val block = blocks.getValue(ids.first())
-                val own = if (loop) 0.0 else block.instructions.sumOf(::instruction)
-                val returned = (block.terminator as? Terminator.Return)?.value
-                val exitCost = if (returned == null || loop) 0.0 else
-                    if (returned.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
-                val dispatch = if (loop) 0.0 else when (val terminator = block.terminator) {
-                    is Terminator.Jump -> ordinary()
-                    is Terminator.Branch, is Terminator.PresenceBranch, is Terminator.ScoreBranch -> ordinary(count = 2)
-                    is Terminator.Return -> if (returned != null || terminator.commandStatus != null) ordinary() else 0.0
-                    else -> 0.0
+                val own = ids.sumOf { id ->
+                    val block = blocks.getValue(id)
+                    val returned = (block.terminator as? Terminator.Return)?.value
+                    val exitCost = if (returned == null) 0.0 else
+                        if (returned.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
+                    val dispatch = when (val terminator = block.terminator) {
+                        is Terminator.Jump -> ordinary()
+                        is Terminator.Branch, is Terminator.PresenceBranch, is Terminator.ScoreBranch -> ordinary(count = 2)
+                        is Terminator.Return -> if (returned != null || terminator.commandStatus != null) ordinary() else 0.0
+                        else -> 0.0
+                    }
+                    block.instructions.sumOf(::instruction) + exitCost + dispatch
                 }
                 val tail = ids.asSequence().flatMap { blocks.getValue(it).terminator.successors().asSequence() }
                     .map { componentOf.getValue(it) }.filter { it != index }.maxOfOrNull { costs[it] } ?: 0.0
-                costs[index] = own + tail + exitCost + dispatch
+                costs[index] = own + tail
             }
             costs[componentOf.getValue(body.entry)]
         }

@@ -54,19 +54,23 @@ object ReferenceAccess {
                 val value = if (scoreTemporary) converted else StorageAccess.capture(converted)
                 if (owned.isError || value.isError) returnError("Cannot capture reference write operands") else {
                     val observed = StorageAccess.visibleValues(Function.currFunction.scope)
-                    StorageAccess.flush(observed)
+                    val descriptor = if (fixed != null) ReferenceValues.descriptor(reference) else ReferenceValues.descriptor(owned)
+                    flushAliased(observed, descriptor)
                     if (fixed != null) writeFixedScore(fixed, value as MCInt)
                     else {
-                        StorageAccess.materialize(value)
-                        val descriptor = ReferenceValues.descriptor(owned)
+                        val literal = if (descriptor != null && descriptor.kind != ReferenceKind.SCORE_HOLDER &&
+                            descriptor.kind != ReferenceKind.SCORE_ENTITY)
+                            StorageAccess.constantEncoding(value)?.let(NbtEncoding::snbt) else null
+                        if (literal == null) StorageAccess.materialize(value)
                         if (descriptor != null) emitKnown(owned, descriptor) { target ->
-                            ReferenceCommands.write(owned, descriptor.kind, StorageAccess.ensure(value).path, target,
+                            ReferenceCommands.write(owned, descriptor.kind,
+                                if (literal != null) top.mcfpp.lib.NBTPath.temp else StorageAccess.ensure(value).path, target,
                                 multiple = descriptor.kind == ReferenceKind.NBT_ENTITY &&
                                     ReferenceValues.metadata(owned)?.targetFacts?.selectingSingleEntity != true,
-                                pathShape = descriptor.pathShape)
+                                pathShape = descriptor.pathShape, literalValue = literal)
                         } else dynamic(owned, value, reading = false)
                     }
-                    StorageAccess.applyEffect(observed, Effect.Unknown)
+                    barrierAliased(observed, descriptor)
                     EffectAnalysis.recordEffect(Effect.Unknown)
                     Void
                 }
@@ -87,7 +91,8 @@ object ReferenceAccess {
         val fixed = ReferenceValues.fixedScore(reference)
         val owned = if (fixed != null) reference else StorageAccess.capture(reference)
         if (owned.isError) throw ContextAccessException("Cannot capture reference read operand")
-        StorageAccess.flush(StorageAccess.visibleValues(Function.currFunction.scope))
+        val descriptor = ReferenceValues.descriptor(owned)
+        flushAliased(StorageAccess.visibleValues(Function.currFunction.scope), descriptor)
         val destinationPath = StorageAccess.ensure(destination).path
         val enum = destination.type as? MCFPPEnumType
         val decoded = enum != null && ReferenceValues.fixedStorageMembers(owned)?.let { (storage, fields) ->
@@ -101,7 +106,6 @@ object ReferenceAccess {
                 Function.addCommand(Command("data remove").build(path.toCommandPart()))
                 Function.addCommand("scoreboard players set ${success.name} ${success.boolObject} 0")
             }
-            val descriptor = ReferenceValues.descriptor(owned)
             if (descriptor != null) emitKnown(owned, descriptor) { target ->
                 ReferenceCommands.read(owned, descriptor.kind, path,
                     Command("execute store success score ${success.name} ${success.boolObject} run"), target, descriptor.pathShape)
@@ -123,6 +127,49 @@ object ReferenceAccess {
         StorageAccess.publishNbt(destination)
         StorageAccess.publishBoolean(success, StorageLayout.Scoreboard(success.name, success.boolObject.toString()))
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
+    }
+
+    internal fun flushAliased(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?) {
+        if (observed.isEmpty()) return
+        when (descriptor?.kind) {
+            null -> StorageAccess.flush(observed)
+            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> Unit
+            ReferenceKind.NBT_STORAGE -> {
+                val storage = ReferenceValues.storageNamespace(descriptor)
+                if (storage == null || storage in setOf("mcfpp:system", "mcfpp:frames")) StorageAccess.flush(observed)
+                else StorageAccess.flush(observed.filter {
+                    (it.storageBinding?.data?.path?.source as? top.mcfpp.lib.StorageSource)?.storage == storage
+                })
+            }
+            ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> {
+                val objective = ReferenceValues.scoreObjective(descriptor)
+                if (objective == null) StorageAccess.flush(observed)
+                else StorageAccess.flush(observed.filter {
+                    it.storageBinding?.data?.usesScoreObjective(objective) == true
+                })
+            }
+        }
+    }
+
+    private fun barrierAliased(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?) {
+        if (observed.isEmpty()) return
+        when (descriptor?.kind) {
+            null -> StorageAccess.applyEffect(observed, Effect.Unknown)
+            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> Unit
+            ReferenceKind.NBT_STORAGE -> {
+                val storage = ReferenceValues.storageNamespace(descriptor)
+                if (storage == null || storage in setOf("mcfpp:system", "mcfpp:frames"))
+                    StorageAccess.applyEffect(observed, Effect.Unknown)
+                else StorageAccess.applyEffect(observed.filter {
+                    (it.storageBinding?.data?.path?.source as? top.mcfpp.lib.StorageSource)?.storage == storage
+                }, Effect.Unknown)
+            }
+            ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> {
+                val objective = ReferenceValues.scoreObjective(descriptor)
+                if (objective == null) StorageAccess.applyEffect(observed, Effect.Unknown)
+                else StorageAccess.barrierAfterScoreSet(observed, objective)
+            }
+        }
     }
 
     private fun writeFixedScore(destination: StorageLayout.Scoreboard, value: MCInt) {

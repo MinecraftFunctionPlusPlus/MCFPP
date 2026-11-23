@@ -20,6 +20,8 @@ import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.command.CommandTag
+import top.mcfpp.optimization.references
+import top.mcfpp.optimization.resultReferences
 import top.mcfpp.optimization.successors
 import top.mcfpp.type.*
 import top.mcfpp.util.TempPool
@@ -123,8 +125,13 @@ internal class PrimitiveBackend(
                 scratchInitialization = function.commands.size + commands.size
                 emit(Commands.dataSetValue(scratch(), top.mcfpp.nbt.tags.CompoundTag()))
             }
+            var debugSite: PrimitiveDebugSite? = null
             for ((position, instruction) in block.instructions.withIndex()) {
-                if (Project.config.debugInfo) debugCommands[commands.size] = debugPoint(bindings.debugSites[block.id to position], block.id, position)
+                if (instruction is SourceMark) {
+                    debugSite = instruction.site
+                    continue
+                }
+                if (Project.config.debugInfo) debugCommands[commands.size] = debugPoint(debugSite, block.id, position)
                 when (instruction) {
                 is Instruction.Declare -> {
                     val root = Place(instruction.symbol.id)
@@ -134,7 +141,7 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.Read -> if (nbt(symbols.getValue(instruction.place.root).declaredType) || instruction.place.path.isNotEmpty()) {
                     val source = address(instruction.location)
-                    nbtResults[instruction.result] = if (instruction.result in ir.borrowedFloatReads) source
+                    nbtResults[instruction.result] = if (instruction.result in ir.borrowedFloatReads || mayBorrowNbtRead(instruction, block, position)) source
                     else internal("read_${instruction.result}").also { emit(Commands.dataSetFrom(it, source)) }
                 } else if (runtime(ValueRef.Result(instruction.type, instruction.result))) {
                     val source = place(instruction.place)
@@ -385,7 +392,7 @@ internal class PrimitiveBackend(
             }
             if (Project.config.debugInfo) debugCommands[commands.size] =
                 if (block.terminator is Terminator.Jump) null
-                else debugPoint(bindings.debugExits[block.id], block.id, block.instructions.size)
+                else debugPoint(debugSite, block.id, block.instructions.size)
             fun jump(target: Int) {
                 val prefix = if (supportsReturn) "return run function" else "function"
                 commands += "$prefix ${destinations.getValue(target).namespaceID}"
@@ -490,6 +497,55 @@ internal class PrimitiveBackend(
         })
     }
 
+    private fun mayBorrowNbtRead(instruction: Instruction.Read, block: BasicBlock, position: Int): Boolean {
+        if (!optimizeCopies || Project.config.debugInfo || instruction.location.frameOffset != 0 ||
+            instruction.location.indices.isNotEmpty() || instruction.location.keys.isNotEmpty() ||
+            instruction.location.captured.isNotEmpty()) return false
+        val usedInExit = when (val exit = block.terminator) {
+            is Terminator.Return -> exit.value?.let { instruction.result in it.resultReferences() } == true
+            is Terminator.Branch -> instruction.result in exit.condition.resultReferences()
+            else -> false
+        }
+        val lastUse = if (usedInExit) block.instructions.size
+        else ((position + 1)..block.instructions.lastIndex).lastOrNull { instruction.result in block.instructions[it].references() }
+            ?: return true
+        val target = instruction.place
+        for (index in (position + 1) until lastUse) {
+            val between = block.instructions[index]
+            val preserves = when (between) {
+                is Instruction.Declare, is SourceMark, is Instruction.Read, is Instruction.Binary,
+                is Instruction.Promote, is Instruction.Convert, is Instruction.EnumProjection,
+                is Instruction.StaticRead, is Instruction.TextStyleRead, is Instruction.Elvis,
+                is Instruction.View, is Instruction.CaptureKey, is Instruction.CaptureIndex,
+                is Instruction.MapProjection, is EntityAddress -> true
+                is Instruction.Write -> !between.place.overlaps(target)
+                is Instruction.Construct -> !between.place.overlaps(target)
+                is Instruction.ListMember -> between.operation.query || !between.receiver.place.overlaps(target)
+                is Instruction.MapMember -> between.operation.query || !between.receiver.place.overlaps(target)
+                is Instruction.DictionaryMember -> between.operation == DictionaryOperation.CONTAINS_KEY ||
+                    !between.receiver.place.overlaps(target)
+                is Instruction.Call -> between.effect != Effect.Unknown &&
+                    between.receiverDestination?.overlaps(target) != true &&
+                    between.resultPlace?.overlaps(target) != true &&
+                    (between.effect !is Effect.Writes || between.effect.places.none { it.overlaps(target) })
+                is Instruction.RawCommand -> between.effect != Effect.Unknown
+                else -> false
+            }
+            if (!preserves) return false
+        }
+        if (lastUse < block.instructions.size) {
+            when (val consumer = block.instructions[lastUse]) {
+                is Instruction.Construct -> if (consumer.place.overlaps(target)) return false
+                is Instruction.Write -> if (consumer.place.overlaps(target) && consumer.place != target) return false
+                is Instruction.EnumProjection -> if (consumer.place.overlaps(target)) return false
+                is Instruction.TextStyleRead -> if (consumer.place.overlaps(target)) return false
+                is Instruction.Elvis -> if (consumer.place.overlaps(target)) return false
+                else -> Unit
+            }
+        }
+        return true
+    }
+
     private fun debugPoint(site: PrimitiveDebugSite?, block: Int, position: Int): top.mcfpp.debug.DebugPoint? {
         site ?: return null
         val state = typeFacts.beforeWrites[block to position] ?: typeFacts.entries[block]
@@ -505,6 +561,6 @@ internal class PrimitiveBackend(
                 top.mcfpp.debug.DebugMetadata.variable(symbol.name, type, layout, address.toCommandPart().toString())
             }
         }
-        return top.mcfpp.debug.DebugMetadata.source(function, site.context, variables)
+        return top.mcfpp.debug.DebugMetadata.source(site.owner, site.context, variables)
     }
 }

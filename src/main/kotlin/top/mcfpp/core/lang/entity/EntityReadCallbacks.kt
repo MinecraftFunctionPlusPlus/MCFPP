@@ -22,6 +22,8 @@ import top.mcfpp.util.TempPool
 
 /** Synchronous source intrinsic: the callback runs in precisely the caller's MC context. */
 internal object EntityReadCallbacks {
+    const val memberName = "tryRead"
+    const val documentation = "读取引用目标的当前值。读取成功时同步调用回调并返回 true；目标缺失时返回 false。"
     class Call(val arguments: List<ParserRuleContext>, val readonly: Boolean) {
         fun lambda(): P.InlineLambdaContext {
             if (readonly || arguments.size != 1) throw DeclarationBinding.Failure("tryRead expects one inline synchronous callback")
@@ -34,7 +36,7 @@ internal object EntityReadCallbacks {
     fun selector(selector: P.SelectorContext, trailing: P.InlineLambdaContext? = null): Call? {
         val function = selector.`var`()?.functionCall()
         val name = function?.namespaceID()?.text ?: selector.`var`()?.varWithSuffix()?.Identifier()?.text
-        if (name != "tryRead") return null
+        if (name != memberName) return null
         val syntax = function?.arguments() ?: selector.arguments()
         val normal = syntax?.normalArgs()
         val arguments = normal?.callArgumentList()?.callArgument()?.map {

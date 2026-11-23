@@ -76,7 +76,7 @@ internal object ReferenceReadCallbacks {
             } }
             val callable = FunctionValue(TempPool.getVarIdentify(), signature(type), target)
             callable.initializeEnvironment(ordinary)
-            return emit(receiver, target, type, true) { value -> LambdaLowering.invokeKnown(callable, listOf(value), target) }
+            return emit(receiver, target, type, true, isDiscardedResult(call)) { value -> LambdaLowering.invokeKnown(callable, listOf(value), target) }
         } catch (failure: DeclarationBinding.Failure) { return fail(failure.message.orEmpty())
         } catch (failure: ContextAccessException) { return fail(failure.message.orEmpty())
         } finally {
@@ -85,9 +85,10 @@ internal object ReferenceReadCallbacks {
         }
     }
 
-    internal fun emitOwned(receiver: Var<*>, target: Function, captures: List<Var<*>>): ScoreBool = try {
+    internal fun emitOwned(receiver: Var<*>, target: Function, captures: List<Var<*>>,
+                           discardResult: Boolean = false): ScoreBool = try {
         val type = (receiver.type as MCFPPReferenceType).valueType
-        emit(receiver, target, type, captures.isEmpty()) { value ->
+        emit(receiver, target, type, captures.isEmpty(), discardResult) { value ->
             Function.currFunction.recordCall(target)
             target.invoke(listOf(value) + captures, null)
         }
@@ -96,11 +97,70 @@ internal object ReferenceReadCallbacks {
         ScoreBool("reference_read_error").apply { isError = true }
     }
 
+    private fun isDiscardedResult(call: EntityReadCallbacks.Call): Boolean {
+        val argument = call.arguments.singleOrNull() ?: return false
+        val lambdaParent = (argument as? P.InlineLambdaContext)?.parent as? P.LambdaCallExpressionContext
+        if (lambdaParent != null) {
+            if (lambdaParent.selector().any { it.start.tokenIndex > argument.start.tokenIndex }) return false
+            val expr = lambdaParent.parent as? P.ExpressionContext ?: return false
+            val stmt = expr.parent as? P.StatementExpressionContext ?: return false
+            return stmt.varWithSelector() == null
+        }
+        var current: ParserRuleContext? = argument
+        while (current != null && current !is P.SelectorContext) current = current.parent as? ParserRuleContext
+        val selector = current as? P.SelectorContext ?: return false
+        val chain = selector.parent as? P.VarWithSelectorContext ?: return false
+        if (chain.selector().lastOrNull() !== selector) return false
+        var node: ParserRuleContext? = chain
+        while (node != null) {
+            val parent = node.parent as? ParserRuleContext ?: return false
+            if (parent is P.StatementExpressionContext) return parent.varWithSelector() == null
+            if (parent.childCount != 1) return false
+            node = parent
+        }
+        return false
+    }
+
     private fun emit(receiver: Var<*>, target: Function, type: MCFPPType, canInlineRead: Boolean,
-                     invoke: (Var<*>) -> Unit): ScoreBool {
+                     discardResult: Boolean = false, invoke: (Var<*>) -> Unit): ScoreBool {
         val creator = Function.currFunction
         val parameter = StorageAccess.quotedKey(target.normalParams.first().identifier)
         val observed = StorageAccess.visibleValues(creator.scope)
+        val directStorage = if (type !is MCFPPEnumType && !top.mcfpp.core.lang.entity.DisplayProperties.recognizes(receiver))
+            ReferenceValues.fixedStorageMembers(receiver)?.takeIf { it.first != "mcfpp:system" } else null
+        if (directStorage != null) {
+            ReferenceAccess.requireReadable(receiver)
+            ReferenceAccess.flushAliased(observed, ReferenceValues.descriptor(receiver))
+            var sourcePath = top.mcfpp.lib.NBTPath(top.mcfpp.lib.StorageSource(directStorage.first))
+            directStorage.second.forEach { sourcePath = sourcePath.memberIndex(StorageAccess.quotedKey(it)) }
+            val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply {
+                isTemp = true
+                nbtPath = sourcePath.clone()
+            }
+            StorageAccess.publishNbt(value)
+            val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
+                actualCallBody = true
+                returnType = MCFPPPrivateType.Void
+                bodyCompiled = true
+                declarationFile = creator.declarationFile
+            }
+            GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
+            entry.runInFunction { invoke(value) }
+            val sourcePart = sourcePath.toCommandPart()
+            val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
+            if (discardResult) {
+                Function.addCommand(top.mcfpp.command.Command("execute if data").build(sourcePart).build("run function ${entry.namespaceID}"))
+            } else {
+                Function.addCommand(top.mcfpp.command.Command("execute store success score ${success.name} ${success.boolObject} if data").build(sourcePart))
+                Function.addCommand("execute if score ${success.name} ${success.boolObject} matches 1 run function ${entry.namespaceID}")
+                StorageAccess.publishBoolean(success, StorageLayout.Scoreboard(success.name, success.boolObject.toString()))
+            }
+            creator.child.add(entry)
+            entry.parent.add(creator)
+            EffectAnalysis.recordEffect(Effect.ReadsRuntime)
+            StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(target))
+            return success
+        }
         val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
         val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
         val fixedScore = ReferenceValues.fixedScore(receiver)

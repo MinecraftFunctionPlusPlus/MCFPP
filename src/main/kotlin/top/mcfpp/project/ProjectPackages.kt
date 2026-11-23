@@ -3,9 +3,12 @@ package top.mcfpp.project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.api.library.LibraryCompilerApi
 import top.mcfpp.library.mcfpm.McfpmInstalledProjectBridge
+import top.mcfpp.library.mcfpm.McfpmBridgeException
 import java.io.PrintWriter
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.Comparator
 
 class PreparedProject internal constructor(
@@ -23,6 +26,7 @@ class PreparedProject internal constructor(
             writes[definition.root.resolve("mcfpp.lock")] = Files.readAllBytes(lock)
             if (definition.mniEnabled) writes[definition.root.resolve("mcfpp-mni.lock")] = Files.readAllBytes(mniLock)
         }
+        writes[definition.generated.resolve("dependency-inputs")] = dependencyInputs(manifest, lock)
         writes.putAll(additional)
         val previous = writes.keys.associateWith { if (Files.exists(it)) Files.readAllBytes(it) else null }
         try {
@@ -61,17 +65,20 @@ class ProjectPackages(private val log: PrintWriter) {
                 "minecraft" to (project.values["version"] ?: ProjectConfig().version))
             val dependencies = project.packages.mcfpp.mapValues { (_, value) -> if (value is String) mapOf("version" to value) else value }
             atomicWrite(manifest, toml(mapOf("schema" to 1, "package" to metadata, "tool" to tool, "dependencies" to dependencies)).toByteArray())
-            val facade = Class.forName("moe.afox.mcfpm.repository.maven.ProjectPackageApi")
-            log.println("Preparing MCFPP dependencies...")
-            log.flush()
-            @Suppress("UNCHECKED_CAST")
-            val result = facade.getMethod("prepare", Map::class.java).invoke(null, mapOf(
-                "manifest" to manifest, "lockfile" to lock, "offline" to offline, "locked" to locked, "update" to update)) as Map<String, Any>
-            val diagnostics = (result["diagnostics"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
-            check(result["success"] == true) { diagnostics.joinToString("\n") { "${it["code"]}: ${it["message"]}" } +
-                if (offline) "; run mcfpp install online to restore dependencies" else "" }
-            diagnostics.filter { it["severity"] == "warning" }.forEach { log.println("${it["code"]}: ${it["message"]}") }
-            atomicWrite(lock, result["lock"] as ByteArray)
+            // The installed SDK validates the cached artifacts and trust policy without using repositories.
+            // Reuse it only for exactly the declarations and lock validated by a previous prepare.
+            val installed = if (!update && mode in setOf("build", "test") && Files.isRegularFile(lock)) {
+                val inputs = project.generated.resolve("dependency-inputs")
+                Files.isRegularFile(inputs) && Files.readAllBytes(inputs).contentEquals(dependencyInputs(manifest, lock)) &&
+                    try {
+                        McfpmInstalledProjectBridge().prepare(project.file, LibraryCompilerApi::class.java.classLoader,
+                            manifest = manifest, lockfile = lock)
+                        true
+                    } catch (_: McfpmBridgeException) {
+                        false
+                    }
+            } else false
+            if (!installed) resolve(manifest, lock, offline, locked, update)
             val paths = if (project.mniEnabled) MniBuild(log).execute(project, mniLock, mode, offline, locked, update) else emptyList()
             return PreparedProject(project, manifest, lock, mniLock, paths, stage, locked)
         } catch (failure: Exception) {
@@ -79,6 +86,26 @@ class ProjectPackages(private val log: PrintWriter) {
             throw failure
         }
     }
+
+    private fun resolve(manifest: Path, lock: Path, offline: Boolean, locked: Boolean, update: Boolean) {
+        val facade = Class.forName("moe.afox.mcfpm.repository.maven.ProjectPackageApi")
+        log.println("Preparing MCFPP dependencies...")
+        log.flush()
+        @Suppress("UNCHECKED_CAST")
+        val result = facade.getMethod("prepare", Map::class.java).invoke(null, mapOf(
+            "manifest" to manifest, "lockfile" to lock, "offline" to offline, "locked" to locked, "update" to update)) as Map<String, Any>
+        val diagnostics = (result["diagnostics"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+        check(result["success"] == true) { diagnostics.joinToString("\n") { "${it["code"]}: ${it["message"]}" } +
+            if (offline) "; run mcfpp install online to restore dependencies" else "" }
+        diagnostics.filter { it["severity"] == "warning" }.forEach { log.println("${it["code"]}: ${it["message"]}") }
+        atomicWrite(lock, result["lock"] as ByteArray)
+    }
+}
+
+private fun dependencyInputs(manifest: Path, lock: Path): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun hash(file: Path) = HexFormat.of().formatHex(digest.digest(Files.readAllBytes(file)))
+    return "1\n${hash(manifest)}\n${hash(lock)}\n".toByteArray()
 }
 
 /** Never follows links or recursively removes a path outside the named project. */

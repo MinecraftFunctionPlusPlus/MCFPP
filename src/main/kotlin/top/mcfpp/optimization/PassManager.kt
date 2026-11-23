@@ -106,6 +106,11 @@ internal object IRVerifier {
                         call.receiver == null && call.effect == Effect.ReadsRuntime && call.nativeReadonly.isEmpty() &&
                         call.arguments.map { it.type } == listOf(string, string)) { "Invalid score reference factory" }
                 }
+                if (call.nbtStorageReferenceFactory) {
+                    val string = top.mcfpp.type.MCFPPBaseType.String.typeId
+                    require(call.result != null && call.receiver == null && call.effect == Effect.ReadsRuntime &&
+                        call.arguments.map { it.type } == listOf(string, string)) { "Invalid storage reference factory" }
+                }
                 if (call.nativeReadonly.isNotEmpty()) {
                     require(call.receiver == null && call.effect == Effect.ReadsRuntime &&
                         call.nativeReadonly.all { argument ->

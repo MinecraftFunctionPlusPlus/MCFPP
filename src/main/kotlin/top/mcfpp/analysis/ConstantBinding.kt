@@ -27,7 +27,7 @@ internal object ConstantBinding {
         if (literal != null) field.type = literal
         val closed = literal?.let { CompilerValue.Typed(it.typeId, it.value) } ?: value
         field.declarationConstant = closed
-        val binding = StorageAccess.ensure(field)
+        val binding = field.storageBinding ?: StorageAccess.ensure(field)
         binding.data.types.putAll(types)
         literal?.let { binding.data.types[it.primitive.typeId] = it.primitive }
         binding.data.types[field.type.typeId] = field.type

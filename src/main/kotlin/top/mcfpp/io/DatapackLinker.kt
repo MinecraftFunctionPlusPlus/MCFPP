@@ -133,8 +133,11 @@ internal object DatapackLinker {
         val generated = read(data)
         val resources = merge(libraryResources(), generated)
         val userResources = Project.config.dataPath?.let(::read).orEmpty().keys
+        val internalHelpers = if (Project.config.debugInfo) emptySet()
+            else top.mcfpp.backend.ReferenceAccessHelpers.helperFunctionPaths()
         val roots = generated.keys.filter { path ->
-            path in userResources || path in PackEntrypoints.resources() || path.substringBefore('/') in GlobalScope.localNamespaces || "/tags/" in path
+            path in userResources || path in PackEntrypoints.resources() ||
+                (path.substringBefore('/') in GlobalScope.localNamespaces && path !in internalHelpers) || "/tags/" in path
         }.associateWith { if (it in userResources) "project resource" else "project function or event tag" }
         val plan = resolve(resources, roots)
         val overrides = userResources + Project.config.resourceOverrides

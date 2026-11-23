@@ -140,7 +140,10 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
             val type = call.returnType ?: return@substituteBlocks null
             val text = type == MCFPPBaseType.JsonText.typeId
             if (beforeInlining && context.module[call.declaration]?.boundTypes?.get(type) !is top.mcfpp.type.MCFPPDataTemplateType &&
-                type != MCFPPBaseType.String.typeId && !text) return@substituteBlocks null
+                type != MCFPPBaseType.String.typeId && !text && call.arguments.none {
+                    val descriptor = ir.boundTypes[it.type]
+                    descriptor is top.mcfpp.type.MCFPPListType || descriptor is top.mcfpp.type.MCFPPImmutableListType
+                }) return@substituteBlocks null
             fun known(argument: ValueRef): CompilerValue? = when (argument) {
                 is ValueRef.Constant -> argument.value
                 is ValueRef.Result -> if (argument.instruction in ir.runtimeValues) null
@@ -201,7 +204,7 @@ internal class CopyPropagation : FunctionPass {
                         is Effect.Writes -> written.keys.removeAll { place -> effect.places.any { it.overlaps(place) } }
                         else -> Unit
                     }
-                    is Instruction.Binary, is Instruction.Promote, is Instruction.Convert, is Instruction.CaptureKey -> Unit
+                    is Instruction.Binary, is Instruction.Promote, is Instruction.Convert, is Instruction.CaptureKey, is SourceMark -> Unit
                     else -> written.clear()
                 }
                 i
@@ -253,6 +256,28 @@ internal class ControlFlowSimplification : FunctionPass {
             val known = ((t as? Terminator.Branch)?.condition as? ValueRef.Constant)?.value as? CompilerValue.Bool
             block.copy(terminator = if (known == null) t else Terminator.Jump(if (known.value) (t as Terminator.Branch).whenTrue else (t as Terminator.Branch).whenFalse))
         }.associateBy { it.id }.toMutableMap()
+        if (!top.mcfpp.Project.config.debugInfo) {
+            fun resolveJump(target: Int): Int {
+                var current = target
+                val seen = hashSetOf(current)
+                while (true) {
+                    val candidate = blocks[current] ?: return current
+                    val next = (candidate.terminator as? Terminator.Jump)?.block ?: return current
+                    if (candidate.instructions.any { it !is SourceMark } || !seen.add(next)) return current
+                    current = next
+                }
+            }
+            for ((id, block) in blocks.entries.toList()) {
+                val updated = when (val exit = block.terminator) {
+                    is Terminator.Jump -> exit.copy(block = resolveJump(exit.block))
+                    is Terminator.Branch -> exit.copy(whenTrue = resolveJump(exit.whenTrue), whenFalse = resolveJump(exit.whenFalse))
+                    is Terminator.PresenceBranch -> exit.copy(whenPresent = resolveJump(exit.whenPresent), whenAbsent = resolveJump(exit.whenAbsent))
+                    is Terminator.ScoreBranch -> exit.copy(whenTrue = resolveJump(exit.whenTrue), whenFalse = resolveJump(exit.whenFalse))
+                    else -> exit
+                }
+                if (updated != block.terminator) blocks[id] = block.copy(terminator = updated)
+            }
+        }
         val reachable = linkedSetOf<Int>()
         fun visit(id: Int) { if (reachable.add(id)) blocks.getValue(id).terminator.successors().forEach(::visit) }
         visit(ir.entry)
@@ -337,13 +362,37 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                         if (live.none { it.overlaps(i.place) }) continue
                         live.remove(i.place)
                     }
-                    if (i is Instruction.Read) live.add(i.place)
-                    if (i is Instruction.Elvis) live.add(i.source)
-                    if (i is Instruction.RawCommand && i.effect == Effect.Unknown ||
-                        i is Instruction.Call || i is Instruction.View || i is Instruction.Construct ||
-                        i is Instruction.ReferenceWrite || i is Instruction.ReferenceRead || i.isContextBoundary() ||
-                        i is Instruction.ListMember || i is Instruction.MapMember || i is Instruction.DictionaryMember)
-                        live.addAll(current.declarations.keys.map(::Place))
+                    when (i) {
+                        is Instruction.Read -> {
+                            live.add(i.place)
+                            i.location.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
+                        }
+                        is Instruction.Write ->
+                            i.location.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
+                        is Instruction.Elvis -> live.add(i.source)
+                        is Instruction.View -> live.add(i.value.place)
+                        is Instruction.ListMember -> {
+                            live.add(i.receiver.place)
+                            i.receiver.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
+                        }
+                        is Instruction.MapMember -> {
+                            live.add(i.receiver.place)
+                            i.receiver.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
+                        }
+                        is Instruction.DictionaryMember -> {
+                            live.add(i.receiver.place)
+                            i.receiver.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
+                        }
+                        is Instruction.MapProjection -> live.add(i.receiver.place)
+                        is Instruction.CaptureIndex -> live.add(i.container.place)
+                        is Instruction.Construct -> Unit
+                        is Instruction.Call -> if (i.effect == Effect.Unknown) live.addAll(current.declarations.keys.map(::Place))
+                            else live.addAll(current.externalRoots.map(::Place))
+                        is Instruction.RawCommand -> if (i.effect == Effect.Unknown) live.addAll(current.declarations.keys.map(::Place))
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ContextRegion, is BorrowedContextCall ->
+                            live.addAll(current.declarations.keys.map(::Place))
+                        else -> Unit
+                    }
                     instructions.add(i)
                 }
                 kept[block.id] = instructions.asReversed()
@@ -355,4 +404,4 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
 }
 
 internal fun scalarPasses(observable: Set<SymbolId>) = listOf(ConstantPropagation(), AlgebraicSimplification(),
-    CopyPropagation(), CommonSubexpressions(), ControlFlowSimplification(), DeadValues(observable))
+    CopyPropagation(), LocalAggregateCopies(observable), CommonSubexpressions(), ControlFlowSimplification(), DeadValues(observable))

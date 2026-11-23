@@ -12,7 +12,7 @@ internal object ResultLiveness {
             else -> emptySet()
         }
         fun instructionReferences(instruction: Instruction): Set<Int> = when (instruction) {
-            is Instruction.Declare -> emptySet()
+            is Instruction.Declare, is SourceMark -> emptySet()
             is Instruction.Read -> locationReferences(instruction.location)
             is Instruction.Write -> references(instruction.value) + locationReferences(instruction.location)
             is Instruction.CaptureIndex -> references(instruction.value) + locationReferences(instruction.container)

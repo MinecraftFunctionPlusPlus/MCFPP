@@ -25,7 +25,7 @@ private fun PrimitiveLowering.writeOptionalField(target: Parser.VarWithSelectorC
 }
 
 internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
-    val debugSite = if (Project.config.debugInfo) PrimitiveDebugSite(context, visible.values.toList()) else null
+    val debugSite = if (Project.config.debugInfo) PrimitiveDebugSite(function, context, visible.values.toList()) else null
     val debugStarts = if (debugSite != null) blocks.associate { it.id to it.instructions.size } else emptyMap()
     val debugTerminators = if (debugSite != null) blocks.associate { it.id to it.terminator } else emptyMap()
     // An error in a nested statement must not erase the loop's remaining body or backedge.

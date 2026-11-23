@@ -43,13 +43,21 @@ internal object ReferenceCommands {
         }
     }
 
+    fun dataTarget(reference: Var<*>, kind: ReferenceKind, target: Command? = null,
+                   pathShape: List<ReferencePathShape> = emptyList()): Command =
+        address(reference, kind, target).build(path(reference, pathShape))
+
     fun write(reference: Var<*>, kind: ReferenceKind, source: NBTPath, target: Command? = null,
-              multiple: Boolean = false, pathShape: List<ReferencePathShape> = emptyList()): Command {
+              multiple: Boolean = false, pathShape: List<ReferencePathShape> = emptyList(),
+              literalValue: String? = null): Command {
         if (kind == ReferenceKind.SCORE_HOLDER || kind == ReferenceKind.SCORE_ENTITY)
             return Command("execute store result score").build(target ?: field(reference, "holder"))
                 .build(field(reference, "objective")).build("run data get").build(source.toCommandPart()).build("1")
         val operation = Command("data modify").build(address(reference, kind, if (multiple) Command("@s") else target))
-            .build(path(reference, pathShape)).build("set from").build(source.toCommandPart())
+            .build(path(reference, pathShape)).let {
+                if (literalValue != null) it.build("set value").build(literalValue)
+                else it.build("set from").build(source.toCommandPart())
+            }
         return when {
             kind == ReferenceKind.NBT_ENTITY && multiple -> Command("execute as").build(requireNotNull(target)).build("run").build(operation)
             kind == ReferenceKind.NBT_BLOCK -> Command("execute in").build(field(reference, "dimension")).build("run").build(operation)

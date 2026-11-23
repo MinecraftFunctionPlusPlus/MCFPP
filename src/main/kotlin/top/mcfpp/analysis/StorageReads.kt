@@ -305,6 +305,21 @@ internal object StorageReads {
             }
         }
         val re = adapter(value.type, value.identifier, binding).apply { setAs(value); parent = value.parent; storageReadVersion = version }
+        val primaryScore = (data.layout as? StorageLayout.Scoreboard)?.takeIf {
+            binding.place == data.root && binding.location.frameOffset == 0
+        }
+        if (primaryScore != null && re is MCInt) {
+            re.name = primaryScore.player
+            re.sbObject = top.mcfpp.lib.SbObject(primaryScore.objective)
+            re.isDataOnly = false
+            return re
+        }
+        if (primaryScore != null && re is ScoreBool) {
+            re.name = primaryScore.player
+            re.boolObject = top.mcfpp.lib.SbObject(primaryScore.objective)
+            re.isDataOnly = false
+            return re
+        }
         data.materialize(binding.place)
         when (re) {
             is MCInt -> {

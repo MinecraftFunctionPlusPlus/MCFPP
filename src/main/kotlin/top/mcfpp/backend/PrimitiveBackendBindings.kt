@@ -6,7 +6,6 @@ import top.mcfpp.analysis.Symbol
 import top.mcfpp.analysis.SymbolId
 import top.mcfpp.core.lang.context.ContextBorrowPayload
 import top.mcfpp.core.lang.context.ContextCallbacks
-import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.TypeId
@@ -19,8 +18,6 @@ internal class PrimitiveBackendBindings(
     val symbols: Map<String, Symbol>,
     val types: Map<TypeId, MCFPPType>,
     val calls: Map<SymbolId, Function>,
-    val debugSites: Map<Pair<Int, Int>, PrimitiveDebugSite>,
-    val debugExits: Map<Int, PrimitiveDebugSite>,
     val contextBorrows: List<ContextBorrowPayload>,
     val contextCallbacks: List<ContextCallbacks.Call>,
 ) {

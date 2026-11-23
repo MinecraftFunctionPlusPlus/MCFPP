@@ -17,6 +17,9 @@ import top.mcfpp.util.TempPool
 
 /** Public address values use the ordinary value store and its NBT copy/ABI machinery. */
 object ReferenceValues {
+    private val storageIdPattern = Regex("(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")
+    private val storageFieldPattern = Regex("[A-Za-z0-9_+-]+")
+    private val objectivePattern = Regex("[A-Za-z0-9_.+\\-]+")
     private fun unwrap(value: CompilerValue): CompilerValue = if (value is CompilerValue.Typed) unwrap(value.payload) else value
 
     fun metadata(value: Var<*>): ReferenceMetadata? = value.storageBinding?.let { binding ->
@@ -51,7 +54,7 @@ object ReferenceValues {
 
     private fun fixedScoreLocation(holder: String, objective: String): StorageLayout.Scoreboard? {
         if (holder.isEmpty() || holder == "*" || holder.startsWith('@') || holder.any(Char::isWhitespace) ||
-            !objective.matches(Regex("[A-Za-z0-9_.+\\-]+"))) return null
+            !objectivePattern.matches(objective)) return null
         return StorageLayout.Scoreboard(holder, objective)
     }
 
@@ -64,12 +67,36 @@ object ReferenceValues {
         return ReferenceMetadata(setOf(ReferenceDescriptor(kind, fields)))
     }
 
+    /** Partial proof of a known NBT storage address. The backend still produces the full descriptor. */
+    internal fun storageAddressEvidence(storage: String, path: String): ReferenceMetadata? {
+        if (!storageIdPattern.matches(storage) || path.isEmpty()) return null
+        val kind = ReferenceKind.NBT_STORAGE
+        val fields = CompilerValue.Record(mapOf("kind" to CompilerValue.Text(kind.key),
+            "storage" to CompilerValue.Text(storage), "path" to CompilerValue.Text(path)))
+        return ReferenceMetadata(setOf(ReferenceDescriptor(kind, fields)))
+    }
+
+    internal fun storageNamespace(descriptor: ReferenceDescriptor): String? =
+        if (descriptor.kind != ReferenceKind.NBT_STORAGE) null
+        else (descriptor.fields.fields["storage"]?.let(::unwrap) as? CompilerValue.Text)?.value
+
+    internal fun scoreObjective(descriptor: ReferenceDescriptor): String? =
+        if (descriptor.kind != ReferenceKind.SCORE_HOLDER && descriptor.kind != ReferenceKind.SCORE_ENTITY) null
+        else (descriptor.fields.fields["objective"]?.let(::unwrap) as? CompilerValue.Text)?.value
+
+    internal fun mayAliasCompilerState(descriptor: ReferenceDescriptor?): Boolean = when (descriptor?.kind) {
+        null -> true
+        ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> false
+        ReferenceKind.NBT_STORAGE -> storageNamespace(descriptor).let { it == null || it in setOf("mcfpp:system", "mcfpp:frames") }
+        ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> true
+    }
+
     internal fun fixedStorageMembers(value: Var<*>): Pair<String, List<String>>? {
-        val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.NBT_STORAGE && it.complete } ?: return null
+        val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.NBT_STORAGE } ?: return null
         fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
-        val storage = text("storage")?.takeIf { it.matches(Regex("(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")) } ?: return null
+        val storage = text("storage")?.takeIf(storageIdPattern::matches) ?: return null
         val fields = text("path")?.split('.') ?: return null
-        if (fields.any { !it.matches(Regex("[A-Za-z0-9_+-]+")) }) return null
+        if (fields.any { !storageFieldPattern.matches(it) }) return null
         return storage to (fields + address.pathShape.map { (it as? ReferencePathShape.Field)?.name ?: return null })
     }
 

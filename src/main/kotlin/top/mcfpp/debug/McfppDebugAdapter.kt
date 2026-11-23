@@ -77,6 +77,11 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             test = testId != null
             stopOnEntry = args["stopOnEntry"] == true
             val commands = mutableListOf(if (test) "test" else "build", "--project", project.root.toString(), "--debug-info")
+            args["optimizationLevel"]?.let { level ->
+                val selected = (level as? Number)?.toInt() ?: level.toString().toIntOrNull()
+                require(selected != null && selected in 0..2) { "Optimization level must be 0, 1 or 2" }
+                commands.add("--optimization-level=$selected")
+            }
             if (test) commands.addAll(listOf("--list", "--tests", testId!!))
             if (args["offline"] == true) commands.add("--offline")
             if (args["locked"] == true) commands.add("--locked")

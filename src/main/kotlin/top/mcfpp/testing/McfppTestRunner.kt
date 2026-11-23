@@ -22,7 +22,8 @@ data class McfppTestCase(val id: String, val function: String, val file: String,
 /** Compiles main + test sources, then executes each case in a fresh DSB world. */
 class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter, private val teamcity: Boolean = false) {
     fun run(project: ProjectDefinition, prepared: PreparedProject, jar: Path?, java: String,
-            filter: String?, list: Boolean, debugInfo: Boolean = false, reuseBuild: Boolean = false, renderInfo: Boolean = false): Int {
+            filter: String?, list: Boolean, debugInfo: Boolean = false, reuseBuild: Boolean = false, renderInfo: Boolean = false,
+            optimizationLevel: Int? = null): Int {
         val tests = project.root.resolve("src/test/mcfpp")
         val hasTests = Files.isDirectory(tests) && Files.walk(tests).use { paths ->
             paths.anyMatch { Files.isRegularFile(it) && it.toString().endsWith(".mcfpp") }
@@ -34,7 +35,12 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         }
         val work = project.output.resolve("tests/mcfpp")
         val configRoot = project.root.resolve(project.values["root"] as? String ?: "").normalize()
-        val cache = if (reuseBuild && !list) CompilationCache.create(project, "tests", CompilerOptions().also { it.debugInfo = debugInfo; it.renderInfo = renderInfo }) else null
+        val options = CompilerOptions().also {
+            it.debugInfo = debugInfo
+            it.renderInfo = renderInfo
+            it.optimizationLevel = optimizationLevel
+        }
+        val cache = if (reuseBuild && !list) CompilationCache.create(project, "tests", options) else null
         val input = cache?.inputFingerprint()
         val allCases = work.resolve("compiled-tests.json")
         val artifacts = listOf(work.resolve("compiled"), work.resolve("sources"), work.resolve("mcfpp.toml"), allCases)
@@ -92,7 +98,8 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         val exit = try {
             URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), javaClass.classLoader).use { loader ->
                 val request = prepared.compilerRequest(loader).toMutableMap().apply { put("configuration", config) }
-                McfpmCliCompiler.compile(CompilerOptions().also { it.file = config.toFile(); it.debugInfo = debugInfo; it.renderInfo = renderInfo }, request, err)
+                options.file = config.toFile()
+                McfpmCliCompiler.compile(options, request, err)
             }
         } finally { init.remove(register); emitted.remove(collect) }
         if (exit != 0) return exit

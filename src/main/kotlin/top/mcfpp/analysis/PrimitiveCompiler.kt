@@ -39,7 +39,7 @@ object PrimitiveCompiler {
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        val (prepared, graph, effects, module, specializations, referenceCallbacks) = try {
+        val (prepared, graph, effects, module, specializations, generatedFunctions) = try {
             preparePrimitiveBodies(context, function)
         } catch (failure: PrimitiveUnsupported) {
             return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
@@ -62,7 +62,7 @@ object PrimitiveCompiler {
             specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
             specialization.prototype.compiledFunctions[specialization.key] = specialization.function
         }
-        referenceCallbacks.forEach { GlobalScope.getOrCreateNamespace(it.namespace).scope.addFunction(it, false) }
+        generatedFunctions.forEach { GlobalScope.getOrCreateNamespace(it.namespace).scope.addFunction(it, false) }
         prepared.flatMap { it.lowering.staticTargets.values + it.lowering.staticFieldOwners }
             .distinct().forEach(Project::prepareObjectInitializer)
         OptimizationPipeline.conventions(module, prepared.map { it.function })

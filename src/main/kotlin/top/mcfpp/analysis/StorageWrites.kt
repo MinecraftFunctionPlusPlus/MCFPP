@@ -133,7 +133,7 @@ internal object StorageWrites {
         top.mcfpp.core.lang.entity.EntityDataAddress.selected(source)?.let { return write(target, it.bareRead()) }
         val referenceBorrows = top.mcfpp.core.lang.ref.ReferenceValues.provenance(source)
         if (referenceBorrows.isNotEmpty()) {
-            val binding = ensure(target)
+            val binding = target.storageBinding ?: ensure(target)
             val destination = (target.symbol ?: binding.data.declarations[binding.place])?.contextScope ?: binding.data.contextScope
             try {
                 referenceBorrows.forEach { borrow ->
@@ -168,13 +168,13 @@ internal object StorageWrites {
                 result.type = target.type
                 result.symbol = target.symbol
             }
-            EffectAnalysis.recordWrite(ensure(target).place)
+            EffectAnalysis.recordWrite((target.storageBinding ?: ensure(target)).place)
         }
         return result
     }
 
     private fun writeBorrow(target: Var<*>, source: Var<*>, payload: ContextBorrowPayload): Var<*> {
-        val binding = ensure(target)
+        val binding = target.storageBinding ?: ensure(target)
         val declaration = target.symbol ?: binding.data.declarations[binding.place]
         val destination = if (declaration != null) declaration.contextScope else binding.data.contextScope
         return try {
@@ -247,7 +247,10 @@ internal object StorageWrites {
             LogProcessor.error("Cannot assign uninitialized value '${source.identifier}'")
             return UnknownVar(target.identifier).apply { type = target.type }
         }
-        val binding = ensure(target)
+        val keepConstantLayout = (target.isConst || target.symbol?.mutable == false) && !target.isStatic && target.parent == null &&
+            target.storageBinding?.let { it.place == it.data.root && it.view == null && it.data.layout == StorageLayout.Constant } == true &&
+            (target.symbol ?: target.storageBinding?.data?.declarations?.get(target.storageBinding!!.place))?.forceRuntime != true
+        var binding = if (keepConstantLayout) target.storageBinding!! else ensure(target)
         val candidates = sourcePlace.data.callableTargets.filterKeys { place ->
             place.root == sourcePlace.place.root && place.path.take(sourcePlace.place.path.size) == sourcePlace.place.path
         }.mapKeys { (place, _) -> Place(binding.place.root, binding.place.path + place.path.drop(sourcePlace.place.path.size)) }
@@ -366,11 +369,14 @@ internal object StorageWrites {
         val seeded = if (original == null) StoredData(binding.place, binding.path, layout = StorageLayout.CompilerOnly).also {
             seedParts(it, binding.place, source)
         } else null
-        if (!static) {
+        val deferConstWrite = keepConstantLayout && snapshot != null && sourcePlace.trustConstants
+        if (!static && !deferConstWrite) {
+            if (binding.data.layout == StorageLayout.Constant) binding = ensure(target)
             if (binding.place == binding.data.root && source.storageBinding?.data !== binding.data)
                 binding.data.overwriteRoot()
-            val localReference = target.type is MCFPPReferenceType && source.type is MCFPPReferenceType && isLocalRoot(target, binding)
-            if (!writePhysicalLayout(binding, source, localReference))
+            val localLiteral = isLocalRoot(target, binding) &&
+                (target.type !is MCFPPReferenceType || source.type is MCFPPReferenceType)
+            if (!writePhysicalLayout(binding, source, localLiteral))
                 return target.clone().apply { isError = true }
         }
         val sourceDescriptor = if (target.type is MCFPPLiteralType) target.type else
@@ -483,7 +489,7 @@ internal object StorageWrites {
                 register(field.type, child, seen + type.typeId)
             }
         }
-        val binding = ensure(value)
+        val binding = value.storageBinding ?: ensure(value)
         val exact = (binding.data.facts.read(binding.place)?.type as? TypeKnowledge.Exact)?.type
             ?.let(binding.data.types::get)
         if (exact != null && exact !in erasedTypes) register(exact, binding, emptySet())
@@ -510,7 +516,7 @@ internal object StorageWrites {
     fun canWrite(target: Var<*>): Boolean {
         if (target is top.mcfpp.core.lang.entity.DisplayView) return !target.isConst
         if (target is top.mcfpp.core.lang.entity.EntityDataAddress) return !target.isConst
-        val binding = ensure(target)
+        val binding = target.storageBinding ?: ensure(target)
         registerProtectedMembers(target)
         StorageWriteContracts.accessRejection(target, write = true)?.let {
             LogProcessor.error(it)

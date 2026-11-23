@@ -179,10 +179,10 @@ internal object StorageBindings {
             val rootPath = NBTPath.stack.intIndex(0).memberIndex(rootName)
             val frozen = rootValue?.let { snapshotTag(it, types = data.types) }
                 ?.let(NbtEncoding::snbt)
-            val localReference = value.type is MCFPPReferenceType && isLocalRoot(value, existing) &&
-                rootFact?.reference?.staticDescriptor?.complete == true
+            val localLiteral = isLocalRoot(value, existing) &&
+                (value.type !is MCFPPReferenceType || rootFact?.reference?.staticDescriptor?.complete == true)
             val writer: (() -> Unit)? = frozen?.let { encoded ->
-                { writeLiteral(rootPath, encoded, localReference) }
+                { writeLiteral(rootPath, encoded, localLiteral) }
             }
             data.allocate(rootPath, StorageLayout.Nbt(rootPath.source.toString(), rootPath.toCommandPart().toString()), writer)
             var path = rootPath

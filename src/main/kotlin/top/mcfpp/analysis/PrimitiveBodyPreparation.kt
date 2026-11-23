@@ -29,10 +29,11 @@ internal data class ReferenceCapture(val name: String, val parameterName: String
 internal data class ReferenceCallback(val target: Function, val captures: List<ReferenceCapture>)
 internal data class PrimitivePreparation(val entries: List<PreparedPrimitiveBody>, val graph: Map<SymbolId, TypedIR>,
                                val effects: Map<SymbolId, Effect>, val module: OptimizationPipeline.Module,
-                               val genericBodies: List<PrimitiveGenericBody>, val referenceCallbacks: List<Function>)
+                               val genericBodies: List<PrimitiveGenericBody>, val generatedFunctions: List<Function>)
 
 internal class PrimitivePreparedBodies {
     private val drafts = linkedMapOf<SpecializationKey, PrimitiveGenericBody>()
+    val collections = PrimitiveCollections()
     private val referenceCallbacks = linkedMapOf<Pair<SymbolId, Parser.InlineLambdaContext>, ReferenceCallback>()
 
     fun referenceCallback(creator: Function, site: Parser.SelectorContext, type: MCFPPReferenceType,
@@ -83,7 +84,7 @@ internal class PrimitivePreparedBodies {
 
     fun referenceCaptures(function: Function): Map<String, String> =
         referenceCallbacks.values.firstOrNull { it.target === function }?.captures
-            ?.associate { it.name to it.parameterName }.orEmpty()
+            ?.associate { it.name to it.parameterName } ?: collections.captureAliases(function)
 
     private fun canCapture(node: org.antlr.v4.runtime.tree.ParseTree, name: String): Boolean {
         if (node is Parser.VarWithSuffixContext && node.Identifier().text == name ||
@@ -253,6 +254,8 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
     val specializations = preparedBodies.reachable(reachable)
     if (specializations.any { it.function.declarationId !in prepared })
         throw PrimitiveUnsupported(Fallback.GENERIC_CALL, context)
+    val collectionFunctions = preparedBodies.collections.functions().filter { it.declarationId in reachable }
+    if (collectionFunctions.any { it.declarationId !in prepared }) throw PrimitiveUnsupported(Fallback.LAMBDA_CALL, context)
     val entries = prepared.filterKeys { it in reachable }.values.toList()
     if (entries.any { entry -> entry.lowering.staticTargets.keys.any {
             it !in graph && entry.lowering.calls[it] !is NativeFunction
@@ -273,5 +276,5 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
                 module.program.effects[target.declarationId]?.let { it.unknown || it.mayReenter } != false
             }) throw PrimitiveUnsupported(Fallback.LAMBDA_CALL, context)
     }
-    return PrimitivePreparation(entries, graph, effects, module, specializations, referenceCallbacks)
+    return PrimitivePreparation(entries, graph, effects, module, specializations, referenceCallbacks + collectionFunctions)
 }

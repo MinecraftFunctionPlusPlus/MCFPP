@@ -11,6 +11,7 @@ class DeadReferenceDescriptorsTest {
 
     @Test fun removesAnUnusedLiteralFromACompilerManagedLocal() {
         assertEquals(listOf("function out:body"), optimize("data get storage out:values key"))
+        assertEquals(listOf("function out:body"), optimize("data modify storage mcfpp:system stack_frame[0].\$ir set value {}"))
     }
 
     @Test fun retainsTheDescriptorWhenCodeCanObserveIt() {

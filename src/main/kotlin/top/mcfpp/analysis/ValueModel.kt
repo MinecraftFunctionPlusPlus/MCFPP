@@ -25,6 +25,8 @@ data class Symbol(
     val readonly: Boolean = false,
     /** Name retained through member projections for precise capture-write diagnostics. */
     val lambdaCaptureName: String? = null,
+    /** A backend-local slot whose value is still available to closed-call evaluation. */
+    val compilerTemporary: Boolean = false,
     /** Declaration lifetime is fixed before a lazy backend storage allocation. */
     @Transient val contextScope: top.mcfpp.core.lang.context.ContextScope? = top.mcfpp.core.lang.context.ContextBorrowing.currentScope
 )

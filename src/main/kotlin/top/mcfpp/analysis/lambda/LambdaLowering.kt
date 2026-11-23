@@ -39,20 +39,7 @@ internal object LambdaLowering {
             is LambdaBinding.Result.Rejected -> return fail(binding.diagnostic.render())
         }
         val structured = StructuredLambdaBodies.handle(syntax, caller, bound.resultType != MCFPPPrivateType.Void)
-        fun source(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
-        val body = if (structured != null) "" else buildString {
-            append("{\n")
-            syntax.lambdaBody().statement().forEach { append(source(it)); append("\n;\n") }
-            bound.tailExpression?.let {
-                if (bound.resultType != MCFPPPrivateType.Void) append("return ")
-                append(source(it)); append(";\n")
-            }
-            append("}")
-        }
-        val context = if (structured != null) null else {
-            val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(body, "lambda body"))))
-            parser.curlBlock().also { if (parser.numberOfSyntaxErrors != 0) return fail("Cannot lower lambda body") }
-        }
+        val context = if (structured != null) null else sourceBody(syntax, bound) ?: return fail("Cannot lower lambda body")
         val target = Function(TempPool.getFunctionIdentify("lambda"), caller.namespace, context)
         target.isDerivedImplementation = true
         target.bodyHandle = structured
@@ -76,6 +63,21 @@ internal object LambdaLowering {
             }
         }
         return FunctionValue(TempPool.getVarIdentify(), bound.signature, target).also { it.initializeEnvironment(captures) }
+    }
+
+    fun sourceBody(syntax: P.InlineLambdaContext, bound: LambdaBinding.BoundLambda): P.CurlBlockContext? {
+        fun source(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
+        val body = buildString {
+            append("{\n")
+            syntax.lambdaBody().statement().forEach { append(source(it)); append("\n;\n") }
+            bound.tailExpression?.let {
+                if (bound.resultType != MCFPPPrivateType.Void) append("return ")
+                append(source(it)); append(";\n")
+            }
+            append("}")
+        }
+        val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(body, "lambda body"))))
+        return parser.curlBlock().takeIf { parser.numberOfSyntaxErrors == 0 }
     }
 
     fun empty(signature: MCFPPFunctionType): Var<*> {

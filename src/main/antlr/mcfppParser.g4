@@ -39,6 +39,25 @@ options {
 tokens { LEGACY_ACCESSOR_SHIM }
 
 @members {
+private boolean editorRecovery;
+
+/** Keep enclosing declarations available while a source buffer is being edited. */
+public void enableEditorRecovery() {
+    editorRecovery = true;
+}
+
+private boolean editorBoundary(int token) {
+    return token == NL || token == SEMICOLON || token == RCURL || token == RPAREN ||
+        token == RSQUARE || token == COMMA || token == Token.EOF;
+}
+
+private boolean editorCallBoundary() {
+    int offset = 1;
+    while (_input.LA(offset) == NL) offset++;
+    int token = _input.LA(offset);
+    return editorRecovery && (token == RCURL || token == RSQUARE || token == SEMICOLON || token == Token.EOF);
+}
+
 private boolean startsExplicitObjectLiteral() {
     if (_input.LA(1) != LCURL) return false;
     int offset = 2;
@@ -489,6 +508,8 @@ primary
     |   THIS
     |   SUPER
     |   type
+    |   {editorRecovery}? partial=(IN | OUT)
+        {notifyErrorListeners($partial, "Expected an expression", null);}
     ;
 
 var
@@ -517,6 +538,8 @@ selector
     :   (DOT | SAFE_DOT) NL* var (NL* inlineLambda)?
     |   (DOT | SAFE_DOT) NL* memberKeyword NL* arguments? (NL* inlineLambda)?
     |   EXCL EXCL (NL* identifierSuffix)*
+    |   {editorRecovery && editorBoundary(_input.LA(2))}? dot=(DOT | SAFE_DOT)
+        {notifyErrorListeners($dot, "Expected a member name", null);}
     ;
 
 // Type/accessor keywords can also name ordinary member calls.
@@ -539,7 +562,8 @@ readOnlyArgs
     ;
 
 normalArgs
-    :   LPAREN NL* ((expressionList | callArgumentList) NL*)? RPAREN
+    :   LPAREN NL* ((expressionList | callArgumentList) NL*)?
+        (RPAREN | {editorCallBoundary()}? {notifyErrorListeners("Expected ')'");})
     ;
 
 // Keep expressionList first so existing visitors retain their ordinary-call tree.

@@ -44,6 +44,9 @@ object ReferenceAccessHelpers {
     fun recipes(namespace: String): List<ReferenceHelperRecipe> = registered.values.filter {
         it.namespace == namespace && it.shape != ReferenceTargetShape.BoundExecutor
     }
+    fun helperFunctionPaths(): Set<String> = generatedFunctions.keys.mapTo(hashSetOf()) { id ->
+        "${id.substringBefore(':')}/function/${id.substringAfter(':')}.mcfunction"
+    }
     fun reset() { registered.clear(); generatedFunctions.clear() }
 
     /** Validate the entire incoming group before installing any recipe or helper function. */

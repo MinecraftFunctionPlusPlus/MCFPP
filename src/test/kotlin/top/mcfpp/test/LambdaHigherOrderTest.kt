@@ -75,7 +75,7 @@ class LambdaHigherOrderTest {
     }
 
     @Test
-    fun foldsClosedCollectionCallsAndRetainsRuntimeAndEffectfulCalls() {
+    fun foldsClosedCollectionCallsInlinesRuntimeTraversalsAndRetainsEffectfulCalls() {
         MCFPPStringTest.readFromString("""
             func rewards(values: list<int>): int {
                 var multiplier = 5;
@@ -99,10 +99,12 @@ class LambdaHigherOrderTest {
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
-        val commands = main.commands.analyzeAll()
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val commands = functions.filter { it.identifier == "main" || it.identifier.startsWith("ir_block_") }
+            .flatMap { it.commands.analyzeAll() }
         assertTrue("tellraw @a \"30\"" in commands, commands.toString())
-        assertEquals(1, commands.count { it.startsWith("function default.test:rewards_") }, commands.toString())
+        assertTrue(commands.none { it.startsWith("function default.test:rewards_") }, commands.toString())
+        assertTrue(commands.any { it.startsWith("tellraw @a") && "score" in it }, commands.toString())
         assertTrue(commands.any { it.startsWith("function default.test:touch_") }, commands.toString())
         assertTrue("tellraw @a \"-3\"" in commands, commands.toString())
     }

@@ -34,6 +34,9 @@ internal class ScalarCallEvaluator(
         Evaluation().invoke(declaration, arguments, type, receiver)
 
     private fun supported(type: TypeId) = type == int || type == bool || type == float && floats
+    private val listTypes = setOf(TypeId.Builtin("list"), TypeId.Builtin("ImmutableList"))
+    private fun list(type: TypeId) = (type as? TypeId.Applied)?.constructor in listTypes
+    private fun interpretable(symbol: Symbol) = !symbol.forceRuntime || symbol.compilerTemporary
 
     private fun scalar(value: CompilerValue?, type: TypeId): CompilerValue? {
         val payload = if (value is CompilerValue.Typed) value.payload else value
@@ -48,6 +51,7 @@ internal class ScalarCallEvaluator(
     private fun typedValue(value: CompilerValue?, type: TypeId): CompilerValue? = when {
         supported(type) -> scalar(value, type)
         value is CompilerValue.Typed -> value.takeIf { it.type == type }
+        value is CompilerValue.Sequence && list(type) -> CompilerValue.Typed(type, value)
         value is CompilerValue.Text && type == string -> CompilerValue.Typed(type, value)
         value is CompilerValue.Nbt && type == text -> CompilerValue.Typed(type, value)
         else -> null
@@ -66,7 +70,8 @@ internal class ScalarCallEvaluator(
                 resolve(declaration)?.let { Body(it, it.blocks.associateBy(BasicBlock::id)) }
             } ?: return null
             val ir = body.ir
-            if (!supported(type) && type != string && type != text && ir.boundTypes[type] !is MCFPPDataTemplateType) return null
+            if (!supported(type) && !list(type) && type != string && type != text &&
+                ir.boundTypes[type] !is MCFPPDataTemplateType) return null
             if (ir.parameters.size != arguments.size || ir.externalRoots != setOfNotNull(receiver?.first)) return null
             val inputs = ir.parameters.zip(arguments).map { (parameter, value) ->
                 val declared = ir.declarations[parameter]?.takeUnless { it.forceRuntime } ?: return null
@@ -93,12 +98,21 @@ internal class ScalarCallEvaluator(
         private fun execute(body: Body, locals: MutableMap<SymbolId, CompilerValue>, type: TypeId,
                             receiver: Pair<SymbolId, CompilerValue>?): CompilerValue? {
             fun local(place: Place): Symbol? = if (place.path.isEmpty()) body.ir.declarations[place.root] else null
+            fun child(value: CompilerValue, part: PathSegment): CompilerValue? {
+                val payload = (value as? CompilerValue.Typed)?.payload ?: value
+                return when (part) {
+                    is PathSegment.Field -> (payload as? CompilerValue.Record)?.fields?.get(part.name)
+                    is PathSegment.Index -> (payload as? CompilerValue.Sequence)?.elements?.let { elements ->
+                        elements.getOrNull(if (part.index >= 0) part.index else elements.size + part.index)
+                    }
+                    PathSegment.UnknownIndex -> null
+                }
+            }
             fun read(place: Place): CompilerValue? {
                 var value = if (place.root == receiver?.first) receiver.second
-                    else body.ir.declarations[place.root]?.takeUnless { it.forceRuntime }?.let { locals[it.id] } ?: return null
+                    else body.ir.declarations[place.root]?.takeIf(::interpretable)?.let { locals[it.id] } ?: return null
                 for (part in place.path) {
-                    val record = (value as? CompilerValue.Typed)?.payload as? CompilerValue.Record ?: return null
-                    value = record.fields[(part as? PathSegment.Field)?.name] ?: return null
+                    value = child(value, part) ?: return null
                 }
                 return value
             }
@@ -118,7 +132,7 @@ internal class ScalarCallEvaluator(
                     if (--remaining < 0) return null
                     when (instruction) {
                         is Instruction.Declare -> {
-                            if (instruction.symbol.forceRuntime) return null
+                            if (!interpretable(instruction.symbol)) return null
                             locals.remove(instruction.symbol.id)
                         }
                         is Instruction.Read -> {
@@ -128,7 +142,7 @@ internal class ScalarCallEvaluator(
                         is Instruction.Write -> {
                             if (instruction.removesField) return null
                             val symbol = local(instruction.place) ?: return null
-                            if (symbol.forceRuntime || instruction.location != Location(instruction.place)) return null
+                            if (!interpretable(symbol) || instruction.location != Location(instruction.place)) return null
                             locals[symbol.id] = typedValue(value(instruction.value), symbol.declaredType) ?: return null
                         }
                         is Instruction.Binary -> {
@@ -150,6 +164,20 @@ internal class ScalarCallEvaluator(
                             val payload = if (instruction.sequence) CompilerValue.Sequence(parts.values.toList())
                                 else CompilerValue.Record(parts.mapKeys { (it.key as PathSegment.Field).name })
                             results[instruction.result] = CompilerValue.Typed(instruction.type, payload)
+                        }
+                        is Instruction.ListMember -> {
+                            val owner = local(instruction.receiver.place)?.takeIf(::interpretable) ?: return null
+                            if (instruction.receiver != Location(Place(owner.id)) || owner.declaredType != instruction.type) return null
+                            val current = (locals[owner.id] as? CompilerValue.Typed)?.payload as? CompilerValue.Sequence ?: return null
+                            val updated = when (instruction.operation) {
+                                ListOperation.APPEND -> current.elements + (instruction.argument?.let(::value) ?: return null)
+                                ListOperation.REMOVE_AT -> {
+                                    val index = instruction.knownIndex?.takeIf { it in current.elements.indices } ?: return null
+                                    current.elements.toMutableList().also { it.removeAt(index) }
+                                }
+                                else -> return null
+                            }
+                            locals[owner.id] = CompilerValue.Typed(owner.declaredType, CompilerValue.Sequence(updated))
                         }
                         is Instruction.EnumProjection -> {
                             val enum = body.ir.boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType ?: return null
@@ -203,9 +231,11 @@ internal class ScalarCallEvaluator(
                     }
                     is Terminator.PresenceBranch -> {
                         val snapshot = read(Place(terminator.source.root)) as? CompilerValue.Typed ?: return null
-                        val record = snapshot.payload as? CompilerValue.Record ?: return null
-                        val name = (terminator.source.path.single() as? PathSegment.Field)?.name ?: return null
-                        val field = record.fields[name]
+                        val path = terminator.source.path.singleOrNull() ?: return null
+                        if (path is PathSegment.Field && snapshot.payload !is CompilerValue.Record ||
+                            path is PathSegment.Index && snapshot.payload !is CompilerValue.Sequence ||
+                            path == PathSegment.UnknownIndex) return null
+                        val field = child(snapshot, path)
                         if (field == null || field == CompilerValue.NullValue ||
                             (field as? CompilerValue.Typed)?.payload == CompilerValue.NullValue)
                             terminator.whenAbsent else terminator.whenPresent

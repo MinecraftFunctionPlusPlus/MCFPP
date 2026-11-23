@@ -156,6 +156,7 @@ open class ProjectConfig(
     var optimization: top.mcfpp.optimization.OptimizationConfig = top.mcfpp.optimization.OptimizationConfig(),
     var debugInfo: Boolean = false,
     var renderInfo: Boolean = false,
+    var runInfo: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_VERSION = "26.3"

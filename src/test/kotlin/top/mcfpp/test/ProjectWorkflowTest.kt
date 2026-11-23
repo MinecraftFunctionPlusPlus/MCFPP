@@ -53,6 +53,24 @@ class ProjectWorkflowTest {
         assertContentEquals(lock, Files.readAllBytes(root.resolve("mcfpp.lock")))
     }
 
+    @Test fun runnableBuildRefreshesThePackAndReusesInstalledDependencies() = project { root ->
+        ProjectTemplates.create(root, false)
+        val source = root.resolve("src/main/mcfpp/main.mcfpp")
+        Files.writeString(source, "func main() {\n/say first\n}\n")
+        val first = run(root, "build", "--run-info", "-O0", "--offline")
+        assertEquals(0, first.first, first.second)
+        assertContains(first.second, "Preparing MCFPP dependencies")
+        Files.writeString(source, "func main() {\n/say second\n}\n")
+        val second = run(root, "build", "--run-info", "-O2", "--offline")
+        assertEquals(0, second.first, second.second)
+        assertFalse("Preparing MCFPP dependencies" in second.second)
+        val metadata = JSON.parseObject(Files.readString(root.resolve("build/mcfpp.run.json")))
+        val id = metadata.getJSONObject("functions").keys.single { it.endsWith(":main") }
+        val pack = Path.of(metadata.getString("pack"))
+        assertEquals(root.resolve("build"), pack.parent)
+        assertContains(Files.readString(pack.resolve("data/${id.substringBefore(':')}/function/main.mcfunction")), "say second")
+    }
+
     @Test fun lockedInstallRejectsMissingLock() = project { root ->
         ProjectTemplates.create(root, false)
         assertNotEquals(0, run(root, "install", "--locked").first)

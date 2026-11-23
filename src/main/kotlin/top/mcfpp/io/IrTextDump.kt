@@ -91,6 +91,7 @@ internal object IrTextDump {
                 appendLine("bb${block.id}:")
                 block.instructions.forEach { instruction ->
                     val line = when (instruction) {
+                        is SourceMark -> "source " + (instruction.site?.context?.start?.line ?: "none")
                         is EntityAddress -> result(instruction.result) + "entity address " + (instruction.field ?: "score")
                         is ContextRegion -> "context region ${instruction.operation}"
                         is BorrowedContextCall -> "context call ${instruction.target}"

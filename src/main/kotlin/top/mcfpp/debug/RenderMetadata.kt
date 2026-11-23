@@ -10,17 +10,18 @@ import top.mcfpp.model.function.NoStackFunction
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** Preview needs an entry index, without the unoptimized source stepping contract. */
+/** Entry points for headless execution and visual replay. */
 internal object RenderMetadata {
     fun write(output: Path) {
-        if (!Project.config.renderInfo) return
+        if (!Project.config.renderInfo && !Project.config.runInfo) return
         val pack = output.resolve(Project.config.name)
         val functions = FunctionInventory.all().filter { function ->
             function.ownerType == Function.Companion.OwnerType.NONE && function.normalParams.isEmpty() &&
                 function !is NoStackFunction && function !is InternalFunction &&
                 Files.isRegularFile(pack.resolve("data/${function.namespaceID.namespace}/function/${function.namespaceID.identifier}.mcfunction"))
         }.associate { it.namespaceID.toString() to mapOf("name" to it.identifier, "entry" to true) }
-        Files.write(output.resolve("mcfpp.render.json"), JSON.toJSONBytes(mapOf("schema" to 1,
+        val name = if (Project.config.runInfo) "mcfpp.run.json" else "mcfpp.render.json"
+        Files.write(output.resolve(name), JSON.toJSONBytes(mapOf("schema" to 1,
             "version" to Project.config.version, "pack" to pack.toAbsolutePath().normalize().toString(),
             "functions" to functions), JSONWriter.Feature.PrettyFormat))
     }

@@ -46,6 +46,7 @@ internal fun PrimitiveLowering.commandLiteral(syntax: Parser.ValueContext): Valu
 
 internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null,
                  staticOwner: DataTemplate? = null): ValueRef {
+    if (receiver == null && explicitFactory == null && staticOwner == null) collectionCallback(context)?.let { return it }
     // This compiler is exploratory: it may not complete declarations, run a macro host or
     // publish a transaction. Recognize the macro from pure metadata and fall back to the
     // legacy body compiler before any argument expression is visited.
@@ -274,7 +275,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
 }
 
 internal fun PrimitiveLowering.emitCall(
-    context: Parser.FunctionCallContext, target: top.mcfpp.model.function.Function, args: List<ValueRef>,
+    context: ParserRuleContext, target: top.mcfpp.model.function.Function, args: List<ValueRef>,
     returnType: MCFPPType, effect: Effect, provisional: Boolean = false, receiver: ValueRef? = null,
     writeback: Place? = null, nativeReadonly: List<ValueRef.Constant> = emptyList(),
     borrowedArguments: Map<Int, Int> = emptyMap(),
@@ -287,14 +288,17 @@ internal fun PrimitiveLowering.emitCall(
     val resultPlace = result?.let {
         valueSites[context.start.tokenIndex] = current.id to it
         val name = "\$call_${context.start.tokenIndex}"
-        val symbol = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh), name, type, mutable = false, forceRuntime = true)
+        val symbol = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh), name, type,
+            mutable = false, forceRuntime = true, compilerTemporary = true)
         symbols[name] = symbol
         sourceTypes[it] = type
         Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
     }
     instructions += Instruction.Call(result, target.declarationId, args, effect, type,
         provisional, resultPlace, receiver, writeback, nativeReadonly,
-        scoreReferenceFactory = scoreReferenceFactory(target), borrowedArguments = borrowedArguments)
+        scoreReferenceFactory = scoreReferenceFactory(target),
+        nbtStorageReferenceFactory = nbtStorageReferenceFactory(target),
+        borrowedArguments = borrowedArguments)
     if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
     val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
     if (actual != null && result != null) { register(actual); provenResults[result] = actual }

@@ -21,6 +21,9 @@ internal open class IRTransform {
     fun effect(value: Effect): Effect = if (value is Effect.Writes)
         Effect.Writes(value.places.map(::place).toSet(), value.contents.map(::place).toSet()) else value
     fun instruction(i: Instruction): Instruction = when (i) {
+        is SourceMark -> i.copy(site = i.site?.let { site ->
+            site.copy(variables = site.variables.map { it.copy(id = symbol(it.id)) })
+        })
         is Instruction.Declare -> i.copy(symbol = declaration(i.symbol))
         is Instruction.Read -> i.copy(result = result(i.result), place = place(i.place), location = location(i.location))
         is Instruction.Write -> i.copy(place = place(i.place), value = ref(i.value), location = location(i.location), declaration = i.declaration?.let(::declaration))

@@ -28,23 +28,28 @@ class DebugMetadataTest {
             Files.writeString(source, "func main(){\nvar value = 1\nvalue += 2\nvar decimal:float=1.5\ndecimal+=0.5\n/say done\n}\n")
             val output = StringWriter()
             val writer = PrintWriter(output, true)
-            val result = ProjectCli.run(arrayOf("build", "--debug-info"), writer, writer, root)
-            assertEquals(0, result, output.toString())
-            val metadata = JSON.parseObject(Files.readString(root.resolve("build/debug/mcfpp.debug.json")))
-            assertEquals(1, metadata.getIntValue("schema"))
-            assertEquals("26.3", metadata.getString("version"))
-            assertTrue(metadata.getJSONObject("sources").containsKey(source.toString()))
-            val main = metadata.getJSONObject("functions").getJSONObject("debug_test:main")
-            val locations = main.getJSONArray("locations").map { it as JSONObject }
-            assertTrue(locations.any { it.getJSONObject("point").getIntValue("line") == 3 && it.getBooleanValue("entry") })
-            val variable = locations.first { it.getJSONObject("point").getIntValue("line") == 3 }
-                .getJSONObject("point").getJSONArray("variables").map { it as JSONObject }.single { it.getString("name") == "value" }
-            assertEquals("score", variable.getString("kind"))
-            val decimal = locations.first { it.getJSONObject("point").getIntValue("line") == 5 }
-                .getJSONObject("point").getJSONArray("variables").map { it as JSONObject }.single { it.getString("name") == "decimal" }
-            assertEquals("storage mcfpp:system", decimal.getString("source"))
-            val commands = Files.readAllLines(root.resolve("build/debug/debug/data/debug_test/function/main.mcfunction"))
-            assertTrue(commands.any { it.contains("scoreboard players set") && it.endsWith(" 1") }, commands.joinToString("\n"))
+            for ((level, storage) in listOf(null to "mcfpp:frames", "-O0" to "mcfpp:system")) {
+                val arguments = listOf("build", "--debug-info") + listOfNotNull(level)
+                val result = ProjectCli.run(arguments.toTypedArray(), writer, writer, root)
+                assertEquals(0, result, output.toString())
+                val metadata = JSON.parseObject(Files.readString(root.resolve("build/debug/mcfpp.debug.json")))
+                assertEquals(1, metadata.getIntValue("schema"))
+                assertEquals("26.3", metadata.getString("version"))
+                assertTrue(metadata.getJSONObject("sources").containsKey(source.toString()))
+                val main = metadata.getJSONObject("functions").getJSONObject("debug_test:main")
+                val locations = main.getJSONArray("locations").map { it as JSONObject }
+                assertTrue(locations.any { it.getJSONObject("point").getIntValue("line") == 3 && it.getBooleanValue("entry") })
+                val variable = locations.first { it.getJSONObject("point").getIntValue("line") == 3 }
+                    .getJSONObject("point").getJSONArray("variables").map { it as JSONObject }.single { it.getString("name") == "value" }
+                assertEquals("score", variable.getString("kind"))
+                val decimal = locations.first { it.getJSONObject("point").getIntValue("line") == 5 }
+                    .getJSONObject("point").getJSONArray("variables").map { it as JSONObject }.single { it.getString("name") == "decimal" }
+                assertEquals("storage $storage", decimal.getString("source"))
+                val commands = Files.readAllLines(root.resolve("build/debug/debug/data/debug_test/function/main.mcfunction"))
+                assertTrue(commands.any { it.contains("scoreboard players set") && it.endsWith(" 1") }, commands.joinToString("\n"))
+                assertTrue(commands.any { it.contains(decimal.getString("source")) && it.contains(decimal.getString("path")) },
+                    commands.joinToString("\n"))
+            }
         } finally { root.toFile().deleteRecursively() }
     }
 
