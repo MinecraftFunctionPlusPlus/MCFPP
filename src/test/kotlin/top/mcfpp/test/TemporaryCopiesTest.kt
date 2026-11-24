@@ -6,9 +6,45 @@ import top.mcfpp.command.FloatProviders
 import top.mcfpp.nbt.tags.primitive.FloatTag
 import top.mcfpp.optimization.*
 import top.mcfpp.optimization.mir.*
+import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.test.util.ContextCommandExecutor
 
 class TemporaryCopiesTest {
+    @Test fun forwardsSingleUseScoreCopiesAcrossIndependentCommands() {
+        val save = "scoreboard players operation temp_1 out = acc out"
+        val independent = "scoreboard players add unrelated out 1"
+        val restore = "scoreboard players operation acc out = temp_1 out"
+        val copy = "scoreboard players operation result out = temp_1 out"
+        val clobber = "execute if data storage demo:input enabled run scoreboard players set acc out 9"
+        val load = "execute store result score temp_2 out run data get storage demo:input value 1"
+        val consume = "scoreboard players operation result out = temp_2 out"
+        fun optimize(vararg lines: String) = module(mapOf("demo:entry" to lines.map(MirCodec::parse)), emptyList())
+            .getValue("demo:entry").let(MirDeadStoreAndLoad::compact).map(MirCodec::render)
+
+        assertEquals(listOf(independent), optimize(save, independent, restore))
+        assertEquals(listOf(independent, "scoreboard players operation result out = acc out"), optimize(save, independent, copy))
+        assertEquals(listOf(save, clobber, copy), optimize(save, clobber, copy))
+        assertEquals(listOf(load.replace("temp_2", "result")), optimize(load, consume))
+        assertEquals(listOf(load, consume.replace("result out", "result other")),
+            optimize(load, consume.replace("result out", "result other")))
+    }
+
+    @Test fun seedsNestedFrameLiteralsAndElidesAnEmptyFrameBetweenCommands() {
+        val push = "data modify storage mcfpp:system stack_frame prepend value {}"
+        val pop = "data remove storage mcfpp:system stack_frame[0]"
+        val root = """storage mcfpp:frames "demo:run"""".trim()
+        val ir = "\$ir"
+        val original = listOf("say before", push, pop, "say after",
+            "data modify $root set value {}", "data modify $root.value set value 7",
+            "data modify $root.$ir set value {}", "data modify $root.$ir.items set value [2,4]")
+        val packed = MirFramePlanning.seedLiterals(original.map(MirCodec::parse)).map(MirCodec::render)
+        assertEquals(listOf("say before", "say after", """data modify $root set value {"$ir":{"items":[2,4]},"value":7}"""), packed)
+        val path = """"demo:run".$ir.items"""
+        val before = ScoreCommandExecutor(original)
+        val after = ScoreCommandExecutor(packed)
+        assertEquals(before.readNbt("mcfpp:frames", path), after.readNbt("mcfpp:frames", path))
+        assertEquals(before.messages, after.messages)
+    }
     private fun optimize(vararg lines: String) = MirCopyPropagation.run(lines.map(MirCodec::parse)).map(MirCodec::render)
 
     private fun module(

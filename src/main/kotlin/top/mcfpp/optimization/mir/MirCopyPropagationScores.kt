@@ -1,6 +1,7 @@
 package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSONObject
+import com.alibaba.fastjson2.JSON
 import top.mcfpp.command.FloatProviders
 
 /** Forward one-use score values and materialized boolean conditions. */
@@ -45,7 +46,8 @@ internal object MirCopyPropagationScores {
                     is MirInstruction.Execute -> {
                         val save = previous.clauses.singleOrNull() as? ExecuteClause.StoreScore
                         val get = previous.body as? MirInstruction.DataGet
-                        if (save?.kind == StoreKind.RESULT && save.score == copy.source && get != null)
+                        if (save?.kind == StoreKind.RESULT && save.score == copy.source && get != null &&
+                            copy.source.objective == copy.target.objective && singleUse(copy.source, analysis))
                             previous.copy(clauses = listOf(ExecuteClause.StoreScore(StoreKind.RESULT, copy.target)))
                         else null
                     }
@@ -59,7 +61,76 @@ internal object MirCopyPropagationScores {
             }
             output += statement
         }
-        return storeScoreConditions(output)
+        return storeScoreConditions(forwardTemporaryCopies(output, analysis))
+    }
+
+    private data class PendingCopy(val index: Int, val source: MirLocation.Score, val version: Int)
+
+    fun forwardTemporaryCopies(input: List<MirStatement>, analysis: MirAnalysis): List<MirStatement> {
+        val output = mutableListOf<MirStatement?>()
+        val pending = mutableMapOf<MirLocation.Score, PendingCopy>()
+        val versions = mutableMapOf<MirLocation.Score, Int>()
+        for (statement in input) {
+            val copy = (statement.op as? MirInstruction.ScoreOp)?.takeIf { it.op == "=" && fixed(it.target) }
+            val score = copy?.source ?: displayedScore(statement.op)
+            val previous = pending[score]?.takeIf { versions.getOrDefault(it.source, 0) == it.version }
+            var current = statement
+            if (previous != null && score != null) {
+                val op = copy?.copy(source = previous.source) ?: forwardDisplay(statement.op, score, previous.source)
+                if (op != null) {
+                    val removed = output[previous.index]!!
+                    output[previous.index] = null
+                    current = merge(statement.copy(op = op), removed)
+                }
+            }
+            val effect = analysis.effects(current.op)
+            if (effect.unknown || effect.calledTargets.isNotEmpty() || effect.dynamicCallPrefixes.isNotEmpty() ||
+                effect.wildcardScoreObjectives.isNotEmpty() || current.op.returns()) {
+                pending.clear()
+                versions.clear()
+            } else {
+                effect.scoreWrites.forEach {
+                    pending.remove(it)
+                    versions[it] = output.size + 1
+                }
+                val assignment = current.op as? MirInstruction.ScoreOp
+                if (assignment?.op == "=" && fixed(assignment.source) && assignment.target != assignment.source &&
+                    singleUse(assignment.target, analysis)) {
+                    pending[assignment.target] = PendingCopy(output.size, assignment.source, versions.getOrDefault(assignment.source, 0))
+                }
+            }
+            output += current
+        }
+        return output.filterNotNull()
+    }
+
+    private fun singleUse(score: MirLocation.Score, analysis: MirAnalysis) =
+        fixed(score) && score.player.isTemporaryHolder() && analysis.exactScoreHolderCounts[score.player] == 2 &&
+            !analysis.hasBroadScoreAccess(score.objective)
+
+    private fun scoreComponent(op: MirInstruction): Pair<JSONObject, JSONObject>? {
+        val display = op as? MirInstruction.Tellraw ?: return null
+        val component = MirJsonInspectors.parseObject(display.payload) ?: return null
+        val score = component["score"] as? JSONObject ?: return null
+        if (component.keys != setOf("type", "score") || component["type"] != "score" ||
+            score.keys != setOf("name", "objective")) return null
+        return component to score
+    }
+
+    private fun displayedScore(op: MirInstruction): MirLocation.Score? {
+        val (_, score) = scoreComponent(op) ?: return null
+        return MirLocation.Score(score["name"] as? String ?: return null, score["objective"] as? String ?: return null)
+    }
+
+    fun forwardDisplay(op: MirInstruction, from: MirLocation.Score, to: MirLocation.Score): MirInstruction.Tellraw? {
+        val (component, score) = scoreComponent(op) ?: return null
+        if (score["name"] != from.player || score["objective"] != from.objective) return null
+        val next = JSONObject(component)
+        next["score"] = JSONObject(score).apply {
+            this["name"] = to.player
+            this["objective"] = to.objective
+        }
+        return (op as MirInstruction.Tellraw).copy(payload = JSON.toJSONString(next))
     }
 
     private fun forwardProvider(

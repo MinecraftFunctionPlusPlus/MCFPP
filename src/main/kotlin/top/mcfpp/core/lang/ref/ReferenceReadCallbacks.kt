@@ -61,6 +61,7 @@ internal object ReferenceReadCallbacks {
             val errors = Project.errorCount
             val target = Function(TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, syntax).apply {
                 bodyHandle = structured
+                isDerivedImplementation = true
                 returnType = MCFPPPrivateType.Void
                 actualCallBody = true
                 declarationFile = creator.declarationFile
@@ -143,6 +144,7 @@ internal object ReferenceReadCallbacks {
             StorageAccess.publishNbt(value)
             val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
                 actualCallBody = true
+                isDerivedImplementation = true
                 returnType = MCFPPPrivateType.Void
                 bodyCompiled = true
                 declarationFile = creator.declarationFile
@@ -170,6 +172,7 @@ internal object ReferenceReadCallbacks {
         ReferenceAccess.readInto(receiver, value, success)
         val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
             actualCallBody = true
+            isDerivedImplementation = true
             returnType = MCFPPPrivateType.Void
             bodyCompiled = true
             declarationFile = creator.declarationFile

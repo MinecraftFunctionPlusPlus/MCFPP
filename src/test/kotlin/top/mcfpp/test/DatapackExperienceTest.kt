@@ -5,6 +5,9 @@ import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.project.ProjectTemplates
 import top.mcfpp.model.function.FunctionTag
+import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.NoStackFunction
+import top.mcfpp.command.Command
 import top.mcfpp.optimization.mir.*
 import top.mcfpp.command.CommandTag
 import top.mcfpp.analysis.Instruction
@@ -20,6 +23,74 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
+    @Test fun linkerKeepsPrivateHelpersReachedByCallsTagsAndOverrides() {
+        MCFPPStringTest.readFromString("func entry() {}", version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val namespace = GlobalScope.localNamespaces.getValue("default.test")
+        val entry = namespace.scope.functions.getValue("entry").single()
+        fun helper(name: String, derived: Boolean): Function {
+            val function = if (derived) Function(name, namespace.identifier, null).apply { isDerivedImplementation = true }
+                else NoStackFunction(name, entry)
+            namespace.scope.addFunction(function, false)
+            function.commands.add(Command("say $name"))
+            return function
+        }
+        val dead = helper("dead_block", false)
+        val deadDerived = helper("dead_derived", true)
+        val called = helper("called_block", false)
+        val tagged = helper("tagged_block", true)
+        val overridden = helper("overridden_block", true)
+        val functions = listOf(entry, dead, deadDerived, called, tagged, overridden)
+        fun path(function: Function) = LinkedMirProgram.functionPath(function.namespaceID.toString())
+        val resources = functions.associate { path(it) to LinkedMirProgram.parseBody(
+            if (it === entry) "function ${called.namespaceID}" else "say ${it.identifier}"
+        ) } + ("default.test/tags/function/test.json" to LinkedMirProgram.Resource.Json(
+            com.alibaba.fastjson2.JSON.parseObject("""{"values":["${tagged.namespaceID}"]}""")))
+        val data = Files.createTempDirectory("mcfpp-private-functions-")
+        val previous = Project.config.resourceOverrides
+        try {
+            Project.config.resourceOverrides = listOf(path(overridden))
+            DatapackLinker.link(data, resources)
+            for (function in listOf(entry, called, tagged, overridden)) assertTrue(Files.exists(data.resolve(path(function))))
+            for (function in listOf(dead, deadDerived)) assertFalse(Files.exists(data.resolve(path(function))))
+        } finally {
+            Project.config.resourceOverrides = previous
+        }
+    }
+
+    @Test fun coalescesAFilterLoopAndKeepsAnArmWithAnObservableCondition() {
+        val source = "storage demo:loop items[0]"
+        val check = "execute if data $source run return run function demo:body"
+        val branch = "execute if score current out matches 2 run return run function demo:append"
+        val load = "execute store result score current out run data get $source 1"
+        val append = "data modify storage demo:loop result append from $source"
+        val advance = "data remove $source"
+        val start = listOf("data modify storage demo:loop items set value [1,2,3,2]", "function demo:header")
+        val bodies = mapOf("demo:header" to listOf(check, "return run function demo:exit"),
+            "demo:exit" to listOf("return 0"),
+            "demo:body" to listOf(load, branch, "return run function demo:next"),
+            "demo:append" to listOf(append, "return run function demo:next"),
+            "demo:next" to listOf(advance, "return run function demo:header"))
+        fun coalesce(input: Map<String, List<String>>): Map<String, List<String>> {
+            val program = LinkedMirProgram.fromBodies(input.mapValues { (_, lines) -> lines.map(MirCodec::parse) })
+            MirLoopReturns.coalesce(program, program.ids, program.ids - setOf("demo:header", "demo:exit"))
+            return program.bodies.mapValues { (_, lines) -> lines.map(MirCodec::render) }
+        }
+        val output = coalesce(bodies)
+        assertEquals(setOf("demo:header", "demo:exit"), output.keys)
+        assertEquals(listOf(check.replace("if data", "unless data").replace("demo:body", "demo:exit"), load,
+            branch.substringBefore("return run") + append, advance, "return run function demo:header"),
+            output.getValue("demo:header"))
+        val before = ScoreCommandExecutor(start, bodies)
+        val after = ScoreCommandExecutor(start, output)
+        assertEquals(before.readNbt("demo:loop", "result"), after.readNbt("demo:loop", "result"))
+        val stored = bodies + ("demo:body" to bodies.getValue("demo:body")
+            .map { it.replace("execute if score", "execute store success score flag out if score") })
+        assertTrue("demo:append" in coalesce(stored))
+        val writesCondition = bodies + ("demo:append" to listOf("scoreboard players set current out 3", "return run function demo:next"))
+        assertTrue("demo:append" in coalesce(writesCondition))
+    }
+
     private fun rewrite(resources: Map<String, ByteArray>, pass: (LinkedMirProgram) -> Unit): Map<String, ByteArray> {
         val program = LinkedMirProgram.fromBytes(resources)
         pass(program)
@@ -54,6 +125,19 @@ class DatapackExperienceTest {
         val plan = DatapackLinker.resolve(resources, mapOf("demo/function/main.mcfunction" to "project function"))
         assertEquals(setOf("lib/function/unused.mcfunction"), plan.omitted)
         assertTrue(plan.retained.getValue("lib/function/dispatch/a.mcfunction").contains("dynamic"))
+    }
+
+    @Test fun followsVanillaDefaultNamespaceInCallsAndTagEntries() {
+        val lifecycle = "minecraft/tags/function/load.json"
+        val entry = "minecraft/function/initialize.mcfunction"
+        val helper = "minecraft/function/helper.mcfunction"
+        val unused = "minecraft/function/unused.mcfunction"
+        val resources = mapOf(lifecycle to """{"values":[{"id":"initialize","required":false}]}""",
+            entry to "execute if data storage demo:test ready run function helper",
+            helper to "say hello", unused to "say unused").mapValues { it.value.encodeToByteArray() }
+        val plan = DatapackLinker.resolve(resources, mapOf(lifecycle to "lifecycle tag"))
+        assertEquals(setOf(lifecycle, entry, helper), plan.retained.keys)
+        assertEquals(setOf(unused), plan.omitted)
     }
 
     @Test fun sharedScoreLiteralsRequireAnActiveLoadAndUnmodifiedTemporaryScores() {

@@ -127,7 +127,12 @@ internal class MirStorageFacts(
             frameListUsable && other.frameListUsable,
         )
 
-        fun unknownEffects(): Facts = copy(roots = roots.mapValues { unknown }, predicates = emptyMap(), frameListUsable = false)
+        fun unknownEffects(): Facts = Facts(
+            roots = roots.mapValues { (root, _) ->
+                if (root.frame == null && root.target is MirLocation.NbtTarget.Storage) openRecord else unknown
+            },
+            frameListUsable = false,
+        )
     }
 
     private data class Flow(val next: Facts?, val returned: Facts? = null)
@@ -248,7 +253,7 @@ internal class MirStorageFacts(
             is MirInstruction.Execute -> execute(op, facts)
             is MirInstruction.Call -> {
                 val after = call(op, facts)
-                Flow(after, if (op.returning) after else null)
+                if (op.returning) Flow(null, after) else Flow(after)
             }
             is MirInstruction.ReturnRun -> {
                 val result = transfer(op.body, facts)

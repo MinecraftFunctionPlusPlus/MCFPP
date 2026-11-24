@@ -1,7 +1,5 @@
 package top.mcfpp.optimization.mir
 
-import com.alibaba.fastjson2.JSON
-import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.command.CommandTag
 import top.mcfpp.command.Comment
 import top.mcfpp.analysis.Presence
@@ -37,7 +35,9 @@ internal object MirFrameElision {
         data class UpdateScore(val instruction: MirStatement) : Step
     }
 
-    private data class ScoreStore(val instruction: MirStatement, val target: Slot, val score: MirLocation.Score) {
+    private data class ScoreStore(
+        val instruction: MirStatement, val target: Slot, val score: MirLocation.Score, val valueType: String,
+    ) {
         fun at(destination: MirLocation): MirInstruction {
             val op = instruction.op as MirInstruction.Execute
             return op.copy(clauses = op.clauses.map { clause ->
@@ -74,7 +74,36 @@ internal object MirFrameElision {
         if (config.enabled(PassIds.CONTROL)) {
             val input = program.bodies.toMap()
             for (id in local) program.replace(id, MirStorageFacts(input, id).simplify(input.getValue(id)))
-            if (config.enabled(PassIds.COPIES)) for (id in local) forwardStoredScores(program, id)
+            if (config.enabled(PassIds.COPIES)) {
+                collapseScoreTransports(program, local)
+                for (id in local) forwardStoredScores(program, id)
+            }
+        }
+    }
+
+    fun collapseScoreTransports(program: LinkedMirProgram, writable: Set<String>) {
+        val analysis = program.analysis
+        val usage = analysis.temporaryStorageUsage()
+        for (id in writable) {
+            val body = program.bodies[id] ?: continue
+            val rewritten = buildList<MirStatement> {
+                for (statement in body) {
+                    val save = scoreStore(lastOrNull())
+                    val load = statement.op as? MirInstruction.Execute
+                    val read = load?.body as? MirInstruction.DataGet
+                    if (save == null || read == null || !temporary(save.target) || !load.loadsStorageScore() ||
+                        read.scale !in listOf(null, "1") || read.target.nbtAddress() != save.target.address() ||
+                        save.valueType != "int" ||
+                        !usage.hasOnlyStoreAndLoad(save.target.location) ||
+                        !hasScore(this, lastIndex, save.score)) {
+                        add(statement)
+                        continue
+                    }
+                    val target = (load.clauses.single() as ExecuteClause.StoreScore).score
+                    add(merge(statement.copy(op = MirInstruction.ScoreOp(target, "=", save.score)), removeAt(lastIndex)))
+                }
+            }
+            program.replace(id, rewritten)
         }
     }
 
@@ -240,8 +269,7 @@ internal object MirFrameElision {
         while (index < input.size) {
             val statement = input[index]
             val store = scoreStore(statement)
-            if (store != null && store.target.frame == 0 && store.instruction.op.let { (it as MirInstruction.Execute).clauses }
-                    .filterIsInstance<ExecuteClause.StoreNbt>().singleOrNull()?.valueType == "int" &&
+            if (store != null && store.target.frame == 0 && store.valueType == "int" &&
                 facts.hasCompoundParent(store.target.location) && hasScore(input, index, store.score)) {
                 var loadIndex = index + 1
                 val copy = write(input.getOrNull(loadIndex))?.takeIf { it.value == Value.Read(store.target) &&
@@ -267,7 +295,8 @@ internal object MirFrameElision {
         for (index in before - 1 downTo 0) when (val op = body[index].op) {
             is MirInstruction.ScoreSet -> if (op.target == score) return true
             is MirInstruction.ScoreAdd -> if (op.target == score) return true
-            is MirInstruction.ScoreOp, is MirInstruction.Comment -> Unit
+            is MirInstruction.ScoreOp -> if (op.target == score && fixedScore(op.source)) return true
+            is MirInstruction.Comment -> Unit
             is MirInstruction.DataModify -> if (op.source !is DataSource.Value) return false
             is MirInstruction.Execute -> {
                 if (!op.loadsStorageScore()) return false
@@ -290,7 +319,10 @@ internal object MirFrameElision {
         target: MirLocation.Score,
     ) {
         val commands = body.toMutableList()
-        val display = forwardDisplay(body.getOrNull(loadIndex + 1), target, store.score)
+        val displayStatement = body.getOrNull(loadIndex + 1)
+        val display = displayStatement?.let { statement ->
+            MirCopyPropagationScores.forwardDisplay(statement.op, target, store.score)?.let { statement.copy(op = it) }
+        }
         val seed = write(body.getOrNull(storeIndex - 1))
         val member = store.target.fields.first()
         val start = if (seed?.value is Value.Record && seed.target == Slot(0, listOf(member))) storeIndex - 1 else storeIndex
@@ -316,17 +348,6 @@ internal object MirFrameElision {
         else program.replace(id, body)
     }
 
-    private fun forwardDisplay(statement: MirStatement?, from: MirLocation.Score, to: MirLocation.Score): MirStatement? {
-        val display = statement?.op as? MirInstruction.Tellraw ?: return null
-        val component = MirJsonInspectors.parseObject(display.payload) ?: return null
-        val score = component["score"] as? JSONObject ?: return null
-        if (component.keys != setOf("type", "score") || component["type"] != "score" ||
-            score.keys != setOf("name", "objective") || score["name"] != from.player || score["objective"] != from.objective) return null
-        val next = JSONObject(component)
-        next["score"] = JSONObject(score).apply { this["name"] = to.player; this["objective"] = to.objective }
-        return statement.copy(op = display.copy(payload = JSON.toJSONString(next)))
-    }
-
     private fun write(statement: MirStatement?): Step.Write? {
         val data = statement?.op as? MirInstruction.DataModify ?: return null
         val target = data.target.frameSlot()?.let(::slot) ?: return null
@@ -346,7 +367,7 @@ internal object MirFrameElision {
         val target = store.location.frameSlot()?.let(::slot) ?: return null
         val get = execute.body as? MirInstruction.ScoreGet ?: return null
         if (!fixedScore(get.target)) return null
-        return ScoreStore(statement, target, get.target)
+        return ScoreStore(statement, target, get.target, store.valueType)
     }
 
     private fun parseValue(text: String): Value? = runCatching { fromTag(NbtEncoding.parse(text)) }.getOrNull()
@@ -415,9 +436,8 @@ internal object MirFrameElision {
     private fun slot(location: MirLocation.FrameSlot): Slot? =
         location.tail.fixedFieldChain()?.takeIf { it.isNotEmpty() }?.let { Slot(location.frame, it) }
 
-    private fun temporary(slot: Slot) = slot.frame == 0 && slot.fields.singleOrNull()?.let(::temporaryName) == true
+    private fun temporary(slot: Slot) = slot.frame == 0 && slot.fields.singleOrNull()?.isTemporaryHolder() == true
     private fun temporary(location: MirLocation.FrameSlot) = slot(location)?.let(::temporary) == true
-    private fun temporaryName(name: String) = name.startsWith("temp_") && name.drop(5).isNotEmpty() && name.drop(5).all(Char::isDigit)
 
     private fun fixedScore(score: MirLocation.Score) = !score.isSelectorOrWildcard && "$(" !in score.player && "$(" !in score.objective
 

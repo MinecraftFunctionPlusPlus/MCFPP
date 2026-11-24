@@ -4,6 +4,9 @@ import com.alibaba.fastjson2.JSON
 import top.mcfpp.model.function.Function
 import top.mcfpp.optimization.*
 import top.mcfpp.optimization.mir.*
+import top.mcfpp.command.FloatProviders
+import top.mcfpp.test.util.ScoreCommandExecutor
+import top.mcfpp.nbt.tags.primitive.IntTag
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -11,6 +14,86 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LinkedFramePlanningTest {
+    @Test fun forwardsScoreThroughAFrameTransportInATailBlock() {
+        val slot = "storage mcfpp:system stack_frame[0].temp_2"
+        val save = "execute store result $slot int 1 run scoreboard players get temp_1 out"
+        val load = "execute store result score temp_3 out run data get $slot 1"
+        val text = """tellraw @a {"type":"score","score":{"name":"temp_3","objective":"out"}}"""
+        val block = listOf("scoreboard players operation temp_1 out = acc out", save, load, text, "return 1")
+        fun optimize(observer: String) = LinkedMirProgram.fromBodies(mapOf(
+            "demo:main" to listOf("data modify storage mcfpp:system stack_frame prepend value {}",
+                "scoreboard players set acc out 3", "function demo:block", "data remove storage mcfpp:system stack_frame[0]"),
+            "demo:block" to block, "demo:observer" to listOf(observer),
+        ).mapValues { (_, body) -> body.map(MirCodec::parse) }).let { program ->
+            MirFrameElision.collapseScoreTransports(program, setOf("demo:block"))
+            MirCopyPropagationScores.forwardTemporaryCopies(program.bodies.getValue("demo:block"), program.analysis)
+                .map(MirCodec::render)
+        }
+        assertEquals(listOf(text.replace("temp_3", "acc"), "return 1"),
+            optimize("execute if data storage mcfpp:system stack_frame[0] run say present"))
+        assertContains(optimize("data get storage mcfpp:system stack_frame[0]"), load)
+        assertContains(optimize("data get $slot"), load)
+        assertContains(optimize("data merge storage mcfpp:system {}"), load)
+        assertContains(optimize("execute if data storage mcfpp:system {stack_frame:[{temp_2:3}]}.other run say match"), load)
+    }
+
+    @Test fun usesIntegerProvidersForPrivateListTransportsInBothFrameKinds() {
+        val ir = "\$ir"
+        val push = "data modify storage mcfpp:system stack_frame prepend value {}"
+        for ((root, seed) in listOf(
+            "storage mcfpp:system stack_frame[0]" to push,
+            """storage mcfpp:frames "demo:run"""" to """data modify storage mcfpp:frames "demo:run" set value {}""",
+        )) {
+            val slot = "$root.$ir.list_value_0"
+            val save = "execute store result $slot int 1 run scoreboard players get temp_1 out"
+            val before = listOf(seed, "data modify $root.$ir set value {}",
+                "data modify $root.items set value [4]", "scoreboard players set temp_1 out 7", save,
+                "data modify $root.items prepend from $slot")
+            fun optimize(observer: String? = null): List<String> {
+                val bodies = mapOf("demo:main" to before,
+                    "demo:observer" to listOfNotNull(observer)).mapValues { (_, body) -> body.map(MirCodec::parse) }
+                val program = LinkedMirProgram.fromBodies(bodies)
+                MirCopyPropagationStorage.forwardListScores(program, setOf("demo:main"))
+                return program.bodies.getValue("demo:main").map(MirCodec::render)
+            }
+            val after = optimize()
+            assertEquals(before.dropLast(2) + ("data modify $root.items prepend compute default integer " +
+                FloatProviders.scoreProvider("temp_1", "out")), after)
+            val address = MirCodec.parse(after.last()).op as MirInstruction.DataModify
+            val target = address.target.nbtAddress()!!
+            val storage = (target.target as MirLocation.NbtTarget.Storage).storage
+            for (commands in listOf(before, after)) {
+                val executor = ScoreCommandExecutor(commands)
+                assertEquals(IntTag(7), executor.readNbt(storage, target.path.renderOperand() + "[0]"))
+                assertEquals(IntTag(4), executor.readNbt(storage, target.path.renderOperand() + "[1]"))
+            }
+            assertEquals(before, optimize("data get $slot"))
+            assertEquals(before, optimize("data get $root.$ir"))
+        }
+    }
+
+    @Test fun inlinesAOneCommandReaderAndUsesPresenceAfterAnOpaqueCall() {
+        val owner = "demo:main"
+        val entry = "demo:entry"
+        val callback = "demo:reader"
+        val test = "execute if data storage demo:inputs values run "
+        val set = "data modify storage demo:inputs values set value [0,0,0]"
+        val body = """tellraw @a {"type":"nbt","nbt":"stack_frame[0].input","storage":"mcfpp:system","plain":true}"""
+        val direct = """tellraw @a {"type":"nbt","nbt":"values","storage":"demo:inputs","plain":true}"""
+        fun optimize(prefix: List<String>, helpers: Set<String> = setOf(entry, callback)): List<String> {
+            val program = LinkedMirProgram.fromBodies(mapOf(owner to (prefix + "${test}function $entry"),
+                entry to listOf("data modify storage mcfpp:system stack_frame prepend value {}",
+                    "data modify storage mcfpp:system stack_frame[0].input set from storage demo:inputs values",
+                    "function $callback", "data remove storage mcfpp:system stack_frame[0]"),
+                callback to listOf(body)).mapValues { (_, code) -> code.map(MirCodec::parse) })
+            MirFramePlanning.link(program, program.ids, emptyList(), OptimizationConfig(), helpers)
+            return program.bodies.getValue(owner).map(MirCodec::render)
+        }
+        val prefix = listOf("data remove storage demo:inputs values", "function ext:unknown", set)
+        assertEquals(prefix + direct, optimize(prefix))
+        assertEquals(listOf(test + direct), optimize(emptyList()))
+        assertEquals(prefix + "function $entry", optimize(prefix, setOf(entry)))
+    }
     private fun planFrames(resources: Map<String, ByteArray>, writable: Set<String>,
                            functions: List<Function>, config: OptimizationConfig): Map<String, ByteArray> {
         val program = LinkedMirProgram.fromBytes(resources)

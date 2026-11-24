@@ -16,6 +16,49 @@ internal object MirCopyPropagationStorage {
         val score: MirLocation.Score,
     )
 
+    fun forwardListScores(program: LinkedMirProgram, writable: Set<String>) {
+        val usage = program.analysis.temporaryStorageUsage()
+        for (id in writable) {
+            val body = program.bodies[id] ?: continue
+            val rewritten = buildList<MirStatement> {
+                for (statement in body) {
+                    val save = lastOrNull()?.op as? MirInstruction.Execute
+                    val store = save?.clauses?.singleOrNull() as? ExecuteClause.StoreNbt
+                    val score = (save?.body as? MirInstruction.ScoreGet)?.target
+                    val modify = statement.op as? MirInstruction.DataModify
+                    val source = (modify?.source as? DataSource.From)?.location
+                    val slot = store?.location
+                    if (slot != null && store.kind == StoreKind.RESULT && store.valueType == "int" && store.scale == "1" &&
+                        score != null && fixedScore(score) && modify != null && fixedStorage(modify.target) &&
+                        (modify.mode == DataModifyMode.APPEND || modify.mode == DataModifyMode.PREPEND) &&
+                        source?.nbtAddress() == slot.nbtAddress() && privateListTransport(slot) &&
+                        usage.hasOnlyStoreAndLoad(slot)) {
+                        val provider = FloatProviders.scoreProvider(score.player, score.objective)
+                        add(merge(statement.copy(op = modify.copy(source = DataSource.Compute("integer", provider))),
+                            removeAt(lastIndex)))
+                    } else add(statement)
+                }
+            }
+            program.replace(id, rewritten)
+        }
+    }
+
+    private fun privateListTransport(location: MirLocation): Boolean {
+        val slot = location.frameSlot()
+        val fields = if (slot != null) {
+            if (slot.frame != 0) return false
+            slot.tail.fixedFieldChain()
+        } else {
+            val address = location.nbtAddress() ?: return false
+            if (address.target != MirLocation.NbtTarget.Storage("mcfpp:frames")) return false
+            address.path.fixedFieldChain()?.drop(1)
+        }
+        val name = fields?.getOrNull(1) ?: return false
+        val listValue = name.removePrefix("list_value_")
+        return fields.size == 2 && fields.first() == "\$ir" &&
+            (name.isTemporaryHolder() || listValue != name && listValue.isNotEmpty() && listValue.all { it in '0'..'9' })
+    }
+
     fun forwardStorageWrites(
         functions: Map<String, List<MirStatement>>,
         macros: Collection<String>,

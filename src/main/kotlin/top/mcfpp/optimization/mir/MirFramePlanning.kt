@@ -1,6 +1,9 @@
 package top.mcfpp.optimization.mir
 
+import com.alibaba.fastjson2.JSON
+import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.model.function.Function
+import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
 
@@ -70,7 +73,10 @@ internal object MirFramePlanning {
             stripIfIsolated(program, scheduler, body.drop(1).dropLast(1))
     }
 
-    fun link(program: LinkedMirProgram, writable: Set<String>, functions: List<Function>, config: OptimizationConfig) {
+    fun link(
+        program: LinkedMirProgram, writable: Set<String>, functions: List<Function>, config: OptimizationConfig,
+        privateHelpers: Set<String> = emptySet(),
+    ) {
         if (config.enabled(PassIds.COPIES)) for (function in functions) {
             val callback = function.nbtReadCallback ?: continue
             val entry = function.namespaceID.toString()
@@ -80,6 +86,7 @@ internal object MirFramePlanning {
         MirFrameElision.run(program, writable, config)
 
         if (!config.enabled(PassIds.FRAMES)) return
+        if (config.enabled(PassIds.INLINE, 2)) inlineTextReaders(program, writable, privateHelpers)
         val required = functions.filter { it.hasRequiredFrameStorage() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
         for (id in writable - required) {
             val body = program.bodies.getValue(id)
@@ -94,6 +101,59 @@ internal object MirFramePlanning {
             stripIfIsolated(program, id, body.take(first) + work + body.drop(last + 1))
         }
     }
+
+    private fun inlineTextReaders(program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>) {
+        val analysis = program.analysis
+        for (entry in privateHelpers) {
+            if (!analysis.exactlyCalls(entry, 1)) continue
+            val owner = analysis.directCallers(entry).singleOrNull()?.takeIf { it in writable && it != entry } ?: continue
+            val wrapper = program.bodies[entry]?.filter { it.op.executable() } ?: continue
+            if (wrapper.size != 4 || wrapper.first().op != MirInstruction.Frame(true) || wrapper.last().op != exit) continue
+            val transfer = wrapper[1].op as? MirInstruction.DataModify ?: continue
+            val slot = transfer.target.frameSlot()?.takeIf { it.frame == 0 && it.tail.fixedFieldChain()?.size == 1 } ?: continue
+            val source = (transfer.source as? DataSource.From)?.location?.nbtAddress() ?: continue
+            val storage = source.target as? MirLocation.NbtTarget.Storage ?: continue
+            if (transfer.mode != DataModifyMode.SET || source.path.fixedFieldChain()?.size != 1 ||
+                storage == system && source.path.firstField() == "stack_frame") continue
+            val call = wrapper[2].op as? MirInstruction.Call ?: continue
+            val target = StorageId.normalize(call.target)
+            if (call.returning || call.withClause != null || target == owner || target !in privateHelpers ||
+                !analysis.exactlyCalls(target, 1)) continue
+            val action = program.bodies[target]?.singleOrNull { it.op.executable() } ?: continue
+            val display = action.op as? MirInstruction.Tellraw ?: continue
+            if (display.returning || display.kind != DisplayKind.TELLRAW) continue
+            val text = MirJsonInspectors.parseObject(display.payload) ?: continue
+            if (text["type"] != "nbt" || text["interpret"] == true ||
+                text.keys.any { it !in setOf("type", "nbt", "storage", "plain", "interpret") } ||
+                MirJsonInspectors.references(text).storage.singleOrNull() != slot.address()) continue
+            text["storage"] = storage.storage
+            text["nbt"] = source.path.renderOperand()
+            val direct = display.copy(payload = JSON.toJSONString(text))
+            val caller = program.bodies.getValue(owner)
+            val rewritten = caller.map { statement ->
+                val op = replaceReadCall(statement.op, entry, direct)
+                if (op === statement.op) statement else statement.copy(op = op,
+                    tags = statement.tags + wrapper.flatMap { it.tags } + action.tags,
+                    comment = statement.comment ?: action.comment)
+            }
+            program.replace(owner, rewritten)
+        }
+    }
+
+    private fun replaceReadCall(op: MirInstruction, entry: String, display: MirInstruction.Tellraw): MirInstruction =
+        when (op) {
+            is MirInstruction.Call -> if (!op.returning && op.withClause == null && StorageId.normalize(op.target) == entry)
+                display else op
+            is MirInstruction.Execute -> {
+                // Store clauses can observe the wrapper's command result.
+                if (op.clauses.any { it is ExecuteClause.StoreNbt || it is ExecuteClause.StoreScore }) op
+                else {
+                    val body = replaceReadCall(op.body, entry, display)
+                    if (body === op.body) op else op.copy(body = body)
+                }
+            }
+            else -> op
+        }
 
     private fun outerFrame(body: List<MirStatement>): Pair<Int, Int>? {
         val first = body.indexOfFirst { it.op.executable() }
@@ -162,12 +222,16 @@ internal object MirFramePlanning {
             program.replaceAll(replacements)
     }
 
-    /** Seed a freshly allocated frame from adjacent writes to distinct fields. */
+    /** Seed a freshly allocated frame from adjacent literal writes. */
     fun seedLiterals(input: List<MirStatement>, seedStaticFrames: Boolean = true): List<MirStatement> = buildList {
         var index = 0
         while (index < input.size) {
             val seed = input[index++]
             val enter = seed.op == MirInstruction.Frame(true)
+            if (enter && input.getOrNull(index)?.op == exit) {
+                index++
+                continue
+            }
             val frame = if (enter) MirLocation.FrameSlot(0, NbtPath(segments = emptyList())).address()
                 else seed.op.takeIf { seedStaticFrames }?.let(::staticFrame)
             if (frame == null) {
@@ -175,33 +239,52 @@ internal object MirFramePlanning {
                 continue
             }
 
+            val compound = CompoundTag()
             val literals = mutableListOf<String>()
+            val consumed = mutableListOf<MirStatement>()
             val copies = mutableListOf<MirStatement>()
-            val seen = hashSetOf<String>()
+            val copied = hashSetOf<String>()
+            var nested = false
             while (index < input.size) {
                 val statement = input[index]
                 val write = statement.op as? MirInstruction.DataModify ?: break
                 if (write.mode != DataModifyMode.SET) break
-                val key = childField(frame, write.target) ?: break
-                if (!seen.add(key)) break
+                val fields = childFields(frame, write.target) ?: break
+                val key = fields.first()
+                if (key in copied) break
                 when (val source = write.source) {
-                    is DataSource.Value -> literals += "$key:${source.snbt}"
+                    is DataSource.Value -> {
+                        val value = runCatching { NbtEncoding.parse(source.snbt) }.getOrNull() ?: break
+                        val parent = if (fields.size == 1) compound else when (val previous = compound.value[key]) {
+                            null -> CompoundTag().also { compound.put(key, it) }
+                            is CompoundTag -> previous
+                            else -> break
+                        }
+                        if (fields.last() in parent.value) break
+                        parent.put(fields.last(), value)
+                        if (fields.size == 1) literals += "$key:${source.snbt}"
+                        nested = nested || fields.size > 1 || !key.isSimpleNbtField()
+                        consumed += statement
+                    }
                     is DataSource.From -> {
+                        if (fields.size != 1 || key in compound.value) break
                         val address = source.location.nbtAddress() ?: break
                         if (address.target !is MirLocation.NbtTarget.Storage) break
                         val otherFrame = source.location.frameSlot()
                         if (address.target == frame.target && !(enter && otherFrame?.frame == 1 && otherFrame.tail.firstField() != null)) break
+                        copied += key
                         copies += statement
                     }
                     else -> break
                 }
                 index++
             }
-            if (literals.isEmpty()) add(seed) else {
-                val payload = literals.joinToString(",", "{", "}")
+            if (consumed.isEmpty()) add(seed) else {
+                val payload = if (nested) NbtEncoding.snbt(compound) else literals.joinToString(",", "{", "}")
                 val op = if (enter) MirInstruction.Frame(true, payload)
                     else MirInstruction.DataModify(frame, DataModifyMode.SET, source = DataSource.Value(payload))
-                add(seed.copy(op = op))
+                add(seed.copy(op = op, tags = seed.tags + consumed.flatMap { it.tags },
+                    comment = seed.comment ?: consumed.firstNotNullOfOrNull { it.comment }))
             }
             addAll(copies)
         }
@@ -214,10 +297,15 @@ internal object MirFramePlanning {
     }
 
     private fun childField(parent: MirLocation.Nbt, location: MirLocation): String? {
+        return childFields(parent, location)?.singleOrNull()?.takeIf(String::isSimpleNbtField)
+    }
+
+    private fun childFields(parent: MirLocation.Nbt, location: MirLocation): List<String>? {
         val child = location.nbtAddress() ?: return null
-        if (child.target != parent.target || child.path.segments.size != parent.path.segments.size + 1 ||
-            child.path.segments.dropLast(1) != parent.path.segments || child.path.rootFilter != null) return null
-        return (child.path.segments.last() as? NbtSegment.Field)?.name?.takeIf(String::isSimpleNbtField)
+        if (child.target != parent.target || child.path.rootFilter != null ||
+            child.path.segments.take(parent.path.segments.size) != parent.path.segments) return null
+        val fields = child.path.segments.drop(parent.path.segments.size).map { (it as? NbtSegment.Field)?.name ?: return null }
+        return fields.takeIf { it.size == 1 || it.size == 2 && it.first() == "\$ir" }
     }
 
     private fun forwardCallerLiterals(body: List<MirStatement>): List<MirStatement> = buildList {

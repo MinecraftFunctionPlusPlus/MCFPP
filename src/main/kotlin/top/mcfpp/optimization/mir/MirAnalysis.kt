@@ -4,6 +4,7 @@ internal data class MirEffects(
     val scoreReads: Set<MirLocation.Score> = emptySet(),
     val scoreWrites: Set<MirLocation.Score> = emptySet(),
     val nbtReads: Set<MirLocation> = emptySet(),
+    val nbtValueReads: Set<MirLocation> = emptySet(),
     val nbtWrites: Set<MirLocation> = emptySet(),
     val wholeFrameEscapes: Set<MirLocation> = emptySet(),
     val wildcardScoreObjectives: Set<String> = emptySet(),
@@ -141,6 +142,10 @@ internal class MirAnalysis(
 
     fun effects(op: MirInstruction): MirEffects = summary(op).effects
 
+    fun temporaryStorageUsage() = MirTemporaryStorageUsage(
+        instructionEffects.values.asSequence().flatten() + resourceEffects.asSequence(), bodies.keys,
+    )
+
     private fun summarize(op: MirInstruction, counts: Counts?): MirEffects =
         Collector(counts).apply { inspect(op) }.result()
 
@@ -265,6 +270,7 @@ internal class MirAnalysis(
         private val scoreReads = mutableSetOf<MirLocation.Score>()
         private val scoreWrites = mutableSetOf<MirLocation.Score>()
         private val nbtReads = mutableSetOf<MirLocation>()
+        private val nbtValueReads = mutableSetOf<MirLocation>()
         private val nbtWrites = mutableSetOf<MirLocation>()
         private val wholeFrameEscapes = mutableSetOf<MirLocation>()
         private val wildcardObjectives = mutableSetOf<String>()
@@ -272,7 +278,7 @@ internal class MirAnalysis(
         private val dynamicPrefixes = mutableSetOf<String>()
         private var unknown = false
 
-        fun result() = MirEffects(scoreReads, scoreWrites, nbtReads, nbtWrites, wholeFrameEscapes,
+        fun result() = MirEffects(scoreReads, scoreWrites, nbtReads, nbtValueReads, nbtWrites, wholeFrameEscapes,
             wildcardObjectives, calledTargets, dynamicPrefixes, unknown)
 
         private fun score(location: MirLocation.Score, read: Boolean, write: Boolean = false, record: Boolean = true) {
@@ -290,7 +296,8 @@ internal class MirAnalysis(
             else if (record) counts?.score(location.player)
         }
 
-        private fun nbt(location: MirLocation, read: Boolean, write: Boolean = false, record: Boolean = true) {
+        private fun nbt(location: MirLocation, read: Boolean, write: Boolean = false, record: Boolean = true,
+                        presenceOnly: Boolean = false) {
             val address = location.address() ?: error("Expected an NBT location")
             val slot = if (address.target == systemStorage) address.path.asFrameSlot() else null
             val canonical = when {
@@ -299,6 +306,7 @@ internal class MirAnalysis(
                 else -> address
             }
             if (read) nbtReads += canonical
+            if (read && !presenceOnly) nbtValueReads += canonical
             if (write) nbtWrites += canonical
             val target = address.target as? MirLocation.NbtTarget.Storage ?: return
             if ("$(" in target.storage) unknown = true
@@ -411,7 +419,7 @@ internal class MirAnalysis(
                     score(clause.left, read = true)
                     score(clause.right, read = true)
                 }
-                is ExecuteClause.IfData -> nbt(MirLocation.Nbt(clause.target, clause.path), read = true)
+                is ExecuteClause.IfData -> nbt(MirLocation.Nbt(clause.target, clause.path), read = true, presenceOnly = true)
                 is ExecuteClause.IfPredicate -> {
                     val inline = clause.parsed != null
                     val node = clause.parsed ?: predicates[resourceId(clause.raw)]

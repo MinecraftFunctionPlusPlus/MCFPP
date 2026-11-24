@@ -1,10 +1,13 @@
 package top.mcfpp.io
 
 import top.mcfpp.Project
+import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.optimization.mir.LinkedMirProgram
 import top.mcfpp.optimization.mir.LinkedMirProgram.Resource
 import top.mcfpp.model.Native
+import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.model.scope.GlobalScope
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,6 +16,8 @@ import java.util.Comparator
 /** Link generated commands and resource references into one self-contained datapack. */
 internal object DatapackLinker {
     data class Plan(val retained: Map<String, String>, val omitted: Set<String>)
+
+    private fun Function.isInternalHelper() = isDerivedImplementation || this is NoStackFunction
 
     fun libraryResources(): Map<String, ByteArray> {
         if (!Project.config.copyImport || Project.modules.isEmpty()) return emptyMap()
@@ -62,10 +67,15 @@ internal object DatapackLinker {
             val path = "minecraft/tags/function/$event.json"
             if (path in resources) roots[path] = "library lifecycle tag"
         }
+        val config = Project.config
+        val overrides = config.resourceOverrides.toSet()
+        val referenceHelpers = ReferenceAccessHelpers.helperFunctionPaths()
         FunctionInventory.all().filterNot { it is Native }.forEach { function ->
             val path = LinkedMirProgram.functionPath(function.namespaceID.toString())
             if (function.commands.isNotEmpty()) resources[path] = lowering.function(function)
-            if (function.namespace in GlobalScope.localNamespaces) roots[path] = "project function"
+            if (function.namespace in GlobalScope.localNamespaces &&
+                (config.debugInfo || path in overrides || !function.isInternalHelper() && path !in referenceHelpers))
+                roots[path] = "project function"
         }
         for ((name, body) in Project.macroFunction)
             resources[LinkedMirProgram.functionPath("mcfpp:dynamic/$name")] = lowering.macro(body)
@@ -91,29 +101,33 @@ internal object DatapackLinker {
         val libraries = libraryResources().mapValues { (path, bytes) -> lowering.resource(path, bytes) }
         val user = PackAssembly.read(config.dataPath).mapValues { (path, bytes) -> lowering.resource(path, bytes) }
         val entrypoints = PackEntrypoints.mirResources(lowering)
+        val overrides = user.keys + config.resourceOverrides
         val generated = PackAssembly.mergeData(emitted, libraries, user, entrypoints)
         val program = LinkedMirProgram.fromResources(mergeResources(libraries, generated))
-        val internalHelpers = if (config.debugInfo) emptySet() else top.mcfpp.backend.ReferenceAccessHelpers.helperFunctionPaths()
+        val functions = FunctionInventory.all()
+        val helpers = functions.filter { it.isInternalHelper() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
+        val internalHelpers = ReferenceAccessHelpers.helperFunctionPaths() + helpers.map(LinkedMirProgram::functionPath)
         val roots = generated.keys.filter { path ->
-            path in user || path in entrypoints ||
-                (path.substringBefore('/') in GlobalScope.localNamespaces && path !in internalHelpers) || "/tags/" in path
+            path in overrides || path in entrypoints || "/tags/" in path ||
+                (path.substringBefore('/') in GlobalScope.localNamespaces && (config.debugInfo || path !in internalHelpers))
         }.associateWith { if (it in user) "project resource" else "project function or event tag" }
-        val plan = program.resolve(roots)
-        program.retain(plan.retained.keys)
+        val initial = program.resolve(roots)
+        program.retain(initial.retained.keys)
         if (!config.debugInfo) {
-            val overrides = user.keys + config.resourceOverrides
-            val writable = generated.keys.intersect(plan.retained.keys).asSequence().filter { it !in overrides }
+            val writable = generated.keys.intersect(initial.retained.keys).asSequence().filter { it !in overrides }
                 .mapNotNull(LinkedMirProgram::functionId).toSet()
-            val functions = FunctionInventory.all().toList()
             val local = functions.filter { it.namespace in GlobalScope.localNamespaces }.mapTo(hashSetOf()) { it.namespaceID.toString() }
-            program.optimize(writable, local, functions, Project.projectLoadOrNull?.namespaceID?.toString(), config.optimization)
+            val privateHelpers = helpers.intersect(writable) - roots.keys.mapNotNull(LinkedMirProgram::functionId).toSet()
+            program.optimize(writable, local, functions, Project.projectLoadOrNull?.namespaceID?.toString(),
+                config.optimization, privateHelpers)
         }
+        val plan = if (config.debugInfo) initial else program.resolve(roots)
         plan.retained.keys.forEach { path ->
             val output = data.resolve(path).normalize()
             require(output.startsWith(data.normalize())) { "Invalid datapack resource path: $path" }
             Files.createDirectories(output.parent)
             Files.write(output, program.resource(path)!!.encode())
         }
-        IrTextDump.link(plan)
+        IrTextDump.link(plan.copy(omitted = initial.omitted + (initial.retained.keys - plan.retained.keys)))
     }
 }

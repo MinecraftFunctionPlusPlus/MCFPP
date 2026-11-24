@@ -8,6 +8,7 @@ import top.mcfpp.command.Comment
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPBaseType
@@ -135,15 +136,31 @@ internal class LinkedMirProgram private constructor(
             val (path, reason) = pending.removeFirst()
             val resource = files[path] ?: continue
             if (retained.putIfAbsent(path, reason) != null) continue
+            fun reference(target: String) {
+                byId[target].orEmpty().forEach { pending.add(it to "referenced by $path") }
+            }
+            fun defaultNamespace(target: String) {
+                if (':' !in target && "$(" !in target) {
+                    if (target.startsWith('#')) reference("#minecraft:${target.drop(1)}")
+                    else reference("minecraft:$target")
+                }
+            }
             val lines = when (resource) {
-                is Resource.FunctionBody -> resource.body.asSequence().filterNot { it.op is MirInstruction.Comment }.map(MirCodec::render)
-                is Resource.Json -> resource.references.strings.asSequence()
+                is Resource.FunctionBody -> resource.body.asSequence().filterNot { it.op is MirInstruction.Comment }
+                    .onEach { visitFunctionTargets(it.op, ::defaultNamespace) }.map(MirCodec::render)
+                is Resource.Json -> {
+                    if ("/tags/function/" in path || "/tags/functions/" in path) {
+                        for (value in (resource.value as? JSONObject)?.getJSONArray("values").orEmpty()) {
+                            val target = if (value is JSONObject) value.getString("id") else value as? String
+                            if (target != null) defaultNamespace(target)
+                        }
+                    }
+                    resource.references.strings.asSequence()
+                }
                 is Resource.Binary -> continue
             }
             for (line in lines) {
-                resourceName.findAll(line).forEach { target ->
-                    byId[target.value].orEmpty().forEach { pending.add(it to "referenced by $path") }
-                }
+                resourceName.findAll(line).forEach { reference(it.value) }
                 if (resource is Resource.FunctionBody) dynamicFunction.findAll(line).forEach { target ->
                     val prefix = target.groupValues[1].substringBefore("$(").removePrefix("#")
                     paths.forEach { (id, file) ->
@@ -155,12 +172,31 @@ internal class LinkedMirProgram private constructor(
         return DatapackLinker.Plan(retained, files.keys - retained.keys)
     }
 
+    private fun visitFunctionTargets(op: MirInstruction, visit: (String) -> Unit) {
+        when (op) {
+            is MirInstruction.Call -> visit(op.target)
+            is MirInstruction.Execute -> {
+                for (clause in op.clauses) if (clause is ExecuteClause.OpaqueClause &&
+                    clause.tokens.firstOrNull() in setOf("if", "unless") && clause.tokens.getOrNull(1) == "function")
+                    clause.tokens.getOrNull(2)?.let(visit)
+                visitFunctionTargets(op.body, visit)
+            }
+            is MirInstruction.ReturnRun -> visitFunctionTargets(op.body, visit)
+            is MirInstruction.Opaque -> if (op.text.trimStart().startsWith("schedule ")) {
+                val tokens = MirCodec.tokenize(op.text)
+                if (tokens.getOrNull(1) in setOf("function", "clear")) tokens.getOrNull(2)?.let(visit)
+            }
+            else -> Unit
+        }
+    }
+
     fun optimize(
         writable: Set<String>,
         localFunctions: Set<String>,
         functions: List<Function>,
         load: String?,
         config: OptimizationConfig,
+        privateHelpers: Set<String> = emptySet(),
     ) {
         if (load in writable && config.enabled(PassIds.COPIES)) MirScoreLiteralPooling.run(this, writable, load!!)
         val local = writable.intersect(localFunctions)
@@ -178,7 +214,36 @@ internal class LinkedMirProgram private constructor(
             }
             MirCopyPropagationFloat.forwardStaticFloatArguments(this, callbacks, parameters)
         }
-        if (config.enabled(PassIds.COMMANDS)) MirFramePlanning.link(this, writable, functions, config)
+        if (!config.enabled(PassIds.COMMANDS)) return
+        MirFramePlanning.link(this, writable, functions, config, privateHelpers)
+        val copies = config.enabled(PassIds.COPIES)
+        if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS))
+            MirCopyPropagationStorage.forwardListScores(this, writable)
+        if (copies) cleanScores(writable)
+        if (config.enabled(PassIds.CONTROL)) {
+            val blocks = functions.asSequence().filterIsInstance<NoStackFunction>()
+                .map { it.namespaceID.toString() }.filter { it in privateHelpers }.toSet()
+            val changed = MirLoopReturns.coalesce(this, writable, blocks)
+            if (copies && changed.isNotEmpty()) {
+                MirFrameElision.collapseScoreTransports(this, changed)
+                if (FloatProviders.enabled && config.enabled(PassIds.PROVIDERS))
+                    MirCopyPropagationStorage.forwardListScores(this, changed)
+                cleanScores(changed)
+            }
+        }
+        if (config.enabled(PassIds.FRAMES)) for (id in writable) {
+            val body = bodies[id] ?: continue
+            replace(id, MirFramePlanning.seedLiterals(body, seedStaticFrames =
+                top.mcfpp.CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)))
+        }
+    }
+
+    private fun cleanScores(writable: Set<String>) {
+        for (id in writable) {
+            val body = bodies[id] ?: continue
+            val forwarded = MirCopyPropagationScores.forwardScoreCopies(body, analysis, emptyMap())
+            replace(id, MirDeadStoreAndLoad.compact(forwarded))
+        }
     }
 
     companion object {
