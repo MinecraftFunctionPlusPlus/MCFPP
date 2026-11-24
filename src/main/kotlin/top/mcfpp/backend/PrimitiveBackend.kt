@@ -353,7 +353,7 @@ internal class PrimitiveBackend(
                     val index = temporary(int)
                     val length = temporary(int)
                     scoreOp(index, "=", score(instruction.value))
-                    loadScore(length, address(instruction.container))
+                    loadScore(length, address(instruction.container), scale = null)
                     execute(ExecuteClause.IfScoreMatches(false, index.mir, "..-1"), MirInstruction.ScoreOp(index.mir, "+=", length.mir))
                     storeScore(internal("index_${instruction.result}"), index, "int")
                 }

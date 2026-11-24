@@ -540,6 +540,7 @@ internal class InlineBinder(
             source: SourceSpan
         ): CallArgument {
             val expression = convert(expression(value, scope), type, source)
+            if ((expression as ImmutableExpr<*>).node is ExprNode.Literal) return CallArgument.value(expression)
             val local = arena.local(metadata(scope, source), type, "inlineArgument$index")
             emit(arena.stmt(metadata(scope, source), StmtNode.LocalDecl(local, expression)))
             return CallArgument.value(local.load())

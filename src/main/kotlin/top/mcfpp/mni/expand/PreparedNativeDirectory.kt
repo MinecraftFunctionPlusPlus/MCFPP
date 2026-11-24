@@ -165,6 +165,23 @@ class PreparedNativeDirectory private constructor(
             macro.binding.receiverType == null && macro.binding.sourceName == identifier }
     }
 
+    private val memberDeclarations by lazy {
+        macros.mapNotNull { (unit, macro) ->
+            val binding = macro.binding
+            val receiver = binding.receiverType?.let { unit.types.type(it) } ?: return@mapNotNull null
+            val method = nativeMethod(unit, binding.native)
+            val descriptor = requireNotNull(top.mcfpp.io.info.MacroFunctionInfo.fromMember(method,
+                macroReceiverSpelling(receiver), binding.genericParameters.map { it.name }))
+                .declaredAs(binding.sourceName, binding.parameters.map { it.name })
+            unit.declarations.environment(macro.common.environment).namespace to descriptor
+        }.groupBy({ it.first }, { it.second })
+    }
+
+    internal fun memberMacros(namespace: String): List<top.mcfpp.io.info.MacroFunctionInfo> {
+        requireOpen()
+        return memberDeclarations[namespace].orEmpty()
+    }
+
     internal fun bindMacros(catalog: SourceTypeCatalog): Map<String, List<MacroFunction>> {
         requireOpen()
         return macros.groupBy { (unit, macro) -> unit.declarations.environment(macro.common.environment).namespace }.mapValues { (namespace, records) ->
@@ -220,6 +237,13 @@ class PreparedNativeDirectory private constructor(
             return PreparedNativeDirectory(units.toList(), codecs)
         }
     }
+}
+
+internal fun macroReceiverSpelling(type: MCFPPType): String {
+    val constructor = (type.typeId as? top.mcfpp.type.TypeId.Applied)?.constructor as? top.mcfpp.type.TypeId.Builtin
+    return if (constructor != null && type is top.mcfpp.type.MCFPPTypeWithGeneric)
+        type.generic.joinToString(", ", constructor.key + "<", ">", transform = ::macroReceiverSpelling)
+    else type.typeName
 }
 
 /** All macros in this view share the exact source catalog and canonical references of one round. */

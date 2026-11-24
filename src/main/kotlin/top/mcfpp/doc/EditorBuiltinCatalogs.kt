@@ -1,6 +1,5 @@
 package top.mcfpp.doc
 
-import top.mcfpp.analysis.lambda.BuiltinCollectionMember
 import top.mcfpp.analysis.lambda.LambdaCollections
 import top.mcfpp.core.lang.context.ContextCallbackLowering
 import top.mcfpp.core.lang.context.ContextCallbacks
@@ -72,14 +71,6 @@ internal object EditorBuiltinCatalogs {
     }
 
     private fun listSignatures(): List<Signature> = buildList {
-        BuiltinCollectionMember.entries.forEach {
-            val generics = when (it) {
-                BuiltinCollectionMember.MAP -> listOf("R")
-                BuiltinCollectionMember.FOLD -> listOf("A")
-                else -> emptyList()
-            }
-            add(Signature(it.memberName, it.resultType, it.parameters, it.documentation, generics, it.inferTypesFromArguments))
-        }
         val predicate = "callback" to "(E) -> bool"
         val action = "callback" to "(E) -> void"
         val fallback = "fallback" to "() -> E"

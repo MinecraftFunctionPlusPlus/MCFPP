@@ -33,6 +33,14 @@ interface CodeBuilder {
     fun <R> call(function: FunctionRef<R>, arguments: List<CallArgument>): Expr<R>
     /** Adds a call statement for a function with a void result. */
     fun callVoid(function: FunctionRef<VoidT>, arguments: List<CallArgument>)
+    /** Calls an instance member using the original receiver location. */
+    fun <R> call(receiver: Ref<*>, function: FunctionRef<R>, arguments: List<CallArgument>): Expr<R>
+    /** Calls a void instance member using the original receiver location. */
+    fun callVoid(receiver: Ref<*>, function: FunctionRef<VoidT>, arguments: List<CallArgument>)
+    /** Creates an empty mutable list of the supplied list type. */
+    fun <T> emptyList(listType: TypeRef<T>): Expr<T>
+    /** Reads an element from an indexable expression. */
+    fun <T> index(receiver: Expr<*>, index: Expr<IntT>, elementType: TypeRef<T>): Expr<T>
     /** Inserts a source callback as an expression. [R] must match the callback's result type. */
     fun <R> inline(callback: InlineFn<*>, arguments: List<InlineArgument>): Expr<R>
     /** Inserts a source callback with a void result as a statement. */

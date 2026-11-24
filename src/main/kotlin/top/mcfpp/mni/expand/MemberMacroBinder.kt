@@ -16,7 +16,8 @@ import top.mcfpp.type.*
 
 /** Call-site specialization for explicit receiver macros. It only binds source types. */
 internal object MemberMacroBinder {
-    internal data class Call(val syntax: P.FunctionCallContext, val receiver: MCFPPType, val site: SourceSpan)
+    internal data class Call(val syntax: P.FunctionCallContext, val receiver: MCFPPType, val site: SourceSpan,
+                             val trailing: P.InlineLambdaContext?)
     internal data class Prepared(val snapshot: MacroLoadingSnapshot,
                                  val bySite: Map<SourceSpan, List<Pair<Specialization, MacroFunction>>>)
 
@@ -24,7 +25,7 @@ internal object MemberMacroBinder {
                 typeNames: Map<String, Map<String, MCFPPType>>,
                 fields: Collection<SourceFieldDeclaration>, fieldViews: Collection<SourceFieldView>,
                 schemas: Map<TypeId, SourceConstantSchema>, callbacks: Collection<SourceCallbackSignature>,
-                directory: PreparedNativeDirectory?, calls: List<Call>, caller: Function,
+                directory: PreparedNativeDirectory?, calls: List<Call>, binding: DeclarationBinding,
                 visible: (String, String) -> Boolean, collectType: (MCFPPType) -> Unit,
                 report: (top.mcfpp.io.info.MacroLoadingDiagnostic) -> Unit,
                 callNameMatches: (MacroFunction, String) -> Boolean = { macro, name -> macro.identifier == name }): Prepared {
@@ -36,7 +37,7 @@ internal object MemberMacroBinder {
         val initial = PreparedMacroCatalog(snapshot(completeTypes, callbacks) {}, directory)
         val candidates = initial.namespaces.values.flatMap { it.functions }
             .filter { it.receiverType != null && visible(it.namespace, it.identifier) }
-        val specializations = inferAll(calls, caller, initial.types, candidates, callNameMatches)
+        val specializations = inferAll(calls, binding, initial.types, candidates, callNameMatches)
         specializations.values.flatten().forEach { it.collect(collectType) }
         val finalSnapshot = snapshot(completeTypes, callbacks + specializations.values.flatten().flatMap { it.callbacks }, report)
         val finalCatalog = PreparedMacroCatalog(finalSnapshot, directory)
@@ -109,7 +110,10 @@ internal object MemberMacroBinder {
             val original = base.reference as ImmutableFunctionRef<*>
             val bindingKey = generics.entries.sortedBy { it.key }.joinToString { (name, type) -> "$name=${type.typeId}" }
             val key = FunctionKey(original.key.universe, "${original.key.declaration}#member<$bindingKey>")
-            val reference = ImmutableFunctionRef(key, original.name(), FunctionSignature.of(parameters, resultType), FunctionKind.MACRO)
+            val reference = ImmutableFunctionRef(key, original.name(), FunctionSignature.of(parameters, resultType), FunctionKind.MACRO,
+                runtimeTraversal = base.identifier.takeIf {
+                    base.javaMethod.declaringClass == top.mcfpp.mni.CollectionMacros::class.java
+                })
             return MacroFunction(base.namespace, base.identifier, base.javaMethod, reference,
                 resultType.sameType(catalog.ref(MCFPPPrivateType.Void)), base.prepared,
                 catalog.ref(receiver), generics.mapValues { catalog.ref(it.value) })
@@ -120,57 +124,89 @@ internal object MemberMacroBinder {
         syntax: P.FunctionCallContext,
         site: SourceSpan,
         receiver: MCFPPType,
-        caller: Function,
+        binding: DeclarationBinding,
         catalog: SourceTypeCatalog,
         candidates: Collection<MacroFunction>,
-        callNameMatches: (MacroFunction, String) -> Boolean = { macro, name -> macro.identifier == name }
-    ): List<Specialization> = candidates.mapNotNull { macro ->
-        if (macro.receiverType == null || !callNameMatches(macro, syntax.namespaceID().text)) return@mapNotNull null
-        val bindings = linkedMapOf<String, MCFPPType>()
-        val patternReceiver = sourceType(macro.receiverType, catalog) ?: return@mapNotNull null
-        if (!unify(patternReceiver, receiver, macro.genericTypes.keys, bindings)) return@mapNotNull null
-        val arguments = arguments(syntax)
-        if (arguments.size != macro.parameters.size) return@mapNotNull null
-        val callbacks = arrayListOf<Pair<MCFPPFunctionType, P.InlineLambdaContext>>()
-        for ((index, argument) in arguments.withIndex()) {
-            val pattern = sourceType(macro.parameters[index].type(), catalog) ?: return@mapNotNull null
-            val lambda = lambda(argument)
-            if (lambda != null) {
-                val callback = pattern as? MCFPPFunctionType ?: return@mapNotNull null
-                callbacks.add(callback to lambda)
-            } else {
-                val expression = expression(argument) ?: return@mapNotNull null
-                val actual = try { DeclarationBinding(caller, emptyMap()).expression(expression).type }
-                    catch (_: DeclarationBinding.Failure) { return@mapNotNull null }
-                    catch (_: IllegalArgumentException) { return@mapNotNull null }
-                if (!unify(pattern, actual, macro.genericTypes.keys, bindings)) return@mapNotNull null
+        callNameMatches: (MacroFunction, String) -> Boolean = { macro, name -> macro.identifier == name },
+        trailing: P.InlineLambdaContext? = null
+    ): List<Specialization> {
+        val diagnostics = arrayListOf<String>()
+        val matches = candidates.mapNotNull { macro ->
+            if (macro.receiverType == null || !callNameMatches(macro, syntax.namespaceID().text)) return@mapNotNull null
+            val bindings = linkedMapOf<String, MCFPPType>()
+            val patternReceiver = sourceType(macro.receiverType, catalog) ?: return@mapNotNull null
+            if (!unify(patternReceiver, receiver, macro.genericTypes.keys, bindings)) return@mapNotNull null
+            val arguments = arguments(syntax) + listOfNotNull(trailing)
+            if (arguments.size != macro.parameters.size) return@mapNotNull null
+            val callbacks = arrayListOf<Pair<MCFPPFunctionType, P.InlineLambdaContext>>()
+            for ((index, argument) in arguments.withIndex()) {
+                val pattern = sourceType(macro.parameters[index].type(), catalog) ?: return@mapNotNull null
+                val lambda = lambda(argument)
+                if (lambda != null) {
+                    val callback = pattern as? MCFPPFunctionType ?: return@mapNotNull null
+                    callbacks.add(callback to lambda)
+                } else {
+                    val expression = expression(argument) ?: return@mapNotNull null
+                    val actual = try { argumentType(binding, expression, pattern, bindings) ?: return@mapNotNull null }
+                        catch (_: DeclarationBinding.Failure) { return@mapNotNull null }
+                        catch (_: IllegalArgumentException) { return@mapNotNull null }
+                    if (!unify(pattern, actual, macro.genericTypes.keys, bindings)) return@mapNotNull null
+                }
             }
+            for ((callback, lambda) in callbacks) {
+                val inputTypes = callback.parameters.map { SpecializationPolicy.bind(it, bindings) }
+                if (inputTypes.any { containsGeneric(it, macro.genericTypes.keys) }) return@mapNotNull null
+                val expected = SpecializationPolicy.bind(callback.result, bindings)
+                val environment = binding.lambdaEnvironment()
+                val bound = when (val result = if (containsGeneric(expected, macro.genericTypes.keys))
+                    LambdaBinding.bindWithParameterTypes(lambda, inputTypes, environment)
+                else LambdaBinding.bind(lambda, MCFPPFunctionType(inputTypes, expected), environment)) {
+                    is LambdaBinding.Result.Bound -> result.value
+                    is LambdaBinding.Result.Rejected -> {
+                        diagnostics += result.diagnostic.render()
+                        return@mapNotNull null
+                    }
+                }
+                if (macro.javaMethod.declaringClass == top.mcfpp.mni.CollectionMacros::class.java &&
+                    bound.resultType == MCFPPPrivateType.Void) {
+                    diagnostics += "${macro.identifier} callback must produce a value"
+                    return@mapNotNull null
+                }
+                if (!unify(expected, bound.resultType,
+                        macro.genericTypes.keys, bindings)) return@mapNotNull null
+            }
+            if (bindings.keys != macro.genericTypes.keys) return@mapNotNull null
+            val concreteReceiver = SpecializationPolicy.bind(patternReceiver, bindings)
+            val concreteParameters = macro.parameters.map { parameter ->
+                SpecializationPolicy.bind(sourceType(parameter.type(), catalog) ?: return@mapNotNull null, bindings)
+            }
+            val concreteResult = SpecializationPolicy.bind(sourceType(macro.returnType, catalog) ?: return@mapNotNull null, bindings)
+            if (listOf(concreteReceiver, concreteResult).plus(concreteParameters)
+                    .any { containsGeneric(it, macro.genericTypes.keys) }) return@mapNotNull null
+            Specialization(macro, site, syntax.namespaceID().text, concreteReceiver, bindings.toMap(), concreteParameters, concreteResult,
+                macro.parameters.mapNotNull { callbackShape(it.type(), catalog, bindings) })
         }
-        for ((callback, lambda) in callbacks) {
-            val inputTypes = callback.parameters.map { SpecializationPolicy.bind(it, bindings) }
-            if (inputTypes.any { containsGeneric(it, macro.genericTypes.keys) }) return@mapNotNull null
-            val callbackBinding = LambdaBinding.bindWithParameterTypes(lambda, inputTypes,
-                LambdaBinding.Environment(caller = caller, scope = caller.scope))
-            val bound = callbackBinding as? LambdaBinding.Result.Bound ?: return@mapNotNull null
-            if (!unify(SpecializationPolicy.bind(callback.result, bindings), bound.value.resultType,
-                    macro.genericTypes.keys, bindings)) return@mapNotNull null
-        }
-        if (bindings.keys != macro.genericTypes.keys) return@mapNotNull null
-        val concreteReceiver = SpecializationPolicy.bind(patternReceiver, bindings)
-        val concreteParameters = macro.parameters.map { parameter ->
-            SpecializationPolicy.bind(sourceType(parameter.type(), catalog) ?: return@mapNotNull null, bindings)
-        }
-        val concreteResult = SpecializationPolicy.bind(sourceType(macro.returnType, catalog) ?: return@mapNotNull null, bindings)
-        if (listOf(concreteReceiver, concreteResult).plus(concreteParameters)
-                .any { containsGeneric(it, macro.genericTypes.keys) }) return@mapNotNull null
-        Specialization(macro, site, syntax.namespaceID().text, concreteReceiver, bindings.toMap(), concreteParameters, concreteResult,
-            macro.parameters.mapNotNull { callbackShape(it.type(), catalog, bindings) })
+        if (matches.isEmpty() && diagnostics.isNotEmpty()) throw SourceBindingFailure(site, diagnostics.first())
+        return matches
     }
 
-    fun inferAll(calls: List<Call>, caller: Function, catalog: SourceTypeCatalog,
+    fun inferAll(calls: List<Call>, binding: DeclarationBinding, catalog: SourceTypeCatalog,
                  candidates: Collection<MacroFunction>,
                  callNameMatches: (MacroFunction, String) -> Boolean = { macro, name -> macro.identifier == name }): Map<SourceSpan, List<Specialization>> =
-        calls.associate { call -> call.site to infer(call.syntax, call.site, call.receiver, caller, catalog, candidates, callNameMatches) }
+        calls.associate { call -> call.site to infer(call.syntax, call.site, call.receiver, binding, catalog, candidates, callNameMatches, call.trailing) }
+
+    private fun argumentType(binding: DeclarationBinding, expression: P.ExpressionContext, pattern: MCFPPType,
+                             generics: Map<String, MCFPPType>): MCFPPType? {
+        if (pattern !is MCFPPFunctionType) return binding.expression(expression).type
+        val environment = binding.lambdaEnvironment()
+        val name = top.mcfpp.analysis.lambda.LambdaCollections.functionReference(expression)
+        if (name == null || name in environment.symbolTypes) return binding.expression(expression).type
+        val inputs = pattern.parameters.map { SpecializationPolicy.bind(it, generics) }
+        return environment.functions(name).mapNotNull(LambdaBinding::functionType).filter { candidate ->
+            candidate.contexts.isEmpty() && candidate.executionCategory == MCFPPFunctionType.ExecutionCategory.NORMAL &&
+                candidate.parameters.map { it.typeId } == inputs.map { it.typeId }
+        }.distinctBy { it.typeId }.singleOrNull()
+    }
 
     fun register(sites: Map<SourceSpan, List<Pair<Specialization, MacroFunction>>>, catalog: SourceTypeCatalog,
                  members: MutableMap<Pair<TypeId, String>, MutableList<SourceFunction>>): Map<SourceSpan, List<SourceFunction>> =
@@ -205,7 +241,7 @@ internal object MemberMacroBinder {
         return unify(declaredType, receiver, macro.genericParameters.toSet(), linkedMapOf())
     }
 
-    private fun sourceType(type: TypeRef<*>, catalog: SourceTypeCatalog): MCFPPType? {
+    internal fun sourceType(type: TypeRef<*>, catalog: SourceTypeCatalog): MCFPPType? {
         val signature = type.inlineSignature() ?: return try { catalog.source(type) } catch (_: IllegalArgumentException) { null }
         val parameters = signature.parameters().map { sourceType(it.type(), catalog) ?: return null }
         val result = sourceType(signature.returnType(), catalog) ?: return null
@@ -232,7 +268,8 @@ internal object MemberMacroBinder {
             return previous == null || previous.typeId == actual.typeId
         }
         if (pattern is MCFPPFunctionType && actual is MCFPPFunctionType) {
-            return pattern.parameters.size == actual.parameters.size && pattern.parameters.zip(actual.parameters).all { (a, b) ->
+            return pattern.contexts == actual.contexts && pattern.executionCategory == actual.executionCategory &&
+                pattern.parameters.size == actual.parameters.size && pattern.parameters.zip(actual.parameters).all { (a, b) ->
                 unify(a, b, names, bindings)
             } && unify(pattern.result, actual.result, names, bindings)
         }

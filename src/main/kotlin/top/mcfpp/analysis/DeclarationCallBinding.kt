@@ -67,6 +67,9 @@ internal fun DeclarationBinding.bindLambdaCall(syntax: Parser.LambdaCallExpressi
         var receiver = bind(syntax.jvmAccessExpression().propertyOperator().primary())
         val before = syntax.selector().filter { it.start.tokenIndex < syntax.inlineLambda().start.tokenIndex }
         for (selector in before.dropLast(1)) receiver = bindSelector(receiver, selector)
+        before.lastOrNull()?.let { memberMacroType(receiver.type, it, syntax.inlineLambda()) }?.let { type ->
+            return syntax.selector().drop(before.size).fold(Bound(type), ::bindSelector)
+        }
         before.lastOrNull()?.let { top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(it, syntax.inlineLambda()) }?.let {
             entityReadPlan(receiver.type, it)
             receiver = Bound(MCFPPBaseType.Bool, dependencies = receiver.dependencies)

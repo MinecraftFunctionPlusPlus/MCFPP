@@ -10,8 +10,7 @@ import top.mcfpp.antlr.mcfppParser as P
 /** Parses against immutable declaration snapshots. This class intentionally has no compiler visitor/backend hooks. */
 internal interface SourceCodeBinder {
     fun call(syntax: P.FunctionCallContext, env: BindingEnvironment, trailing: P.InlineLambdaContext? = null): SourceCall
-    /** Bind the final function-call selector against the actual receiver location before it. */
-    fun memberCall(syntax: P.VarWithSelectorContext, env: BindingEnvironment): SourceCall
+    fun memberCall(syntax: P.VarWithSelectorContext, env: BindingEnvironment, trailing: P.InlineLambdaContext? = null): SourceCall
     /** Bind only the actual receiver prefix of a member selector, without invoking it. */
     fun receiverLocation(syntax: P.VarWithSelectorContext, env: BindingEnvironment): BoundLocation
     fun expression(syntax: P.ExpressionContext, env: BindingEnvironment): BoundExpr
@@ -29,7 +28,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
     }
     override fun call(syntax: P.FunctionCallContext, env: BindingEnvironment, trailing: P.InlineLambdaContext?): SourceCall = call(syntax, env, receiver = null, name = syntax.namespaceID().text, source = span(syntax, env), trailing = trailing)
 
-    override fun memberCall(syntax: P.VarWithSelectorContext, env: BindingEnvironment): SourceCall {
+    override fun memberCall(syntax: P.VarWithSelectorContext, env: BindingEnvironment, trailing: P.InlineLambdaContext?): SourceCall {
         rejectOptionalSelectors(syntax.selector(), env)
         val selectors = syntax.selector()
         val last = selectors.lastOrNull()
@@ -39,7 +38,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         if (callSyntax.namespaceID().namespacePath() != null)
             fail(span(callSyntax, env), "A member call cannot use a namespace qualifier; select it through the receiver")
         val receiver = receiverLocation(syntax, env)
-        return call(callSyntax, env, receiver, callSyntax.namespaceID().text, span(syntax, env))
+        return call(callSyntax, env, receiver, callSyntax.namespaceID().text, span(syntax, env), trailing ?: last.inlineLambda())
     }
 
     override fun receiverLocation(syntax: P.VarWithSelectorContext, env: BindingEnvironment): BoundLocation = selectorLocation(syntax.jvmAccessExpression(), syntax.selector().dropLast(1), env)
@@ -97,8 +96,6 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
             receiver?.type
         )
         val raw = pending.mapIndexed { index, item ->
-            if (target.function.parameters().getOrNull(index)?.mode() == ParamMode.INLINE && parsed[index] != null)
-                fail(span(item, env), "INLINE requires a static lambda body or ordinary source function; dynamic function values cannot be expanded")
             parsed[index] ?: run {
                 val parameter = target.function.parameters().getOrNull(index)
                     ?: fail(span(item, env), "No callback signature is available for this argument")
@@ -739,7 +736,8 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
                         argument.copy(mode = ParamMode.CONST)
                     }
                     ParamMode.REF -> fail(argument.source, "Compiler-only REF parameters require compiler-issued location handles; public source calls pass ScoreRef or NBTRef<T> as VALUE")
-                    ParamMode.INLINE -> fail(argument.source, "INLINE parameters require a direct lambda")
+                    ParamMode.INLINE -> if (function.runtimeTraversal != null) argument else
+                        fail(argument.source, "INLINE requires a static lambda body or ordinary source function; dynamic function values cannot be expanded")
                 }
                 is BoundCallArgument.Reference -> {
                     if (function.kind != FunctionKind.MACRO || parameter.mode() != ParamMode.REF)

@@ -12,6 +12,7 @@ internal sealed interface TypedMacroCall {
     object NotMacro : TypedMacroCall
     object Failed : TypedMacroCall
     object Unsupported : TypedMacroCall
+    object RuntimeValue : TypedMacroCall
 }
 
 internal object MacroCallSession {
@@ -36,6 +37,7 @@ internal object MacroCallSession {
                         }
                     }
                     if (!prepared.isMacro()) return@runInFunction null
+                    if (prepared.runtimeTraversal() != null) return@runInFunction TypedMacroCall.RuntimeValue
                     withBindings(syntax, caller, prepared, budget) { cached, bindings ->
                         when (cached) {
                             is CachedMacroPlan.Failed -> TypedMacroCall.Failed
@@ -55,6 +57,7 @@ internal object MacroCallSession {
         caller: Function,
         budget: ExpansionBudget,
         enclosing: CompilerEnclosingPreparation,
+        runtime: ((CompilerCallPreparationResult.Ready) -> top.mcfpp.core.lang.Var<*>)?,
         prepare: () -> CompilerCallPreparationResult
     ): top.mcfpp.core.lang.Var<*>? {
         val site = site(caller, syntax)
@@ -63,6 +66,7 @@ internal object MacroCallSession {
             is CompilerCallPreparationResult.Ready -> result
         }
         if (!prepared.isMacro()) return null
+        if (prepared.runtimeTraversal() != null) return requireNotNull(runtime)(prepared)
         return withBindings(syntax, caller, prepared, budget) { cached, bindings ->
             if (cached is CachedMacroPlan.Failed) throw Rejected(cached)
             cached as CachedMacroPlan.Expanded
@@ -86,6 +90,15 @@ internal object MacroCallSession {
 
     private fun CompilerCallPreparationResult.Ready.isMacro() =
         (call.target.function as? ImmutableFunctionRef<*>)?.kind == FunctionKind.MACRO
+
+    internal fun CompilerCallPreparationResult.Ready.runtimeTraversal(): String? {
+        val function = call.target.function as ImmutableFunctionRef<*>
+        return function.runtimeTraversal?.takeIf {
+            function.parameters().zip(call.arguments).any { (parameter, argument) ->
+                parameter.mode() == ParamMode.INLINE && argument is BoundCallArgument.Value
+            }
+        }
+    }
 
     private fun <T> withBindings(
         syntax: ParserRuleContext,

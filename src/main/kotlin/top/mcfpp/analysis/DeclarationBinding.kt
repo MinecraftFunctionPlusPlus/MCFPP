@@ -34,8 +34,10 @@ internal class DeclarationBinding private constructor(
     constructor(function: Function, fields: Map<String, MCFPPType>, values: Map<String, Bound> = emptyMap(),
                 typeBindings: Map<String, MCFPPType> = emptyMap(),
                 lookupScope: top.mcfpp.model.scope.IScopeWithType = function.scope,
-                captureValues: Boolean = false, literalDefaultsOnly: Boolean = false) :
-        this(function, fields, values, typeBindings, lookupScope, captureValues, literalDefaultsOnly, null)
+                captureValues: Boolean = false, literalDefaultsOnly: Boolean = false,
+                contextDeclarations: Map<DeclarationId, Bound> = emptyMap()) :
+        this(function, fields, values, typeBindings, lookupScope, captureValues, literalDefaultsOnly, null,
+            contextDeclarations = contextDeclarations)
 
     constructor(preparation: DeclarationPreparationContext) :
         this(null, emptyMap(), emptyMap(), emptyMap(), null, false, false, preparation)
@@ -93,11 +95,19 @@ internal class DeclarationBinding private constructor(
         preparationGuard(context) { bind(context, expected) }
 
     internal fun selectedType(receiver: MCFPPType, selector: Parser.SelectorContext, trailing: Parser.InlineLambdaContext? = null): MCFPPType {
+        memberMacroType(receiver, selector, trailing)?.let { return it }
         val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector, trailing)
         if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(receiver, collection.name))
             return collectionPlan(receiver, collection).result
         return selector.`var`()?.let { member(Bound(receiver), it).type }
             ?: bindSelector(Bound(receiver), selector).type
+    }
+
+    internal fun memberMacroType(receiver: MCFPPType, selector: Parser.SelectorContext,
+                                 trailing: Parser.InlineLambdaContext? = selector.inlineLambda()): MCFPPType? {
+        if (preparation != null) return null
+        val selection = top.mcfpp.mni.expand.MemberMacroSyntax.selection(selector, trailing) ?: return null
+        return top.mcfpp.mni.expand.MacroCallPipeline.declaredMemberResultType(selection, receiver, function, values, contextDeclarations, trailing)
     }
 
     internal fun value(context: Parser.ValueContext): Bound = preparationGuard(context) { literal(context) }

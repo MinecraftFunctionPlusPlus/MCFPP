@@ -75,11 +75,22 @@ internal object MacroCallPipeline {
 
     fun declaredMemberResultType(call: P.FunctionCallContext, receiver: top.mcfpp.type.MCFPPType, caller: Function,
                                  values: Map<String, top.mcfpp.analysis.DeclarationBinding.Bound>,
-                                 declarations: Map<top.mcfpp.library.syntax.DeclarationId, top.mcfpp.analysis.DeclarationBinding.Bound>): top.mcfpp.type.MCFPPType? {
-        val selection = memberSelection(call) ?: return null
+                                 declarations: Map<top.mcfpp.library.syntax.DeclarationId, top.mcfpp.analysis.DeclarationBinding.Bound>,
+                                 trailing: P.InlineLambdaContext? = null): top.mcfpp.type.MCFPPType? {
+        val selection = memberSelection(call, trailing) ?: return null
+        return declaredMemberResultType(selection, receiver, caller, values, declarations, trailing)
+    }
+
+    fun declaredMemberResultType(selection: P.VarWithSelectorContext, receiver: top.mcfpp.type.MCFPPType, caller: Function,
+                                 values: Map<String, top.mcfpp.analysis.DeclarationBinding.Bound>,
+                                 declarations: Map<top.mcfpp.library.syntax.DeclarationId, top.mcfpp.analysis.DeclarationBinding.Bound>,
+                                 trailing: P.InlineLambdaContext? = null): top.mcfpp.type.MCFPPType? {
+        val call = selection.selector().last().`var`().functionCall()
         if (!isPotentialMember(call, caller, receiver)) return null
-        return declaredResult(CompilerSourceIndex(caller, inference = SourceInferenceBindings(values, declarations))
-            .prepareMemberCallDeclarations(selection))
+        val byValue = MemberMacroSyntax.usesValueReceiver(receiver)
+        val bindings = if (byValue) values + (MemberMacroSyntax.receiverName to top.mcfpp.analysis.DeclarationBinding.Bound(receiver)) else values
+        return declaredResult(CompilerSourceIndex(caller, inference = SourceInferenceBindings(bindings, declarations))
+            .prepareMemberCallDeclarations(if (byValue) MemberMacroSyntax.onValue(selection) else selection, trailing))
     }
 
     private fun declaredResult(preparation: CompilerCallPreparationResult): top.mcfpp.type.MCFPPType? =
@@ -100,9 +111,9 @@ internal object MacroCallPipeline {
         MacroCallSession.forTypedIR(syntax, caller) { prepare(syntax, caller, trailing, inference = inference()) }
 
     fun lowerMemberForTypedIR(syntax: P.VarWithSelectorContext, caller: Function,
-                              inference: () -> SourceInferenceBindings): TypedMacroCall? =
+                              trailing: P.InlineLambdaContext? = null, inference: () -> SourceInferenceBindings): TypedMacroCall? =
         MacroCallSession.forTypedIR(syntax, caller) {
-            CompilerSourceIndex(caller, inference = inference()).prepareMemberCallDeclarations(syntax)
+            CompilerSourceIndex(caller, inference = inference()).prepareMemberCallDeclarations(syntax, trailing)
         }
 
     fun visitFunctionCall(syntax: P.FunctionCallContext, caller: Function = Function.currFunction,
@@ -126,31 +137,43 @@ internal object MacroCallPipeline {
     fun isPotentialMember(call: P.FunctionCallContext, caller: Function, receiver: top.mcfpp.type.MCFPPType? = null): Boolean {
         if (call.namespaceID().namespacePath() != null) return false
         val name = call.namespaceID().text
-        return visibleNamespaces(caller).any { namespace -> namespace.macroDeclarations().any { macro ->
-            val identifier = macro.identifier.ifEmpty { macro.methodName }
-            macro.receiverType != null &&
-                (identifier == name || MemberMacroBinder.importedAlias(caller, namespace.identifier, identifier, name)) &&
-                (receiver == null || MemberMacroBinder.receiverMatches(receiver, namespace, macro))
-        } }
+        val directory = PreparedNativeDirectory.current()
+        return visibleNamespaces(caller).any { namespace ->
+            (namespace.macroDeclarations() + directory?.memberMacros(namespace.identifier).orEmpty()).any { macro ->
+                val identifier = macro.identifier.ifEmpty { macro.methodName }
+                macro.receiverType != null &&
+                    (identifier == name || MemberMacroBinder.importedAlias(caller, namespace.identifier, identifier, name)) &&
+                    (receiver == null || MemberMacroBinder.receiverMatches(receiver, namespace, macro))
+            }
+        }
     }
 
     /** Intercept a receiver macro before the eager visitor evaluates its ordinary arguments. */
-    fun visitMemberCall(call: P.FunctionCallContext, receiver: top.mcfpp.type.MCFPPType,
+    fun visitMemberCall(selector: P.SelectorContext, receiver: Var<*>, cache: ArrayList<Var<*>>,
+                        trailing: P.InlineLambdaContext? = selector.inlineLambda(),
                         caller: Function = Function.currFunction): Var<*>? {
-        val syntax = memberSelection(call) ?: return null
-        if (!isPotentialMember(call, caller, receiver)) return null
-        return visit(syntax, call, caller) { CompilerBindingEnvironment.prepareMemberCall(syntax, caller) }
+        val syntax = MemberMacroSyntax.selection(selector, trailing) ?: return null
+        val call = syntax.selector().last().`var`().functionCall()
+        if (!isPotentialMember(call, caller, receiver.type)) return null
+        return visit(syntax, call, caller, runtime = { CollectionRuntimeCall.invoke(receiver, call, it, cache) }) {
+            if (MemberMacroSyntax.usesValueReceiver(receiver.type)) {
+                val name = MemberMacroSyntax.receiverName
+                val inference = SourceInferenceBindings(mapOf(name to top.mcfpp.analysis.DeclarationBinding.Bound(receiver.type)),
+                    emptyMap(), mapOf(name to receiver))
+                CompilerSourceIndex(caller, inference = inference).prepareMemberCallDeclarations(MemberMacroSyntax.onValue(syntax), trailing)
+            } else CompilerSourceIndex(caller).prepareMemberCallDeclarations(syntax, trailing)
+        }
     }
 
-    private fun memberSelection(call: P.FunctionCallContext): P.VarWithSelectorContext? {
+    private fun memberSelection(call: P.FunctionCallContext, trailing: P.InlineLambdaContext?): P.VarWithSelectorContext? {
         val variable = call.parent as? P.VarContext ?: return null
         val selector = variable.parent as? P.SelectorContext ?: return null
-        val syntax = selector.parent as? P.VarWithSelectorContext ?: return null
-        return syntax.takeIf { it.selector().lastOrNull() === selector }
+        return MemberMacroSyntax.selection(selector, trailing ?: selector.inlineLambda())
     }
 
     private fun visit(site: org.antlr.v4.runtime.ParserRuleContext, call: P.FunctionCallContext,
-                      caller: Function, prepare: () -> CompilerCallPreparationResult): Var<*>? {
+                      caller: Function, runtime: ((CompilerCallPreparationResult.Ready) -> Var<*>)? = null,
+                      prepare: () -> CompilerCallPreparationResult): Var<*>? {
         if (call.arguments().normalArgs().callArgumentList()?.callArgument()?.any { it.ASSIGNMENT() != null } == true)
             return failed("Macros cannot receive runtime context arguments")
         return try {
@@ -159,7 +182,7 @@ internal object MacroCallPipeline {
             var result: Var<*>? = null
             before.commitCumulative { enclosing ->
                 prepareCaptures(call, caller)
-                result = MacroCallSession.forLegacy(site, caller, budget, enclosing, prepare)
+                result = MacroCallSession.forLegacy(site, caller, budget, enclosing, runtime, prepare)
             }
             result
         } catch (failure: MacroCallSession.Rejected) {

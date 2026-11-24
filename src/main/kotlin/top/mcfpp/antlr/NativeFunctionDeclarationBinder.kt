@@ -22,9 +22,6 @@ internal object NativeFunctionDeclarationBinder {
         val nf = NativeFunction(identifier, Project.currNamespace)
         nf.sourceDeclarationContext = header ?: memberHeader
         nf.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
-        nf.addParamsFromContext(parameters)
-        nf.contextParams
-        nf.returnType = declaredReturn?.type()?.let(nf::parseDeclaredReturnType) ?: MCFPPPrivateType.Void
         try {
             val refer = ctx.javaRefer().text
             val clsName = refer.substring(0, refer.lastIndexOf('.'))
@@ -33,7 +30,13 @@ internal object NativeFunctionDeclarationBinder {
             val methods = (clazz.methods.asList() + clazz.declaredMethods.asList()).distinct()
                 .filter { it.name == methodName && !it.isBridge && !it.isSynthetic }
             val namespace = GlobalScope.localNamespaces.getValue(nf.namespace)
-            if (top.mcfpp.mni.expand.SourceMacroDeclaration.bind(ctx, nf, methods, namespace)) return null
+            val inferredReceiverParameters = if (memberHeader != null && methods.any {
+                    it.isAnnotationPresent(top.mcfpp.annotations.MNIMacro::class.java)
+                }) top.mcfpp.mni.expand.SourceMacroDeclaration.prepareReceiver(memberHeader, nf) else emptyList()
+            nf.addParamsFromContext(parameters)
+            nf.contextParams
+            nf.returnType = declaredReturn?.type()?.let(nf::parseDeclaredReturnType) ?: MCFPPPrivateType.Void
+            if (top.mcfpp.mni.expand.SourceMacroDeclaration.bind(ctx, nf, methods, namespace, inferredReceiverParameters)) return null
             if (memberHeader != null) {
                 LogProcessor.error("Receiver-qualified native declarations require an @MNIMacro implementation")
                 return null

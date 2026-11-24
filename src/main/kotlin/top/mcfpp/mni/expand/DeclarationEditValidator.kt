@@ -382,6 +382,15 @@ internal class DeclarationEditValidator(
         override fun floatType(): TypeRef<FloatT> = type { macro.types().floatType() }
         override fun stringType(): TypeRef<StringT> = type { macro.types().stringType() }
         override fun voidType(): TypeRef<VoidT> = type { macro.types().voidType() }
+        override fun listType(element: TypeRef<*>): TypeRef<*> = type { macro.types().listType(element) }
+        override fun memberFunction(receiver: TypeRef<*>, name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> = construct {
+            canonical(receiver)
+            argumentTypes.forEach(::canonical)
+            macro.types().memberFunction(receiver, name, immutableList(argumentTypes)).also { function ->
+                function.parameters().forEach { canonical(it.type()) }
+                canonical(function.returnType())
+            }
+        }
         override fun lookup(name: String): TypeRef<*> = type { macro.types().lookup(name) }
         override fun function(name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> = construct {
             argumentTypes.forEach(::canonical)

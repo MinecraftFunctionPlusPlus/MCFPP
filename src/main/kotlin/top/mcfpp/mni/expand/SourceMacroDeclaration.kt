@@ -6,13 +6,36 @@ import top.mcfpp.io.info.MacroFunctionInfo
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPGenericParamType
 import top.mcfpp.util.LogProcessor
 import java.lang.reflect.Method
 
 /** Bind a source `func ... = Owner.method` declaration without executing provider code. */
 internal object SourceMacroDeclaration {
+    fun prepareReceiver(header: mcfppParser.ReceiverNativeFunctionDeclarationPartContext,
+                        declaration: NativeFunction): List<String> {
+        val explicit = header.functionParams().readOnlyParams()?.readOnlyParameterList()
+            ?.readOnlyParameter().orEmpty().mapTo(hashSetOf()) { it.Identifier().text }
+        val inferred = linkedSetOf<String>()
+        fun visit(tree: org.antlr.v4.runtime.tree.ParseTree) {
+            if (tree is mcfppParser.TypeContext && tree !== header.type()) {
+                val name = tree.text
+                if (name.matches(simpleName) && name !in explicit && name !in inferred &&
+                    MCFPPType.parseFromContext(tree, declaration.scope, declaration) == null) {
+                    declaration.scope.putType(name, MCFPPGenericParamType(name, arrayListOf()), true)
+                    inferred += name
+                }
+            }
+            for (index in 0 until tree.childCount) visit(tree.getChild(index))
+        }
+        visit(header.type())
+        return inferred.toList()
+    }
+
+    private val simpleName = Regex("[A-Za-z_][A-Za-z_0-9]*")
+
     fun bind(syntax: mcfppParser.NativeFuncDeclarationContext, declaration: NativeFunction,
-             methods: List<Method>, namespace: Namespace): Boolean {
+             methods: List<Method>, namespace: Namespace, inferredReceiverParameters: List<String>): Boolean {
         val receiver = syntax.receiverNativeFunctionDeclarationPart()
         val receiverText = receiver?.type()?.text
         val candidates = methods.filter { it.isAnnotationPresent(MNIMacro::class.java) }
@@ -33,7 +56,7 @@ internal object SourceMacroDeclaration {
             LogProcessor.error("Cannot resolve receiver type '${receiver.type().text}' for macro '${declaration.identifier}'")
             return true
         }
-        val genericParameters = declaration.readOnlyParams.map { it.identifier }
+        val genericParameters = inferredReceiverParameters + declaration.readOnlyParams.map { it.identifier }
         val failures = arrayListOf<String>()
         val matches = candidates.mapNotNull { method ->
             try {

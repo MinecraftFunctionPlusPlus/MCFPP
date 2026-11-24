@@ -19,11 +19,26 @@ internal fun PrimitiveLowering.namespaceMacro(
     }
 }
 
-internal fun PrimitiveLowering.memberMacro(syntax: Parser.VarWithSelectorContext): ValueRef? {
+internal fun PrimitiveLowering.memberMacro(selector: Parser.SelectorContext, trailing: Parser.InlineLambdaContext?,
+                                          receiverValue: ValueRef): ValueRef? {
+    val syntax = MemberMacroSyntax.selection(selector, trailing) ?: return null
     val call = syntax.selector().lastOrNull()?.`var`()?.functionCall() ?: return null
-    if (!MacroCallPipeline.isPotentialMember(call, function)) return null
-    return macro(syntax, required = false) {
-        MacroCallPipeline.lowerMemberForTypedIR(syntax, function, ::macroInference)
+    val receiverType = types[receiverValue.type] ?: return null
+    if (!MacroCallPipeline.isPotentialMember(call, function, receiverType)) return null
+    if (!MemberMacroSyntax.usesValueReceiver(receiverType)) return macro(selector, required = true) {
+        MacroCallPipeline.lowerMemberForTypedIR(syntax, function, trailing, ::macroInference)
+    }
+    val name = MemberMacroSyntax.receiverName
+    val symbol = macroSymbol(selector, "receiver", receiverValue.type)
+    instructions += Instruction.Declare(symbol)
+    write(symbol, receiverValue)
+    visible[name] = symbol
+    return try {
+        macro(selector, required = true) {
+            MacroCallPipeline.lowerMemberForTypedIR(MemberMacroSyntax.onValue(syntax), function, trailing, ::macroInference)
+        }
+    } finally {
+        visible.remove(name)
     }
 }
 
@@ -35,7 +50,7 @@ private fun PrimitiveLowering.macro(site: ParserRuleContext, required: Boolean, 
         lexical.mapValues { it.value.declaredType to macroConstants[it.value.id] })
     val prepared = preparedBodies.macroCalls.getOrPut(key) { prepare() ?: TypedMacroCall.NotMacro }
     if (prepared !is TypedMacroCall.Ready) {
-        if (prepared == TypedMacroCall.Failed || required && prepared == TypedMacroCall.Unsupported)
+        if (prepared == TypedMacroCall.Failed || prepared == TypedMacroCall.RuntimeValue || required && prepared == TypedMacroCall.Unsupported)
             unsupported(Fallback.MACRO_CALL, site)
         return null
     }

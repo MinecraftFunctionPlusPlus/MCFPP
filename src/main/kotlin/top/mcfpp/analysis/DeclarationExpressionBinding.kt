@@ -117,6 +117,11 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 result = Bound(contextPlan(result.type, context, result.entityFacts).result)
                 continue
             }
+            val macro = memberMacroType(result.type, selector)
+            if (macro != null) {
+                result = Bound(macro)
+                continue
+            }
             val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector)
             if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(result.type, collection.name)) {
                 result = Bound(collectionPlan(result.type, collection).result)

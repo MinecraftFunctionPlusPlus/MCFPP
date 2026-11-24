@@ -317,9 +317,12 @@ internal class DefaultCodeBuilder(
         return descriptor
     }
 
-    private fun <R> callExpression(function: FunctionRef<R>, supplied: List<CallArgument>, void: Boolean): Expr<R> {
+    private fun <R> callExpression(function: FunctionRef<R>, supplied: List<CallArgument>, void: Boolean,
+                                   receiver: Ref<*>? = null): Expr<R> {
         val descriptor = function(function, supplied, void)
-        val node = if (descriptor.kind == FunctionKind.MACRO) ExprNode.MacroCall(function, supplied) else ExprNode.Call(function, supplied)
+        receiver?.let(::visible)
+        val node = if (descriptor.kind == FunctionKind.MACRO) ExprNode.MacroCall(function, supplied, receiver)
+        else ExprNode.Call(function, supplied, receiver = receiver)
         return arena.expr(metadata(), function.returnType(), node)
     }
 
@@ -331,6 +334,35 @@ internal class DefaultCodeBuilder(
     override fun callVoid(function: FunctionRef<VoidT>, arguments: List<CallArgument>) {
         active()
         addStatement(StmtNode.Eval(callExpression(function, arguments, true)))
+    }
+
+    override fun <R> call(receiver: Ref<*>, function: FunctionRef<R>, arguments: List<CallArgument>): Expr<R> {
+        active()
+        return callExpression(function, arguments, false, receiver)
+    }
+
+    override fun callVoid(receiver: Ref<*>, function: FunctionRef<VoidT>, arguments: List<CallArgument>) {
+        active()
+        addStatement(StmtNode.Eval(callExpression(function, arguments, true, receiver)))
+    }
+
+    override fun <T> emptyList(listType: TypeRef<T>): Expr<T> {
+        active()
+        if (actual(listType).graph?.constantSchema(actual(listType).key) !is ConstantSchema.Sequence)
+            fail("Expected a list type")
+        return arena.expr(metadata(), listType, ExprNode.Literal(ConstantValue.Sequence(emptyList())))
+    }
+
+    override fun <T> index(receiver: Expr<*>, index: Expr<IntT>, elementType: TypeRef<T>): Expr<T> {
+        active()
+        expression(receiver)
+        expression(index)
+        kind(index.type(), TypeKind.INT)
+        val type = actual(receiver.type())
+        val graph = type.graph ?: fail("Receiver has no index schema", receiver.source())
+        val schema = graph.index(type.key) ?: fail("Receiver is not indexable", receiver.source())
+        if (!graph.type(schema.element).sameType(elementType)) fail("Index has a different element type", receiver.source())
+        return arena.expr(metadata(), elementType, ExprNode.Index(receiver, index))
     }
 
     private fun <R> inlineExpression(callback: InlineFn<*>, supplied: List<InlineArgument>, void: Boolean): Expr<R> {

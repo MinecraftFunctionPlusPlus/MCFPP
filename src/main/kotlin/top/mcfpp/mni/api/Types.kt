@@ -465,7 +465,8 @@ internal class ImmutableFunctionRef<R>(
     val signature: FunctionSignature<R>,
     val kind: FunctionKind,
     val sessionId: SessionId? = null,
-    readonlyParameters: List<ParameterView> = emptyList()
+    readonlyParameters: List<ParameterView> = emptyList(),
+    val runtimeTraversal: String? = null
 ) : FunctionRef<R> {
     private val readonly = immutableList(
         readonlyParameters.map {

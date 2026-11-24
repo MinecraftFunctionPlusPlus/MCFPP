@@ -298,6 +298,8 @@ val exportEditorValueMembers by tasks.registering(JavaExec::class) {
     val kotlinSources = layout.projectDirectory.dir("src/main/kotlin")
     val destination = editorMetadataDir.map { it.file("editor/value-members.json") }
     inputs.dir(kotlinSources)
+    inputs.dir(layout.projectDirectory.dir("src/main/mcfpp"))
+    inputs.dir(layout.projectDirectory.dir("src/main/resources/datapack"))
     outputs.dir(editorMetadataDir)
     doFirst {
         args = listOf(destination.get().asFile.absolutePath, kotlinSources.asFile.absolutePath)

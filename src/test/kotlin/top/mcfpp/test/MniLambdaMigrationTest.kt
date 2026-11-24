@@ -74,15 +74,16 @@ class MniLambdaMigrationTest {
         return publication.diagnostics.map { it.message }
     }
 
-    private fun export(name: String, expected: Map<String, Int>, ray: Boolean = false) {
-        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
-        // Observe each real storage binding before main releases its frame. External int
-        // variables use the compiler's current NBT representation, not an invented score slot.
-        var beforePop = main.commands.indexOfLast { it.analyze() == "data remove storage mcfpp:system stack_frame[0]" }
-        assertTrue(beforePop >= 0)
-        expected.keys.forEach { key ->
-            val value = main.scope.getVar(key) as MCInt
-            main.commands.add(beforePop++, Commands.dataSetFrom(NBTPath(StorageSource("lambda:results")).memberIndex(key), StorageAccess.ensure(value).path))
+    private fun export(name: String, expected: Map<String, Int>, ray: Boolean = false, observedInSource: Boolean = false) {
+        if (!observedInSource) {
+            val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+            var beforePop = main.commands.indexOfLast { it.analyze() == "data remove storage mcfpp:system stack_frame[0]" }
+            assertTrue(beforePop >= 0)
+            expected.keys.forEach { key ->
+                val value = main.scope.getVar(key) as MCInt
+                main.commands.add(beforePop++, Commands.dataSetFrom(
+                    NBTPath(StorageSource("lambda:results")).memberIndex(key), StorageAccess.ensure(value).path))
+            }
         }
         LambdaCallTest().export(name, expected)
         val root = Path.of("build/lambda/sync-$name")
@@ -101,9 +102,15 @@ class MniLambdaMigrationTest {
     }
 
     @Test fun realMigratedRepeatExampleExportsOriginalResults() = providers().use { loader ->
-        compile(Files.readString(Path.of("examples/mni/repeat/project/src/main.mcfpp")), loader)
+        val expected = linkedMapOf("total" to 10, "guarded" to 8, "tail" to 9, "nested" to 22)
+        val example = Files.readString(Path.of("examples/mni/repeat/project/src/main.mcfpp"))
+        val observation = expected.keys.joinToString("\n", postfix = "\n") { name ->
+            """    nbtStorageRef<int>("lambda:results", "$name").set($name);"""
+        }
+        val exit = example.lastIndexOf('}')
+        compile(example.replaceRange(exit, exit, observation), loader)
         assertEquals(0, Project.errorCount)
-        export("mni-repeat", linkedMapOf("total" to 10, "guarded" to 8, "tail" to 9, "nested" to 22))
+        export("mni-repeat", expected, observedInSource = true)
     }
 
     @Test fun kotlinAddressMacroSignaturesResolveScoreAndNbtReferenceBuiltins() {

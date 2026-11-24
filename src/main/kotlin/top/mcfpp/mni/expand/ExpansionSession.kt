@@ -153,6 +153,10 @@ internal class ExpansionSession private constructor(
         override fun floatType(): TypeRef<FloatT> = use { environment.types.floatType() }
         override fun stringType(): TypeRef<StringT> = use { environment.types.stringType() }
         override fun voidType(): TypeRef<VoidT> = use { environment.types.voidType() }
+        override fun listType(element: TypeRef<*>): TypeRef<*> = use { environment.types.listType(element) }
+        override fun memberFunction(receiver: TypeRef<*>, name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> = construct {
+            environment.types.memberFunction(receiver, name, argumentTypes).also(::registerFunction)
+        }
         override fun lookup(name: String): TypeRef<*> = construct { environment.types.lookup(name).also(::registerType) }
         override fun function(name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> = construct {
             environment.types.function(name, argumentTypes).also(::registerFunction)

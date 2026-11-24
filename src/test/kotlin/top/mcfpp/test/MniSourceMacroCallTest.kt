@@ -491,7 +491,7 @@ class MniSourceMacroCallTest {
         val owner = "top.mcfpp.test.MniMemberMacroProvider"
         register("func list<E>.foldMacro<E, A>(initial: A, callback: (A, E) -> A): A = $owner.fold")
         register("func list<E>.map<E, R>(callback: (E) -> R): list<R> = $owner.map")
-        register("func list<E>.mapResult<E, R>(callback: (E) -> R): R = $owner.mapResult")
+        register("func list<E>.mapResult<R>(callback: (E) -> R): R = $owner.mapResult")
         assertEquals(setOf("foldMacro", "map", "mapResult"), fixture.namespace.macroDeclarations()
             .filter { it.receiverType != null }.map { it.identifier }.toSet())
         fixture.compile()

@@ -255,11 +255,25 @@ class FlowFacts private constructor(private var facts: PersistentMap.Builder<Pla
                 }
             }
         }
-        if (exact?.state != ValueState.MAYBE_INITIALIZED || place.path.lastOrNull() !is PathSegment.Index) return exact
+        val segment = place.path.lastOrNull()
+        if (exact?.state != ValueState.MAYBE_INITIALIZED || segment !is PathSegment.Index && segment != PathSegment.UnknownIndex)
+            return exact
         val parent = Place(place.root, place.path.dropLast(1))
-        if (readAccess(parent, declarations, types)?.state != ValueState.INITIALIZED) return exact
-        val aggregate = facts[parent.unknownIndex()]?.takeIf { it.state == ValueState.INITIALIZED } ?: return exact
-        return aggregate.copy(value = ValueKnowledge.Unknown)
+        val container = readAccess(parent, declarations, types)
+        if (container?.state != ValueState.INITIALIZED) return exact
+        facts[parent.unknownIndex()]?.takeIf { it.state == ValueState.INITIALIZED }?.let {
+            return it.copy(value = ValueKnowledge.Unknown)
+        }
+        // A runtime list may have different lengths on incoming branches. Its declared element
+        // type still describes reads from the positions that exist.
+        val list = ((container.type as? TypeKnowledge.Exact)?.type ?: declarations[parent]?.declaredType) as? TypeId.Applied
+        val element = list?.takeIf {
+            val name = (it.constructor as? TypeId.Builtin)?.key
+            name == "list" || name == "ImmutableList"
+        }?.arguments?.singleOrNull()
+        if (element == null || element == top.mcfpp.type.MCFPPBaseType.Any.typeId ||
+            element == top.mcfpp.type.MCFPPBaseType.Object.typeId || descriptor(element)?.hasRuntimeRepresentation != true) return exact
+        return exact.copy(type = TypeKnowledge.Exact(element), value = ValueKnowledge.Unknown, state = ValueState.INITIALIZED)
     }
     fun length(place: Place): Int? {
         if (PathSegment.UnknownIndex !in place.path) return lengths[place]

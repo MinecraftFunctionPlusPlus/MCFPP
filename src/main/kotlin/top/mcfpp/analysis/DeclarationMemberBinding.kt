@@ -11,6 +11,7 @@ import top.mcfpp.analysis.DeclarationBinding.Bound
 import top.mcfpp.analysis.DeclarationBinding.Failure
 
 internal fun DeclarationBinding.bindSelector(receiver: Bound, selector: Parser.SelectorContext): Bound {
+    if (receiver.superOwner == null) memberMacroType(receiver.type, selector)?.let { return Bound(it) }
     if (selector.memberKeyword()?.text == "text" && selector.arguments() == null)
         return Bound(top.mcfpp.core.lang.entity.DisplayProperties.memberType(receiver.type, "text")
             ?: throw Failure("Unknown display property 'text'"), dependencies = receiver.dependencies)

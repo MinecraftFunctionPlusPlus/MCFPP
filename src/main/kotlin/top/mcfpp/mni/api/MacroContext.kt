@@ -28,6 +28,12 @@ interface TypeService {
     fun stringType(): TypeRef<StringT>
     /** Returns the MCFPP void type for a body that produces statements. */
     fun voidType(): TypeRef<VoidT>
+    /** Returns the prepared mutable list type with the given element type. */
+    fun listType(element: TypeRef<*>): TypeRef<*> = error("List types are unavailable in this source environment")
+
+    /** Finds a prepared instance member applicable to the given argument types. */
+    fun memberFunction(receiver: TypeRef<*>, name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> =
+        error("Member functions are unavailable in this source environment")
 
     /** An unknown or inaccessible name produces a diagnostic at the macro call site. */
     fun lookup(name: String): TypeRef<*>

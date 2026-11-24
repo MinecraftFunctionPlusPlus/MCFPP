@@ -31,7 +31,8 @@ object EditorValueMembersExporter {
     fun main(args: Array<String>) {
         require(args.size == 2) { "Usage: EditorValueMembersExporter <output-json-path> <kotlin-source-root>" }
         val output = Path.of(args[0])
-        val sources = EditorKotlinSources(Path.of(args[1]), output.resolveSibling("kotlin-sources"))
+        val kotlinRoot = Path.of(args[1])
+        val sources = EditorKotlinSources(kotlinRoot, output.resolveSibling("kotlin-sources"))
         val catalogue = CompilationSession.runIsolated {
             Project.init()
             Project.prepareLibraryKernel()
@@ -65,7 +66,8 @@ object EditorValueMembersExporter {
                             .map { native(owner, receiverParameters, it, sources) }
                     }
                 }
-            } + EditorBuiltinCatalogs.members(sources)
+            } + EditorBuiltinCatalogs.members(sources) +
+                EditorMacroMembers.members(kotlinRoot.resolveSibling("mcfpp"), output.resolveSibling("stdlib-sources"), sources)
             val implementations = PreparedNativeDirectory.current()?.linkedMethods().orEmpty().mapNotNull { method ->
                 sources.find(method)?.let { source ->
                     mapOf("binding" to binding(method), "source" to sourceLocation(source, method.name.length))

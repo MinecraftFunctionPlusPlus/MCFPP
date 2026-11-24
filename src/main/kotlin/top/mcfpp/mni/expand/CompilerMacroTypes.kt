@@ -18,6 +18,18 @@ internal class CompilerMacroTypes(private val binding: BindingEnvironment) : Typ
     override fun floatType(): TypeRef<FloatT> = ref(MCFPPBaseType.Float)
     override fun stringType(): TypeRef<StringT> = ref(MCFPPBaseType.String)
     override fun voidType(): TypeRef<VoidT> = ref(MCFPPPrivateType.Void)
+    override fun listType(element: TypeRef<*>): TypeRef<*> =
+        binding.types.ref(top.mcfpp.type.MCFPPListType(binding.types.source(element)))
+
+    override fun memberFunction(receiver: TypeRef<*>, name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> {
+        require(binding.types.owns(receiver) && argumentTypes.all(binding.types::owns))
+        val candidates = binding.memberFunctions(receiver, name, SourceSpan.unknown().copy(file = binding.sourceFile))
+        return candidates.map { it.function }.singleOrNull { candidate ->
+            candidate.parameters().size == argumentTypes.size && candidate.parameters().zip(argumentTypes).all { (formal, actual) ->
+                formal.type().sameType(actual)
+            }
+        } ?: error("No unique prepared member '${receiver.name()}.$name' for the given argument types")
+    }
     override fun lookup(name: String): TypeRef<*> = binding.type(name) ?: error("Unknown or inaccessible source type '$name'")
     override fun function(name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> {
         argumentTypes.forEach { require(binding.types.owns(it)) { "Argument type belongs to another source catalog" } }

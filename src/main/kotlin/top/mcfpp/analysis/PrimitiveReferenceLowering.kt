@@ -20,13 +20,6 @@ internal fun PrimitiveLowering.referenceLambdaCall(node: Parser.LambdaCallExpres
         unsupported(Fallback.LAMBDA_CALL, node)
     val before = selectors.takeWhile { it.start.tokenIndex < lambda.start.tokenIndex }
     if (before.isEmpty()) unsupported(Fallback.LAMBDA_CALL, node)
-    val final = before.last()
-    val member = final.`var`()
-    val name = member?.functionCall()?.namespaceID()?.text ?: member?.varWithSuffix()?.Identifier()?.text
-        ?: final.memberKeyword()?.text
-    if (name == null || name != "tryRead" && !ContextCallbacks.recognizes(name) &&
-        name !in top.mcfpp.analysis.lambda.LambdaCollections.listMembers)
-        unsupported(Fallback.LAMBDA_CALL, node)
     return selectValue(selectedExpression(operand, before, lambda), selectors.drop(before.size))
 }
 private fun PrimitiveLowering.isReferenceReadMember(selector: Parser.SelectorContext): Boolean {

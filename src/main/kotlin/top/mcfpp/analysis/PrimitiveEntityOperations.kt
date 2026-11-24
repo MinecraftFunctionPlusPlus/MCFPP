@@ -45,8 +45,6 @@ internal fun PrimitiveLowering.selectedExpression(
     trailing: Parser.InlineLambdaContext? = null,
 ): ValueRef {
     if (selectors.isNotEmpty()) {
-        val parent = syntax.parent as? Parser.VarWithSelectorContext
-        if (trailing == null && parent?.selector() == selectors) memberMacro(parent)?.let { return it }
         for (count in minOf(selectors.size - 1, 1) downTo 0) {
             val borrowed = borrowedOperand(syntax, selectors.take(count)) ?: continue
             val remaining = selectors.drop(count)
@@ -73,6 +71,7 @@ internal fun PrimitiveLowering.selectValue(
     return selectors.foldIndexed(value) { index, receiver, selector ->
         val lambda = trailing.takeIf { index == selectors.lastIndex } ?: selector.inlineLambda()
         referenceRead(receiver, selector, lambda)?.let { return@foldIndexed it }
+        memberMacro(selector, lambda, receiver)?.let { return@foldIndexed it }
         collectionSelection(receiver, selector, lambda)?.let { return@foldIndexed it }
         if (lambda != null) unsupported(Fallback.LAMBDA_CALL, selector)
         if (selector.memberKeyword()?.text == "set" && types[receiver.type] is MCFPPReferenceType)

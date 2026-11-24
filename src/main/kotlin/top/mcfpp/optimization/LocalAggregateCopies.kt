@@ -130,7 +130,6 @@ internal class LocalAggregateCopies(private val observable: Set<SymbolId>) : Fun
                     is Instruction.View -> unforwardable.add(instruction.value.place.root)
                     is Instruction.Elvis -> unforwardable.add(instruction.source.root)
                     is Instruction.MapProjection -> unforwardable.add(instruction.receiver.place.root)
-                    is Instruction.CaptureIndex -> unforwardable.add(instruction.container.place.root)
                     is Instruction.Call -> {
                         instruction.receiverDestination?.root?.let {
                             mutations.getOrPut(it) { mutableListOf() }.add(block.id to index)

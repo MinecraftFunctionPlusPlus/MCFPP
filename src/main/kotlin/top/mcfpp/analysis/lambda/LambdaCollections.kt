@@ -26,8 +26,7 @@ internal object LambdaCollections {
     data class Parameter(val name: String, val type: MCFPPType)
     data class Plan(val result: MCFPPType, val parameters: List<Parameter>, val body: String,
                     val helperResult: MCFPPType = result, val writeBack: Boolean = false)
-    internal val listMembers = BuiltinCollectionMember.entries.map { it.memberName }.toSet() +
-        setOf("foreach", "forEach", "forEachIndexed", "mapIndexed", "flatMap",
+    internal val listMembers = setOf("foreach", "forEach", "forEachIndexed", "mapIndexed", "flatMap",
         "filterNot", "onEach", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "firstOrElse", "lastOrElse",
         "getOrElse", "tryFirst", "sum", "sumOf", "takeWhile", "dropWhile", "take", "drop", "slice", "reversed", "distinct", "toList", "toImmutableList")
     private val scopes = setOf("let", "also")
@@ -55,7 +54,7 @@ internal object LambdaCollections {
             top.mcfpp.Project.config.resourceOverrides.any { it.endsWith(".mcfunction") }) return null
         val input = arguments["source"]?.type
         if (input !is MCFPPListType && input !is MCFPPImmutableListType) return null
-        val callback = arguments["callback"] as? FunctionValue ?: return null
+        val callback = arguments.values.filterIsInstance<FunctionValue>().singleOrNull() ?: return null
         if ((callback.type as MCFPPFunctionType).contexts.isNotEmpty()) return null
         val candidates = callback.knownTargets()
         if (candidates.isEmpty() || candidates.any { candidate ->
@@ -79,7 +78,7 @@ internal object LambdaCollections {
         type is MCFPPMapType -> name in maps
         else -> false
     }
-    private fun arguments(name: String, syntax: P.ArgumentsContext?, trailing: P.InlineLambdaContext?): Call {
+    internal fun arguments(name: String, syntax: P.ArgumentsContext?, trailing: P.InlineLambdaContext?): Call {
         val normal = syntax?.normalArgs()
         val args = normal?.callArgumentList()?.callArgument()?.map {
             if (it.REF() != null || it.ASSIGNMENT() != null) throw DeclarationBinding.Failure("Standard '$name' expects positional value arguments")
@@ -226,18 +225,16 @@ internal object LambdaCollections {
                 else -> "for (entry : source) { return entry; } return fallback();"
             })
         }
-        arity(if (name in setOf("fold", "tryFirst")) 2 else if (name in setOf("count", "any", "none")) 0 else 1,
-            if (name in setOf("fold", "tryFirst")) 2 else 1)
-        val initial = if (name == "fold") bind(call.arguments.first(), null).also { params += Parameter("initial", it) } else null
+        arity(if (name == "tryFirst") 2 else if (name in setOf("count", "any", "none")) 0 else 1,
+            if (name == "tryFirst") 2 else 1)
         val indexed = name in setOf("mapIndexed", "forEachIndexed")
-        val out = if (call.arguments.isEmpty()) bool else callback(if (initial == null) 0 else 1, "callback",
-            if (initial != null) listOf(initial, element) else if (indexed) listOf(int, element) else listOf(element), when (name) {
-                "filter", "filterNot", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "tryFirst", "takeWhile", "dropWhile" -> bool
+        val out = if (call.arguments.isEmpty()) bool else callback(0, "callback",
+            if (indexed) listOf(int, element) else listOf(element), when (name) {
+                "filterNot", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "tryFirst", "takeWhile", "dropWhile" -> bool
                 "foreach", "forEach", "forEachIndexed", "onEach" -> void
-                "fold" -> initial
                 else -> null
             })
-        if (name in setOf("map", "mapIndexed", "flatMap", "sumOf") && out == void) throw DeclarationBinding.Failure("Collection $name callback must produce a value")
+        if (name in setOf("mapIndexed", "flatMap", "sumOf") && out == void) throw DeclarationBinding.Failure("Collection $name callback must produce a value")
         if (name == "flatMap" && out !is MCFPPListType && out !is MCFPPImmutableListType) throw DeclarationBinding.Failure("flatMap callback must return a list")
         if (name == "sumOf" && out !in setOf(int, MCFPPBaseType.Float)) throw DeclarationBinding.Failure("sumOf callback must return int or float")
         if (name == "tryFirst") callback(1, "action", listOf(element), void)
@@ -246,11 +243,10 @@ internal object LambdaCollections {
         val initializeIndex = if (indexed) "var index = 0; " else ""
         val advanceIndex = if (indexed) " index += 1;" else ""
         return when (name) {
-            "map" -> result(MCFPPListType(out), map())
             "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
                 "var output: CollectionResult = []; ${initializeIndex}for (entry : source) { output.${if (name == "flatMap") "addAll" else "add"}($mapped);$advanceIndex } return output;")
-            "filter", "filterNot" -> result(list, filter(negate = name == "filterNot"))
-            "fold" -> result(initial!!, fold())
+            "filterNot" -> result(list,
+                "var output: CollectionResult = []; for (entry : source) { if (!callback(entry)) { output.add(entry); } } return output;")
             "any", "none", "all" -> result(bool, "for (entry : source) { if (${if (name == "all") "!callback(entry)" else predicate}) { return ${name == "any"}; } } return ${name != "any"};")
             "count" -> result(int, "var count = 0; for (entry : source) { if ($predicate) { count += 1; } } return count;")
             "indexOfFirst", "indexOfLast" -> result(int, "var index = 0; var found = -1; for (entry : source) { if (callback(entry)) { ${if (name == "indexOfFirst") "return index;" else "found = index;"} } index += 1; } return found;")
@@ -262,22 +258,11 @@ internal object LambdaCollections {
         }
     }
 
-    private fun map(): String =
-        "var output: CollectionResult = []; for (entry : source) { output.add(callback(entry)); } return output;"
-
-    private fun filter(negate: Boolean): String {
-        val condition = if (negate) "!callback(entry)" else "callback(entry)"
-        return "var output: CollectionResult = []; for (entry : source) { if ($condition) { output.add(entry); } } return output;"
-    }
-
-    private fun fold(): String =
-        "var accumulator: CollectionResult = initial; for (entry : source) { accumulator = callback(accumulator, entry); } return accumulator;"
-
-    fun invoke(receiver: Var<*>?, call: Call, cache: ArrayList<Var<*>>): Var<*> {
+    fun invoke(receiver: Var<*>?, call: Call, cache: ArrayList<Var<*>>, prepared: Plan? = null): Var<*> {
         val spills = StorageAccess.spill(cache); val size = cache.size
         try {
             val type = receiver?.type ?: MCFPPPrivateType.Void
-            val plan = DeclarationBinding(Function.currFunction, emptyMap()).collectionPlan(type, call)
+            val plan = prepared ?: DeclarationBinding(Function.currFunction, emptyMap()).collectionPlan(type, call)
             val args = arrayListOf<Var<*>>()
             receiver?.let { args += StorageAccess.capture(it); cache += args.last() }
             val visitor = MCFPPExprVisitor(processVarCache = cache)

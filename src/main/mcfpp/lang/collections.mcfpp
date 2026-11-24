@@ -1,0 +1,6 @@
+func list<E>.map<E, R>(transform: (E) -> R): list<R> = top.mcfpp.mni.CollectionMacros.mapList
+func ImmutableList<E>.map<E, R>(transform: (E) -> R): list<R> = top.mcfpp.mni.CollectionMacros.mapImmutableList
+func list<E>.filter<E>(predicate: (E) -> bool): list<E> = top.mcfpp.mni.CollectionMacros.filterList
+func ImmutableList<E>.filter<E>(predicate: (E) -> bool): list<E> = top.mcfpp.mni.CollectionMacros.filterImmutableList
+func list<E>.fold<E, A>(initial: A, operation: (A, E) -> A): A = top.mcfpp.mni.CollectionMacros.foldList
+func ImmutableList<E>.fold<E, A>(initial: A, operation: (A, E) -> A): A = top.mcfpp.mni.CollectionMacros.foldImmutableList

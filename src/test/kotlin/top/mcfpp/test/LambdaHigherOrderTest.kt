@@ -7,7 +7,6 @@ import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.MCFPPStringTest
 import java.nio.file.Files
 import java.nio.file.Path
@@ -21,70 +20,48 @@ class LambdaHigherOrderTest {
         assertEquals(0, Project.errorCount)
         exportCollections()
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
-        fun calls(function: Function) = function.typedIR!!.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Call>()
-        val traversals = functions.filter { it.identifier.startsWith("collection_") && !it.identifier.startsWith("collection_callback_") }
-        assertTrue(traversals.all { it.typedIR!!.blocks.any { block -> block.terminator is Terminator.PresenceBranch } })
-        val doubled = functions.single { it.identifier == "doubled" }
-        assertTrue(traversals.any { helper -> calls(helper).any { it.declaration == doubled.declarationId } })
-        val callbacks = functions.filter { it.identifier.startsWith("collection_callback_") }
-        val captured = callbacks.single { it.normalParams.any { parameter -> parameter.identifier.startsWith("mcfpp-capture-") } }
-        assertTrue(traversals.any { helper -> calls(helper).any { it.declaration == captured.declarationId && it.arguments.size == 2 } })
-        assertTrue(traversals.filter { it.identifier.startsWith("collection_fold_") }.any { helper ->
-            calls(helper).any { call ->
-                callbacks.singleOrNull { it.declarationId == call.declaration }?.typedIR?.blocks
-                    ?.count { it.terminator is Terminator.Return } == 2
-            }
-        }, "An early return in the fold callback is represented in the CFG")
-
-        val predicate = callbacks.single { callback -> callback.mirBody.orEmpty().any {
-            (it.op as? MirInstruction.ScoreOp)?.op == "%="
-        } }
-        val filter = traversals.single { helper -> calls(helper).any { it.declaration == predicate.declarationId } }
-        val optimized = filter.optimizedIR!!.blocks.flatMap { it.instructions }
-        assertTrue(optimized.none { it is Instruction.Call && it.declaration == predicate.declarationId })
-        assertTrue(optimized.any { it is Instruction.Binary && it.operation == "%" })
-        assertTrue(optimized.any { it is Instruction.ListMember && it.operation == ListOperation.APPEND })
-        assertTrue(optimized.any { it is Instruction.ListMember && it.operation == ListOperation.REMOVE_AT })
-        assertTrue(predicate.optimizedScalar)
-        val parameter = predicate.scope.getVar("it") as MCInt
-        val predicateOps = predicate.mirBody!!.map { it.op }
-        val remainder = predicateOps.filterIsInstance<MirInstruction.ScoreOp>().single { it.op == "%=" }
-        assertEquals(MirLocation.Score(parameter.name, parameter.sbObject.toString()), remainder.target)
-        assertFalse(predicateOps.any { it is MirInstruction.Frame || it is MirInstruction.DataModify })
-
-        val namespace = functions.associate { it.namespaceID.toString() to it.mirBody.orEmpty() }
-        val analysis = MirAnalysis(namespace)
-        val pending = ArrayDeque(listOf(filter.namespaceID.toString()))
-        val visited = hashSetOf<String>()
-        val loopOps = buildList {
-            while (pending.isNotEmpty()) {
-                val id = pending.removeFirst()
-                if (!visited.add(id)) continue
-                val body = namespace.getValue(id)
-                addAll(body.map { it.op })
-                val targets = analysis.instructionEffects.getValue(id).flatMap { it.calledTargets }
-                pending.addAll(targets.filter { it in namespace })
-            }
+        val consume = functions.single { it.identifier == "consume" }
+        for (ir in listOf(assertNotNull(consume.typedIR), assertNotNull(consume.optimizedIR))) {
+            val instructions = ir.blocks.flatMap { it.instructions }
+            assertTrue(instructions.any { it is Instruction.ListMember && it.operation == ListOperation.APPEND })
+            assertTrue(instructions.any { it is Instruction.CaptureIndex })
+            assertTrue(instructions.any { it is Instruction.Binary && it.operation == "%" })
+            assertTrue(instructions.any { it is Instruction.Binary && it.operation == "*" })
+            assertEquals(1, ir.blocks.count { it.terminator is Terminator.Return }, "Callback return stays inside the traversal")
         }
-        val loads = loopOps.filterIsInstance<MirInstruction.Execute>().mapNotNull { execute ->
-            (execute.body as? MirInstruction.DataGet)?.target?.takeIf {
-                execute.clauses.singleOrNull() is ExecuteClause.StoreScore
-            }
-        }
-        val appends = loopOps.flatMap { listOf(it, (it as? MirInstruction.Execute)?.body) }
-            .filterIsInstance<MirInstruction.DataModify>().filter { it.mode == DataModifyMode.APPEND }
-        val input = appends.mapNotNull { (it.source as? DataSource.From)?.location }.single { it in loads }
-        assertTrue(loopOps.any { it == MirInstruction.DataRemove(input) })
-        assertFalse(loopOps.filterIsInstance<MirInstruction.DataModify>().any {
-            it.mode == DataModifyMode.SET && it.source == DataSource.From(input)
-        })
-        assertFalse(loopOps.any { it is MirInstruction.Frame })
-        val onEach = traversals.single { it.identifier.startsWith("collection_onEach_") }.typedIR!!
+        assertTrue(functions.none { Regex("^(list|collection)_(map|filter|fold)_").containsMatchIn(it.identifier) })
+        val onEach = functions.single { it.identifier.startsWith("collection_onEach_") }.typedIR!!
         val source = onEach.parameters.first()
         assertTrue(onEach.blocks.any { block ->
             val returned = (block.terminator as? Terminator.Return)?.value as? ValueRef.Result
             block.instructions.any { it is Instruction.Read && it.result == returned?.instruction && it.place.root == source }
         }, "onEach returns its source while consuming a private traversal copy")
+    }
+
+    @Test
+    fun immutableTraversalsAndRuntimeCallbacksUseTheDeclaredMembers() {
+        MCFPPStringTest.readFromString("""
+            func apply(values: ImmutableList<int>, transform: (int) -> int,
+                       predicate: (int) -> bool, operation: (int, int) -> int): int {
+                return values.map(transform).filter(predicate).fold(0, operation)
+            }
+            func main() {
+                var values: ImmutableList<int> = [1, 2, 3] as ImmutableList<int>
+                var transform: (int) -> int = { value -> value * 2 }
+                var predicate: (int) -> bool = { value -> value > 2 }
+                var operation: (int, int) -> int = { sum, value -> sum + value }
+                external dynamicResult = apply(values, transform, predicate, operation)
+                external staticResult = values.map { it * 2 }.filter { it > 2 }.fold(0) { sum, value -> sum + value }
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
+        val main = functions.single { it.identifier == "main" }
+        val bodies = functions.associate { it.namespaceID.toString() to it.commands.analyzeAll() } +
+            Project.macroFunction.map { (name, body) -> "mcfpp:dynamic/$name" to body.lines() }
+        val runtime = top.mcfpp.test.util.ScoreCommandExecutor(main.commands.analyzeAll(), bodies)
+        assertEquals(10, runtime.read(main.scope.getVar("dynamicResult") as MCInt))
+        assertEquals(10, runtime.read(main.scope.getVar("staticResult") as MCInt))
     }
 
     private fun exportCollections() {

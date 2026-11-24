@@ -70,7 +70,7 @@ internal class MacroPlanToTypedIR(
 
     private fun operation(op: PlanOperation) {
         when (op) {
-            is PlanOperation.Literal -> set(op.result, ValueRef.Constant(type(op.result.type), op.value.compilerValue()))
+            is PlanOperation.Literal -> set(op.result, literal(op))
             is PlanOperation.DeclareLocal -> {
                 val symbol = local("local_${op.location.root.index}", type(op.location.type))
                 roots[op.location.root.binding] = symbol
@@ -122,6 +122,21 @@ internal class MacroPlanToTypedIR(
 
     private fun local(name: String, type: TypeId): Symbol = out.macroSymbol(site, name, type).also {
         out.instructions += Instruction.Declare(it)
+    }
+
+    private fun literal(op: PlanOperation.Literal): ValueRef {
+        val type = type(op.result.type)
+        val sequence = op.value as? PlanConstant.Sequence
+        if (sequence == null || sequence.elements.isNotEmpty() || out.types[type] !is MCFPPListType)
+            return ValueRef.Constant(type, op.value.compilerValue())
+        val result = out.nextResult++
+        val symbol = out.macroSymbol(site, "empty_${op.result.index}", type)
+        val place = out.place(symbol)
+        out.origins[result] = place
+        out.locations[result] = Location(place)
+        out.sourceTypes[result] = type
+        out.instructions += Instruction.Construct(result, place, type, emptyMap(), sequence = true)
+        return ValueRef.Result(type, result)
     }
 
     private fun sourceType(type: PlanType): MCFPPType = try { call.cached.bindings.type(type) }

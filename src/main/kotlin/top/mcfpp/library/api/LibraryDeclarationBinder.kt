@@ -338,7 +338,7 @@ internal fun ImportedUnit.finishBodies() {
             is AnnotationProviderDeclaration -> NativeDeclarations.restoreAnnotationProvider(record.binding, session.managed)
             is MacroDeclaration -> {
                 val method = requireNotNull(session.nativeDirectory).nativeMethod(nativeUnit, record.binding.native)
-                val receiver = record.binding.receiverType?.let { types.type(it).typeName }
+                val receiver = record.binding.receiverType?.let { top.mcfpp.mni.expand.macroReceiverSpelling(types.type(it)) }
                 val descriptor = if (receiver == null) top.mcfpp.io.info.MacroFunctionInfo.from(method)
                     else top.mcfpp.io.info.MacroFunctionInfo.fromMember(method, receiver,
                         record.binding.genericParameters.map { it.name })
@@ -352,6 +352,7 @@ internal fun ImportedUnit.finishBodies() {
         if (value != null) compounds.install(DeclarationId(index + 1L), value)
     }
 }
+
 
 internal fun ImportedUnit.finishBody(id: DeclarationId, head: RestoredFunctionHead) {
         val runtime = runtimeByDeclaration[DeclarationReference.Local(id)]?.singleOrNull()

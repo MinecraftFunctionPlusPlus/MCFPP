@@ -205,6 +205,11 @@ class MCFPPExprVisitor(
             if (currSelector is PropertyVar) currSelector = (currSelector as PropertyVar).get()
             val before = ctx.selector().filter { it.start.tokenIndex < ctx.inlineLambda().start.tokenIndex }
             for (selector in before.dropLast(1)) visitSelector(selector)
+            MacroCallPipeline.visitMemberCall(before.last(), currSelector!!, processVarCache, trailing = ctx.inlineLambda())?.let {
+                currSelector = it
+                for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
+                return currSelector!!
+            }
             val read = before.lastOrNull()?.let {
                 top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(it, ctx.inlineLambda())
             }
@@ -610,6 +615,7 @@ class MCFPPExprVisitor(
         currSelector = OptionalExpressions.read(receiver)
         return try {
             if (trailing != null) {
+                MacroCallPipeline.visitMemberCall(selector, currSelector!!, processVarCache, trailing = trailing)?.let { return it }
                 val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector, trailing)
                 if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(currSelector!!.type, collection.name))
                     return top.mcfpp.analysis.lambda.LambdaCollections.invoke(currSelector!!, collection, processVarCache)
@@ -618,9 +624,8 @@ class MCFPPExprVisitor(
         } finally { preserveFieldLocations = previous }
     }
 
-    private fun resolveOptionalChain(ctx: mcfppParser.VarWithSelectorContext, assignment: Boolean): Var<*> {
-        return resolveOptionalChain(ctx.jvmAccessExpression(), ctx.selector(), assignment)
-    }
+    private fun resolveOptionalChain(ctx: mcfppParser.VarWithSelectorContext, assignment: Boolean): Var<*> =
+        resolveOptionalChain(ctx.jvmAccessExpression(), ctx.selector(), assignment)
 
     private fun resolveOptionalChain(root: mcfppParser.JvmAccessExpressionContext,
                                      selectors: List<mcfppParser.SelectorContext>, assignment: Boolean,
@@ -679,7 +684,7 @@ class MCFPPExprVisitor(
             return@withCompilationContext UnknownVar("legacy_reference").apply { isError = true }
         }
         if (currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
-        if (superSelector == null) ctx.`var`()?.functionCall()?.let { MacroCallPipeline.visitMemberCall(it, currSelector!!.type) }?.let {
+        if (superSelector == null) MacroCallPipeline.visitMemberCall(ctx, currSelector!!, processVarCache)?.let {
             currSelector = it
             return@withCompilationContext it
         }
@@ -718,11 +723,6 @@ class MCFPPExprVisitor(
         return@withCompilationContext currSelector!!
     }
 
-    /**
-     * 一个初级表达式，可能是一个变量，也可能是一个数值
-     * @param ctx the parse tree
-     * @return 表达式的值
-     */
     @Override
     override fun visitPrimary(ctx: mcfppParser.PrimaryContext): Var<*> = withCompilationContext(ctx) {
         if (ctx.inlineLambda() != null) {

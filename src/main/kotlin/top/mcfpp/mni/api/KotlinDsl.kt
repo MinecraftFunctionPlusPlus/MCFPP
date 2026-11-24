@@ -53,6 +53,18 @@ class CodeScope internal constructor(private val builder: CodeBuilder) : Minecra
     /** Declares an initialized local variable with a suggested generated name. */
     fun <T> local(hint: String, initialValue: Expr<T>): Local<T> = builder.local(hint, initialValue.type(), initialValue)
 
+    /** Creates an empty mutable list. */
+    override fun <T> emptyList(listType: TypeRef<T>): Expr<T> = builder.emptyList(listType)
+    /** Reads the element at a list index. */
+    override fun <T> index(receiver: Expr<*>, index: Expr<IntT>, elementType: TypeRef<T>): Expr<T> =
+        builder.index(receiver, index, elementType)
+    /** Calls a member using the receiver's location. */
+    override fun <R> call(receiver: Ref<*>, function: FunctionRef<R>, arguments: List<CallArgument>): Expr<R> =
+        builder.call(receiver, function, arguments)
+    /** Calls a void member using the receiver's location. */
+    override fun callVoid(receiver: Ref<*>, function: FunctionRef<VoidT>, arguments: List<CallArgument>) =
+        builder.callVoid(receiver, function, arguments)
+
     /** Reads the macro argument's bound value. Repeated reads use the same value. */
     val <T> Value<T>.value: Expr<T> get() = expr()
     /** Reads a reference or adds an assignment to it. The generated code performs the read or write. */

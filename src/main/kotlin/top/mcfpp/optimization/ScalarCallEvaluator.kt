@@ -145,9 +145,19 @@ internal class ScalarCallEvaluator(
                             locals.remove(instruction.symbol.id)
                         }
                         is Instruction.Read -> {
-                            if (instruction.location != Location(instruction.place)) return null
-                            results[instruction.result] = typedValue(read(instruction.place), instruction.type) ?: return null
+                            val location = instruction.location
+                            val path = location.place.path.mapIndexed { index, part ->
+                                if (part != PathSegment.UnknownIndex) part else {
+                                    val capture = location.indices[index] ?: return null
+                                    val offset = results[capture] as? CompilerValue.Integral ?: return null
+                                    PathSegment.Index(offset.value.toInt())
+                                }
+                            }
+                            if (location != Location(instruction.place, location.indices)) return null
+                            results[instruction.result] = typedValue(read(Place(instruction.place.root, path)), instruction.type) ?: return null
                         }
+                        is Instruction.CaptureIndex ->
+                            results[instruction.result] = value(instruction.value) as? CompilerValue.Integral ?: return null
                         is Instruction.Write -> {
                             if (instruction.removesField) return null
                             val symbol = local(instruction.place) ?: return null

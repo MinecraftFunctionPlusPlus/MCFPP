@@ -101,7 +101,6 @@ internal class SourceInferenceBindings(
 internal object CompilerBindingEnvironment {
     fun prepareCall(syntax: P.FunctionCallContext, caller: Function = Function.currFunction,
                     trailing: P.InlineLambdaContext? = null): CompilerCallPreparationResult = CompilerSourceIndex(caller).prepareCallDeclarations(syntax, trailing)
-    /** Member syntax lives in the surrounding selector, not in the final function-call rule. */
     fun prepareMemberCall(syntax: P.VarWithSelectorContext, caller: Function = Function.currFunction): CompilerCallPreparationResult = CompilerSourceIndex(caller).prepareMemberCallDeclarations(syntax)
 }
 
@@ -165,17 +164,17 @@ internal class CompilerSourceIndex(
         return prepare(root) { environment -> binder.call(syntax, environment, trailing) }
     }
 
-    fun prepareMemberCallDeclarations(syntax: P.VarWithSelectorContext): CompilerCallPreparationResult {
+    fun prepareMemberCallDeclarations(syntax: P.VarWithSelectorContext, trailing: P.InlineLambdaContext? = null): CompilerCallPreparationResult {
         val binder = SnapshotSourceCodeBinder(MacroCallPipeline::internalReferences)
-        return prepare(syntax) { environment -> binder.memberCall(syntax, environment) }
+        return prepare(syntax, trailing) { environment -> binder.memberCall(syntax, environment, trailing) }
     }
 
-    private fun prepare(syntax: ParserRuleContext, bindCall: (BindingEnvironment) -> SourceCall): CompilerCallPreparationResult {
+    private fun prepare(syntax: ParserRuleContext, trailing: P.InlineLambdaContext? = null, bindCall: (BindingEnvironment) -> SourceCall): CompilerCallPreparationResult {
         val source = preparationSpan(syntax)
         try {
             repeat(maxRounds) {
                 val result = try {
-                    Round(syntax, source).prepare()
+                    Round(syntax, source, trailing).prepare()
                 } catch (completion: CompletionRequired) {
                     RoundResult.Completion(completion.batch)
                 }
@@ -254,7 +253,7 @@ internal class CompilerSourceIndex(
         class Completion(val batch: PreparedHeaderBatch) : RoundResult
     }
 
-    private inner class Round(val syntax: ParserRuleContext, val source: SourceSpan) {
+    private inner class Round(val syntax: ParserRuleContext, val source: SourceSpan, val trailing: P.InlineLambdaContext? = null) {
         private val file = caller.declarationFile ?: MCFPPFile.currFile
         private val declarationMethods = arrayListOf<Function>()
         private val lexical = DeclarationLexicalSnapshot.capture(
@@ -355,7 +354,8 @@ internal class CompilerSourceIndex(
                     fact.bound.descriptors.values.forEach(::collect)
                     constant(fact.value)
                 }
-                val member = memberSelector(call)
+                val member = (syntax as? P.VarWithSelectorContext)?.takeIf { it.selector().lastOrNull()?.`var`()?.functionCall() === call }
+                    ?: memberSelector(call)
                 // A member's original call site is the whole selector expression, matching the
                 // receiver+arguments SourceCall span; the inner function-call span is only a suffix.
                 val site = member?.let { preparationSpan(it) } ?: preparationSpan(call)
@@ -514,10 +514,12 @@ internal class CompilerSourceIndex(
             val memberCalls = memberRequests.mapNotNull { request ->
                 val call = request.syntax.selector().lastOrNull()?.`var`()?.functionCall() ?: return@mapNotNull null
                 val receiver = SnapshotSourceCodeBinder().receiverLocation(request.syntax, preview)
-                MemberMacroBinder.Call(call, preview.types.source(receiver.type), request.site)
+                MemberMacroBinder.Call(call, preview.types.source(receiver.type), request.site,
+                    (trailing.takeIf { request.syntax === syntax } ?: request.syntax.selector().lastOrNull()?.inlineLambda()))
             }
             val memberPreparation = MemberMacroBinder.prepare(namespaceMacros, types.values, macroTypeNames,
-                fieldDeclarations.values, fieldViews, schemas, callbackShapes, nativeDirectory, memberCalls, caller,
+                fieldDeclarations.values, fieldViews, schemas, callbackShapes, nativeDirectory, memberCalls,
+                DeclarationBinding(caller, emptyMap(), values = inference?.values.orEmpty(), contextDeclarations = inference?.declarations.orEmpty()),
                 { namespace, name -> macroVisible(namespace, name, lexical) }, ::collect, {}, { macro, callName ->
                     macro.identifier == callName || MemberMacroBinder.importedAlias(caller, macro.namespace, macro.identifier, callName)
                 })
@@ -542,6 +544,7 @@ internal class CompilerSourceIndex(
                 projected
             }
             val memberMacroSources = MemberMacroBinder.register(boundMemberMacroSites, catalog, memberCandidates)
+            val callbackCommands = CollectionMacroMembers.prepare(boundMemberMacroSites, catalog, universe, declarations, memberCandidates)
             val members = memberCandidates.mapValues { (_, values) -> immutableList(values) }
             val boundMacros = preparedMacros.namespaces.values.flatMap { it.functions }
             nativeDirectory?.validateOrdinary(signatures.values, catalog, boundMacros.filter { it.receiverType == null })
@@ -557,7 +560,7 @@ internal class CompilerSourceIndex(
             }
             val allFunctions = projected + macros
             val projectedBySignature = signatures.keys.zip(projected).toMap()
-            val callerFunctions = availableFunctions(caller, lexical, allFunctions, declarations)
+            val callerFunctions = availableFunctions(caller, lexical, allFunctions, declarations) + callbackCommands
             val callerFields = fields(caller, catalog)
             val binding = environment(
                 caller, lexical, callerFunctions, callerFields, catalog,
@@ -579,7 +582,7 @@ internal class CompilerSourceIndex(
                     environments[key] = environment(
                         signature.function,
                         signature.lexical,
-                        availableFunctions(signature.function, signature.lexical, allFunctions, declarations),
+                        availableFunctions(signature.function, signature.lexical, allFunctions, declarations) + callbackCommands,
                         fields(signature.function, catalog),
                         catalog,
                         body?.sourceBuffer ?: signature.function.ast?.let(::sourceBuffer),
@@ -1193,7 +1196,7 @@ internal class CompilerSourceIndex(
             }
             return BindingEnvironment(
                 catalog,
-                symbols,
+                symbols.filterNot { it.name in inference?.values.orEmpty() } + inferenceSymbols(catalog),
                 emptyList(),
                 fields,
                 sourceText = sourceBuffer(syntax),
@@ -1222,7 +1225,7 @@ internal class CompilerSourceIndex(
         }
 
         private fun macroVisible(namespace: String, name: String, declaration: DeclarationLexicalSnapshot): Boolean {
-            if (namespace == declaration.namespace) return true
+            if (namespace == declaration.namespace || namespace in GlobalScope.stdNamespaces) return true
             val originalFile = declaration.domainRoots.filterIsInstance<MCFPPFile>().firstOrNull()
             if (originalFile?.field?.importedNamespaceField?.containsKey(namespace) == true) return true
             val selected = originalFile?.field?.importField?.get(namespace)

@@ -120,6 +120,13 @@ internal fun PrimitiveLowering.macroPlanCall(
     }
     val resultType = type(operation.function.resultType)
     if (target.returnType.typeId != resultType.typeId) fail()
+    if (CollectionCallbackCommand.matches(target)) {
+        val text = (args.singleOrNull() as? ValueRef.Constant)?.value as? CompilerValue.Text ?: fail()
+        val command = Instruction.RawCommand(listOf(text.value), emptyList())
+        instructions += command
+        if (command.effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+        return ValueRef.Result(MCFPPPrivateType.Void.typeId, -1)
+    }
     if (target is NativeFunction && receiverType is MCFPPTypeWithGeneric &&
         (receiverType is MCFPPMapType || receiverType is MCFPPListType ||
             receiverType is MCFPPImmutableListType || receiverType is MCFPPDictType))
