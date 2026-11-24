@@ -163,12 +163,13 @@ internal object MirFramePlanning {
     }
 
     /** Seed a freshly allocated frame from adjacent writes to distinct fields. */
-    fun seedLiterals(input: List<MirStatement>): List<MirStatement> = buildList {
+    fun seedLiterals(input: List<MirStatement>, seedStaticFrames: Boolean = true): List<MirStatement> = buildList {
         var index = 0
         while (index < input.size) {
             val seed = input[index++]
             val enter = seed.op == MirInstruction.Frame(true)
-            val frame = if (enter) MirLocation.FrameSlot(0, NbtPath(segments = emptyList())).address() else staticFrame(seed.op)
+            val frame = if (enter) MirLocation.FrameSlot(0, NbtPath(segments = emptyList())).address()
+                else seed.op.takeIf { seedStaticFrames }?.let(::staticFrame)
             if (frame == null) {
                 add(seed)
                 continue

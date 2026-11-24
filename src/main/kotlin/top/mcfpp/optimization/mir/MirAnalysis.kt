@@ -185,8 +185,9 @@ internal class MirAnalysis(
     ): Boolean {
         val requiredFrame = framedTarget?.let(StorageId::normalize)
         val trackDepth = checkFrameDepth || requiredFrame != null
-        val visited = mutableSetOf<Pair<String, Int>>()
-        val pending = ArrayDeque(listOf(StorageId.normalize(entry) to 0))
+        data class Invocation(val id: String, val depth: Int, val base: Int = depth)
+        val visited = mutableSetOf<Invocation>()
+        val pending = ArrayDeque(listOf(Invocation(StorageId.normalize(entry), 0)))
 
         fun safeAccess(location: MirLocation, depth: Int): Boolean {
             val path = location.address()?.takeIf { it.target == systemStorage }?.path ?: return true
@@ -201,13 +202,14 @@ internal class MirAnalysis(
         while (pending.isNotEmpty()) {
             val call = pending.removeFirst()
             if (!visited.add(call)) continue
-            val (id, incoming) = call
+            val (id, incoming, base) = call
             // Same-depth recursion shares a proof. Recursion opening frames can expose ancestors.
             if (incoming > 32 || id == requiredFrame && incoming == 0) return false
             val replacement = replacementBody(id)
             val body = replacement ?: bodies[id] ?: return false
             val summaries = instructionEffects.getValue(id)
             var depth = incoming
+            var tailExit = false
             for ((index, statement) in body.withIndex()) {
                 val op = statement.op
                 val effect = if (replacement != null) effects(op) else summaries[index]
@@ -215,34 +217,48 @@ internal class MirAnalysis(
                 if (effect.nbtReads.any { !safeAccess(it, depth) }) return false
                 if (op is MirInstruction.Frame) {
                     if (trackDepth) {
-                        if (!op.enter && depth <= incoming) return false
+                        if (!op.enter && depth <= base) return false
                         depth += if (op.enter) 1 else -1
                     }
                     continue
                 }
+                val tail = returningTarget(op)?.let(StorageId::normalize)
                 if (effect.nbtWrites.any { !safeAccess(it, depth) } ||
-                    !validControl(op, depth == incoming, allowContextModifiers)) return false
-                effect.calledTargets.forEach { pending.addLast(it to depth) }
+                    !validControl(op, depth == base, tail != null, allowContextModifiers)) return false
+                effect.calledTargets.forEach { pending.addLast(Invocation(it, depth, if (it == tail) base else depth)) }
+                if (op is MirInstruction.Call && op.returning) {
+                    tailExit = true
+                    break
+                }
             }
-            if (depth != incoming) return false
+            if (!tailExit && depth != base) return false
         }
         return true
     }
 
-    private fun validControl(op: MirInstruction, balanced: Boolean, allowContextModifiers: Boolean): Boolean = when (op) {
+    private fun validControl(op: MirInstruction, balanced: Boolean, tail: Boolean, allowContextModifiers: Boolean): Boolean = when (op) {
         is MirInstruction.Execute -> op.clauses.all { clause ->
             when (clause) {
                 is ExecuteClause.As -> allowContextModifiers || clause.target == "@s" || isUuid(clause.target)
                 is ExecuteClause.OpaqueClause -> allowContextModifiers && clause.tokens.firstOrNull() in contextModifiers
                 else -> true
             }
-        } && validControl(op.body, balanced, allowContextModifiers)
-        is MirInstruction.Call -> op.withClause == null && (!op.returning || balanced)
+        } && validControl(op.body, balanced, tail, allowContextModifiers)
+        is MirInstruction.Call -> op.withClause == null && (!op.returning || balanced || tail)
         is MirInstruction.Tellraw -> !op.returning || balanced
         is MirInstruction.Return, is MirInstruction.ReturnRun ->
-            balanced && (op !is MirInstruction.ReturnRun || validControl(op.body, balanced, allowContextModifiers))
+            balanced && (op !is MirInstruction.ReturnRun || validControl(op.body, balanced, tail, allowContextModifiers))
         is MirInstruction.Frame -> false // An execute or return may skip the matching push or pop.
         else -> true
+    }
+
+    private fun returningTarget(op: MirInstruction): String? = when (op) {
+        is MirInstruction.Execute -> if (op.clauses.all {
+            it is ExecuteClause.IfScoreMatches || it is ExecuteClause.IfScoreCompare || it is ExecuteClause.IfData ||
+                it is ExecuteClause.IfEntity || it is ExecuteClause.IfPredicate
+        }) returningTarget(op.body) else null
+        is MirInstruction.Call -> op.target.takeIf { op.returning && !it.startsWith('#') }
+        else -> null
     }
 
     private inner class Collector(private val counts: Counts?) {
@@ -405,10 +421,12 @@ internal class MirAnalysis(
                 is ExecuteClause.StoreScore -> score(clause.score, read = false, write = true)
                 is ExecuteClause.StoreNbt -> nbt(clause.location, read = false, write = true)
                 is ExecuteClause.OpaqueClause -> {
-                    if (clause.tokens.firstOrNull() !in contextModifiers ||
+                    val leader = clause.tokens.firstOrNull()
+                    val condition = clause.tokens.getOrNull(1)
+                    val test = leader == "if" || leader == "unless"
+                    if (!(leader in contextModifiers || test && condition in frameIndependentConditions) ||
                         clause.tokens.any { "$(" in it }) unknown = true
-                    if (clause.tokens.firstOrNull() in setOf("if", "unless") && clause.tokens.getOrNull(1) == "function")
-                        clause.tokens.getOrNull(2)?.let(::call)
+                    if (test && condition == "function") clause.tokens.getOrNull(2)?.let(::call)
                 }
                 is ExecuteClause.As, is ExecuteClause.IfEntity -> Unit
             }
@@ -425,6 +443,13 @@ internal class MirAnalysis(
             val tokens = MirCodec.tokenize(op.text)
             val first = tokens.firstOrNull()?.removePrefix("minecraft:")
             if (first == null || first in frameIndependentCommands) return
+            if (first == "data" && tokens.size == 5 && tokens[1] == "merge" && tokens[2] == "entity" &&
+                "$(" !in tokens[3] && tokens[4].startsWith('{')) {
+                val target = MirLocation.Nbt(MirLocation.NbtTarget.Entity(tokens[3]), NbtPath(segments = emptyList()))
+                nbt(target, read = true, write = true)
+                literal(tokens[4])
+                return
+            }
             if (first == "scoreboard") {
                 val group = tokens.getOrNull(1)
                 val action = tokens.getOrNull(2)
@@ -457,7 +482,8 @@ internal class MirAnalysis(
         val systemStorage = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
         val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
         val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
-        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport")
+        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience")
+        val frameIndependentConditions = setOf("biome", "block", "blocks", "dimension", "loaded", "items")
 
         fun MirLocation.address(): MirLocation.Nbt? = when (this) {
             is MirLocation.FrameSlot -> address()

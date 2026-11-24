@@ -14,19 +14,31 @@ sealed interface NbtSegment {
 }
 
 data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSegment>) {
-    internal var sourceSpelling: String? = null
-        private set
+    private var sourceSpelling: String? = null
 
     private constructor(rootFilter: CompoundTag?, segments: List<NbtSegment>, source: String?) : this(rootFilter, segments) {
         sourceSpelling = source
     }
 
-    fun render(): String = buildString {
+    fun render(): String = renderPath(allowDollar = false)
+
+    /** Commands share operand spelling with generated macro and provider payloads. */
+    internal fun renderOperand(): String = sourceSpelling ?: renderPath(allowDollar = true)
+
+    internal fun inFrame(frame: Int): NbtPath {
+        val spelling = sourceSpelling?.let { tail ->
+            val separator = if (segments.firstOrNull() is NbtSegment.Field) "." else ""
+            "stack_frame[$frame]$separator$tail"
+        }
+        return NbtPath(null, listOf(NbtSegment.Field("stack_frame"), NbtSegment.Index(frame)) + segments, spelling)
+    }
+
+    private fun renderPath(allowDollar: Boolean): String = buildString {
         rootFilter?.let { append(NbtEncoding.snbt(it)) }
         for (segment in segments) when (segment) {
             is NbtSegment.Field -> {
                 if (isNotEmpty()) append('.')
-                appendField(segment.name)
+                appendField(segment.name, allowDollar)
             }
             is NbtSegment.Index -> append('[').append(segment.index).append(']')
             NbtSegment.AllElements -> append("[]")
@@ -74,7 +86,9 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
         if (firstField() != "stack_frame") return null
         val index = (segments.getOrNull(1) as? NbtSegment.Index)?.index ?: return null
         if (index < 0) return null
-        return index to NbtPath(null, segments.drop(2), sourceSpelling?.substringAfter(']'))
+        val tail = sourceSpelling?.substringAfter(']')
+        return index to NbtPath(null, segments.drop(2),
+            if (segments.getOrNull(2) is NbtSegment.Field) tail?.removePrefix(".") else tail)
     }
 
     fun fixedFieldChain(): List<String>? {
@@ -89,8 +103,8 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
     private fun NbtSegment.isListMatch() = this is NbtSegment.AllElements || this is NbtSegment.Filter && !isCompoundMatch()
     private fun NbtSegment.isElement() = this is NbtSegment.Index || isListMatch()
 
-    private fun StringBuilder.appendField(name: String) {
-        if (name.isNotEmpty() && name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" }) {
+    private fun StringBuilder.appendField(name: String, allowDollar: Boolean) {
+        if (name.isSimpleNbtField(allowDollar)) {
             append(name)
             return
         }

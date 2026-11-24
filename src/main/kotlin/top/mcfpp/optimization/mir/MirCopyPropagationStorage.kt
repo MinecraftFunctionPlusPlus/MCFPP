@@ -158,12 +158,13 @@ internal object MirCopyPropagationStorage {
         fieldCount: Int?,
         analysis: MirAnalysis,
     ): MirInstruction? {
+        if (copy.mode != DataModifyMode.SET || !fixedStorage(copy.target)) return null
         val from = copy.source as? DataSource.From ?: return null
         if (save.type != "byte" || save.slot.frame != 0 || fieldCount != 2 ||
             !save.score.player.isTemporaryHolder() || from.location.nbtAddress() != save.slot.address()) return null
         if (analysis.exactScoreHolderCounts[save.score.player] != 3) return null
         val condition = materializedCondition(save.score, initializer?.op, materialization?.op) ?: return null
-        if (condition.firstOrNull() !is ExecuteClause.IfScoreMatches && condition.firstOrNull() !is ExecuteClause.IfData) return null
+        if (condition.single() !is ExecuteClause.IfScoreMatches && condition.single() !is ExecuteClause.IfScoreCompare) return null
         val clauses = listOf(ExecuteClause.StoreNbt(StoreKind.SUCCESS, copy.target, "byte", "1")) + condition
         return MirInstruction.Execute(clauses, MirInstruction.ConditionResult)
     }
@@ -227,6 +228,7 @@ internal object MirCopyPropagationStorage {
         slot: MirLocation.FrameSlot,
         nativeProviders: Boolean,
     ): MirInstruction.DataModify? {
+        if (!fixedStorage(next.target)) return null
         val literal = previous.mode == DataModifyMode.SET && previous.source is DataSource.Value
         val computed = previous.mode == DataModifyMode.SET && previous.source is DataSource.Compute
         if (!literal && !computed) return null
@@ -242,7 +244,7 @@ internal object MirCopyPropagationStorage {
         if (left?.valueType == "float" && right?.valueType == "float" && next.mode == DataModifyMode.SET) {
             val producer = MirJsonInspectors.parse(left.expr)
             val expression = MirJsonInspectors.parse(right.expr)
-            val oldProvider = providerStorage(SYSTEM_STORAGE, slot.address().path.render())
+            val oldProvider = providerStorage(SYSTEM_STORAGE, slot.address().path.renderOperand())
             val newProviderAllowed = isIntConversion(producer) || nativeProviders && positiveFloatScale(expression, oldProvider) &&
                 MirJsonInspectors.isContextFreeProvider(producer)
             if (newProviderAllowed) {
@@ -386,11 +388,6 @@ internal object MirCopyPropagationStorage {
         replacement.op,
         replacement.tags + removed.flatMap { it.tags },
         replacement.comment ?: removed.firstNotNullOfOrNull { it.comment },
-    )
-
-    private fun MirLocation.FrameSlot.address() = MirLocation.Nbt(
-        MirLocation.NbtTarget.Storage(SYSTEM_STORAGE),
-        NbtPath(segments = listOf(NbtSegment.Field("stack_frame"), NbtSegment.Index(frame)) + tail.segments),
     )
 
     private fun NbtPath.appendField(name: String) = copy(segments = segments + NbtSegment.Field(name))

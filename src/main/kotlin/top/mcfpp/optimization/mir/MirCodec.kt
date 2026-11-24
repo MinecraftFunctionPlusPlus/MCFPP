@@ -22,33 +22,7 @@ internal object MirCodec {
         return MirStatement(op, tags.toSet(), line, comment)
     }
 
-    fun render(stmt: MirStatement): String = stmt.originalLine?.takeUnless { hasNonCanonicalFramePath(stmt.op) }
-        ?: render(stmt.op)
-
-    private fun hasNonCanonicalFramePath(op: MirInstruction): Boolean {
-        fun path(location: MirLocation): Boolean {
-            val slot = location.frameSlot() ?: return false
-            val spelling = slot.tail.sourceSpelling?.removePrefix(".") ?: return false
-            return spelling != slot.tail.render()
-        }
-        return when (op) {
-            is MirInstruction.DataGet -> path(op.target)
-            is MirInstruction.DataRemove -> path(op.target)
-            is MirInstruction.DataModify -> path(op.target) || when (val source = op.source) {
-                is DataSource.From -> path(source.location)
-                is DataSource.StringSlice -> path(source.location)
-                is DataSource.Compute, is DataSource.Value -> false
-            }
-            is MirInstruction.Execute -> op.clauses.any { clause -> when (clause) {
-                is ExecuteClause.IfData -> path(MirLocation.Nbt(clause.target, clause.path))
-                is ExecuteClause.StoreNbt -> path(clause.location)
-                else -> false
-            } } || hasNonCanonicalFramePath(op.body)
-            is MirInstruction.ReturnRun -> hasNonCanonicalFramePath(op.body)
-            is MirInstruction.Call -> op.withClause?.let(MirCodec::callSource)?.let(::path) == true
-            else -> false
-        }
-    }
+    fun render(stmt: MirStatement): String = stmt.originalLine ?: render(stmt.op)
 
     fun render(op: MirInstruction): String = when (op) {
         is MirInstruction.ScoreSet -> "scoreboard players set ${op.target.render()} ${op.value}"

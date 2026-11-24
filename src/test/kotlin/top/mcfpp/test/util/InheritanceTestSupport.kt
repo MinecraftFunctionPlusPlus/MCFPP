@@ -58,7 +58,10 @@ internal fun executePublishedFunctions(main: Function): ScoreCommandExecutor {
     val output = Files.createTempDirectory("mcfpp-inheritance-execution-")
     try {
         val functions = exportDatapackFunctions(output)
-        return ScoreCommandExecutor(assertNotNull(functions[main.namespaceID.toString()]), functions)
+        val entry = main.namespaceID.toString()
+        val load = Project.projectLoadOrNull?.namespaceID?.toString()
+        val initialize = if (load != null && load != entry && load in functions) listOf("function $load") else emptyList()
+        return ScoreCommandExecutor(initialize + assertNotNull(functions[entry]), functions)
     } finally {
         output.toFile().deleteRecursively()
     }

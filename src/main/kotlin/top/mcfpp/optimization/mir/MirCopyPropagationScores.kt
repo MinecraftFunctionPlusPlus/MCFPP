@@ -115,7 +115,7 @@ internal object MirCopyPropagationScores {
             val reset = lastOrNull()?.op as? MirInstruction.ScoreSet
             val target = reset?.target
             val condition = if (target?.objective == "mcfpp_boolean") materializedCondition(target, reset, statement.op) else null
-            if (target != null && condition != null && condition.firstOrNull()?.let(::readsScore) == true &&
+            if (target != null && condition != null && clauseScores(condition.single()).isNotEmpty() &&
                 fixed(target) && condition.none { clause -> clauseScores(clause).any { it == target || !fixed(it) } }) {
                 val removed = removeAt(lastIndex)
                 val store = ExecuteClause.StoreScore(StoreKind.SUCCESS, target)

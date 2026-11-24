@@ -58,8 +58,8 @@ object ReferenceAccess {
                     flushAliased(observed, descriptor)
                     if (fixed != null) writeFixedScore(fixed, value as MCInt)
                     else {
-                        val literal = if (descriptor != null && descriptor.kind != ReferenceKind.SCORE_HOLDER &&
-                            descriptor.kind != ReferenceKind.SCORE_ENTITY)
+                        // Block writes use the captured storage payload across the dimension boundary.
+                        val literal = if (descriptor?.kind in setOf(ReferenceKind.NBT_STORAGE, ReferenceKind.NBT_ENTITY))
                             StorageAccess.constantEncoding(value)?.let(NbtEncoding::snbt) else null
                         if (literal == null) StorageAccess.materialize(value)
                         if (descriptor != null) emitKnown(owned, descriptor) { target ->

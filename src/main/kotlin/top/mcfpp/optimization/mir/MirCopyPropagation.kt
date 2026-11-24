@@ -3,6 +3,7 @@ package top.mcfpp.optimization.mir
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.command.CommandTag
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.collection.ListTag
@@ -204,6 +205,7 @@ internal object MirCopyPropagation {
         from: MirLocation.FrameSlot,
         to: MirLocation,
     ): MirStatement? {
+        if (CommandTag.MACRO_ARGUMENT_CAPTURE in statement.tags) return null
         val rewritten = replaceRead(statement.op, from, to) ?: return null
         return if (rewritten == statement.op) null else statement.copy(op = rewritten)
     }
@@ -250,11 +252,11 @@ internal object MirCopyPropagation {
         val allowed = setOf("type", "nbt", "storage", "interpret")
         val plain = setOf("type", "nbt", "storage", "plain")
         if (payload.keys != allowed && payload.keys != plain || payload["type"] != "nbt" ||
-            payload["storage"] != SYSTEM_STORAGE || payload["nbt"] != from.address().path.render() ||
+            payload["storage"] != SYSTEM_STORAGE || (payload["nbt"] as? String)?.let(NbtPathParser::parse) != from.address().path ||
             payload["interpret"] != true && payload["plain"] != true) return null
         val next = JSONObject(payload)
-        next["storage"] = (destination.target as MirLocation.NbtTarget.Storage).storage
-        next["nbt"] = destination.path.render()
+        next["storage"] = destination.target.storage
+        next["nbt"] = destination.path.renderOperand()
         return op.copy(payload = JSON.toJSONString(next))
     }
 
@@ -332,7 +334,7 @@ internal object MirCopyPropagation {
         for (function in functions) {
             val callback = function.scoreReadCallback ?: continue
             val entryId = function.namespaceID.toString()
-            if (!program.analysis.exactlyCalls(entryId, 1)) continue
+            if (!program.analysis.exactlyCalls(entryId, 1) || !program.analysis.exactlyCalls(callback.body, 1)) continue
             val entry = program.bodies[entryId] ?: continue
             val body = program.bodies[StorageId.normalize(callback.body)] ?: continue
             val executable = entry.withIndex().filterNot { it.value.op is MirInstruction.Comment }
@@ -352,8 +354,8 @@ internal object MirCopyPropagation {
             if (store.kind != StoreKind.RESULT || data.target != param || data.scale !in listOf(null, "1") ||
                 !store.score.player.isTemporaryHolder() || store.score.objective !in setOf("mcfpp_temp", "mcfpp_default")) continue
 
-            val calls = program.bodies.filterValues { it.any { statement -> (statement.op as? MirInstruction.Execute)?.body == MirInstruction.Call(entryId) } }
-            val (owner, commands) = calls.entries.singleOrNull() ?: continue
+            val owner = program.analysis.directCallers(entryId).singleOrNull() ?: continue
+            val commands = program.bodies.getValue(owner)
             val ownerOps = commands.withIndex().filterNot { it.value.op is MirInstruction.Comment }
             val branchAt = ownerOps.indexOfFirst { (it.value.op as? MirInstruction.Execute)?.body == MirInstruction.Call(entryId) }
             if (branchAt < 2) continue
@@ -365,9 +367,9 @@ internal object MirCopyPropagation {
             val numeric = success.body as? MirInstruction.Execute ?: continue
             val scoreSave = success.clauses.singleOrNull() as? ExecuteClause.StoreScore
             val nbtSave = numeric.clauses.singleOrNull() as? ExecuteClause.StoreNbt
-            val get = numeric.body as? MirInstruction.ScoreGet
+            val get = numeric.body as? MirInstruction.ScoreGet ?: continue
             if (scoreSave != ExecuteClause.StoreScore(StoreKind.SUCCESS, test.score) ||
-                nbtSave != ExecuteClause.StoreNbt(StoreKind.RESULT, temp, "int", "1") || get != test.score) continue
+                nbtSave != ExecuteClause.StoreNbt(StoreKind.RESULT, temp, "int", "1") || get.target.isSelectorOrWildcard) continue
             val clear = ownerOps[branchAt - 1].value.op as? MirInstruction.Execute ?: continue
             if (clear.clauses != listOf(test.copy(range = "0")) || clear.body != MirInstruction.DataRemove(temp)) continue
 
@@ -386,7 +388,8 @@ internal object MirCopyPropagation {
             val newEntry = entry.filterNot { it.op == transfer }
             val newBody = body.filterIndexed { index, _ -> index != loadEntry.index }
             val replacements = mapOf(owner to newOwner, entryId to newEntry, StorageId.normalize(callback.body) to newBody)
-            if (analysis.checkFrameIsolation(owner, unusedMember = callback.temporary, checkFrameDepth = false, replacements = replacements))
+            if (analysis.checkFrameIsolation(owner, unusedMember = callback.temporary, checkFrameDepth = false, replacements = replacements) &&
+                analysis.checkFrameIsolation(entryId, unusedMember = callback.parameter, checkFrameDepth = false, replacements = replacements))
                 program.replaceAll(replacements)
         }
     }

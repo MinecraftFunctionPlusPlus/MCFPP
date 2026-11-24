@@ -1,6 +1,7 @@
 package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
+import top.mcfpp.model.function.NativeFunction
 
 /** Cost providers can be replaced by a measured backend simulator without changing this pass. */
 fun interface InlineCostEstimator {
@@ -28,6 +29,13 @@ internal class AutomaticInlining(
             it is Instruction.RawCommand && it.effect == Effect.Unknown || it.isContextBoundary() ||
                 it is EntityAddress && it.target is EntityOperand.Borrow || it is Instruction.Call && it.borrowedArguments.isNotEmpty()
         } }
+        fun isNativeCommandWrapper(body: TypedIR): Boolean {
+            if (body.parameters.isNotEmpty()) return false
+            val block = body.blocks.singleOrNull() ?: return false
+            val native = block.instructions.filterNot { it is SourceMark }.singleOrNull() as? Instruction.Call ?: return false
+            return native.result == null && native.effect == Effect.ReadsRuntime &&
+                context.resolveTarget?.invoke(native.declaration) is NativeFunction
+        }
         fun optimize(input: TypedIR, localContext: PassContext): TypedIR {
             var current = input
             val opaqueCommands = input.blocks.any { block -> block.instructions.any {
@@ -48,6 +56,9 @@ internal class AutomaticInlining(
                     } ?: continue
                 val callee = graph[call.declaration] ?: continue
                 if (call.provisional || call.receiver != null || call.declaration in analysis.recursive || !eligible(callee)) continue
+                // A native command wrapper has no arguments or result for this pass to simplify.
+                // Keep its command at the declared entry instead of duplicating it at every call.
+                if (isNativeCommandWrapper(callee)) continue
                 // Raw commands can observe the caller's frame. Complete private list
                 // traversals before resuming that frame, releasing their function depth.
                 if (opaqueCommands && listTraversals.getOrPut(call.declaration) {

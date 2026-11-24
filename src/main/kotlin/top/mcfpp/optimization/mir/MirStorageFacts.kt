@@ -296,6 +296,11 @@ internal class MirStorageFacts(
             return if (test.value == true) selected
             else Flow(join(selected.next, failed()), selected.returned)
         }
+        if (command.clauses.any { it !is ExecuteClause.StoreScore && it !is ExecuteClause.StoreNbt }) {
+            // Context modifiers can skip or repeat the body and change the entity a location denotes.
+            val unknown = facts.unknownEffects()
+            return Flow(unknown, unknown.takeIf { command.body.returns() })
+        }
         val inner = transfer(command.body, facts)
         var next = inner.next
         var returned = inner.returned
@@ -368,8 +373,8 @@ internal class MirStorageFacts(
     }
 
     private fun condition(clauses: List<ExecuteClause>, facts: Facts): Condition? {
-        val index = clauses.indexOfFirst { it is ExecuteClause.IfData || it is ExecuteClause.IfScoreMatches }
-        if (index < 0 || clauses.take(index).any { it !is ExecuteClause.StoreScore && it !is ExecuteClause.StoreNbt }) return null
+        val index = clauses.indexOfFirst { it !is ExecuteClause.StoreScore && it !is ExecuteClause.StoreNbt }
+        if (index < 0) return null
         val first = clauses[index]
         return when (first) {
             is ExecuteClause.IfData -> {
@@ -385,6 +390,7 @@ internal class MirStorageFacts(
                 val value = facts.predicates[first.score]?.let { ((first.range == "1") == it) != first.negated }
                 Condition(index + 1, value)
             } else Condition(index + 1, null)
+            is ExecuteClause.IfScoreCompare, is ExecuteClause.IfPredicate, is ExecuteClause.IfEntity -> Condition(index + 1, null)
             else -> null
         }
     }

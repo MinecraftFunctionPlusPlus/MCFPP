@@ -29,7 +29,7 @@ sealed interface MirLocation {
     }
 
     data class Nbt(val target: NbtTarget, val path: NbtPath) : MirLocation {
-        override fun render(): String = path.render().let { if (it.isEmpty()) target.render() else "${target.render()} $it" }
+        override fun render(): String = path.renderOperand().let { if (it.isEmpty()) target.render() else "${target.render()} $it" }
     }
 
     data class FrameSlot(val frame: Int, val tail: NbtPath) : MirLocation {
@@ -37,7 +37,7 @@ sealed interface MirLocation {
 
         internal fun address() = Nbt(
             NbtTarget.Storage(SYSTEM_STORAGE),
-            NbtPath(segments = listOf(NbtSegment.Field("stack_frame"), NbtSegment.Index(frame)) + tail.segments),
+            tail.inFrame(frame),
         )
     }
 }
@@ -61,7 +61,9 @@ internal fun MirLocation.frameSlot(): MirLocation.FrameSlot? {
 internal fun frameMember(frame: Int, field: String) =
     MirLocation.FrameSlot(frame, NbtPath(segments = listOf(NbtSegment.Field(field))))
 
-internal fun String.isSimpleNbtField() = isNotEmpty() && all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" }
+internal fun String.isSimpleNbtField(allowDollar: Boolean = false) = isNotEmpty() && all {
+    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" || allowDollar && it == '$'
+}
 internal fun String.isTemporaryHolder() = startsWith("temp_") && length > 5 && drop(5).all { it in '0'..'9' }
 
 /** Private callback metadata for forwarding a fixed scoreboard read. */

@@ -89,11 +89,11 @@ internal object MirCopyPropagationFloat {
                 if (frame != null && slot?.frame == 0 && slotName != null && analysis.exactFrameFieldCounts[slotName] == 2 &&
                     snapshot.mode == DataModifyMode.SET && from?.location?.nbtAddress() == resultSlot &&
                     use?.mode == DataModifyMode.SET && (use.source as? DataSource.Compute)?.valueType == floatCompute) {
-                    val input = providerStorage(SYSTEM_STORAGE, slot.address().path.render())
+                    val input = providerStorage(SYSTEM_STORAGE, slot.address().path.renderOperand())
                     val expression = MirJsonInspectors.parse((use.source as DataSource.Compute).expr)
                     if (contains(expression, input) && hasStaticFrameSetup(this, frame)) {
                         val result = providerStorage((frame.target as MirLocation.NbtTarget.Storage).storage,
-                            "${frame.path.render()}.return")
+                            "${frame.path.renderOperand()}.return")
                         val updated = replace(expression, input, result) ?: run { add(statement); continue }
                         removeAt(lastIndex)
                         add(merge(statement.copy(op = use.copy(source = DataSource.Compute(floatCompute,

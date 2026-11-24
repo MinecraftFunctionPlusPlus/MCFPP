@@ -236,7 +236,8 @@ internal object OptimizationPipeline {
                 nativeText && commands && config.enabled(PassIds.CONSTANTS) && top.mcfpp.CompileSettings.foldIRConstants)
             if (commands) MirDeadStoreAndLoad.run(program, setOf(id))
             val planned = program.bodies.getValue(id)
-            val output = if (commands && !debug) MirFramePlanning.seedLiterals(planned) else planned
+            val output = if (commands && !debug) MirFramePlanning.seedLiterals(planned,
+                seedStaticFrames = top.mcfpp.CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)) else planned
             function.mirBody = output
             if (!debug) {
                 function.commands.clear()
