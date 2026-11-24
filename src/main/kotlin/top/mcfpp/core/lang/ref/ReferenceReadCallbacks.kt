@@ -47,7 +47,7 @@ internal object ReferenceReadCallbacks {
         }
     }
 
-    fun invoke(receiver: Var<*>, call: EntityReadCallbacks.Call, cache: ArrayList<Var<*>>): Var<*> {
+    fun tryRead(receiver: Var<*>, call: EntityReadCallbacks.Call, cache: ArrayList<Var<*>>): Var<*> {
         val type = (receiver.type as? MCFPPReferenceType)?.valueType
             ?: return fail("tryRead requires ScoreRef or NBTRef<T>")
         val creator = Function.currFunction

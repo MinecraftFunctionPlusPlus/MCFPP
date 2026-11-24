@@ -289,14 +289,18 @@ tasks.register<Jar>("mniExamplesJar") {
 val editorMetadataDir = layout.buildDirectory.dir("generated/editor-metadata")
 val exportEditorValueMembers by tasks.registering(JavaExec::class) {
     group = "build"
-    description = "Export builtin value-member @MNIFunction signatures for lightweight editor tooling."
+    description = "Export registered builtin value members and their Kotlin sources for editor tooling."
     dependsOn(tasks.compileKotlin, tasks.compileJava)
-    classpath = files(sourceSets.main.get().output.classesDirs) + configurations.runtimeClasspath.get()
+    classpath = files(sourceSets.main.get().output.classesDirs, sourceSets.main.get().resources.srcDirs) +
+        configurations.runtimeClasspath.get()
     mainClass.set("top.mcfpp.doc.EditorValueMembersExporter")
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) })
+    val kotlinSources = layout.projectDirectory.dir("src/main/kotlin")
     val destination = editorMetadataDir.map { it.file("editor/value-members.json") }
-    outputs.file(destination)
+    inputs.dir(kotlinSources)
+    outputs.dir(editorMetadataDir)
     doFirst {
-        args = listOf(destination.get().asFile.absolutePath)
+        args = listOf(destination.get().asFile.absolutePath, kotlinSources.asFile.absolutePath)
     }
 }
 

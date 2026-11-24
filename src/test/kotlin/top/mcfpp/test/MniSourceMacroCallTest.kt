@@ -54,6 +54,19 @@ class MniSourceMacroCallTest {
 
             @JvmStatic
             @MNIMacro(normalParams = ["int"], returnType = "int")
+            fun guarded(context: MacroContext, input: Value<IntT>): Expr<IntT> =
+                context.quote.expression(context.types().intType()) {
+                    hostCalls++
+                    val result = local("result", input.value + literal(1))
+                    val gate = local("gate", literal(2))
+                    ifThen(gate.value eq literal(3)) {
+                        result.value = literal(654321)
+                    }
+                    yield(result.value)
+                }
+
+            @JvmStatic
+            @MNIMacro(normalParams = ["int"], returnType = "int")
             fun sumBelow(context: MacroContext, limit: Value<IntT>): Expr<IntT> =
                 context.quote.expression(context.types().intType()) {
                     hostCalls++
@@ -278,6 +291,21 @@ class MniSourceMacroCallTest {
             else -> null
         }
     } as Logger
+
+    @Test
+    fun o2PrunesAProvenBranchFromAMacroWithARuntimeArgument() {
+        for (level in listOf(0, 2)) isolated {
+            Project.config.optimization = top.mcfpp.optimization.OptimizationConfig(level = level)
+            val fixture = Fixture("var output = guarded(state);", bindState = true)
+            fixture.compile()
+            val commands = fixture.namespace.scope.functions.values.flatten()
+                .flatMap { it.commands }.filterNot { it is Comment }.map { it.analyze() }
+            assertEquals(0, Project.errorCount)
+            assertEquals(1, Entries.hostCalls)
+            assertEquals(level == 0, commands.any { "654321" in it }, commands.joinToString("\n"))
+            assertTrue(commands.any { it.startsWith("function source-macro:mniu2f") })
+        }
+    }
 
     @Test
     fun closedScalarPlansFoldWhileRuntimeAndLongRunningPlansKeepTheirBodies() = isolated {

@@ -28,13 +28,14 @@ internal class CompilerBridge(val bindings: CompilerSourceBindings) {
         bindings.requireCurrent()
         bindings.requireDomain(plan.domain)
         require(plan.target == bindings.loweringTarget) { "Lowering target differs from the captured compiler target" }
+        val lowering = MacroScalarControlFlow.simplify(plan, bindings)
         val name = bindings.session.reserveCompilerName("lowered_plan", "backend")
-        val blockNames = plan.blocks.associate { it.id to bindings.session.reserveCompilerName("block_${it.id.index}", "block") }
-        val emitter = CompilerPlanEmitter(bindings, plan, name, blockNames)
+        val blockNames = lowering.blocks.associate { it.id to bindings.session.reserveCompilerName("block_${it.id.index}", "block") }
+        val emitter = CompilerPlanEmitter(bindings, lowering, name, blockNames)
         prepared = emitter
         /** Function roots are resolved after production helper bindings are enrolled. */
         fun proofRoots(): List<Any> = arrayListOf<Any>(bindings.target).apply {
-            plan.blocks.flatMap { it.operations }.filterIsInstance<PlanOperation.Call>().forEach {
+            lowering.blocks.flatMap { it.operations }.filterIsInstance<PlanOperation.Call>().forEach {
                 add(bindings.function(it.function.key))
             }
         }

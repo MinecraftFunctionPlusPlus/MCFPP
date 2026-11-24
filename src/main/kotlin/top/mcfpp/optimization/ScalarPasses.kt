@@ -249,14 +249,16 @@ internal class CommonSubexpressions : FunctionPass {
     })
 }
 
+internal fun foldBranch(terminator: Terminator): Terminator {
+    if (terminator !is Terminator.Branch) return terminator
+    val known = (terminator.condition as? ValueRef.Constant)?.value as? CompilerValue.Bool ?: return terminator
+    return Terminator.Jump(if (known.value) terminator.whenTrue else terminator.whenFalse)
+}
+
 internal class ControlFlowSimplification : FunctionPass {
     override val id = PassIds.CONTROL
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
-        var blocks = ir.blocks.map { block ->
-            val t = block.terminator
-            val known = ((t as? Terminator.Branch)?.condition as? ValueRef.Constant)?.value as? CompilerValue.Bool
-            block.copy(terminator = if (known == null) t else Terminator.Jump(if (known.value) (t as Terminator.Branch).whenTrue else (t as Terminator.Branch).whenFalse))
-        }.associateBy { it.id }.toMutableMap()
+        var blocks = ir.blocks.map { it.copy(terminator = foldBranch(it.terminator)) }.associateBy { it.id }.toMutableMap()
         if (!top.mcfpp.Project.config.debugInfo) {
             fun resolveJump(target: Int): Int {
                 var current = target

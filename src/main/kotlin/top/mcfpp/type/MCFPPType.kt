@@ -297,7 +297,9 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
         internal fun builtinTypesById(): Map<TypeId, MCFPPType> =
             (builtinTypeCache + registeredTypes).values.filter { it.typeId is TypeId.Builtin }.associateBy { it.typeId } +
                 (MCFPPEntityType.NormalSelector.typeId to MCFPPEntityType.NormalSelector) +
-                EntityTypes.all.associateBy { it.typeId }
+                EntityTypes.all.associateBy { it.typeId } + editorVectors.associateBy { it.typeId }
+
+        private val editorVectors by lazy { (2..4).map(::MCFPPVectorType) }
 
         internal fun cachedSyntaxType(text: String): MCFPPType? = registeredTypes[text] ?: builtinTypeCache[text]
 
@@ -461,6 +463,9 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
 
         internal fun nativeConstructor(name: String): MCFPPNotCompiledGenericType? =
             genericTypeClassCache[name]?.let(::MCFPPNotCompiledGenericType)
+
+        internal fun builtinGenericTypes(element: MCFPPType): Map<String, MCFPPType> =
+            genericTypeCache.mapValues { (_, create) -> create(element) }
 
         /**
          * 将这个类型注册入缓存

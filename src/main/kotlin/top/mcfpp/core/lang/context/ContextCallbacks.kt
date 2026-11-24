@@ -45,10 +45,10 @@ internal object ContextCallbacks {
         val nested: List<Plan> = Collections.unmodifiableList(ArrayList(nested))
     }
 
-    private val relations = ContextRelation.values().associateBy {
+    internal val relations = ContextRelation.values().associateBy {
         "on" + it.commandName.replaceFirstChar { character -> character.uppercaseChar() }
     }
-    private val operations = mapOf("withPosCtx" to Operation.POSITION, "withEntityCtx" to Operation.ENTITY,
+    internal val operations = mapOf("withPosCtx" to Operation.POSITION, "withEntityCtx" to Operation.ENTITY,
         "withPositionedCtx" to Operation.POSITIONED, "withRotationCtx" to Operation.ROTATION,
         "withFacingCtx" to Operation.FACING, "withDimensionCtx" to Operation.DIMENSION,
         "withAlignedCtx" to Operation.ALIGN, "withAnchorCtx" to Operation.ANCHOR,

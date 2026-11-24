@@ -2,16 +2,25 @@ package top.mcfpp.doc
 
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
+import top.mcfpp.Project
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.annotations.EditorMemberDocumentation
-import top.mcfpp.analysis.lambda.BuiltinCollectionMember
-import top.mcfpp.core.lang.entity.EntityReadCallbacks
-import top.mcfpp.mni.EntityInspectionData
-import top.mcfpp.mni.JsonTextData
-import top.mcfpp.mni.MCStringData
-import top.mcfpp.mni.SelectorData
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.model.Member
+import top.mcfpp.model.compound.CompoundData
+import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.mni.expand.PreparedNativeDirectory
+import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPEntityRefType
+import top.mcfpp.type.MCFPPEntityType
+import top.mcfpp.type.MCFPPFunctionType
+import top.mcfpp.type.MCFPPGenericParamType
+import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPTypeWithGeneric
+import top.mcfpp.type.TypeId
 import java.nio.file.Files
 import java.nio.file.Path
+import java.lang.reflect.Method
 
 /**
  * Exports builtin value-member @MNIFunction signatures as a lightweight JSON resource
@@ -20,57 +29,95 @@ import java.nio.file.Path
 object EditorValueMembersExporter {
     @JvmStatic
     fun main(args: Array<String>) {
-        require(args.size == 1) { "Usage: EditorValueMembersExporter <output-json-path>" }
+        require(args.size == 2) { "Usage: EditorValueMembersExporter <output-json-path> <kotlin-source-root>" }
         val output = Path.of(args[0])
-        val providers = listOf(
-            MCStringData::class.java,
-            JsonTextData::class.java,
-            SelectorData::class.java,
-            EntityInspectionData::class.java,
-        )
-        val entries = providers.flatMap { provider ->
-            provider.declaredMethods
-                .sortedWith(compareBy({ it.name }, { it.parameterCount }, { it.parameterTypes.joinToString(",") { p -> p.name } }))
-                .mapNotNull { method ->
-                    val sig = method.getAnnotation(MNIFunction::class.java) ?: return@mapNotNull null
-                    val doc = method.getAnnotation(EditorMemberDocumentation::class.java)
-                    linkedMapOf<String, Any>(
-                        "caller" to sig.caller,
-                        "name" to sig.identifier.ifEmpty { method.name },
-                        "returnType" to sig.returnType,
-                        "readOnlyParams" to sig.readOnlyParams.toList(),
-                        "normalParams" to sig.normalParams.toList(),
-                        "documentation" to doc?.text.orEmpty(),
-                        "requiresConstantReceiver" to (doc?.requiresConstantReceiver == true),
-                    )
+        val sources = EditorKotlinSources(Path.of(args[1]), output.resolveSibling("kotlin-sources"))
+        val catalogue = CompilationSession.runIsolated {
+            Project.init()
+            Project.prepareLibraryKernel()
+            Project.indexType()
+            val element = MCFPPGenericParamType("E", arrayListOf(MCFPPBaseType.Any))
+            val builtins = MCFPPType.builtinTypesById().values.associateBy { it.simpleName }
+            val mapValue = MCFPPGenericParamType("V", arrayListOf(MCFPPBaseType.Any))
+            val generics = MCFPPType.builtinGenericTypes(element) + ("map" to top.mcfpp.type.MCFPPMapType(mapValue))
+            val entityAliases = builtins.filterValues { it is MCFPPEntityType && it !== MCFPPEntityType.NormalSelector }
+                .mapValues { MCFPPEntityType.NormalSelector.simpleName } + ("selector" to MCFPPEntityType.NormalSelector.simpleName)
+            val entries = (builtins + generics).filterKeys { it !in entityAliases }.flatMap { (owner, type) ->
+                // EntityRef inherits members from the actual entity template, resolved at its use site.
+                if (type is MCFPPEntityRefType) emptyList() else {
+                    val data = type.instanceData
+                    val receiverParameters = when (owner) {
+                        "map" -> listOf("V")
+                        in generics -> listOf("E")
+                        else -> emptyList()
+                    }
+                    val names = linkedSetOf<String>()
+                    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
+                    fun collect(scope: CompoundData) {
+                        if (!seen.add(scope)) return
+                        scope.scope.forEachFunction { names += it.identifier }
+                        scope.parent.forEach(::collect)
+                    }
+                    collect(data)
+                    names.flatMap { name ->
+                        data.scope.getFunctionCandidates(name).filterIsInstance<NativeFunction>()
+                            .filter { it.accessModifier == Member.AccessModifier.PUBLIC && !it.isStatic && !it.actualCallBody }
+                            .map { native(owner, receiverParameters, it, sources) }
+                    }
                 }
-        } + intrinsicMembers()
-        Files.createDirectories(output.parent)
-        Files.write(output, JSON.toJSONBytes(entries, JSONWriter.Feature.PrettyFormat))
-    }
-
-    private fun intrinsicMembers(): List<Map<String, Any>> = buildList {
-        for (owner in listOf("list", "ImmutableList")) {
-            for (member in BuiltinCollectionMember.entries) {
-                add(member(owner, member.memberName, member.resultType, member.parameters, member.documentation,
-                    member.inferTypesFromArguments))
+            } + EditorBuiltinCatalogs.members(sources)
+            val implementations = PreparedNativeDirectory.current()?.linkedMethods().orEmpty().mapNotNull { method ->
+                sources.find(method)?.let { source ->
+                    mapOf("binding" to binding(method), "source" to sourceLocation(source, method.name.length))
+                }
             }
+            mapOf("formatVersion" to 2, "members" to entries, "receiverAliases" to entityAliases,
+                "implementations" to implementations)
         }
-        for ((owner, value) in listOf("ScoreRef" to "int", "NBTRef" to "T")) {
-            add(member(owner, EntityReadCallbacks.memberName, "bool", listOf("callback" to "($value) -> void"),
-                EntityReadCallbacks.documentation))
-            add(member(owner, "set", "void", listOf("value" to value), "将值写入引用目标。"))
+        Files.createDirectories(output.parent)
+        Files.write(output, JSON.toJSONBytes(catalogue, JSONWriter.Feature.PrettyFormat))
+    }
+
+    private fun native(owner: String, receiverParameters: List<String>, function: NativeFunction,
+                       sources: EditorKotlinSources): Map<String, Any> {
+        val method = function.javaMethod
+        val annotation = method.getAnnotation(MNIFunction::class.java)
+        val documentation = method.getAnnotation(EditorMemberDocumentation::class.java)
+        val source = sources.find(method)
+        fun typeName(type: MCFPPType): String {
+            val constructor = (type.typeId as? TypeId.Applied)?.constructor as? TypeId.Builtin
+            return if (constructor != null && type is MCFPPTypeWithGeneric && type !is MCFPPFunctionType) {
+                type.generic.joinToString(", ", constructor.key + "<", ">", transform = ::typeName)
+            } else type.typeName
+        }
+        val receiverTypeNames = if (owner == "map") mapOf("E" to "V") else emptyMap()
+        fun sourceType(type: MCFPPType) = typeIdentifier.replace(typeName(type)) { receiverTypeNames[it.value] ?: it.value }
+        return linkedMapOf<String, Any>(
+            "caller" to owner,
+            "name" to function.identifier,
+            "receiverParameters" to receiverParameters,
+            "typeParameters" to annotation?.genericType.orEmpty().filter { name ->
+                (receiverTypeNames[name] ?: name) !in receiverParameters
+            },
+            "returnType" to sourceType(function.returnType),
+            "readOnlyParams" to function.readOnlyParams.map { sourceType(it.type) },
+            "normalParams" to function.normalParams.map { sourceType(it.type) },
+            "parameterNames" to function.normalParams.mapIndexed { index, parameter ->
+                parameter.identifier.takeUnless { annotation != null && it == "p" + (index + function.readOnlyParams.size) }.orEmpty()
+            },
+            "documentation" to (documentation?.text ?: source?.documentation).orEmpty(),
+            "requiresConstantReceiver" to (documentation?.requiresConstantReceiver == true),
+            "jvmBinding" to binding(method),
+        ).apply {
+            if (source != null) put("implementation", sourceLocation(source, method.name.length))
         }
     }
 
-    private fun member(owner: String, name: String, result: String, parameters: List<Pair<String, String>>,
-                       documentation: String, inferTypesFromArguments: Map<String, Int> = emptyMap()): Map<String, Any> = linkedMapOf(
-        "caller" to owner,
-        "name" to name,
-        "returnType" to result,
-        "normalParams" to parameters.map { it.second },
-        "parameterNames" to parameters.map { it.first },
-        "documentation" to documentation,
-        "inferTypesFromArguments" to inferTypesFromArguments,
-    )
+    internal fun binding(method: Method) = mapOf("owner" to method.declaringClass.name, "method" to method.name,
+        "parameterTypes" to method.parameterTypes.map { it.name }, "returnType" to method.returnType.name)
+
+    internal fun sourceLocation(source: EditorKotlinSources.Location, length: Int) =
+        mapOf("path" to source.path, "line" to source.line, "column" to source.column, "length" to length)
+
+    private val typeIdentifier = Regex("""\b[A-Za-z_]\w*\b""")
 }

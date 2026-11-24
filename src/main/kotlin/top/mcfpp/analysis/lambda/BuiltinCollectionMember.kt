@@ -8,10 +8,10 @@ internal enum class BuiltinCollectionMember(
     val documentation: String,
     val inferTypesFromArguments: Map<String, Int> = emptyMap(),
 ) {
-    MAP("map", "list<R>", listOf("transform" to "(T) -> R"),
+    MAP("map", "list<R>", listOf("transform" to "(E) -> R"),
         "按列表顺序转换每个元素，返回一个新列表。"),
-    FILTER("filter", "list<T>", listOf("predicate" to "(T) -> bool"),
+    FILTER("filter", "list<E>", listOf("predicate" to "(E) -> bool"),
         "按原顺序保留满足条件的元素，返回一个新列表。"),
-    FOLD("fold", "A", listOf("initial" to "A", "operation" to "(A, T) -> A"),
+    FOLD("fold", "A", listOf("initial" to "A", "operation" to "(A, E) -> A"),
         "从初始值开始按列表顺序累积。累积值的类型由初始值决定。空列表返回初始值。", mapOf("A" to 0)),
 }

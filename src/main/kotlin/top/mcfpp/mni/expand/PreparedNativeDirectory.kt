@@ -126,6 +126,11 @@ class PreparedNativeDirectory private constructor(
         return methods[unit]?.get(binding) ?: error("Native method is outside its prepared unit")
     }
 
+    internal fun linkedMethods(): List<Method> {
+        requireOpen()
+        return methods.values.flatMap { it.values }.distinct().sortedWith(compareBy(Method::toGenericString))
+    }
+
     fun restoreAnnotations(records: List<AnnotationRecord>, cells: List<StateCell>, bindings: AnnotationRestoreBindings): RestoredAnnotations {
         requireOpen()
         return codecs.restore(records, cells, admittedAnnotations(bindings))

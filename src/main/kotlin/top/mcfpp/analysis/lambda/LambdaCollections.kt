@@ -246,10 +246,11 @@ internal object LambdaCollections {
         val initializeIndex = if (indexed) "var index = 0; " else ""
         val advanceIndex = if (indexed) " index += 1;" else ""
         return when (name) {
-            "map", "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
+            "map" -> result(MCFPPListType(out), map())
+            "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
                 "var output: CollectionResult = []; ${initializeIndex}for (entry : source) { output.${if (name == "flatMap") "addAll" else "add"}($mapped);$advanceIndex } return output;")
-            "filter", "filterNot" -> result(list, "var output: CollectionResult = []; for (entry : source) { if (${if (name == "filterNot") "!" else ""}callback(entry)) { output.add(entry); } } return output;")
-            "fold" -> result(initial!!, "var accumulator: CollectionResult = initial; for (entry : source) { accumulator = callback(accumulator, entry); } return accumulator;")
+            "filter", "filterNot" -> result(list, filter(negate = name == "filterNot"))
+            "fold" -> result(initial!!, fold())
             "any", "none", "all" -> result(bool, "for (entry : source) { if (${if (name == "all") "!callback(entry)" else predicate}) { return ${name == "any"}; } } return ${name != "any"};")
             "count" -> result(int, "var count = 0; for (entry : source) { if ($predicate) { count += 1; } } return count;")
             "indexOfFirst", "indexOfLast" -> result(int, "var index = 0; var found = -1; for (entry : source) { if (callback(entry)) { ${if (name == "indexOfFirst") "return index;" else "found = index;"} } index += 1; } return found;")
@@ -260,6 +261,17 @@ internal object LambdaCollections {
             else -> result(if (name == "onEach") type else void, "${initializeIndex}for (entry : source) { $mapped;$advanceIndex } ${if (name == "onEach") "return source;" else ""}")
         }
     }
+
+    private fun map(): String =
+        "var output: CollectionResult = []; for (entry : source) { output.add(callback(entry)); } return output;"
+
+    private fun filter(negate: Boolean): String {
+        val condition = if (negate) "!callback(entry)" else "callback(entry)"
+        return "var output: CollectionResult = []; for (entry : source) { if ($condition) { output.add(entry); } } return output;"
+    }
+
+    private fun fold(): String =
+        "var accumulator: CollectionResult = initial; for (entry : source) { accumulator = callback(accumulator, entry); } return accumulator;"
 
     fun invoke(receiver: Var<*>?, call: Call, cache: ArrayList<Var<*>>): Var<*> {
         val spills = StorageAccess.spill(cache); val size = cache.size

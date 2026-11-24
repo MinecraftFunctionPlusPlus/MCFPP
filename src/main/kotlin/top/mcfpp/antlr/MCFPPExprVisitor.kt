@@ -209,7 +209,7 @@ class MCFPPExprVisitor(
                 top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(it, ctx.inlineLambda())
             }
             if (read != null) {
-                currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.invoke(selectedReference(currSelector!!), read, processVarCache)
+                currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.tryRead(selectedReference(currSelector!!), read, processVarCache)
                 for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
                 return currSelector!!
             }
@@ -681,7 +681,7 @@ class MCFPPExprVisitor(
         }
         if (currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
         top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(ctx)?.let { read ->
-            currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.invoke(selectedReference(currSelector!!), read, processVarCache)
+            currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.tryRead(selectedReference(currSelector!!), read, processVarCache)
             return@withCompilationContext currSelector!!
         }
         top.mcfpp.core.lang.context.ContextCallbacks.selector(ctx, receiver = currSelector!!.type)?.let { context ->
