@@ -103,7 +103,10 @@ internal class ExpansionEpoch {
 private val compilationExpansionEpoch get() = CompilationSession.currentState.expansionEpoch
 
 /** Explicit Project.init lifecycle entry: invalidate every expansion owned by the previous epoch. */
-internal fun invalidateExpansionSessions() = compilationExpansionEpoch.invalidate()
+internal fun invalidateExpansionSessions() {
+    compilationExpansionEpoch.invalidate()
+    CompilationSession.currentState.macroExpansionCache.clear()
+}
 
 internal class StagedExpansion internal constructor(val code: PrevalidatedCode, val sessionId: SessionId)
 

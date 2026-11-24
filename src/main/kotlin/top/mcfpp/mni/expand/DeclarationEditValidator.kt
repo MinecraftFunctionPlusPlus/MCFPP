@@ -207,7 +207,7 @@ internal class DeclarationEditValidator(
                     known.types,
                     fields
                 )
-                helper.copy(code = CodeValidator().validate(helper.code.code, env, ValidationPhase.PRE_EXPANSION) as PrevalidatedCode)
+                helper.copy(stagedCode = CodeValidator().validate(helper.code.code, env, ValidationPhase.PRE_EXPANSION) as PrevalidatedCode)
             }
             edits.all().filterIsInstance<InternalDeclarationEdit<*>>().forEach { edit ->
                 if (helpers.none { it.function === edit.function() }) fail("Internal declaration is not a helper staged by this invocation", edit.source())

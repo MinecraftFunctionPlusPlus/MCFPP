@@ -51,7 +51,7 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
         authorizedFields.addAll(fields)
     }
 
-    private fun fieldAuthorized(key: FieldKey): Boolean = key in authorizedFields || key in out.bindings.fieldCapabilities
+    private fun fieldAuthorized(key: FieldKey): Boolean = key in authorizedFields || out.bindings.authorizesField(key)
 
     fun get(id: PlanLocationId): CompilerPlanLocation = addresses[id] ?: out.fail("Address is not captured before its use")
 
@@ -240,7 +240,7 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
                         dynamic += CompilerFrozenOperand(
                             it.path.size - 1,
                             frozen.slot,
-                            PlanType.from(out.bindings.binding.types.ref(MCFPPBaseType.Int))
+                            PlanType.from(out.bindings.planTypes.ref(MCFPPBaseType.Int))
                         )
                     }
                     physical = null
@@ -410,11 +410,11 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
         location: PlanLocation
     ): PlanType {
         val declared = runCatching {
-            PlanType.from(out.bindings.binding.types.ref(out.bindings.original(symbol).type))
+            PlanType.from(out.bindings.planTypes.ref(out.bindings.original(symbol).type))
         }.getOrNull()
         return declared
             ?: (location.steps.firstOrNull() as? PlanLocationStep.Field)?.field?.ownerType
-            ?: PlanType.from(out.bindings.binding.types.ref(MCFPPBaseType.Int))
+            ?: PlanType.from(out.bindings.planTypes.ref(MCFPPBaseType.Int))
     }
 
     private class CapturedRoot(val value: String, val slot: NBTPath)
@@ -476,7 +476,7 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
         }
         val layout = stored.layoutAt(location.place)
         val effective = type ?: PlanType.from(
-            out.bindings.binding.types.ref(
+            out.bindings.planTypes.ref(
                 MCFPPBaseType.Int
             )
         ) // Used only as address metadata for a captured operand.
@@ -541,7 +541,7 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
                 CompilerPlanLocation(
                     null,
                     StorageLayout.Scoreboard(score.player, score.objective),
-                    PlanType.from(out.bindings.binding.types.ref(MCFPPBaseType.Int))
+                    PlanType.from(out.bindings.planTypes.ref(MCFPPBaseType.Int))
                 )
             )
         }

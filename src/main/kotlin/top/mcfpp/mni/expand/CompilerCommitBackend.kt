@@ -26,8 +26,8 @@ import top.mcfpp.util.LogProcessor
  * a macro callback or a plan emitter a second time. A source macro with an explicit enclosing
  * savepoint contributes generation to that savepoint, including diagnostic capture and rollback.
  *
- * Helpers are lowered and emitted from their FINAL validated bodies while their arenas are still
- * open. The session closes those arenas only after the root transaction has applied this commit.
+ * Cached calls supply detached helper plans. Standalone transactions lower their validated helpers
+ * while the session is still open.
  */
 internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPreparation? = null) : CompilerEnclosedBackend {
     private var source: CompilerSourceBindings? = null
@@ -58,7 +58,14 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
         return true
     }
 
-    private fun generation(changes: CompilerChanges, participants: List<CompilerJournalParticipant>): () -> Unit {
+    fun commitCached(cached: CachedMacroPlan.Expanded, participant: CompilerJournalParticipant) {
+        requireNotNull(enclosing).generate {
+            generation(cached.changes, listOf(participant), cached.helperPlans).invoke()
+        }
+    }
+
+    private fun generation(changes: CompilerChanges, participants: List<CompilerJournalParticipant>,
+                           helperPlans: Map<FunctionKey, LoweringPlan>? = null): () -> Unit {
         val bindings = requireNotNull(source) { "A production commit backend requires its captured source bindings" }
         bindings.requireCurrent()
         validateNames(changes)
@@ -72,7 +79,7 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
             // registration below mutates NamespaceScope.functions, so bindHelper must not re-run
             // the old pre-write declaration snapshot after the first helper has been registered.
             bindings.requireCurrent()
-            emitHelpers(bindings, changes.helpers)
+            emitHelpers(bindings, changes.helpers, helperPlans ?: lowerHelpers(changes, bindings.loweringTarget.domain))
             emitResources(bindings, changes.resources)
             emitWarnings(changes.warnings)
             generations.forEach { generation -> generation() }
@@ -92,11 +99,14 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
         }
     }
 
-    private fun emitHelpers(bindings: CompilerSourceBindings, helpers: List<StagedHelper>) {
-        // Register every canonical helper identity before lowering any body so a helper may call
+    private fun emitHelpers(bindings: CompilerSourceBindings, helpers: List<StagedHelper>,
+                            plans: Map<FunctionKey, LoweringPlan>) {
+        // Register every canonical helper identity before emitting any body so a helper may call
         // another helper without resolving through a display name or a stale staging handle.
         val emitted = helpers.map { helper ->
-            requireNotNull(helper.finalCode) { "Helper '${helper.function.name()}' has not passed final validation" }
+            val key = (helper.function as ImmutableFunctionRef<*>).key
+            val plan = plans.getValue(key)
+            bindings.requireDomain(plan.domain)
             val name = helper.function.name()
             val namespace = namespace(name.substringBefore(':'))
             val function = NoStackFunction(name.substringAfter(':'), bindings.target).apply {
@@ -108,27 +118,10 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
                 function.normalParams.add(FunctionParam(bindings.compilerType(parameter.type()), parameter.name(), function))
             }
             require(namespace.scope.addFunction(function, false)) { "Helper '${name}' collides with a published function" }
-            bindings.bindHelper(helper, function)
-            helper to function
+            bindings.bindHelper(helper, function).plan = plan
+            Triple(helper, function, plan)
         }
-        // Lower every helper to its detached CFG before emitting any body, so a REF helper body
-        // can specialize another helper (or itself) from a complete plan table.
-        val plans = emitted.map { (helper, _) ->
-            val final = requireNotNull(helper.finalCode)
-            // A helper body carries the real execution context of its validated root code. The
-            // lowering target must name that exact context; substituting null would fail the
-            // CodeLowerer context guard and could silently change context-bound lowering.
-            val context = (final.code as OwnedCode).metadata.executionContextId
-            val plan = CodeLowerer().lower(
-                final,
-                LoweringTarget((helper.function as ImmutableFunctionRef<*>).key, context, bindings.loweringTarget.domain)
-            )
-            bindings.requireDomain(plan.domain)
-            bindings.helper((helper.function as ImmutableFunctionRef<*>).key)?.plan = plan
-            plan
-        }
-        emitted.forEachIndexed { ordinal, (helper, function) ->
-            val plan = plans[ordinal]
+        emitted.forEachIndexed { ordinal, (helper, function, plan) ->
             val reservation = bindings.session.reserveCompilerName("helper_${ordinal}_plan", "backend")
             val blocks = plan.blocks.associate { it.id to bindings.session.reserveCompilerName("helper_block_${it.id.index}", "block") }
             val returnSlot = if ((helper.function.returnType() as ImmutableTypeRef<*>).kind == TypeKind.VOID) null
@@ -168,16 +161,24 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
         }
     }
 
-    private fun emitWarnings(warnings: List<ExpansionDiagnostic>) {
-        warnings.forEach { warning ->
-            val source = warning.source
-            // Use the detached diagnostic route: no ambient AST context is reread while the
-            // single compiler journal owns publication. The warning counter remains journaled.
-            LogProcessor.rawWarn(
-                LogProcessor.logger,
-                "${source.file}:${source.startLine}:${source.startColumn}: ${warning.message}"
-            )
-            LogProcessor.recordProjectWarning()
+    internal companion object {
+        fun lowerHelpers(changes: CompilerChanges, domain: PlanDomainStamp?): Map<FunctionKey, LoweringPlan> =
+            changes.helpers.associate { helper ->
+                val key = (helper.function as ImmutableFunctionRef<*>).key
+                val final = requireNotNull(helper.finalCode)
+                val context = (final.code as OwnedCode).metadata.executionContextId
+                key to CodeLowerer().lower(final, LoweringTarget(key, context, domain))
+            }
+
+        fun emitWarnings(warnings: List<ExpansionDiagnostic>) {
+            warnings.forEach { warning ->
+                val source = warning.source
+                LogProcessor.rawWarn(
+                    LogProcessor.logger,
+                    "${source.file}:${source.startLine}:${source.startColumn}: ${warning.message}"
+                )
+                LogProcessor.recordProjectWarning()
+            }
         }
     }
 

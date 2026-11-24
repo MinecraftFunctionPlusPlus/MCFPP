@@ -11,6 +11,7 @@ import top.mcfpp.backend.SchedulerRuntime
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.io.info.LibraryMetadata
 import top.mcfpp.mni.expand.ExpansionEpoch
+import top.mcfpp.mni.expand.MacroExpansionCache
 import top.mcfpp.mni.expand.PreparedNativeDirectory
 import top.mcfpp.mni.expand.TemplateProcessorRunner
 import top.mcfpp.model.compound.DataTemplate
@@ -33,6 +34,7 @@ internal class CompilerState {
     val referenceHelpers = ReferenceAccessHelpers.State()
     val declarationProcessors = TemplateProcessorRunner.State()
     val expansionEpoch = ExpansionEpoch()
+    val macroExpansionCache = MacroExpansionCache()
     var nativeDirectory: PreparedNativeDirectory? = null
     var temporaries = TempPool.State()
     val diagnostics = LogProcessor.State()

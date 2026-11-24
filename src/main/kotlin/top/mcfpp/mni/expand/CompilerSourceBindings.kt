@@ -1,11 +1,7 @@
 package top.mcfpp.mni.expand
 
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
-import top.mcfpp.antlr.mcfppLexer
-import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.lib.*
@@ -123,11 +119,6 @@ internal class CompilerSourceBindings private constructor(
     val declarations: Map<FunctionKey, BindingEnvironment> = prepared.declarationEnvironments
     val fieldCapabilities: Set<FieldKey> = prepared.fieldCapabilities
     private val originals = prepared.compilerSymbols
-    /**
-     * Member declarations are canonical source targets even though they never appear in
-     * the unqualified global function view. Enrolling them here keeps the actual member
-     * target, its prepared readonly facts and its declaration identity in the same bridge.
-     */
     private val sourceFunctions = (
         binding.functions + binding.memberFunctionDeclarations +
             declarations.values.flatMap { it.functions }
@@ -221,36 +212,73 @@ internal class CompilerSourceBindings private constructor(
     }
 
     fun requireDomain(domain: PlanDomainStamp?) {
-        require(domain != null && domain.complete && domain == loweringTarget.domain) { "Lowering plan belongs to another source/layout/target domain" }
+        require(domain != null && domain.complete && domain == (replay?.target ?: loweringTarget).domain) { "Lowering plan belongs to another source/layout/target domain" }
     }
 
-    /**
-     * Bind one final-only helper into this compiler source domain.
-     *
-     * The caller has already proved the frozen source domain immediately before the production
-     * journal's controlled writes begin (CompilerCommitBackend.prepare). This method deliberately
-     * does not re-run the full pre-write declaration snapshot: helper registration itself mutates
-     * NamespaceScope.functions, so that snapshot is expected to differ by the time the second
-     * helper is bound. The precise helper checks below (final proof, canonical identity, exact
-     * signature, parameter positions and enrolled captures) remain mandatory.
-     */
+    private var replay: MacroPlanBindings? = null
+    private var reboundRoots = emptyMap<SymbolId, SymbolId>()
+    private var reboundFunctions = emptyMap<FunctionKey, FunctionKey>()
+    val planTypes get() = replay?.types ?: binding.types
+
+    private fun sourceRoots(): Map<SymbolId, List<MacroRootBinding>> {
+        val locals = binding.symbols.values.mapTo(hashSetOf()) { it.symbol }
+        return (binding.symbols.values + declarations.values.flatMap { it.symbols.values }).distinctBy { it.symbol }
+            .mapNotNull { source ->
+                val reference = roots[source.symbol] as? ImmutableRef<*> ?: return@mapNotNull null
+                val variable = originals.getValue(source.symbol)
+                reference.location.root to MacroRootBinding(source.name, variable.type.typeId, variable.symbol?.id,
+                    source.symbol in locals && !source.global)
+            }.groupBy({ it.first }, { it.second })
+    }
+
+    private fun functionIdentity(key: FunctionKey, function: Function): MacroFunctionBinding =
+        MacroFunctionBinding(function.declarationId, canonicalMacroSignature(sourceFunctions.getValue(key).function),
+            readonly(key).map { it.value.compilerValue(binding.types) })
+
+    fun detach(plan: LoweringPlan, helpers: Collection<LoweringPlan>): MacroPlanBindings {
+        val operations = (listOf(plan) + helpers).flatMap { it.blocks }.flatMap { it.operations }
+        val calls = operations.filterIsInstance<PlanOperation.Call>().map { it.function }.distinctBy { it.key }
+        return MacroPlanBindings(binding.types, loweringTarget, sourceRoots(), calls
+            .filter { it.kind != PlanCallKind.HELPER }.associate { it.key to functionIdentity(it.key, function(it.key)) },
+            fieldCapabilities)
+    }
+
+    fun rebind(saved: MacroPlanBindings) {
+        val currentRoots = sourceRoots().flatMap { (id, bindings) -> bindings.map { it to id } }
+        val exactRoots = currentRoots.toMap()
+        val locals = currentRoots.filter { it.first.callerLocal }.associate { (root, id) -> (root.name to root.type) to id }
+        reboundRoots = saved.roots.mapNotNull { (id, bindings) ->
+            val exact = bindings.firstNotNullOfOrNull(exactRoots::get)
+            val fallback = bindings.firstNotNullOfOrNull { old -> locals[old.name to old.type].takeIf { old.callerLocal } }
+            (exact ?: fallback)?.let { id to it }
+        }.toMap()
+        val declarations = sourceFunctions.keys.mapNotNull { key ->
+            functions[key]?.let { functionIdentity(key, it) to key }
+        }.toMap()
+        reboundFunctions = saved.functions.mapNotNull { (key, identity) ->
+            declarations[identity]?.let { key to it }
+        }.toMap()
+        replay = saved
+    }
+
+    fun accepts(plan: LoweringPlan): Boolean = plan.target == (replay?.target ?: loweringTarget)
+    fun authorizesField(key: FieldKey): Boolean = key in (replay?.fields ?: fieldCapabilities)
+
     fun bindHelper(helper: StagedHelper, function: Function): CompilerHelperBinding {
         val key = (helper.function as ImmutableFunctionRef<*>).key
         helperFunctions[key]?.let { existing ->
             require(existing.function === function) { "Staged helper identity was rebound to another function" }
             return existing
         }
-        val final = requireNotNull(helper.finalCode) { "A helper must pass final validation before it can be bound" }
         val signature = helper.function.parameters()
-        val external = final.environment.externalBindings
+        val external = helper.symbols()
         require(external.size >= signature.size) { "Helper environment lost its parameter or capture bindings" }
         val parameterRefs = external.takeLast(signature.size)
         val globals = external.dropLast(signature.size)
         val parameterSlots = linkedMapOf<SymbolId, CompilerStorageLocation>()
         val parameterOrder = arrayListOf<SymbolId>()
         val refParameters = linkedSetOf<SymbolId>()
-        signature.zip(parameterRefs).forEach { (parameter, reference) ->
-            val symbol = captureSymbol(reference)
+        signature.zip(parameterRefs).forEach { (parameter, symbol) ->
             val compilerType = compilerType(parameter.type())
             require(compilerType.hasRuntimeRepresentation) { "Helper parameter '${parameter.name()}' has no runtime representation" }
             parameterSlots[symbol] = stackParameter(stackName(parameter.name()), compilerType)
@@ -258,8 +286,7 @@ internal class CompilerSourceBindings private constructor(
             if (parameter.mode() == ParamMode.REF) refParameters += symbol
         }
         val globalSlots = linkedMapOf<SymbolId, CompilerStorageLocation>()
-        globals.forEach { reference ->
-            val symbol = captureSymbol(reference)
+        globals.forEach { symbol ->
             globalSlots[symbol] = storage(symbol)
         }
         val result = if ((helper.function.returnType() as ImmutableTypeRef<*>).kind == TypeKind.VOID) null
@@ -317,31 +344,26 @@ internal class CompilerSourceBindings private constructor(
         )
     }
 
-    private fun captureSymbol(reference: Ref<*>): SymbolId = when (reference) {
-        is ImmutableRef<*> -> reference.location.root
-        is ImmutableLocal<*> -> reference.location.root
-        is ImmutableMinecraftScoreRef -> throw IllegalArgumentException("Compiler helper captures cannot use a score reference")
-    }
-
-    fun original(source: SymbolId): Var<*> = originals[source] ?: sessionOriginals[source]
+    fun original(source: SymbolId): Var<*> = originals[source] ?: sessionOriginals[reboundRoots[source] ?: source]
         ?: throw IllegalArgumentException("Source identity is outside this compiler bridge")
     fun storage(symbol: SymbolId): CompilerStorageLocation = helperFunctions.values.firstNotNullOfOrNull { it.parameters[symbol] }
-        ?: locations[symbol]
+        ?: locations[reboundRoots[symbol] ?: symbol]
         ?: throw IllegalArgumentException("Session symbol has no enrolled compiler position")
     fun stored(data: StoredData): CompilerStoredData = storedData[Identity(data)]
         ?: throw IllegalArgumentException("Captured data is outside this compiler bridge")
-    fun function(key: FunctionKey): Function = helperFunctions[key]?.function ?: functions[key]
+    fun function(key: FunctionKey): Function = helperFunctions[key]?.function ?: functions[reboundFunctions[key] ?: key]
         ?: throw IllegalArgumentException("Function identity is outside this compiler bridge. Helper '$key' is not bound")
     fun readonly(key: FunctionKey): List<TypedConstant> {
         if (key in helperFunctions) return emptyList()
-        require(key in sourceFunctions || key == loweringTarget.function) { "Readonly target is outside this compiler bridge" }
-        return sourceFunctions[key]?.preparedReadonly?.arguments.orEmpty()
+        val current = reboundFunctions[key] ?: key
+        require(current in sourceFunctions || current == loweringTarget.function) { "Readonly target is outside this compiler bridge" }
+        return sourceFunctions[current]?.preparedReadonly?.arguments.orEmpty()
     }
-    fun compilerType(type: TypeRef<*>): MCFPPType = binding.types.source(type)
+    fun compilerType(type: TypeRef<*>): MCFPPType = (if (planTypes.owns(type)) planTypes else binding.types).source(type)
     fun compilerType(type: PlanType): MCFPPType {
-        val canonical = binding.types.graph.type(type.key)
+        val canonical = planTypes.graph.type(type.key)
         require(PlanType.from(canonical) == type) { "Plan type differs from its canonical source descriptor" }
-        return binding.types.source(canonical)
+        return planTypes.source(canonical)
     }
 
     companion object {
@@ -359,7 +381,7 @@ internal class CompilerSourceBindings private constructor(
         ): ExpansionEnvironment {
             prepared.requireCurrent()
             return ExpansionEnvironment(
-                SourceTypes(prepared.binding),
+                CompilerMacroTypes(prepared.binding),
                 prepared.binding.functions.map { it.function },
                 configurationKey = configurationKey,
                 namespace = namespace
@@ -367,44 +389,6 @@ internal class CompilerSourceBindings private constructor(
         }
     }
 
-    /** Type-service overload selection reuses the source binder, including its default rules. */
-    private class SourceTypes(private val binding: BindingEnvironment) : TypeService {
-        @Suppress("UNCHECKED_CAST")
-        private fun <T> ref(type: MCFPPType) = binding.types.ref(type) as TypeRef<T>
-        override fun intType(): TypeRef<IntT> = ref(MCFPPBaseType.Int)
-        override fun boolType(): TypeRef<BoolT> = ref(MCFPPBaseType.Bool)
-        override fun floatType(): TypeRef<FloatT> = ref(MCFPPBaseType.Float)
-        override fun stringType(): TypeRef<StringT> = ref(MCFPPBaseType.String)
-        override fun voidType(): TypeRef<VoidT> = ref(MCFPPPrivateType.Void)
-        override fun lookup(name: String): TypeRef<*> = binding.type(name) ?: error("Unknown or inaccessible source type '$name'")
-        override fun function(name: String, argumentTypes: List<TypeRef<*>>): FunctionRef<*> {
-            argumentTypes.forEach { require(binding.types.owns(it)) { "Argument type belongs to another source catalog" } }
-            val candidates = binding.functions(name, SourceSpan.unknown().copy(file = binding.sourceFile))
-            val arguments = argumentTypes.mapIndexed { index, type ->
-                SourceSymbol("mniArgument$index", type, SymbolId(SessionId(0), -index.toLong() - 1))
-            }
-            val syntax = mcfppParser(
-                CommonTokenStream(
-                    mcfppLexer(
-                        CharStreams.fromString(
-                            "$name(${arguments.joinToString(",") { it.name }})",
-                            binding.sourceFile
-                        )
-                    )
-                )
-            ).functionCall()
-            val environment = BindingEnvironment(
-                binding.types,
-                arguments,
-                candidates,
-                binding.fields.values,
-                sourceFile = binding.sourceFile,
-                functionNames = mapOf(name to candidates),
-                callCandidates = emptyMap()
-            )
-            return SnapshotSourceCodeBinder().call(syntax, environment).target.function
-        }
-    }
 }
 
 /** An identity token is safe even when the wrapped compiler class has effectful equals/toString. */

@@ -2,7 +2,22 @@ package top.mcfpp.mni.expand
 
 import top.mcfpp.mni.api.*
 
-internal data class StagedHelper(val function: FunctionRef<*>, val code: PrevalidatedCode, val finalCode: ValidatedCode? = null)
+internal data class StagedHelper(
+    val function: FunctionRef<*>,
+    private val stagedCode: PrevalidatedCode?,
+    val finalCode: ValidatedCode? = null,
+    val detachedSymbols: List<SymbolId>? = null
+) {
+    val code get() = requireNotNull(stagedCode)
+    fun symbols(): List<SymbolId> = detachedSymbols ?: requireNotNull(finalCode).environment.externalBindings.map {
+        when (it) {
+            is ImmutableRef<*> -> it.location.root
+            is ImmutableLocal<*> -> it.location.root
+            is ImmutableMinecraftScoreRef -> error("Compiler helper captures cannot use a score reference")
+        }
+    }
+    fun detach(): StagedHelper = StagedHelper(function, null, detachedSymbols = immutableList(symbols()))
+}
 internal data class StagedResource(val kind: ResourceKind, val name: String, val data: ResourceData, val source: SourceSpan)
 internal data class StagedName(val logicalKey: String, val name: String)
 

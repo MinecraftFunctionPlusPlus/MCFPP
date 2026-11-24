@@ -323,9 +323,10 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, receiv
     if (top.mcfpp.antlr.LegacyReferenceSyntax.argument(context.arguments()) != null)
         throw Failure(top.mcfpp.antlr.LegacyReferenceSyntax.MESSAGE)
     if (preparation != null) return preparedCall(context, receiver)
-    if (receiver == null) top.mcfpp.mni.expand.MacroCallPipeline.declaredResultType(context, function, values, contextDeclarations)?.let {
-        return Bound(it)
-    }
+    val macroType = if (receiver == null)
+        top.mcfpp.mni.expand.MacroCallPipeline.declaredResultType(context, function, values, contextDeclarations)
+    else top.mcfpp.mni.expand.MacroCallPipeline.declaredMemberResultType(context, receiver.type, function, values, contextDeclarations)
+    if (macroType != null) return Bound(macroType)
     val (namespace, name) = context.namespaceID().text.splitNamespaceID()
     if (receiver != null && top.mcfpp.core.lang.context.ContextPositions.recognizes(receiver.type, name)) {
         val arguments = context.arguments().normalArgs().expressionList()?.expression().orEmpty()

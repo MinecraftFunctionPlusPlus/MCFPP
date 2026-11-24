@@ -403,7 +403,7 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
 
     /** Canonical schemas carry element/field types, including NBT array element widths. */
     fun typedConstant(type: PlanType, value: PlanConstant): CompilerValue {
-        val graph = out.bindings.binding.types.graph
+        val graph = out.bindings.planTypes.graph
         val payload = when (val schema = graph.constantSchema(type.key)) {
             is ConstantSchema.Sequence -> if (value is PlanConstant.Sequence) CompilerValue.Sequence(
                 value.elements.map { typedConstant(PlanType.from(graph.type(schema.element)), it) }
@@ -462,7 +462,7 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
     fun compilerTypes(value: CompilerValue): Map<TypeId, MCFPPType> {
         val types = linkedMapOf<TypeId, MCFPPType>()
         fun add(id: TypeId) {
-            types[id] = out.bindings.binding.types.resolve(id) ?: out.fail("Closed constant type is outside the frozen source catalog")
+            types[id] = out.bindings.planTypes.resolve(id) ?: out.fail("Closed constant type is outside the frozen source catalog")
         }
         fun visit(part: CompilerValue) {
             when (part) {
@@ -635,7 +635,7 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
     fun convert(operation: PlanOperation.Convert) {
         val source = out.type(operation.operand.type)
         val target = out.type(operation.result.type)
-        val graph = out.bindings.binding.types.graph
+        val graph = out.bindings.planTypes.graph
         if (!graph.permits(operation.operand.type.key, operation.result.type.key, operation.kind)) out.fail("Conversion has no frozen representation proof")
         if (source === MCFPPBaseType.Int && target === MCFPPBaseType.Float) {
             val input = score(operation.operand)

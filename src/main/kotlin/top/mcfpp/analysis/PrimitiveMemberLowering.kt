@@ -308,6 +308,8 @@ internal fun PrimitiveLowering.storedTemplateField(
 
 internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
     val receiver = boundValue(source)
+    if (types[receiver.type]?.let { top.mcfpp.mni.expand.MacroCallPipeline.isPotentialMember(context, function, it) } == true)
+        unsupported(Fallback.MACRO_CALL, context)
     if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
     val name = context.namespaceID().text
     val container = types[receiver.type].let { declared ->
@@ -355,6 +357,22 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
     selected.normalParams.forEachIndexed { index, parameter ->
         arguments[index] = promote(arguments[index], parameter.type.typeId)
     }
+    return emitCollectionMember(context, receiver, container, selected, arguments)
+}
+
+internal fun PrimitiveLowering.emitCollectionMember(
+    context: ParserRuleContext, receiver: ValueRef, container: MCFPPType, selected: NativeFunction,
+    arguments: List<ValueRef>, resultSymbol: ((TypeId, Boolean) -> Symbol)? = null
+): ValueRef {
+    fun resultPlace(result: Int, type: TypeId, runtime: Boolean): Place {
+        val symbol = resultSymbol?.invoke(type, runtime) ?: return memberResult(context, result, type, runtime)
+        if (runtime) runtimeResults.add(result)
+        val location = location(symbol)
+        origins[result] = location.place
+        locations[result] = location
+        sourceTypes[result] = type
+        return location.place
+    }
     val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.COLLECTION_OPERATION, context)
     val method = selected.javaMethod
     val intrinsic = method.getAnnotation(top.mcfpp.annotations.MNIFunction::class.java)
@@ -371,7 +389,7 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
         }
         val result = if (operation.query) nextResult++ else null
         val type = if (operation == MapOperation.SIZE) int else bool
-        val resultPlace = result?.let { memberResult(context, it, type, runtime(receiver) || arguments.any(::runtime)) }
+        val resultPlace = result?.let { resultPlace(it, type, runtime(receiver) || arguments.any(::runtime)) }
         val key = arguments.singleOrNull()?.takeIf { operation == MapOperation.REMOVE || operation == MapOperation.CONTAINS_KEY }
         instructions += Instruction.MapMember(operation, location, container.typeId, key,
             arguments.singleOrNull()?.takeIf { operation == MapOperation.MERGE }, result, resultPlace,
@@ -399,7 +417,7 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
         val argument = arguments.lastOrNull()?.takeUnless { operation == ListOperation.REMOVE_AT }
         val result = if (operation.query) nextResult++ else null
         val type = if (operation == ListOperation.CONTAINS) bool else int
-        val resultPlace = result?.let { memberResult(context, it, type, runtime(receiver) || arguments.any(::runtime)) }
+        val resultPlace = result?.let { resultPlace(it, type, runtime(receiver) || arguments.any(::runtime)) }
         instructions += Instruction.ListMember(operation, location, container.typeId, argument,
             (argument as? ValueRef.Result)?.let { origins[it.instruction] }, index,
             (constant as? CompilerValue.Integral)?.value?.toInt(), result, resultPlace,
@@ -422,7 +440,7 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
         }
     } else null
     val result = if (operation == DictionaryOperation.CONTAINS_KEY) nextResult++ else null
-    val resultPlace = result?.let { memberResult(context, it, bool, true) }
+    val resultPlace = result?.let { resultPlace(it, bool, true) }
     instructions += Instruction.DictionaryMember(operation, location, container.typeId, arguments.singleOrNull(), key, result, resultPlace,
         declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
     return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else bool, result ?: -1)

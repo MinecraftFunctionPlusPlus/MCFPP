@@ -11,8 +11,7 @@ internal fun PrimitiveLowering.referenceLambdaCall(node: Parser.LambdaCallExpres
     val lambda = node.inlineLambda()
     if (node.selector().isEmpty()) {
         val call = node.functionCall()
-        if (call != null && top.mcfpp.mni.expand.MacroCallPipeline.isPotentialMacro(call, function))
-            unsupported(Fallback.MACRO_CALL, call)
+        call?.let { namespaceMacro(it, lambda) }?.let { return it }
         ContextCallbacks.global(call, lambda, node.varWithSuffix())?.let { return contextRegion(null, it) }
     }
     val operand = node.jvmAccessExpression() ?: unsupported(Fallback.LAMBDA_CALL, node)

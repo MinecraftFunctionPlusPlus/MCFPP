@@ -21,7 +21,7 @@ internal interface SourceCodeBinder {
 }
 internal class SourceBindingFailure(val source: SourceSpan, message: String) : IllegalArgumentException("$message at $source")
 
-internal class SnapshotSourceCodeBinder : SourceCodeBinder {
+internal class SnapshotSourceCodeBinder(private val referencePositions: (P.FunctionCallContext) -> Set<Int> = { emptySet() }) : SourceCodeBinder {
     private fun rejectOptionalSelectors(selectors: List<P.SelectorContext>, env: BindingEnvironment) {
         selectors.firstOrNull { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }?.let {
             fail(span(it, env), "Optional operations must be resolved before entering an MNI source projection")
@@ -58,17 +58,19 @@ internal class SnapshotSourceCodeBinder : SourceCodeBinder {
         val syntaxItems = normal.callArgumentList()?.callArgument()
         val pending: List<ParserRuleContext> = (syntaxItems?.map { it as ParserRuleContext }
             ?: normal.expressionList()?.expression()?.map { it as ParserRuleContext }.orEmpty()) + listOfNotNull(trailing)
-        val parsed: List<BoundCallArgument?> = pending.map { item ->
+        val references = referencePositions(syntax)
+        val parsed: List<BoundCallArgument?> = pending.mapIndexed { index, item ->
             when (item) {
                 is P.InlineLambdaContext -> null
-                is P.CallArgumentContext -> when {
-                    item.REF() != null -> fail(span(item, env), top.mcfpp.antlr.LegacyReferenceSyntax.MESSAGE)
-                    inlineSyntax(item) != null || emptyCallbackExpression(item) != null -> null
-                    staticFunctionName(item.expression(), env) != null -> null
-                    else -> BoundCallArgument.Value(expression(item.expression(), env), source = span(item, env))
+                is P.CallArgumentContext, is P.ExpressionContext -> {
+                    val argument = (item as? P.CallArgumentContext)?.expression() ?: item as? P.ExpressionContext
+                    when {
+                        item is P.CallArgumentContext && item.REF() != null -> fail(span(item, env), top.mcfpp.antlr.LegacyReferenceSyntax.MESSAGE)
+                        index in references && argument != null -> BoundCallArgument.Reference(location(argument, env), span(item, env))
+                        argument == null || inlineSyntax(item) != null || emptyCallbackExpression(item) != null || staticFunctionName(argument, env) != null -> null
+                        else -> BoundCallArgument.Value(expression(argument, env), source = span(item, env))
+                    }
                 }
-                is P.ExpressionContext -> if (inlineSyntax(item) != null || emptyCallbackExpression(item) != null || staticFunctionName(item, env) != null) null
-                else BoundCallArgument.Value(expression(item, env), source = span(item, env))
                 else -> error("Unexpected call argument syntax")
             }
         }
@@ -762,7 +764,6 @@ internal class SnapshotSourceCodeBinder : SourceCodeBinder {
     }
 
     private fun fold(op: BinaryOperator, resultType: TypeId, left: ConstantValue?, right: ConstantValue?): ConstantValue? = SourceConstantFacts.binary(op, resultType, left, right)
-
     private fun binaryOperator(text: String): BinaryOperator? = when (text) {
         "+" -> BinaryOperator.ADD
         "-" -> BinaryOperator.SUBTRACT

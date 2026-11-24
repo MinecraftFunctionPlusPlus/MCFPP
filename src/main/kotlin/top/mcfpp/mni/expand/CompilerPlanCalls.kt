@@ -159,7 +159,7 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
             val expected = prepared[index]
             if (out.bindings.compilerType(argument.type).typeId != out.bindings.compilerType(expected.type).typeId)
                 out.fail("Call '${spec.name}' readonly '${parameter.name}' type differs from the prepared concrete target")
-            if (PlanConstant.detach(expected.value) != argument.value)
+            if (expected.value.compilerValue(out.bindings.binding.types) != out.values.constant(argument.value))
                 out.fail("Call '${spec.name}' readonly '${parameter.name}' value differs from the prepared concrete target")
             if (out.bindings.compilerType(parameter.type).typeId != out.bindings.compilerType(argument.type).typeId)
                 out.fail("Call '${spec.name}' readonly '${parameter.name}' plan type differs from its argument")

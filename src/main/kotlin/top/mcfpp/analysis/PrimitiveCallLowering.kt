@@ -9,7 +9,6 @@ import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.context.ContextCallbacks
 import top.mcfpp.mni.annotation.NoInstance
-import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.function.NativeFunction
@@ -47,9 +46,6 @@ internal fun PrimitiveLowering.commandLiteral(syntax: Parser.ValueContext): Valu
 internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null,
                  staticOwner: DataTemplate? = null): ValueRef {
     if (receiver == null && explicitFactory == null && staticOwner == null) collectionCallback(context)?.let { return it }
-    // This compiler is exploratory: it may not complete declarations, run a macro host or
-    // publish a transaction. Recognize the macro from pure metadata and fall back to the
-    // legacy body compiler before any argument expression is visited.
     val receiverType = receiver?.let { types.getValue(it.type) }
     val receiverMembers = when (receiverType) {
         is MCFPPDataTemplateType -> receiverType.template.scope
@@ -75,9 +71,8 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         receiverType == null -> StructuredBindings.functions(context.namespaceID(), function)
         else -> StructuredBindings.memberFunctions(context.namespaceID(), receiverType, function)
     }
-    if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
-        MacroCallPipeline.isPotentialMacro(context, function))
-        unsupported(Fallback.MACRO_CALL, context)
+    if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null)
+        namespaceMacro(context)?.let { return it }
     if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
         ContextCallbacks.recognizesGlobal(context.namespaceID().text)) {
         if (name.second in visible ||
@@ -279,6 +274,7 @@ internal fun PrimitiveLowering.emitCall(
     returnType: MCFPPType, effect: Effect, provisional: Boolean = false, receiver: ValueRef? = null,
     writeback: Place? = null, nativeReadonly: List<ValueRef.Constant> = emptyList(),
     borrowedArguments: Map<Int, Int> = emptyMap(),
+    resultSymbol: ((TypeId, Boolean) -> Symbol)? = null,
 ): ValueRef {
     calls[target.declarationId] = target
     val type = returnType.typeId
@@ -286,11 +282,12 @@ internal fun PrimitiveLowering.emitCall(
     val result = if (type == MCFPPPrivateType.Void.typeId) null else nextResult++
     result?.let(runtimeResults::add)
     val resultPlace = result?.let {
-        valueSites[context.start.tokenIndex] = current.id to it
-        val name = "\$call_${context.start.tokenIndex}"
-        val symbol = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh), name, type,
-            mutable = false, forceRuntime = true, compilerTemporary = true)
-        symbols[name] = symbol
+        val symbol = resultSymbol?.invoke(type, true) ?: run {
+            valueSites[context.start.tokenIndex] = current.id to it
+            val name = "\$call_${context.start.tokenIndex}"
+            Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh), name, type,
+                mutable = false, forceRuntime = true, compilerTemporary = true).also { symbols[name] = it }
+        }
         sourceTypes[it] = type
         Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
     }
@@ -300,7 +297,8 @@ internal fun PrimitiveLowering.emitCall(
         nbtStorageReferenceFactory = nbtStorageReferenceFactory(target),
         borrowedArguments = borrowedArguments)
     if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
-    val actual = if (type == any && !exploratory) (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
+    val actual = if (type == any && !exploratory && resultSymbol == null)
+        (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
     if (actual != null && result != null) { register(actual); provenResults[result] = actual }
     return ValueRef.Result(type, result ?: -1)
 }

@@ -45,6 +45,8 @@ internal fun PrimitiveLowering.selectedExpression(
     trailing: Parser.InlineLambdaContext? = null,
 ): ValueRef {
     if (selectors.isNotEmpty()) {
+        val parent = syntax.parent as? Parser.VarWithSelectorContext
+        if (trailing == null && parent?.selector() == selectors) memberMacro(parent)?.let { return it }
         for (count in minOf(selectors.size - 1, 1) downTo 0) {
             val borrowed = borrowedOperand(syntax, selectors.take(count)) ?: continue
             val remaining = selectors.drop(count)

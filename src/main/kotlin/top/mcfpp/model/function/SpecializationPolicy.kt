@@ -210,6 +210,7 @@ object SpecializationPolicy {
                              identifier: String): Function {
         val compiled = Function(function)
         compiled.boundReadonlyNames = readonly.map { it.identifier }.toSet()
+        compiled.macroSpecialization = key(function, signature.readonlyValues, List(readonly.size) { true })
         for ((param, value) in readonly.zip(signature.readonlyValues)) {
             compiled.scope.removeVar(param.identifier)
             compiled.scope.putVar(param.identifier, value, true)

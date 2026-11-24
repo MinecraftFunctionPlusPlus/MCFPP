@@ -136,6 +136,10 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcf
     backend.prepareLayout()
     if (valid) function.pendingBackend = { function.runInFunction { backend.generate() } }
     lowering.warnings.forEach(top.mcfpp.util.LogProcessor::warn)
+    lowering.expandedMacros.forEach {
+        top.mcfpp.mni.expand.CompilerCommitBackend.emitWarnings(it.changes.warnings)
+        top.mcfpp.mni.expand.MacroCallSession.publishDump(it)
+    }
     function.hasReturnStatement = function.returnType !== MCFPPPrivateType.Void ||
         returns.any { (it.terminator as Terminator.Return).value == null }
     // Existing consumers receive a single backend adapter per declaration, after analysis.

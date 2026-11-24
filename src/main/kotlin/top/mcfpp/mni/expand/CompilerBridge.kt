@@ -27,7 +27,7 @@ internal class CompilerBridge(val bindings: CompilerSourceBindings) {
     fun prepare(plan: LoweringPlan): CompilerJournalParticipant {
         bindings.requireCurrent()
         bindings.requireDomain(plan.domain)
-        require(plan.target == bindings.loweringTarget) { "Lowering target differs from the captured compiler target" }
+        require(bindings.accepts(plan)) { "Lowering target differs from the captured compiler target" }
         val lowering = MacroScalarControlFlow.simplify(plan, bindings)
         val name = bindings.session.reserveCompilerName("lowered_plan", "backend")
         val blockNames = lowering.blocks.associate { it.id to bindings.session.reserveCompilerName("block_${it.id.index}", "block") }

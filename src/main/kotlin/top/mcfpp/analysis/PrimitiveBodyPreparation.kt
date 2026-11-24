@@ -33,6 +33,8 @@ internal data class PrimitivePreparation(val entries: List<PreparedPrimitiveBody
 
 internal class PrimitivePreparedBodies {
     private val drafts = linkedMapOf<SpecializationKey, PrimitiveGenericBody>()
+    val macroCalls = mutableMapOf<PrimitiveMacroSite, top.mcfpp.mni.expand.TypedMacroCall>()
+    val macroSymbols = mutableMapOf<Pair<SymbolId, String>, SymbolId>()
     val collections = PrimitiveCollections()
     private val referenceCallbacks = linkedMapOf<Pair<SymbolId, Parser.InlineLambdaContext>, ReferenceCallback>()
 

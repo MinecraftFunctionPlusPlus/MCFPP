@@ -11,10 +11,8 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.obj.DataTemplateObject
-import top.mcfpp.io.MCFPPFile
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.mni.expand.MemberMacroBinder
 import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.type.*
 
@@ -41,7 +39,6 @@ object PrimitiveCompiler {
     }
 
     fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
-        receiverMacroCall(context, function)?.let { return PrimitiveFallbackTelemetry.record(function, Fallback.MACRO_CALL, it) }
         val (prepared, graph, effects, module, specializations, generatedFunctions) = try {
             preparePrimitiveBodies(context, function)
         } catch (failure: PrimitiveUnsupported) {
@@ -104,37 +101,6 @@ object PrimitiveCompiler {
             }
         }
         return true
-    }
-
-    private fun receiverMacroCall(context: Parser.CurlBlockContext, function: Function): Parser.FunctionCallContext? {
-        val file = function.declarationFile as? MCFPPFile
-        val names = linkedSetOf(function.namespace)
-        function.declarationEnvironment?.let { names.addAll(it.imports.keys) }
-        file?.field?.importedNamespaceField?.values?.forEach { names.add(it.identifier) }
-        file?.field?.importField?.values?.forEach { names.add(it.identifier) }
-        names.addAll(GlobalScope.stdNamespaces.keys)
-        val namespaces = names.flatMap { name -> listOfNotNull(
-            GlobalScope.localNamespaces[name], GlobalScope.importedLibNamespaces[name],
-            GlobalScope.libNamespaces[name], GlobalScope.stdNamespaces[name]
-        ) }.distinct()
-        fun find(node: org.antlr.v4.runtime.tree.ParseTree): Parser.FunctionCallContext? {
-            if (node is Parser.FunctionCallContext && node.namespaceID().namespacePath() == null) {
-                val variable = node.parent as? Parser.VarContext
-                val selector = variable?.parent as? Parser.SelectorContext
-                val syntax = selector?.parent as? Parser.VarWithSelectorContext
-                if (syntax != null && syntax.selector().lastOrNull() === selector) {
-                    val name = node.namespaceID().text
-                    if (namespaces.any { namespace -> namespace.macroDeclarations().any { macro ->
-                            macro.receiverType != null && (macro.identifier.ifEmpty { macro.methodName } == name ||
-                                MemberMacroBinder.importedAlias(function, namespace.identifier,
-                                    macro.identifier.ifEmpty { macro.methodName }, name))
-                        } }) return node
-                }
-            }
-            for (index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
-            return null
-        }
-        return find(context)
     }
 
     /** Call-specific type knowledge from semantic IR. */

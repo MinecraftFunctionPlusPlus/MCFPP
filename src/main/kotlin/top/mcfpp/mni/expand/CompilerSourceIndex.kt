@@ -91,7 +91,8 @@ internal sealed interface CompilerCallPreparationResult {
 /** Declaration-only locals, such as callback parameters, have types before runtime Vars exist. */
 internal class SourceInferenceBindings(
     val values: Map<String, DeclarationBinding.Bound>,
-    val declarations: Map<top.mcfpp.library.syntax.DeclarationId, DeclarationBinding.Bound>
+    val declarations: Map<top.mcfpp.library.syntax.DeclarationId, DeclarationBinding.Bound>,
+    val adapters: Map<String, Var<*>> = emptyMap()
 ) {
     val identities = values.mapValues { Any() }
 }
@@ -114,7 +115,6 @@ internal class CompilerSourceIndex(
     /** Original processor request whose closed arguments become an own view. */
     private val processorRequest: TemplateProcessorRequest? = null,
     private val nativeDirectory: PreparedNativeDirectory? = PreparedNativeDirectory.current(),
-    /** Used only by declaredResultType; these symbols cannot be captured by the runtime bridge. */
     private val inference: SourceInferenceBindings? = null
 ) {
     private fun preparationSpan(site: ParserRuleContext): SourceSpan = StructuredSourceFacts.span(site)
@@ -160,13 +160,13 @@ internal class CompilerSourceIndex(
     }
 
     fun prepareCallDeclarations(syntax: P.FunctionCallContext, trailing: P.InlineLambdaContext? = null): CompilerCallPreparationResult {
-        val binder = SnapshotSourceCodeBinder()
+        val binder = SnapshotSourceCodeBinder(MacroCallPipeline::internalReferences)
         val root = if (trailing != null) syntax.parent as? P.LambdaCallExpressionContext ?: syntax else syntax
         return prepare(root) { environment -> binder.call(syntax, environment, trailing) }
     }
 
     fun prepareMemberCallDeclarations(syntax: P.VarWithSelectorContext): CompilerCallPreparationResult {
-        val binder = SnapshotSourceCodeBinder()
+        val binder = SnapshotSourceCodeBinder(MacroCallPipeline::internalReferences)
         return prepare(syntax) { environment -> binder.memberCall(syntax, environment) }
     }
 
@@ -447,7 +447,7 @@ internal class CompilerSourceIndex(
                 val names = macroTypeNames.getOrPut(namespace.identifier) { linkedMapOf() }
                 MacroSourceTypePreparer.prepare(namespace, names, ::collect)
             }
-            callerValues = values(caller, lexical, includeLocals = true)
+            callerValues = values(caller, lexical, includeLocals = true) + inference?.adapters.orEmpty()
             callerValues.values.forEach { value ->
                 valueTypes[value] = prepareType(value.type, lexical, source)
                 DeclarationLexicalSnapshot.rawValue(value)?.let {
@@ -1124,7 +1124,7 @@ internal class CompilerSourceIndex(
                     else raw?.constant?.let { SourceDefaultBinder().typedLiteral(raw, catalog, source).constant }
                 SourceSymbol(name, catalog.ref(valueTypes[value] ?: value.type), id,
                     !value.isConst && !value.isFinal && value.symbol?.readonly != true,
-                    constant.takeUnless { value.isStatic }, global = value.isStatic)
+                    constant.takeUnless { value.isStatic && value.symbol?.readonly != true }, global = value.isStatic)
             } + inferred + lexicalTypeNames[function].orEmpty().filterKeys { name -> name !in values && inferred.none { it.name == name } }.map { (name, type) ->
                 SourceSymbol(
                     name,
@@ -1151,7 +1151,9 @@ internal class CompilerSourceIndex(
         }
 
         private fun inferenceSymbols(catalog: SourceTypeCatalog): List<SourceSymbol> = inference?.values.orEmpty().map { (name, value) ->
-            SourceSymbol(name, catalog.ref(value.type), symbol(inference!!.identities.getValue(name)),
+            val id = symbol(inference!!.identities.getValue(name))
+            val adapter = inference.adapters[name]?.also { compilerSymbols[id] = it }
+            SourceSymbol(name, catalog.ref(value.type), id, writable = adapter?.isConst == false,
                 constant = value.constant?.let { SourceDefaultBinder().typedLiteral(value, catalog, source).constant })
         }
 

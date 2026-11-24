@@ -163,6 +163,7 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
             unsupported(Fallback.UNSUPPORTED_CONSTRUCT, declaration)
         if (!assignable(assigned, type)) invalid("Cannot assign ${assigned.type} to $type")
         val symbol = declare(declaration, type)
+        if (modifier == "const" && assigned is ValueRef.Constant) macroConstants[symbol.id] = assigned.value
         write(symbol, assigned)
         return
     }

@@ -469,6 +469,7 @@ open class Function : Member, FieldContainer, WithDocument {
     @Transient private var boundReceiver: DataTemplateObject? = null
     @Transient internal var accessorField: String? = null
     @Transient internal var boundReadonlyNames: Set<String> = emptySet()
+    @Transient internal var macroSpecialization: top.mcfpp.analysis.SpecializationKey? = null
     @Transient private var declarationAccessOwner: CompoundData? = null
     @Transient private var declarationAccessActive = false
 
