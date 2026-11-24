@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.Project
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.antlr.*
+import top.mcfpp.mni.expand.PreparedNativeDirectory
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
@@ -169,6 +170,7 @@ class MCFPPFile : File {
             val declaredType = importedNamespace.scope.getDeclaredType(entry.value)
             if (declaredType == null) {
                 if (importedNamespace.macroDeclarations().any { it.identifier == entry.value } ||
+                    PreparedNativeDirectory.current()?.hasMacro(importedNamespace.identifier, entry.value, includeMembers = true) == true ||
                     hasPendingMemberMacro(importedNamespace, entry.value)) {
                     field.importField.getOrPut(importedNamespace.identifier) { NamespaceScope(importedNamespace.identifier) }
                     continue

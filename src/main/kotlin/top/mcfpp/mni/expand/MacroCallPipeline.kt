@@ -47,13 +47,17 @@ internal object MacroCallPipeline {
             GlobalScope.libNamespaces[namespace],
             GlobalScope.stdNamespaces[namespace]
         ) else visibleNamespaces(caller)
-        return namespaces.any { owner ->
-            PreparedNativeDirectory.current()?.hasMacro(owner.identifier, identifier) == true ||
-            owner.macroDeclarations().any { descriptor ->
-                descriptor.receiverType == null && descriptor.identifier.ifEmpty { descriptor.methodName } == identifier
+        return namespaces.any { hasMacro(it, identifier) } || namespace == null &&
+            MacroSourceImports.aliases(caller).any { imported ->
+                imported.alias == identifier && namespaces.any { it.identifier == imported.namespace && hasMacro(it, imported.name) }
             }
-        }
     }
+
+    private fun hasMacro(owner: Namespace, identifier: String): Boolean =
+        PreparedNativeDirectory.current()?.hasMacro(owner.identifier, identifier) == true ||
+        owner.macroDeclarations().any { descriptor ->
+            descriptor.receiverType == null && descriptor.identifier.ifEmpty { descriptor.methodName } == identifier
+        }
 
     /** Declaration inference prepares immutable argument/type facts without invoking or expanding a host. */
     fun declaredResultType(syntax: P.FunctionCallContext, caller: Function,
@@ -68,8 +72,7 @@ internal object MacroCallPipeline {
             return null
         if (frozen == null && !isPotentialMacro(syntax, caller)) return null
         val inference = SourceInferenceBindings(values, declarations)
-        val preparation = if (frozen == null) CompilerSourceIndex(caller, inference = inference).prepareCallDeclarations(syntax, trailing)
-            else prepareFrozen(syntax, caller, trailing, frozen, inference)
+        val preparation = prepare(syntax, caller, trailing, frozen, inference)
         return declaredResult(preparation)
     }
 
@@ -130,8 +133,22 @@ internal object MacroCallPipeline {
                         candidates: FrozenMacroCandidates? = null,
                         inference: SourceInferenceBindings? = null): CompilerCallPreparationResult {
         val frozen = candidates ?: (StructuredBindings.name(syntax.namespaceID(), caller) as? StructuredNameBinding.Macros)?.candidates
-        return if (frozen == null) CompilerSourceIndex(caller, inference = inference).prepareCallDeclarations(syntax, trailing)
-        else prepareFrozen(syntax, caller, trailing, frozen, inference)
+        if (frozen != null) return prepareFrozen(syntax, caller, trailing, frozen, inference)
+        val index = CompilerSourceIndex(caller, inference = inference)
+        val aliases = MacroSourceImports.aliases(caller)
+        if (aliases.isEmpty()) return index.prepareCallDeclarations(syntax, trailing)
+        return try {
+            val root = if (trailing != null) syntax.parent as? P.LambdaCallExpressionContext ?: syntax else syntax
+            val environment = index.prepareDeclarationEnvironment(root)
+            val binding = MacroSourceImports.prepare(root, aliases, environment)
+            val call = SnapshotSourceCodeBinder(::internalReferences).call(syntax, binding, trailing)
+            CompilerCallPreparationResult.Ready(environment.withBinding(binding), call)
+        } catch (failure: PreparationFactFailure) {
+            CompilerCallPreparationResult.Rejected(listOf(PreparationDiagnostic(failure.code, failure.source, failure.message.orEmpty(), failure)))
+        } catch (failure: SourceBindingFailure) {
+            CompilerCallPreparationResult.Rejected(listOf(PreparationDiagnostic(PreparationFactCode.UNSUPPORTED_EXPRESSION,
+                failure.source, failure.message.orEmpty(), failure)))
+        }
     }
 
     fun isPotentialMember(call: P.FunctionCallContext, caller: Function, receiver: top.mcfpp.type.MCFPPType? = null): Boolean {

@@ -159,10 +159,10 @@ class PreparedNativeDirectory private constructor(
     fun installReferenceHelpers() { requireOpen(); ReferenceAccessHelpers.restoreRecipes(helpers) }
     fun installReferenceHelpersOwned(): AutoCloseable { requireOpen(); return ReferenceAccessHelpers.installOwned(helpers) }
 
-    internal fun hasMacro(namespace: String, identifier: String): Boolean {
+    internal fun hasMacro(namespace: String, identifier: String, includeMembers: Boolean = false): Boolean {
         requireOpen()
         return macros.any { (unit, macro) -> unit.declarations.environment(macro.common.environment).namespace == namespace &&
-            macro.binding.receiverType == null && macro.binding.sourceName == identifier }
+            (includeMembers || macro.binding.receiverType == null) && macro.binding.sourceName == identifier }
     }
 
     private val memberDeclarations by lazy {

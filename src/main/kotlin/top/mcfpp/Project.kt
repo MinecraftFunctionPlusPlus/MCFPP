@@ -608,9 +608,8 @@ object Project {
         if (templateDeclarationsReady) TemplateProcessorRunner.run()
         prepareObjectInitializers()
         libraryImportSession?.prepareInitializers()
-        //工程文件编译
-        //解析文件
-        for (file in files) {
+        // A speculative macro can restore the file inventory while compiling a body.
+        for (file in files.toList()) {
             LogProcessor.debug("Compiling mcfpp code in \"$file\"")
             try {
                 file.compile()

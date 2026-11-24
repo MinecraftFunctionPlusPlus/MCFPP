@@ -10,8 +10,6 @@ import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.SpecializationPolicy
-import top.mcfpp.io.MCFPPFile
-import top.mcfpp.Project
 import top.mcfpp.type.*
 
 /** Call-site specialization for explicit receiver macros. It only binds source types. */
@@ -218,15 +216,8 @@ internal object MemberMacroBinder {
         } }
 
     fun importedAlias(caller: Function, namespace: String, identifier: String, callName: String): Boolean {
-        val file = caller.declarationFile as? MCFPPFile ?: return false
-        val unit = Project.trees[file] as? P.CompilationUnitContext ?: return false
-        return unit.importDeclaration().any { declaration ->
-            val imported = declaration.importType()
-            val importedNamespace = imported.namespacePath().text
-            val importedName = imported.Identifier()?.text ?: imported.MAP()?.text
-            if (importedNamespace != namespace || importedName != identifier || declaration.AS() == null) return@any false
-            val aliasIndex = declaration.children.indexOf(declaration.AS()) + 1
-            declaration.getChild(aliasIndex)?.text == callName
+        return MacroSourceImports.aliases(caller).any {
+            it.namespace == namespace && it.name == identifier && it.alias == callName
         }
     }
 
