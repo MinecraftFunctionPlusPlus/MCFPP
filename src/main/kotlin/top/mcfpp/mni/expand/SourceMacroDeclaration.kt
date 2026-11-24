@@ -11,35 +11,46 @@ import java.lang.reflect.Method
 
 /** Bind a source `func ... = Owner.method` declaration without executing provider code. */
 internal object SourceMacroDeclaration {
-    /** False means the JVM target is an ordinary native function. */
     fun bind(syntax: mcfppParser.NativeFuncDeclarationContext, declaration: NativeFunction,
              methods: List<Method>, namespace: Namespace): Boolean {
+        val receiver = syntax.receiverNativeFunctionDeclarationPart()
+        val receiverText = receiver?.type()?.text
         val candidates = methods.filter { it.isAnnotationPresent(MNIMacro::class.java) }
         if (candidates.isEmpty()) return false
         if (declaration.contextParams.isNotEmpty()) {
             LogProcessor.error("Macro '${declaration.identifier}' cannot declare runtime context parameters")
             return true
         }
-        if (declaration.readOnlyParams.isNotEmpty()) {
-            LogProcessor.error("Macro '${declaration.identifier}' does not accept readonly parameters; use Const parameters in the Kotlin implementation")
+        if (receiver == null && declaration.readOnlyParams.isNotEmpty()) {
+            LogProcessor.error("Namespace macro '${declaration.identifier}' does not accept readonly parameters")
             return true
         }
-        if (declaration.normalParams.any { it.hasDefault }) {
+        if (declaration.normalParams.any { it.hasDefault } || declaration.readOnlyParams.any { it.hasDefault }) {
             LogProcessor.error("Macro '${declaration.identifier}' does not accept default arguments")
             return true
         }
+        if (receiver != null && MCFPPType.parseFromContext(receiver.type(), declaration.scope, declaration) == null) {
+            LogProcessor.error("Cannot resolve receiver type '${receiver.type().text}' for macro '${declaration.identifier}'")
+            return true
+        }
+        val genericParameters = declaration.readOnlyParams.map { it.identifier }
         val failures = arrayListOf<String>()
         val matches = candidates.mapNotNull { method ->
             try {
-                MacroSignatureParser.prepare(method, sourceIdentifier = declaration.identifier) ?: return@mapNotNull null
+                val signature = MacroSignatureParser.prepare(method, sourceIdentifier = declaration.identifier,
+                    receiverType = receiverText, genericParameters = genericParameters) ?: return@mapNotNull null
                 val metadata = method.getAnnotation(MNIMacro::class.java)
                 fun type(text: String) = MCFPPType.parseFromString(text, declaration.scope, declaration)
                 if (metadata.normalParams.size != declaration.normalParams.size ||
                     metadata.normalParams.zip(declaration.normalParams).any { (text, parameter) -> type(text)?.typeId != parameter.type.typeId } ||
-                    type(metadata.returnType)?.typeId != declaration.returnType.typeId) return@mapNotNull null
-                requireNotNull(MacroFunctionInfo.from(method)).declaredAs(declaration.identifier,
-                    declaration.normalParams.map { it.identifier }, declaration.document.toSource(),
-                    top.mcfpp.io.MCFPPFile.currFile?.path, syntax.start.line)
+                    type(metadata.returnType)?.typeId != declaration.returnType.typeId ||
+                    signature.genericParameters != genericParameters) return@mapNotNull null
+                if (receiver != null && type(receiverText.orEmpty())?.typeId !=
+                    MCFPPType.parseFromContext(receiver.type(), declaration.scope, declaration)?.typeId) return@mapNotNull null
+                val info = if (receiver == null) MacroFunctionInfo.from(method)
+                    else MacroFunctionInfo.fromMember(method, receiverText.orEmpty(), genericParameters)
+                requireNotNull(info).declaredAs(declaration.identifier, declaration.normalParams.map { it.identifier },
+                    declaration.document.toSource(), top.mcfpp.io.MCFPPFile.currFile?.path, syntax.start.line)
             } catch (failure: MacroSignatureException) {
                 failures.add(failure.message.orEmpty())
                 null
@@ -53,8 +64,8 @@ internal object SourceMacroDeclaration {
         }
         val descriptor = matches.single()
         val duplicate = namespace.macroDeclarations().any { previous ->
-            previous.identifier == descriptor.identifier && previous.parameters.size == descriptor.parameters.size &&
-                previous.parameters.zip(declaration.normalParams).all { (parameter, source) ->
+            previous.identifier == descriptor.identifier && previous.receiverType == descriptor.receiverType &&
+                previous.parameters.size == descriptor.parameters.size && previous.parameters.zip(declaration.normalParams).all { (parameter, source) ->
                     MCFPPType.parseFromString(parameter.type, declaration.scope, declaration)?.typeId == source.type.typeId
                 }
         }

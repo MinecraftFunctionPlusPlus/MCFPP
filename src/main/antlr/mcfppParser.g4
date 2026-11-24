@@ -134,7 +134,7 @@ importDeclaration
     ;
 
 importType
-    :   namespacePath COLON (Identifier nestedClassName* | MULT)
+    :   namespacePath COLON ((Identifier | MAP) nestedClassName* | MULT)
     ;
 
 typealiasDeclaration
@@ -313,7 +313,7 @@ enumMember
 
 
 namespaceID
-    : (namespacePath COLON)? Identifier
+    : (namespacePath COLON)? (Identifier | MAP)
     ;
 
 namespacePath
@@ -326,10 +326,18 @@ namespaceSegment
 
 nativeFuncDeclaration
     :   functionDeclarationPart NL* ASSIGNMENT NL* javaRefer SEMICOLON?
+    |   receiverNativeFunctionDeclarationPart NL* ASSIGNMENT NL* javaRefer SEMICOLON?
+    ;
+
+// Native macros may expose a member receiver while keeping their provider target explicit.
+// The receiver type is separate from functionDeclarationPart so existing declaration visitors
+// retain their generated accessors and namespace declarations keep the same parse tree.
+receiverNativeFunctionDeclarationPart
+    :   FUNCTION NL* type DOT (Identifier | MAP) functionParams (NL* COLON NL* functionReturnType)?
     ;
 
 javaRefer
-    :   (Identifier | CONTEXT) (DOT (Identifier | CONTEXT))*
+    :   (Identifier | CONTEXT | MAP) (DOT (Identifier | CONTEXT | MAP))*
     ;
 
 accessModifier

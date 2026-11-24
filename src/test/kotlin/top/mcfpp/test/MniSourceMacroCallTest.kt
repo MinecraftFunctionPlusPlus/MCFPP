@@ -26,6 +26,7 @@ import top.mcfpp.model.function.FunctionParam
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPListType
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
@@ -51,6 +52,8 @@ class MniSourceMacroCallTest {
     class Entries {
         companion object {
             var hostCalls = 0
+            var lastReceiverType: String? = null
+            val overloadCalls = arrayListOf<String>()
 
             @JvmStatic
             @MNIMacro(normalParams = ["int"], returnType = "int")
@@ -161,6 +164,7 @@ class MniSourceMacroCallTest {
                 context.diagnostics().warning(context.callSite(), "staged source warning")
                 error("source macro host exploded")
             }
+
         }
     }
 
@@ -208,6 +212,8 @@ class MniSourceMacroCallTest {
 
         init {
             Entries.hostCalls = 0
+            Entries.lastReceiverType = null
+            Entries.overloadCalls.clear()
             NativeEntries.effects.clear()
             NativeEntries.warnOnEffect = false
             GlobalScope.localNamespaces[namespace.identifier] = namespace
@@ -462,5 +468,143 @@ class MniSourceMacroCallTest {
         assertEquals(0, Entries.hostCalls)
         assertEquals(listOf(7), NativeEntries.effects)
         assertEquals(0, Project.errorCount)
+    }
+
+    @Test
+    fun receiverGenericMacrosBindReceiverAndInferFromArgumentsAndCallbackResult() = isolated {
+        val listOfInt = MCFPPListType(MCFPPBaseType.Int)
+        val fixture = Fixture("""
+            var folded: int = value0.foldMacro(7, { accumulator, item -> accumulator + item });
+            var mapped: list<int> = value0.map({ item -> item });
+            var mappedResult: string = value0.mapResult({ item -> item.toString() });
+            /scoreboard players set result mcfpp_default ${'$'}{folded}
+        """.trimIndent(), parameters = listOf(listOfInt))
+        MCFPPFile.currFile = fixture.file
+        Project.currNamespace = fixture.namespace.identifier
+        Function.currFunction = fixture.caller
+        fun register(source: String) {
+            val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "member-macro.mcfpp"))))
+            val declaration = parser.nativeFuncDeclaration()
+            assertEquals(0, parser.numberOfSyntaxErrors, source)
+            top.mcfpp.antlr.NativeFunctionDeclarationBinder.bind(declaration)
+        }
+        val owner = "top.mcfpp.test.MniMemberMacroProvider"
+        register("func list<E>.foldMacro<E, A>(initial: A, callback: (A, E) -> A): A = $owner.fold")
+        register("func list<E>.map<E, R>(callback: (E) -> R): list<R> = $owner.map")
+        register("func list<E>.mapResult<E, R>(callback: (E) -> R): R = $owner.mapResult")
+        assertEquals(setOf("foldMacro", "map", "mapResult"), fixture.namespace.macroDeclarations()
+            .filter { it.receiverType != null }.map { it.identifier }.toSet())
+        fixture.compile()
+        assertEquals(0, Project.errorCount)
+        assertEquals(3, Entries.hostCalls)
+        assertEquals("list", Entries.lastReceiverType)
+        val machine = fixture.execute()
+        assertEquals(7, machine.values["result mcfpp_default"])
+        assertTrue(machine.failedScoreOperations.isEmpty(), machine.failedScoreOperations.toString())
+    }
+
+    @Test
+    fun receiverGenericMacroOverloadsResolveFromArguments() = isolated {
+        val fixture = Fixture("""
+            var number: int = value0.choose(4);
+            var stringValue: int = value0.choose("x");
+            var otherReceiver: int = value1.choose(4);
+        """.trimIndent(), parameters = listOf(MCFPPListType(MCFPPBaseType.Int), MCFPPBaseType.String))
+        MCFPPFile.currFile = fixture.file
+        Project.currNamespace = fixture.namespace.identifier
+        Function.currFunction = fixture.caller
+        val owner = "top.mcfpp.test.MniMemberMacroProvider"
+        fun register(source: String) {
+            val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "member-overload.mcfpp"))))
+            val declaration = parser.nativeFuncDeclaration()
+            assertEquals(0, parser.numberOfSyntaxErrors, source)
+            top.mcfpp.antlr.NativeFunctionDeclarationBinder.bind(declaration)
+        }
+        register("func list<E>.choose<E>(input: int): int = $owner.chooseInt")
+        register("func list<E>.choose<E>(input: string): int = $owner.chooseString")
+        register("func string.choose(input: int): int = $owner.chooseInt")
+        assertEquals(setOf("int", "string"), fixture.namespace.macroDeclarations()
+            .filter { it.identifier == "choose" }.map { it.parameters.single().type }.toSet())
+        assertTrue(fixture.namespace.macroDeclarations().filter { it.identifier == "choose" }
+            .all { it.receiverType != null })
+        fixture.compile()
+        assertEquals(listOf("int:list", "string:list", "int:string"), Entries.overloadCalls)
+        assertEquals(0, Project.errorCount)
+    }
+
+    @Test
+    fun receiverGenericMacroImportAliasesBindToTheOriginalMemberMacro() = isolated {
+        val fixture = Fixture("var folded: int = value0.accumulate(7, { accumulator, item -> accumulator + item });",
+            parameters = listOf(MCFPPListType(MCFPPBaseType.Int)))
+        val provider = Namespace("provider")
+        GlobalScope.localNamespaces[provider.identifier] = provider
+        provider.scope.journalFileFields.add(fixture.file.field)
+        provider.declareMniFixtures(Entries::class.java)
+        val owner = "top.mcfpp.test.MniMemberMacroProvider"
+        val declarationParser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(
+            "func list<E>.map<E, A>(initial: A, callback: (A, E) -> A): A = $owner.fold",
+            "member-alias.mcfpp"
+        ))))
+        val providerFile = MCFPPFile(provider)
+        val providerUnit = declarationParser.compilationUnit()
+        Project.trees[providerFile] = providerUnit
+        assertEquals(0, declarationParser.numberOfSyntaxErrors)
+        fixture.file.unsolvedImports[provider.identifier] = "map"
+        fixture.file.resolveImports()
+        assertEquals(0, Project.errorCount)
+        assertTrue(provider.identifier in fixture.file.field.importField)
+        Project.currNamespace = provider.identifier
+        top.mcfpp.antlr.NativeFunctionDeclarationBinder.bind(providerUnit.typeDeclaration(0).declarations().nativeFuncDeclaration())
+        Project.trees.remove(providerFile)
+        val imports = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(
+            "import provider:map as accumulate", "member-alias-import.mcfpp"
+        ))))
+        Project.trees[fixture.file] = imports.compilationUnit()
+        assertEquals(0, imports.numberOfSyntaxErrors)
+        fixture.compile()
+        assertEquals(0, Project.errorCount)
+        assertEquals(1, Entries.hostCalls)
+        assertEquals("list", Entries.lastReceiverType)
+    }
+}
+
+class MniMemberMacroProvider {
+    companion object {
+        @JvmStatic
+        @MNIMacro(normalParams = ["A", "(A, E)->A"], returnType = "A")
+        fun fold(context: MacroContext, receiver: Value<*>, initial: Value<*>, callback: InlineFn<*>): Expr<*> {
+            MniSourceMacroCallTest.Entries.hostCalls++
+            MniSourceMacroCallTest.Entries.lastReceiverType = receiver.type().name()
+            return initial.expr()
+        }
+
+        @JvmStatic
+        @MNIMacro(normalParams = ["(E)->R"], returnType = "list<R>")
+        fun map(context: MacroContext, receiver: Value<*>, callback: InlineFn<*>): Expr<*> {
+            MniSourceMacroCallTest.Entries.hostCalls++
+            return receiver.expr()
+        }
+
+        @JvmStatic
+        @MNIMacro(normalParams = ["(E)->R"], returnType = "R")
+        fun mapResult(context: MacroContext, receiver: Value<*>, callback: InlineFn<*>): Expr<*> {
+            MniSourceMacroCallTest.Entries.hostCalls++
+            MniSourceMacroCallTest.Entries.lastReceiverType = receiver.type().name()
+            return context.quote.expression(context.types().stringType()) { yield(literal("mapped")) }
+        }
+
+        @JvmStatic
+        @MNIMacro(identifier = "choose", normalParams = ["int"], returnType = "int")
+        fun chooseInt(context: MacroContext, receiver: Value<*>, value: Value<IntT>): Expr<IntT> {
+            MniSourceMacroCallTest.Entries.overloadCalls += "int:${receiver.type().name()}"
+            return value.expr()
+        }
+
+        @JvmStatic
+        @MNIMacro(identifier = "choose", normalParams = ["string"], returnType = "int")
+        fun chooseString(context: MacroContext, receiver: Value<*>, value: Value<StringT>): Expr<IntT> {
+            MniSourceMacroCallTest.Entries.overloadCalls += "string:${receiver.type().name()}"
+            return context.quote.expression(context.types().intType()) { yield(literal(9)) }
+        }
     }
 }

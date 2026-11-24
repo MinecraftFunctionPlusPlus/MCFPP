@@ -56,7 +56,10 @@ class Namespace(val identifier: String): Serializable, FieldContainer {
 
     internal fun restoreMacroDeclarations(declarations: Collection<MacroFunctionInfo>) {
         for (declaration in declarations) {
-            val previous = macros.firstOrNull { it.methodDescriptor == declaration.methodDescriptor && it.identifier == declaration.identifier }
+            val previous = macros.firstOrNull {
+                it.methodDescriptor == declaration.methodDescriptor && it.identifier == declaration.identifier &&
+                    it.receiverType == declaration.receiverType && it.genericParameters == declaration.genericParameters
+            }
             if (previous == null) macros.add(declaration)
             else if (previous != declaration) LogProcessor.error("Conflicting macro library descriptors: ${declaration.methodDescriptor}")
         }

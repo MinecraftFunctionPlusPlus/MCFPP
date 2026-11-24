@@ -72,6 +72,7 @@ internal class MacroRegistry(
         }
         val previous = accepted.firstOrNull { entry ->
             entry.identifier == candidate.identifier &&
+                sameType(entry.receiverType, candidate.receiverType) &&
                 entry.parameters.size == candidate.parameters.size &&
                 entry.parameters.zip(candidate.parameters).all { (a, b) -> a.type().sameType(b.type()) }
         }
@@ -96,6 +97,8 @@ internal class MacroRegistry(
         val voidType = resolve("void")
         val parameters = prepared.parameters.map { bindParameter(it, voidType) }
         val result = bindType(prepared.returnType, voidType)
+        val receiver = prepared.receiverType?.let { bindType(it, voidType) }
+        val generics = prepared.genericParameters.associateWith(::resolve)
         val returnsVoid = result.sameType(voidType)
         jvm(
             method.returnType == if (returnsVoid) Block::class.java else Expr::class.java,
@@ -107,15 +110,23 @@ internal class MacroRegistry(
             val key = (it.type() as ImmutableTypeRef<*>).key
             "${key.universe}/${key.id}/${key.revision}"
         }
-        val key = FunctionKey(universe, "${namespace.length}:$namespace:${identifier.length}:$identifier($typeKeys)")
+        val receiverKey = (receiver as? ImmutableTypeRef<*>)?.key?.toString().orEmpty()
+        val key = FunctionKey(universe, "${namespace.length}:$namespace:$receiverKey:${identifier.length}:$identifier($typeKeys)")
         return MacroFunction(
             namespace,
             identifier,
             method,
             ImmutableFunctionRef(key, "$namespace:$identifier", signature, FunctionKind.MACRO),
             returnsVoid,
-            prepared
+            prepared,
+            receiver,
+            generics
         )
+    }
+
+    private fun sameType(left: TypeRef<*>?, right: TypeRef<*>?): Boolean = when {
+        left == null || right == null -> left == null && right == null
+        else -> left.sameType(right)
     }
 
     private fun resolve(text: String): TypeRef<*> {
@@ -161,7 +172,8 @@ internal class MacroRegistry(
 
 /** The single metadata parser, independent of source catalogs, code arenas and provider execution. */
 internal object MacroSignatureParser {
-    fun prepare(method: Method, source: SourceSpan = SourceSpan.unknown(), sourceIdentifier: String? = null): PreparedMacroSignature? {
+    fun prepare(method: Method, source: SourceSpan = SourceSpan.unknown(), sourceIdentifier: String? = null,
+                receiverType: String? = null, genericParameters: List<String> = emptyList()): PreparedMacroSignature? {
         if (method.isBridge || method.isSynthetic) return null
         val metadata = method.getAnnotation(MNIMacro::class.java) ?: return null
         jvm(Modifier.isPublic(method.modifiers) && Modifier.isStatic(method.modifiers), "entry must be public static")
@@ -171,16 +183,18 @@ internal object MacroSignatureParser {
         )
         val declared = metadata.normalParams
         jvm(
-            method.parameterCount == declared.size + 1,
-            "expected MacroContext followed by ${declared.size} parameters, found ${method.parameterCount}"
+            method.parameterCount == declared.size + 1 + if (receiverType == null) 0 else 1,
+            "expected MacroContext, optional receiver, then ${declared.size} parameters; found ${method.parameterCount}"
         )
         jvm(method.parameterTypes.first() == MacroContext::class.java, "first parameter must be exactly MacroContext")
+        if (receiverType != null) jvm(method.parameterTypes[1] == Value::class.java,
+            "member macro receiver must use exactly Value immediately after MacroContext")
         jvm(
             method.returnType == Block::class.java || method.returnType == Expr::class.java,
             "entry must return exactly Block or Expr"
         )
         val modes = declared.indices.map { index ->
-            val wrapper = method.parameterTypes[index + 1]
+            val wrapper = method.parameterTypes[index + 1 + if (receiverType == null) 0 else 1]
             when (wrapper) {
                 Value::class.java -> ParamMode.VALUE
                 Ref::class.java -> ParamMode.REF
@@ -191,7 +205,8 @@ internal object MacroSignatureParser {
             }
         }
         val identifier = sourceIdentifier ?: metadata.identifier.ifEmpty { method.name }
-        requireMetadata(isIdentifier(identifier), "invalid macro identifier '$identifier'")
+        requireMetadata(isIdentifier(identifier) || (receiverType != null && identifier == "map"),
+            "invalid macro identifier '$identifier'")
         val parameters = declared.mapIndexed { index, expression ->
             val mode = modes[index]
             val type = parseType(expression, source)
@@ -199,7 +214,10 @@ internal object MacroSignatureParser {
                 requireMetadata(type is PreparedMacroType.Callback, "INLINE type must be a function signature '(types)->result'")
             PreparedMacroParameter("p$index", mode, type, source)
         }
-        return PreparedMacroSignature(identifier, method, parameters, parseType(metadata.returnType, source), source)
+        val generics = genericParameters.distinct()
+        requireMetadata(generics.size == genericParameters.size && generics.all(::isIdentifier), "invalid or duplicate generic parameter")
+        return PreparedMacroSignature(identifier, method, parameters, parseType(metadata.returnType, source), source,
+            receiverType?.let { parseType(it, source) }, generics)
     }
 
     private fun parseType(text: String, source: SourceSpan): PreparedMacroType {

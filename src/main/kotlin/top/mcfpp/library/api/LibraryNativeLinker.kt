@@ -22,6 +22,16 @@ internal fun ImportedUnit.nativeParameter(owner: DeclarationId, index: Long): MC
         .also { view -> heads[owner]?.function?.scope?.putType(names[index.toInt()], view, true) }
 }
 
+internal fun ImportedUnit.macroParameter(owner: DeclarationId, index: Long): MCFPPGenericParamType {
+    val record = model.declarations.declaration(owner) as? MacroDeclaration ?: error("Macro parameter owner is not D11")
+    val parameter = record.binding.genericParameters.getOrNull(index.toInt())
+        ?: error("Macro generic parameter index is out of bounds")
+    return nativeParameterViews.getOrPut(owner to index) {
+        MCFPPGenericParamType(parameter.name, arrayListOf(),
+            session.identities.parameter(identity, DeclarationReference.Local(owner), ParameterRole.READONLY, index))
+    }
+}
+
 internal fun LibraryStagingIndex.configureNative(managed: ManagedNativeBindings, codecs: PortableAnnotationCodecs, sourceProviders: Map<String, PackageKey?> = emptyMap()) {
     check(state == LibraryImportState.OPEN && units.isEmpty()) { "Configure providers before staging" }
     if (this.codecs !== codecs) this.codecs.close()

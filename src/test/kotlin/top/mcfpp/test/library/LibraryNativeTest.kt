@@ -1,11 +1,15 @@
 package top.mcfpp.test.library
 
 import top.mcfpp.annotations.MNIMacro
+import top.mcfpp.Project
 import top.mcfpp.backend.ReferenceHelperRecipe
 import top.mcfpp.core.lang.ref.ReferenceKind
 import top.mcfpp.core.lang.ref.ReferencePathShape
 import top.mcfpp.core.lang.ref.ReferenceTargetShape
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.io.LibBinReader
 import top.mcfpp.io.info.MacroFunctionInfo
+import top.mcfpp.io.info.MacroLoadingSnapshot
 import top.mcfpp.library.compiler.*
 import top.mcfpp.library.format.*
 import top.mcfpp.library.model.*
@@ -24,26 +28,40 @@ import top.mcfpp.mni.expand.SourceCallbackParameter
 import top.mcfpp.mni.expand.SourceCallbackSignature
 import top.mcfpp.mni.expand.SourceCallbackType
 import top.mcfpp.mni.expand.SourceTypeCatalog
+import top.mcfpp.mni.expand.MacroSourceTypePreparer
+import top.mcfpp.mni.expand.PreparedMacroCatalog
+import top.mcfpp.mni.expand.PreparedNativeDirectory
 import top.mcfpp.model.annotation.Annotation
+import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.type.*
+import java.nio.file.Files
 import kotlin.test.*
 
 class LibraryNativeTest {
     private class Bindings : NativeCaptureBindings {
         val packageKey = PackageKey("fixture:native", "1")
         val generic = MCFPPGenericParamType("T", arrayListOf())
+        val element = MCFPPGenericParamType("E", arrayListOf())
+        val accumulator = MCFPPGenericParamType("A", arrayListOf())
+        val result = MCFPPGenericParamType("R", arrayListOf())
+        val genericTypes = listOf(generic, element, accumulator, result)
         override val identities = object : CanonicalIdentityBindings {
             override fun localDeclaration(reference: DeclarationId) = "fixture.owner".toByteArray()
         }
         override val types = CompilerTypeTableCapture(object : CompilerTypeBindings {
             override fun parameter(id: top.mcfpp.type.TypeId.Opaque): LibraryType.Parameter? =
-                if (id == generic.typeId) LibraryType.Parameter(DeclarationReference.Local(DeclarationId(1)), ParameterRole.READONLY, 0) else null
+                genericTypes.indexOfFirst { it.typeId == id }.takeIf { it >= 0 }
+                    ?.let { LibraryType.Parameter(DeclarationReference.Local(DeclarationId(1)), ParameterRole.READONLY, it.toLong()) }
         })
         override fun sourceProvider(ownerClass: String) = packageKey
         override fun loader(provider: PackageKey?) = LibraryNativeTest::class.java.classLoader
         override fun provider(owner: Class<*>) = packageKey
         override fun sourceType(namespace: String, expression: String): MCFPPType = when (expression) {
-            "int" -> MCFPPBaseType.Int; "void" -> MCFPPPrivateType.Void; else -> error("Missing prepared source type $expression")
+            "int" -> MCFPPBaseType.Int; "void" -> MCFPPPrivateType.Void
+            "T" -> generic; "E" -> element; "A" -> accumulator; "R" -> result
+            "list<E>" -> MCFPPListType(element)
+            else -> error("Missing prepared source type $expression")
         }
     }
 
@@ -66,6 +84,17 @@ class LibraryNativeTest {
         @Suppress("UNUSED_PARAMETER")
         fun mixed(context: MacroContext, input: Value<IntT>, target: Ref<IntT>, literal: Const<IntT>, body: InlineFn<VoidT>): Block =
             error("Metadata linkage must never execute the macro")
+
+        @JvmStatic
+        @MNIMacro(identifier = "memberFold", normalParams = ["A", "(A,E)->A"], returnType = "A")
+        fun memberFold(context: MacroContext, receiver: Value<*>, initial: Value<*>, callback: InlineFn<*>): top.mcfpp.mni.api.Expr<*> =
+            error("Metadata linkage must never execute the member macro")
+
+        @JvmStatic
+        @top.mcfpp.annotations.MNIFunction(normalParams = ["int"], returnType = "int")
+        fun identity(value: top.mcfpp.core.lang.MCInt, result: top.mcfpp.util.ValueWrapper<top.mcfpp.core.lang.MCInt>) {
+            result.set(value)
+        }
 
         @JvmStatic fun primitiveArray(value: Int, values: IntArray): Long = value.toLong() + values.size
         private fun common(name: String, kind: Int) = DeclCommon(DeclarationKey("fixture", emptyList(), kind, name), null,
@@ -114,6 +143,87 @@ class LibraryNativeTest {
         assertEquals(listOf(ParamMode.VALUE, ParamMode.REF, ParamMode.CONST, ParamMode.INLINE), first.parameters.map { it.mode() })
         assertEquals(3, first.parameters.last().inlineSignature()!!.parameters().size)
         assertNotEquals(first.reference.key.universe, second.reference.key.universe)
+    }
+
+    @Test
+    fun receiverGenericMacroPersistsThroughLibraryCodecAndRestoresWithReceiverSlot() {
+        val bindings = Bindings()
+        val method = LibraryNativeTest::class.java.getDeclaredMethod("memberFold", MacroContext::class.java,
+            Value::class.java, Value::class.java, InlineFn::class.java)
+        val descriptor = assertNotNull(MacroFunctionInfo.fromMember(method, "list<E>", listOf("E", "A")))
+            .declaredAs("fold", listOf("initial", "callback"))
+        val captured = NativeDeclarations.captureMacro("fixture", common("fold", 11), descriptor, bindings)
+        val decoded = assertIs<MacroDeclaration>(roundtrip(captured))
+        val receiverType = assertIs<LibraryType.Applied>(bindings.types.snapshot().type(decoded.binding.receiverType!!))
+        assertEquals(1L, assertIs<LibraryType.Parameter>(bindings.types.snapshot().type(receiverType.arguments.single())).index)
+        assertEquals(listOf("E", "A"), decoded.binding.genericParameters.map { it.name })
+        assertEquals(captured, decoded)
+
+        val element = bindings.element
+        val accumulator = bindings.accumulator
+        val callback = SourceCallbackSignature(
+            listOf(SourceCallbackParameter(SourceCallbackType.Declared(accumulator.typeId)),
+                SourceCallbackParameter(SourceCallbackType.Declared(element.typeId))),
+            SourceCallbackType.Declared(accumulator.typeId)
+        )
+        val catalog = SourceTypeCatalog.snapshot(
+            listOf(MCFPPBaseType.Int, MCFPPPrivateType.Void, element, accumulator, MCFPPListType(element)),
+            listOf(callback)
+        )
+        val restoreBindings = object : CompilerTypeBindings {
+            override fun restoreParameter(value: LibraryType.Parameter): MCFPPType =
+                bindings.genericTypes[value.index.toInt()]
+        }
+        val restored = NativeDeclarations.restoreMacro("fixture", decoded,
+            CompilerTypeTableRestore(bindings.types.snapshot(), restoreBindings), catalog, bindings)
+        assertEquals(method, restored.javaMethod)
+        val restoredReceiver = catalog.source(requireNotNull(restored.receiverType))
+        assertEquals(bindings.element.typeId, assertIs<MCFPPListType>(restoredReceiver).generic.single().typeId)
+        assertEquals(listOf("initial", "callback"), restored.parameters.map { it.name() })
+        assertEquals(listOf(ParamMode.VALUE, ParamMode.INLINE), restored.parameters.map { it.mode() })
+        assertEquals("A", restored.reference.returnType().name())
+    }
+
+    @Test
+    fun receiverGenericMacroSurvivesMclibExportAndImport() {
+        val before = CompilationSession.currentState.checkpoint()
+        val root = Files.createTempDirectory("mcfpp-member-macro-library")
+        try {
+            val namespace = "fixture.member"
+            MCFPPStringTest.readFromString("""
+                namespace $namespace
+                func list<E>.memberFold<E, A>(initial: A, callback: (A, E) -> A): A = ${LibraryNativeTest::class.java.name}.memberFold
+                func identity(value: int): int = ${LibraryNativeTest::class.java.name}.identity
+                func main() {}
+            """.trimIndent(), targetPath = root.toString(), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            val binary = root.resolve("bin.mclib")
+            assertTrue(Files.isRegularFile(binary))
+
+            Project.init()
+            Files.newInputStream(binary).use(LibBinReader::readFromStream)
+            val imported = GlobalScope.libNamespaces.getValue(namespace)
+            val native = assertNotNull(PreparedNativeDirectory.current())
+            val names = linkedMapOf<String, MCFPPType>()
+            val sourceTypes = arrayListOf<MCFPPType>()
+            MacroSourceTypePreparer.prepare(imported, names, sourceTypes::add)
+            val snapshot = MacroLoadingSnapshot.prepare(listOf(imported),
+                (listOf(MCFPPBaseType.Int, MCFPPBaseType.String, MCFPPPrivateType.Void) + native.sourceTypes + sourceTypes)
+                    .distinctBy { it.typeId },
+                preparedNamespaceTypeNames = mapOf(namespace to names), report = {}, callbacks = native.callbacks)
+            val catalog = PreparedMacroCatalog(snapshot, native)
+            assertTrue(catalog.diagnostics.isEmpty(), catalog.diagnostics.toString())
+            val restored = catalog.namespaces.getValue(namespace).find("memberFold").single()
+            assertNotNull(restored.receiverType)
+            assertEquals(setOf("E", "A"), restored.genericTypes.keys)
+            assertEquals(listOf("initial", "callback"), restored.parameters.map { it.name() })
+            val receiver = assertIs<MCFPPListType>(snapshot.types.source(restored.receiverType))
+            assertEquals(snapshot.types.source(restored.genericTypes.getValue("E")).typeId,
+                receiver.generic.single().typeId)
+        } finally {
+            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+            before.restore()
+        }
     }
 
     @Test

@@ -36,7 +36,7 @@ internal class MacroExpander(
 ) {
     constructor(environment: SourceProjectionEnvironment) : this(
         environment.session,
-        environment.macros.namespaces.values.flatMap { it.functions },
+        environment.macros.namespaces.values.flatMap { it.functions } + environment.macros.memberFunctions,
         environment.session.environment.configurationKey
     ) {
         projection = environment
@@ -88,9 +88,11 @@ internal class MacroExpander(
                 bound.scope,
                 prelude,
                 bound.arguments,
-                bound.readonlyArguments
+                bound.readonlyArguments,
+                receiver = bound.receiver,
+                receiverSource = bound.receiverSource
             )
-            val host = invokeHost(session, invocation.macro, invocation.arguments, invocation.site)
+            val host = invokeHost(session, invocation.macro, invocation.receiver, invocation.arguments, invocation.site)
             val expanded = tree.expand(session, host)
             finalizeArenaHelpers(session)
             val code = assemble(session, invocation, expanded)
@@ -113,7 +115,8 @@ internal class MacroExpander(
             call.arguments,
             metadata.scopeId,
             expression.source(),
-            metadata.executionContextId
+            metadata.executionContextId,
+            call.receiver
         )
         return expandNested(session, invocation)
     }
@@ -131,7 +134,8 @@ internal class MacroExpander(
         arguments: List<CallArgument>,
         scope: ScopeId,
         site: SourceSpan,
-        context: ExecutionContextId? = null
+        context: ExecutionContextId? = null,
+        receiver: Ref<*>? = null
     ): MacroInvocation {
         val macro = canonical(function, site)
         if (macro.reference.readonlyParameters().isNotEmpty())
@@ -143,6 +147,19 @@ internal class MacroExpander(
         val statements = ArrayList<Stmt>()
         val inputs = ArrayList<MacroInput>()
         val sources = ArrayList<Ref<*>?>()
+        val receiverSource = receiver?.let { reference ->
+            val expected = macro.receiverType ?: fail(session, site, "A namespace macro cannot receive a member receiver")
+            if (!expected.sameType(reference.type()))
+                fail(session, site, "Member macro receiver is ${reference.type().name()}, expected ${expected.name()}")
+            val expression = tree.expand(session, reference.load()) as? Expr<*>
+                ?: fail(session, site, "A member macro receiver cannot be void")
+            val local = session.arena.local(metadata(context), expected, "macroReceiver")
+            statements += session.arena.stmt(metadata(context), StmtNode.LocalDecl(local, expression))
+            local
+        }
+        if ((macro.receiverType != null) != (receiverSource != null))
+            fail(session, site, "Member macro receiver is missing or unexpected")
+        val receiverInput = receiverSource?.let { session.arena.value(it.load()) }
         arguments.forEachIndexed { index, argument ->
             val parameter = macro.parameters[index]
             if (argument.mode() != parameter.mode())
@@ -260,7 +277,7 @@ internal class MacroExpander(
             }
         }
         val prelude = session.arena.block(metadata(context), statements)
-        return MacroInvocation(macro, site, scope, prelude, inputs, emptyList(), sources)
+        return MacroInvocation(macro, site, scope, prelude, inputs, emptyList(), sources, receiverInput, receiverSource)
     }
 
     private fun expandNested(parent: ExpansionSession, invocation: MacroInvocation): Code {
@@ -354,7 +371,11 @@ internal class MacroExpander(
                     }
                 }
             }
-            val host = invokeHost(child, invocation.macro, arguments, source)
+            val receiver = invocation.receiver?.let {
+                val origin = invocation.receiverSource ?: fail(parent, source, "Member macro receiver lost its captured value")
+                child.arena.value(alias(origin, writable = false).load())
+            }
+            val host = invokeHost(child, invocation.macro, receiver, arguments, source)
             val expanded = tree.expand(child, host)
             finalizeArenaHelpers(child)
             child.stage(expanded)
@@ -373,12 +394,19 @@ internal class MacroExpander(
     private fun invokeHost(
         session: ExpansionSession,
         macro: MacroFunction,
+        receiver: Value<*>?,
         arguments: List<MacroInput>,
         site: SourceSpan
     ): Code {
-        val values = arrayOfNulls<Any>(arguments.size + 1)
+        if ((macro.receiverType != null) != (receiver != null))
+            fail(session, site, "Macro receiver does not match the prepared signature")
+        if (receiver != null && !macro.receiverType!!.sameType(receiver.type()))
+            fail(session, site, "Member macro receiver type changed before provider invocation")
+        val values = arrayOfNulls<Any>(arguments.size + 1 + if (receiver == null) 0 else 1)
         values[0] = session.context()
-        arguments.forEachIndexed { index, argument -> values[index + 1] = argument }
+        receiver?.let { values[1] = it }
+        val offset = if (receiver == null) 1 else 2
+        arguments.forEachIndexed { index, argument -> values[index + offset] = argument }
         val result = try {
             macro.javaMethod.invoke(null, *values)
         } catch (failure: InvocationTargetException) {

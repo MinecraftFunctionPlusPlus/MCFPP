@@ -93,7 +93,11 @@ class PreparedNativeDirectory private constructor(
                 is MacroType.Source -> local.add(type.type)
                 is MacroType.Callback -> { type.parameters.forEach { collect(it.type) }; collect(type.result) }
             } }
-            unit.declarations.declarations.filterIsInstance<MacroDeclaration>().forEach { macro -> macro.binding.parameters.forEach { collect(it.type) }; collect(macro.binding.result) }
+            unit.declarations.declarations.filterIsInstance<MacroDeclaration>().forEach { macro ->
+                macro.binding.receiverType?.let(local::add)
+                macro.binding.genericParameters.forEach { local.add(it.type) }
+                macro.binding.parameters.forEach { collect(it.type) }; collect(macro.binding.result)
+            }
             unit.declarations.declarations.filterIsInstance<FunctionDeclaration>().filter { it.native != null }.forEach {
                 it.receiver?.let(local::add); it.result?.let(local::add); it.native?.caller?.let(local::add)
             }
@@ -157,7 +161,8 @@ class PreparedNativeDirectory private constructor(
 
     internal fun hasMacro(namespace: String, identifier: String): Boolean {
         requireOpen()
-        return macros.any { (unit, macro) -> unit.declarations.environment(macro.common.environment).namespace == namespace && macro.binding.sourceName == identifier }
+        return macros.any { (unit, macro) -> unit.declarations.environment(macro.common.environment).namespace == namespace &&
+            macro.binding.receiverType == null && macro.binding.sourceName == identifier }
     }
 
     internal fun bindMacros(catalog: SourceTypeCatalog): Map<String, List<MacroFunction>> {
@@ -218,10 +223,12 @@ class PreparedNativeDirectory private constructor(
 }
 
 /** All macros in this view share the exact source catalog and canonical references of one round. */
-internal class PreparedMacroCatalog(snapshot: MacroLoadingSnapshot, private val directory: PreparedNativeDirectory? = null) {
+internal class PreparedMacroCatalog(snapshot: MacroLoadingSnapshot, private val directory: PreparedNativeDirectory? = null,
+                                    memberFunctions: List<MacroFunction> = emptyList()) {
     val sourceSnapshot = snapshot
     val types = snapshot.types
     val diagnostics = snapshot.diagnostics
+    val memberFunctions: List<MacroFunction> = immutableList(memberFunctions)
     val namespaces: Map<String, NamespaceMacroSnapshot>
     init {
         val imported = directory?.bindMacros(types).orEmpty()
@@ -230,7 +237,7 @@ internal class PreparedMacroCatalog(snapshot: MacroLoadingSnapshot, private val 
             val previous = hashMapOf<String, MutableList<MacroFunction>>()
             functions.forEach { function ->
                 require(previous[function.identifier].orEmpty().none { other ->
-                    other.parameters.size == function.parameters.size && other.parameters.zip(function.parameters).all { (a, b) -> a.type().sameType(b.type()) }
+                    sameMacroSignature(other, function)
                 }) { "Duplicate prepared macro signature: ${function.qualifiedName}" }
                 previous.getOrPut(function.identifier) { arrayListOf() }.add(function)
             }
@@ -238,4 +245,11 @@ internal class PreparedMacroCatalog(snapshot: MacroLoadingSnapshot, private val 
         })
     }
     fun requireCurrent() { directory?.requireOpen() }
+
+    private fun sameMacroSignature(left: MacroFunction, right: MacroFunction): Boolean =
+        (left.receiverType == null) == (right.receiverType == null) &&
+            (left.receiverType == null || left.receiverType!!.sameType(right.receiverType!!)) &&
+            left.parameters.size == right.parameters.size && left.parameters.zip(right.parameters).all { (a, b) ->
+                a.type().sameType(b.type())
+            }
 }

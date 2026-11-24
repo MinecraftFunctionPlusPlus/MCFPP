@@ -37,7 +37,9 @@ interface NativeCaptureBindings : ManagedNativeBindings {
 object NativeDeclarations {
     fun captureMacro(namespace: String, common: DeclCommon, descriptor: MacroFunctionInfo, bindings: NativeCaptureBindings): MacroDeclaration {
         val provider = bindings.sourceProvider(descriptor.providerClass)
-        val native = NativeBinding(provider, descriptor.providerClass, descriptor.methodName, descriptor.parameterClasses, descriptor.returnClass)
+        val receiverType = descriptor.receiverType?.let { bindings.types.type(bindings.sourceType(namespace, it)) }
+        val native = NativeBinding(provider, descriptor.providerClass, descriptor.methodName, descriptor.parameterClasses,
+            descriptor.returnClass, caller = receiverType)
         val method = resolveMethod(native, bindings)
         require(descriptor.method(bindings.loader(provider)) == method) { "The source macro descriptor changed before capture" }
         val prepared = descriptor.prepare(method)
@@ -47,9 +49,12 @@ object NativeDeclarations {
                 MacroParameter(it.name, mode(it.mode), type(it.type))
             }, type(value.signature.returnType))
         }
+        val genericParameters = prepared.genericParameters.map { name ->
+            MacroTypeParameter(name, bindings.types.type(bindings.sourceType(namespace, name)))
+        }
         return MacroDeclaration(common, MacroBinding(native, prepared.identifier, prepared.parameters.map {
             MacroParameter(it.name, mode(it.mode), type(it.type))
-        }, type(prepared.returnType)))
+        }, type(prepared.returnType), receiverType, genericParameters))
     }
 
     /** The prepared source catalog is rebuilt after all library types are present. No imported type text is parsed. */
@@ -57,19 +62,25 @@ object NativeDeclarations {
                               catalog: SourceTypeCatalog, bindings: ManagedNativeBindings): MacroFunction {
         val value = declaration.binding
         val method = resolveMethod(value.native, bindings)
-        require(value.native.caller == null) { "Namespace macros cannot carry a native receiver" }
-        require(method.parameterTypes.size == value.parameters.size + 1 && method.parameterTypes.firstOrNull() == MacroContext::class.java)
+        val receiver = value.receiverType
+        require(value.native.caller == receiver && (receiver != null || value.genericParameters.isEmpty()))
+        val offset = if (receiver == null) 1 else 2
+        require(method.parameterTypes.size == value.parameters.size + offset && method.parameterTypes.firstOrNull() == MacroContext::class.java)
+        if (receiver != null) require(method.parameterTypes[1] == Value::class.java) { "Member macro receiver wrapper must be Value" }
         value.parameters.forEachIndexed { index, parameter ->
             val expected = when (parameter.mode) {
                 MacroParameterMode.VALUE -> Value::class.java; MacroParameterMode.REF -> Ref::class.java
                 MacroParameterMode.CONST -> Const::class.java; MacroParameterMode.INLINE -> InlineFn::class.java
             }
-            require(method.parameterTypes[index + 1] == expected) { "Macro parameter wrapper does not match its saved mode" }
+            require(method.parameterTypes[index + offset] == expected) { "Macro parameter wrapper does not match its saved mode" }
         }
         val aliases = linkedMapOf<String, MniTypeRef<*>>()
         val void = requireNotNull(catalog.resolve("void"))
         aliases["void"] = void
         val source = SourceSpan.unknown()
+        value.genericParameters.forEach { generic -> aliases[generic.name] = catalog.ref(types.type(generic.type)) }
+        val preparedReceiver = receiver?.let { PreparedMacroType.Source("library-receiver:${it.value}", source) }
+        receiver?.let { aliases["library-receiver:${it.value}"] = catalog.ref(types.type(it)) }
         fun type(value: MacroType): PreparedMacroType = when (value) {
             is MacroType.Source -> {
                 val alias = "library-type:${value.type.value}"
@@ -82,7 +93,7 @@ object NativeDeclarations {
         }
         val prepared = PreparedMacroSignature(value.sourceName, method, value.parameters.map {
             PreparedMacroParameter(it.name, mode(it.mode), type(it.type), source)
-        }, type(value.result), source)
+        }, type(value.result), source, preparedReceiver, value.genericParameters.map { it.name })
         val failures = mutableListOf<String>()
         val registry = MacroRegistry(namespace, (void as ImmutableTypeRef<*>).key.universe, object : MacroTypeResolver {
             override fun resolve(typeName: String) = aliases[typeName]

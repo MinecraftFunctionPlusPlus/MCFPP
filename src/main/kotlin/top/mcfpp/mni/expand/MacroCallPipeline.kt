@@ -61,7 +61,7 @@ internal object MacroCallPipeline {
         return namespaces.any { owner ->
             PreparedNativeDirectory.current()?.hasMacro(owner.identifier, identifier) == true ||
             owner.macroDeclarations().any { descriptor ->
-                descriptor.identifier.ifEmpty { descriptor.methodName } == identifier
+                descriptor.receiverType == null && descriptor.identifier.ifEmpty { descriptor.methodName } == identifier
             }
         }
     }
@@ -149,6 +149,48 @@ internal object MacroCallPipeline {
             reject(failure.preparation)
         } catch (failure: Throwable) {
             unexpected(syntax, caller, failure)
+        }
+    }
+
+    /** Intercept a receiver macro before the eager visitor evaluates its ordinary arguments. */
+    fun visitMemberCall(call: P.FunctionCallContext, receiver: top.mcfpp.type.MCFPPType,
+                        caller: Function = Function.currFunction): Var<*>? {
+        val variable = call.parent as? P.VarContext ?: return null
+        val selector = variable.parent as? P.SelectorContext ?: return null
+        val syntax = selector.parent as? P.VarWithSelectorContext ?: return null
+        if (syntax.selector().lastOrNull() !== selector || call.namespaceID().namespacePath() != null) return null
+        val name = call.namespaceID().text
+        val visible = visibleNamespaces(caller)
+        if (visible.none { namespace -> namespace.macroDeclarations().any { macro ->
+                val identifier = macro.identifier.ifEmpty { macro.methodName }
+                macro.receiverType != null &&
+                    (identifier == name || MemberMacroBinder.importedAlias(caller, namespace.identifier, identifier, name)) &&
+                    MemberMacroBinder.receiverMatches(receiver, namespace, macro)
+            } }) return null
+        if (call.arguments().normalArgs().callArgumentList()?.callArgument()?.any { it.ASSIGNMENT() != null } == true) {
+            LogProcessor.error("Macros cannot receive runtime context arguments")
+            return UnknownVar("macro_context_argument").apply { isError = true }
+        }
+        val budget = try { Project.macroExpansionBudget() } catch (failure: Throwable) { return unexpected(call, caller, failure) }
+        val journal = try { CompilationSession.currentState.checkpoint() } catch (failure: Throwable) {
+            return unexpected(call, caller, failure)
+        }
+        var result: Var<*>? = null
+        return try {
+            journal.commitCumulative { enclosing ->
+                prepareCaptures(call, caller)
+                when (val preparation = CompilerBindingEnvironment.prepareMemberCall(syntax, caller)) {
+                    is CompilerCallPreparationResult.Rejected -> throw RejectedCall(preparation)
+                    is CompilerCallPreparationResult.Ready -> if (
+                        (preparation.call.target.function as? ImmutableFunctionRef<*>)?.kind == FunctionKind.MACRO
+                    ) result = expand(preparation, caller, budget, enclosing)
+                }
+            }
+            result
+        } catch (failure: RejectedCall) {
+            reject(failure.preparation)
+        } catch (failure: Throwable) {
+            unexpected(call, caller, failure)
         }
     }
 

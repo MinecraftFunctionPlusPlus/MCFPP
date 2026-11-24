@@ -336,9 +336,16 @@ internal fun ImportedUnit.finishBodies() {
     model.declarations.declarations.forEachIndexed { index, record ->
         val value: Any? = when (record) {
             is AnnotationProviderDeclaration -> NativeDeclarations.restoreAnnotationProvider(record.binding, session.managed)
-            is MacroDeclaration -> requireNotNull(top.mcfpp.io.info.MacroFunctionInfo.from(requireNotNull(session.nativeDirectory).nativeMethod(nativeUnit, record.binding.native)))
-                .declaredAs(record.binding.sourceName, record.binding.parameters.map { it.name },
-                    model.debug?.documents?.firstOrNull { it.declaration.value == index + 1L }?.text.orEmpty())
+            is MacroDeclaration -> {
+                val method = requireNotNull(session.nativeDirectory).nativeMethod(nativeUnit, record.binding.native)
+                val receiver = record.binding.receiverType?.let { types.type(it).typeName }
+                val descriptor = if (receiver == null) top.mcfpp.io.info.MacroFunctionInfo.from(method)
+                    else top.mcfpp.io.info.MacroFunctionInfo.fromMember(method, receiver,
+                        record.binding.genericParameters.map { it.name })
+                requireNotNull(descriptor).declaredAs(record.binding.sourceName, record.binding.parameters.map { it.name },
+                    model.debug?.documents?.firstOrNull { it.declaration.value == index + 1L }?.text.orEmpty(),
+                    receiverType = receiver, genericParameters = record.binding.genericParameters.map { it.name })
+            }
             is ReferenceHelperDeclaration -> NativeDeclarations.restoreReference(record, types)
             else -> null
         }

@@ -8,7 +8,15 @@ sealed interface MacroType {
     data class Callback(val parameters: List<MacroParameter>, val result: MacroType) : MacroType
 }
 data class MacroParameter(val name: String, val mode: MacroParameterMode, val type: MacroType)
-data class MacroBinding(val native: NativeBinding, val sourceName: String, val parameters: List<MacroParameter>, val result: MacroType)
+data class MacroTypeParameter(val name: String, val type: TypeRef)
+data class MacroBinding(
+    val native: NativeBinding,
+    val sourceName: String,
+    val parameters: List<MacroParameter>,
+    val result: MacroType,
+    val receiverType: TypeRef? = native.caller,
+    val genericParameters: List<MacroTypeParameter> = emptyList()
+)
 data class MacroDeclaration(override val common: DeclCommon, val binding: MacroBinding) : LibraryDeclaration {
     override val tag: Int get() = 11
 }

@@ -27,11 +27,15 @@ class MacroFunctionInfo @JvmOverloads constructor(
     val documentation: String = "",
     val sourceFile: String? = null,
     val sourceLine: Int = 0,
+    val receiverType: String? = null,
+    genericParameters: List<String> = emptyList(),
 ) : Serializable {
     private val jvmParameters = ArrayList(parameterClasses)
     private val sourceParameters = ArrayList(parameters)
+    private val sourceGenericParameters = ArrayList(genericParameters)
     val parameterClasses: List<String> get() = Collections.unmodifiableList(jvmParameters)
     val parameters: List<MacroParameterInfo> get() = Collections.unmodifiableList(sourceParameters)
+    val genericParameters: List<String> get() = Collections.unmodifiableList(sourceGenericParameters)
 
     /** Stable across catalog versions; never use a projected FunctionKey as a library identity. */
     val methodDescriptor: String get() = "$providerClass#$methodName(${jvmParameters.joinToString(",")}):$returnClass"
@@ -51,28 +55,33 @@ class MacroFunctionInfo @JvmOverloads constructor(
         val parameterTypes = jvmParameters.map { primitives[it] ?: Class.forName(it, false, loader) }.toTypedArray()
         val method = owner.getDeclaredMethod(methodName, *parameterTypes)
         require(method.returnType.name == returnClass) { "JVM return descriptor changed" }
-        val current = from(method)
+        val current = if (receiverType == null) from(method) else fromMember(method, receiverType, genericParameters)
         require(current != null && current.parameters.map { it.type to it.mode } == parameters.map { it.type to it.mode } &&
-            current.sourceReturnType == sourceReturnType) { "MNIMacro metadata changed since the library was built; recompile the library" }
+            current.sourceReturnType == sourceReturnType && current.receiverType == receiverType &&
+            current.genericParameters == genericParameters) { "MNIMacro metadata changed since the library was built; recompile the library" }
         return method
     }
 
     /** Preserve source declaration names while validating the implementation's JVM/annotation protocol. */
     internal fun prepare(method: Method): PreparedMacroSignature {
-        val implementation = requireNotNull(MacroSignatureParser.prepare(method, sourceIdentifier = identifier.ifEmpty { methodName })) {
+        val implementation = requireNotNull(MacroSignatureParser.prepare(method,
+            sourceIdentifier = identifier.ifEmpty { methodName }, receiverType = receiverType,
+            genericParameters = genericParameters)) {
             "Method has no MNIMacro declaration"
         }
         return PreparedMacroSignature(identifier.ifEmpty { methodName }, method,
             implementation.parameters.zip(parameters).map { (prepared, declared) -> prepared.copy(name = declared.name) },
-            implementation.returnType, implementation.source)
+            implementation.returnType, implementation.source, implementation.receiverType, implementation.genericParameters)
     }
 
     internal fun declaredAs(name: String, parameterNames: List<String>, documentation: String = this.documentation,
-                            sourceFile: String? = this.sourceFile, sourceLine: Int = this.sourceLine): MacroFunctionInfo {
+                            sourceFile: String? = this.sourceFile, sourceLine: Int = this.sourceLine,
+                            receiverType: String? = this.receiverType,
+                            genericParameters: List<String> = this.genericParameters): MacroFunctionInfo {
         require(parameterNames.size == parameters.size)
         return MacroFunctionInfo(providerClass, methodName, parameterClasses, returnClass, name,
             parameters.zip(parameterNames).map { (parameter, identifier) -> parameter.copy(name = identifier) }, sourceReturnType,
-            documentation, sourceFile, sourceLine)
+            documentation, sourceFile, sourceLine, receiverType, genericParameters)
     }
 
     override fun equals(other: Any?): Boolean = other is MacroFunctionInfo &&
@@ -82,7 +91,7 @@ class MacroFunctionInfo @JvmOverloads constructor(
         returnClass == other.returnClass &&
         identifier == other.identifier &&
         sourceParameters == other.sourceParameters &&
-        sourceReturnType == other.sourceReturnType
+        sourceReturnType == other.sourceReturnType && receiverType == other.receiverType && genericParameters == other.genericParameters
 
     override fun hashCode(): Int = listOf(
         providerClass,
@@ -91,7 +100,9 @@ class MacroFunctionInfo @JvmOverloads constructor(
         returnClass,
         identifier,
         sourceParameters,
-        sourceReturnType
+        sourceReturnType,
+        receiverType,
+        genericParameters
     ).hashCode()
 
     companion object {
@@ -114,6 +125,26 @@ class MacroFunctionInfo @JvmOverloads constructor(
                     MacroParameterInfo("p$index", type, mode)
                 },
                 annotation.returnType
+            )
+        }
+
+        fun fromMember(method: Method, receiverType: String, genericParameters: List<String>): MacroFunctionInfo? {
+            if (method.isBridge || method.isSynthetic || !method.isAnnotationPresent(MNIMacro::class.java)) return null
+            val annotation = method.getAnnotation(MNIMacro::class.java)
+            if (method.parameterTypes.getOrNull(1) != Value::class.java || method.parameterCount != annotation.normalParams.size + 2)
+                return null
+            return MacroFunctionInfo(
+                method.declaringClass.name, method.name, method.parameterTypes.map { it.name }, method.returnType.name,
+                annotation.identifier,
+                annotation.normalParams.mapIndexed { index, type ->
+                    val mode = when (method.parameterTypes.getOrNull(index + 2)) {
+                        Ref::class.java -> ParamMode.REF
+                        Const::class.java -> ParamMode.CONST
+                        InlineFn::class.java -> ParamMode.INLINE
+                        else -> ParamMode.VALUE
+                    }
+                    MacroParameterInfo("p$index", type, mode)
+                }, annotation.returnType, receiverType = receiverType, genericParameters = genericParameters
             )
         }
     }
@@ -299,7 +330,7 @@ internal class MacroLoadingSnapshot private constructor(
                 val accepted = arrayListOf<MacroFunction>()
                 for ((descriptor, signature) in prepared.getValue(namespace.identifier)) {
                     val function = registry.register(signature) ?: continue
-                    val ordinary = namespace.scope.functions[function.identifier].orEmpty().firstOrNull { candidate ->
+                    val ordinary = if (function.receiverType != null) null else namespace.scope.functions[function.identifier].orEmpty().firstOrNull { candidate ->
                         val readonly = (candidate as? Generic<*>)?.readOnlyParams
                             ?: (candidate as? NativeFunction)?.readOnlyParams.orEmpty()
                         // Namespace macros have no readonly parameters; readonly arity is part of a source signature.

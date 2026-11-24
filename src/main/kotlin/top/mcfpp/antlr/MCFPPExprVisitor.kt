@@ -659,7 +659,6 @@ class MCFPPExprVisitor(
         visitPropertyOperator(ctx.propertyOperator())
     }
 
-    //字段操作器
     override fun visitPropertyOperator(ctx: mcfppParser.PropertyOperatorContext): Var<*> = withCompilationContext(ctx) {
         val re = visitPrimary(ctx.primary())
         for (operator in ctx.propertyOperatorExpression()){
@@ -680,6 +679,10 @@ class MCFPPExprVisitor(
             return@withCompilationContext UnknownVar("legacy_reference").apply { isError = true }
         }
         if (currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
+        if (superSelector == null) ctx.`var`()?.functionCall()?.let { MacroCallPipeline.visitMemberCall(it, currSelector!!.type) }?.let {
+            currSelector = it
+            return@withCompilationContext it
+        }
         top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(ctx)?.let { read ->
             currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.tryRead(selectedReference(currSelector!!), read, processVarCache)
             return@withCompilationContext currSelector!!
@@ -711,7 +714,6 @@ class MCFPPExprVisitor(
             LogProcessor.error("Member function '$keyword' requires a function-value call binding, which is not executable yet")
             return@withCompilationContext UnknownVar("member_${ctx.start.tokenIndex}").apply { isError = true }
         }
-        //进入visitVar，currSelector作为成员选择的上下文
         currSelector = try { visitVar(variable) } finally { superSelector = null }
         return@withCompilationContext currSelector!!
     }
@@ -857,8 +859,6 @@ class MCFPPExprVisitor(
             if (callable != null) return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(
                 ctx.namespaceID().text, ctx.arguments(), null, processVarCache)
         }
-        // Namespace macros must be intercepted before spills, comments or any argument is visited.
-        // A member/static/super call can never select a namespace macro, so those keep the old path.
         if (currSelector == null && superSelector == null && boundCandidates == null) {
             val macro = MacroCallPipeline.visitFunctionCall(ctx, Function.currFunction)
             if (macro != null) return@withCompilationContext macro

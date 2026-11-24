@@ -19,7 +19,9 @@ internal class MacroInvocation(
     val prelude: Block,
     arguments: List<MacroInput>,
     readonlyArguments: List<TypedConstant> = emptyList(),
-    sources: List<Ref<*>?> = emptyList()
+    sources: List<Ref<*>?> = emptyList(),
+    val receiver: Value<*>? = null,
+    val receiverSource: Ref<*>? = null
 ) {
     val arguments: List<MacroInput> = immutableList(arguments)
     val readonlyArguments: List<TypedConstant> = immutableList(readonlyArguments)
@@ -31,6 +33,9 @@ internal class MacroInvocation(
         }
         require(this.readonlyArguments.size == macro.reference.readonlyParameters().size) {
             "Macro invocation readonly count differs from its prepared signature"
+        }
+        require((macro.receiverType != null) == (receiver != null && receiverSource != null)) {
+            "Macro invocation receiver does not match its prepared signature"
         }
         require(argumentSources.isEmpty() || argumentSources.size == this.arguments.size) {
             "Macro invocation source aliases must line up with its arguments"

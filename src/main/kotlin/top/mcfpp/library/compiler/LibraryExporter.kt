@@ -142,7 +142,9 @@ internal class ExportNodeRemapper(private val canonical: CanonicalLibraryTables,
             is EnumMemberDeclaration -> value.copy(common = common, data = constant(value.data))
             is TypeAliasDeclaration -> value.copy(common = common, target = type(value.target), declaredTarget = value.declaredTarget?.let(::n))
             is MacroDeclaration -> value.copy(common = common, binding = value.binding.copy(native = native(value.binding.native),
-                parameters = value.binding.parameters.map { it.copy(type = macro(it.type)) }, result = macro(value.binding.result)))
+                parameters = value.binding.parameters.map { it.copy(type = macro(it.type)) }, result = macro(value.binding.result),
+                receiverType = value.binding.receiverType?.let(::type),
+                genericParameters = value.binding.genericParameters.map { it.copy(type = type(it.type)) }))
             is ReferenceHelperDeclaration -> value.copy(common = common, recipe = value.recipe.copy(operandTypes = value.recipe.operandTypes.map(::type),
                 target = (value.recipe.target as? LibraryReferenceTarget.Selector)?.let { it.copy(filters = it.filters.map { filter -> filter.copy(type = type(filter.type)) }) } ?: value.recipe.target))
             is AnnotationProviderDeclaration -> value.copy(common = common)

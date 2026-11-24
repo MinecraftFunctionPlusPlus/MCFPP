@@ -92,6 +92,10 @@ internal class ImportedUnit(
             val (unit, owner) = session.resolve(this@ImportedUnit, value.owner)
             if (value.role == ParameterRole.NATIVE_TYPE) return unit.nativeParameter(owner, value.index)
             val record = unit.model.declarations.declaration(owner)
+            if (record is MacroDeclaration) {
+                require(value.role == ParameterRole.READONLY)
+                return unit.macroParameter(owner, value.index)
+            }
             val parameters = when (record) { is FunctionDeclaration -> if (value.role == ParameterRole.LAMBDA_TYPE) record.normal else record.readonly; is CompoundDeclaration -> record.readonly; else -> error("Parameter owner is not generic") }
             return unit.parameterViews.getValue(parameters[value.index.toInt()])
         }

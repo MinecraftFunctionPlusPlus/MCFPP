@@ -72,6 +72,10 @@ internal fun ImportedUnit.resolveType(reference: TypeRef, frame: Function?, fact
         val (unit, owner) = session.resolve(this, type.owner)
         if (type.role == ParameterRole.NATIVE_TYPE) return unit.nativeParameter(owner, type.index)
         val ownerRecord = unit.model.declarations.declaration(owner)
+        if (ownerRecord is MacroDeclaration) {
+            require(type.role == ParameterRole.READONLY)
+            return unit.macroParameter(owner, type.index)
+        }
         val ids = when (ownerRecord) { is FunctionDeclaration -> if (type.role == ParameterRole.LAMBDA_TYPE) ownerRecord.normal else ownerRecord.readonly; is CompoundDeclaration -> ownerRecord.readonly; else -> error("Invalid parameter owner") }
         val id = ids[type.index.toInt()]
         val lambdaType = if (type.role == ParameterRole.LAMBDA_TYPE && unit === this && frame != null && frame.bodyHandle?.repository === session.repository &&

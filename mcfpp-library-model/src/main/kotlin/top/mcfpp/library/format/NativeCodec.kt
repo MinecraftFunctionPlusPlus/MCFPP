@@ -13,6 +13,7 @@ object NativeCodec : DeclarationPayloadHandler {
             is MacroDeclaration -> declaration.binding.let { binding ->
                 add(binding.native.ownerClass); add(binding.native.method); addAll(binding.native.jvmParameters); add(binding.native.jvmResult)
                 add(binding.sourceName); binding.parameters.forEach { add(it.name); macro(it.type) }; macro(binding.result)
+                binding.genericParameters.forEach { add(it.name) }
             }
             is ReferenceHelperDeclaration -> declaration.recipe.let { recipe ->
                 add(recipe.namespace); add(recipe.name)
@@ -28,6 +29,15 @@ object NativeCodec : DeclarationPayloadHandler {
             is MacroDeclaration -> declaration.binding.let { binding ->
                 FunctionCodec.writeNative(this, binding.native, strings); u32(strings.reference(binding.sourceName))
                 list(binding.parameters) { writeParameter(this, it, strings) }; writeType(this, binding.result, strings)
+                if (binding.receiverType != null || binding.genericParameters.isNotEmpty()) {
+                    require(binding.receiverType != null) {
+                        "Generic macro metadata requires a receiver"
+                    }
+                    require(binding.native.caller == binding.receiverType) { "Macro receiver must match its native caller" }
+                    u8(1); u32(binding.receiverType.value); list(binding.genericParameters) {
+                        u32(strings.reference(it.name)); u32(it.type.value)
+                    }
+                }
             }
             is ReferenceHelperDeclaration -> declaration.recipe.let { recipe ->
                 u32(strings.reference(recipe.namespace)); u32(strings.reference(recipe.name)); u8(recipe.kind.wireValue)
@@ -56,8 +66,19 @@ object NativeCodec : DeclarationPayloadHandler {
 
     override fun readPayload(reader: LibraryBinaryReader, tag: Int, common: DeclCommon, strings: LibraryStrings): LibraryDeclaration = checked(reader) { with(reader) {
         when (tag) {
-            11 -> MacroDeclaration(common, MacroBinding(FunctionCodec.readNative(this, strings), strings.value(u32()),
-                list { readParameter(this, strings) }, readType(this, strings)))
+            11 -> {
+                val native = FunctionCodec.readNative(this, strings)
+                val sourceName = strings.value(u32())
+                val parameters = list { readParameter(this, strings) }
+                val result = readType(this, strings)
+                val extension = if (remaining == 0) null else {
+                    val tag = u8()
+                    if (tag != 1) fail("Unknown macro binding extension $tag", LibraryFormatCode.UNSUPPORTED)
+                    TypeRef(u32()) to list { MacroTypeParameter(strings.value(u32()), TypeRef(u32())) }
+                }
+                MacroDeclaration(common, MacroBinding(native, sourceName, parameters, result,
+                    extension?.first ?: native.caller, extension?.second.orEmpty()))
+            }
             12 -> {
                 val namespace = strings.value(u32()); val name = strings.value(u32())
                 val kind = enumValue(u8(), LibraryReferenceKind.entries, { it.wireValue }, this)
@@ -114,6 +135,12 @@ object NativeCodec : DeclarationPayloadHandler {
         when (declaration) {
             is MacroDeclaration -> declaration.binding.let { binding ->
                 require(identifier.matches(binding.sourceName)); parameters(binding.parameters)
+                require(binding.genericParameters.map { it.name }.distinct().size == binding.genericParameters.size &&
+                    binding.genericParameters.all { identifier.matches(it.name) })
+                require(binding.receiverType != null || binding.genericParameters.isEmpty())
+                require(binding.receiverType == binding.native.caller)
+                binding.receiverType?.let(context::type)
+                binding.genericParameters.forEach { context.type(it.type) }
                 binding.native.caller?.let { context.type(it) }; binding.parameters.forEach { type(it.type) }; type(binding.result)
             }
             is ReferenceHelperDeclaration -> declaration.recipe.let { recipe ->

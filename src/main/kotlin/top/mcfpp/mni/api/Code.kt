@@ -141,7 +141,7 @@ internal sealed interface ExprNode : CodeNode {
         val arguments: List<CallArgument> = immutableList(arguments)
         val readonlyArguments: List<TypedConstant> = immutableList(readonlyArguments)
     }
-    class MacroCall(val function: FunctionRef<*>, arguments: List<CallArgument>) : ExprNode {
+    class MacroCall(val function: FunctionRef<*>, arguments: List<CallArgument>, val receiver: Ref<*>? = null) : ExprNode {
         val arguments: List<CallArgument> = immutableList(arguments)
     }
     data class ExprBlock(val block: Block, val resultType: TypeRef<*>, val region: RegionId) : ExprNode

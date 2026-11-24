@@ -39,7 +39,6 @@ internal sealed interface CompilerNbtSource {
     class Entity internal constructor(val operand: CompilerAddressOperand) : CompilerNbtSource
     class Block internal constructor(val operand: CompilerAddressOperand) : CompilerNbtSource
 }
-
 internal sealed interface CompilerNbtStep {
     data class Member(val value: CompilerAddressOperand) : CompilerNbtStep
     data class Index(val value: CompilerAddressOperand) : CompilerNbtStep

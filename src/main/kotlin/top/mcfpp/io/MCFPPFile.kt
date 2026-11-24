@@ -168,6 +168,11 @@ class MCFPPFile : File {
             }
             val declaredType = importedNamespace.scope.getDeclaredType(entry.value)
             if (declaredType == null) {
+                if (importedNamespace.macroDeclarations().any { it.identifier == entry.value } ||
+                    hasPendingMemberMacro(importedNamespace, entry.value)) {
+                    field.importField.getOrPut(importedNamespace.identifier) { NamespaceScope(importedNamespace.identifier) }
+                    continue
+                }
                 LogProcessor.error("Declared type '${entry.key}.${entry.value}' not found")
                 continue
             }
@@ -183,6 +188,15 @@ class MCFPPFile : File {
             }
         }
     }
+
+    private fun hasPendingMemberMacro(imported: Namespace, name: String): Boolean =
+        Project.trees.any { (file, tree) ->
+            file.namespace === imported && !file.syntaxError &&
+                (tree as? mcfppParser.CompilationUnitContext)?.typeDeclaration().orEmpty().any { declaration ->
+                    val header = declaration.declarations()?.nativeFuncDeclaration()?.receiverNativeFunctionDeclarationPart()
+                    (header?.Identifier() ?: header?.MAP())?.text == name
+                }
+        }
 
     fun runAnnotation(){
         if(syntaxError) return

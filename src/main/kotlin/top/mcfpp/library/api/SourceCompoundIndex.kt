@@ -96,13 +96,13 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
     }
     fun nativeSignature(value: NativeFunction): FunctionSourceSignature? {
         val source = value.declarationFile ?: return null
-        val matches = all(unit(source)).filterIsInstance<P.NativeFuncDeclarationContext>().filter { declaration ->
-            val part = declaration.functionDeclarationPart()
+        val matches = all(unit(source)).filterIsInstance<P.NativeFuncDeclarationContext>()
+            .mapNotNull { it.functionDeclarationPart() }.filter { part ->
             part.Identifier().text == value.identifier &&
                 part.functionParams().normalParams().parameterList()?.parameter().orEmpty().map { it.Identifier().text } == value.normalParams.map { it.identifier } &&
                 part.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().map { it.Identifier().text } == value.readOnlyParams.map { it.identifier }
         }.toList()
-        return matches.singleOrNull()?.functionDeclarationPart()?.let { FunctionSourceSignature(it.functionParams(), it.functionReturnType()) }
+        return matches.singleOrNull()?.let { FunctionSourceSignature(it.functionParams(), it.functionReturnType()) }
     }
     fun accessorExpression(value: Function): AccessorExpression? = accessorExpressions[value]
     fun annotation(site: P.AnnotationContext): Annotation = sourceAnnotations[site] ?: fail("Source annotation has no captured declaration recipe")

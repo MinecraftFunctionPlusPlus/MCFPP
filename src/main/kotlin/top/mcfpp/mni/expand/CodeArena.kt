@@ -1391,7 +1391,7 @@ internal class CodeArena private constructor(
                                     receiver
                                 )
                             }
-                            is ExprNode.MacroCall -> ExprNode.MacroCall(n.function, n.arguments.map { CallArgument(argument(it.payload)) })
+                            is ExprNode.MacroCall -> ExprNode.MacroCall(n.function, n.arguments.map { CallArgument(argument(it.payload)) }, n.receiver?.let { copy(it) as Ref<*> })
                             is ExprNode.ExprBlock -> ExprNode.ExprBlock(copy(n.block) as Block, n.resultType, region(n.region))
                             is ExprNode.InlineCall -> ExprNode.InlineCall(copy(n.callback) as InlineFn<*>, n.arguments.map { InlineArgument(argument(it.payload)) })
                         }

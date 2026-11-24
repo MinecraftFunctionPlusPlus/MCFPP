@@ -92,6 +92,12 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext)
     }
     val owner = (meta as? MCFPPDataTemplateType)?.template?.let { if (it is top.mcfpp.model.compound.ObjectCompoundData) it else it.companionObject }
         ?: (receiver.type as? MCFPPDataTemplateType)?.template
+    node.functionCall()?.takeIf { invocation ->
+        invocation.namespaceID().text == "toString" && invocation.arguments().readOnlyArgs() == null &&
+            invocation.arguments().normalArgs().let { args ->
+                args.expressionList()?.expression().isNullOrEmpty() && args.callArgumentList()?.callArgument().isNullOrEmpty()
+            }
+    }?.let { return Bound(MCFPPBaseType.String, dependencies = receiver.dependencies) }
     if (node.functionCall() != null) return call(node.functionCall(), receiver)
     if (node.bucketExpression() != null) throw Failure("An expression cannot name a member")
     val name = node.varWithSuffix().Identifier().text

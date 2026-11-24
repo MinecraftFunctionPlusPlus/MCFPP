@@ -168,7 +168,8 @@ internal fun LibraryCaptureState.captureName(name: String, namespace: String?, r
                     val identifiers = declaration.Identifier()
                     val alias = if (declaration.AS() != null) identifiers.first().text else null
                     declaration.FROM() == null && target.namespacePath().text == macro.namespace &&
-                        (target.Identifier()?.text?.let { it == identifier && (alias ?: identifier) == name } ?: (identifier == name))
+                        ((target.Identifier() ?: target.MAP())?.text
+                            ?.let { it == identifier && (alias ?: identifier) == name } ?: (identifier == name))
                 }
             }
         }.map { DeclarationReference.Local(objects.getValue(it.descriptor)) }

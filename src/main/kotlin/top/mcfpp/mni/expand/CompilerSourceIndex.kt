@@ -445,22 +445,7 @@ internal class CompilerSourceIndex(
                 val declaration = DeclarationLexicalSnapshot.capture(null, namespace.identifier)
                 roots.addAll(declaration.domainRoots)
                 val names = macroTypeNames.getOrPut(namespace.identifier) { linkedMapOf() }
-                namespace.macroDeclarations().forEach { descriptor ->
-                    val prepared = descriptor.prepare(descriptor.method(Project.classLoader))
-                    fun describe(type: PreparedMacroType, returnPosition: Boolean = false) {
-                        when (type) {
-                            is PreparedMacroType.Source -> if (type.expression !in names)
-                                names[type.expression] = if (returnPosition && type.expression == "void") MCFPPPrivateType.Void
-                                else prepareType(UnresolvedType(type.expression), declaration, type.source)
-                            is PreparedMacroType.Callback -> {
-                                type.signature.parameters.forEach { describe(it.type) }
-                                describe(type.signature.returnType, returnPosition = true)
-                            }
-                        }
-                    }
-                    prepared.parameters.forEach { describe(it.type) }
-                    describe(prepared.returnType, returnPosition = true)
-                }
+                MacroSourceTypePreparer.prepare(namespace, names, ::collect)
             }
             callerValues = values(caller, lexical, includeLocals = true)
             callerValues.values.forEach { value ->
@@ -518,25 +503,33 @@ internal class CompilerSourceIndex(
                 }
             }
             completion?.let { return RoundResult.Completion(it) }
-            val macroDiagnostics = arrayListOf<top.mcfpp.io.info.MacroLoadingDiagnostic>()
-            val macroSnapshot = MacroLoadingSnapshot.prepare(
-                macroNamespaces(),
-                types.values,
-                preparedNamespaceTypeNames = macroTypeNames,
-                report = { macroDiagnostics.add(it) },
-                fields = fieldDeclarations.values,
-                fieldViews = fieldViews,
-                constantSchemas = schemas,
-                callbacks = signatures.values.filter { it.function.hasBody }.map { signature ->
+            val namespaceMacros = macroNamespaces()
+            val callbackShapes = signatures.values.filter { it.function.hasBody }.map { signature ->
                     SourceCallbackSignature(
                         signature.normal.map { SourceCallbackParameter(SourceCallbackType.Declared(it.type.typeId), ParamMode.VALUE) },
                         SourceCallbackType.Declared(signature.returnType.typeId)
                     )
                 } + nativeDirectory?.callbacks.orEmpty()
-            )
-            if (macroDiagnostics.isNotEmpty()) throw SourceBindingFailure(source, macroDiagnostics.joinToString { it.message })
-            val preparedMacros = PreparedMacroCatalog(macroSnapshot, nativeDirectory)
+            val preview = previewEnvironment()
+            val memberCalls = memberRequests.mapNotNull { request ->
+                val call = request.syntax.selector().lastOrNull()?.`var`()?.functionCall() ?: return@mapNotNull null
+                val receiver = SnapshotSourceCodeBinder().receiverLocation(request.syntax, preview)
+                MemberMacroBinder.Call(call, preview.types.source(receiver.type), request.site)
+            }
+            val memberPreparation = MemberMacroBinder.prepare(namespaceMacros, types.values, macroTypeNames,
+                fieldDeclarations.values, fieldViews, schemas, callbackShapes, nativeDirectory, memberCalls, caller,
+                { namespace, name -> macroVisible(namespace, name, lexical) }, ::collect, {}, { macro, callName ->
+                    macro.identifier == callName || MemberMacroBinder.importedAlias(caller, macro.namespace, macro.identifier, callName)
+                })
+            val macroSnapshot = memberPreparation.snapshot
+            if (macroSnapshot.diagnostics.isNotEmpty()) throw SourceBindingFailure(source,
+                macroSnapshot.diagnostics.joinToString { it.message })
             val catalog = macroSnapshot.types
+            val boundMemberMacroSites = memberPreparation.bySite
+            val boundMemberMacros = boundMemberMacroSites.values.flatten().map { it.second }.distinctBy {
+                (it.reference as ImmutableFunctionRef<*>).key
+            }
+            val preparedMacros = PreparedMacroCatalog(macroSnapshot, nativeDirectory, boundMemberMacros)
             val universe = (catalog.ref(MCFPPPrivateType.Void) as ImmutableTypeRef<*>).key.universe
             val declarations = linkedMapOf<FunctionKey, Function>()
             val memberCandidates = linkedMapOf<Pair<TypeId, String>, MutableList<SourceFunction>>()
@@ -548,10 +541,11 @@ internal class CompilerSourceIndex(
                 }
                 projected
             }
+            val memberMacroSources = MemberMacroBinder.register(boundMemberMacroSites, catalog, memberCandidates)
             val members = memberCandidates.mapValues { (_, values) -> immutableList(values) }
             val boundMacros = preparedMacros.namespaces.values.flatMap { it.functions }
-            nativeDirectory?.validateOrdinary(signatures.values, catalog, boundMacros)
-            val macros = boundMacros.map {
+            nativeDirectory?.validateOrdinary(signatures.values, catalog, boundMacros.filter { it.receiverType == null })
+            val macros = boundMacros.filter { it.receiverType == null }.map {
                 val macro = it
                 SourceFunction(
                     it.identifier,
@@ -572,7 +566,7 @@ internal class CompilerSourceIndex(
                     identities.map { projectedBySignature.getValue(it) } + macros.filter {
                         val name = callNames.getValue(site)
                         (name == it.name || name == it.function.name()) && it in callerFunctions
-                    }
+                    } + memberMacroSources[site].orEmpty()
                 },
                 members
             )

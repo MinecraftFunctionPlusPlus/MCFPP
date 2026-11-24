@@ -675,7 +675,7 @@ internal class InlineExpander(private val expander: MacroExpander) {
                 type,
                 ExprNode.MacroCall(
                     node.function,
-                    node.arguments.map { cloneArgument(session, it, scope, frame) }
+                    node.arguments.map { cloneArgument(session, it, scope, frame) }, node.receiver?.let { cloneRef(session, it, scope, frame) }
                 )
             )
             is ExprNode.ExprBlock -> {

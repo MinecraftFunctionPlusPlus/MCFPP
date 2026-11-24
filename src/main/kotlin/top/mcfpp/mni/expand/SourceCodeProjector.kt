@@ -18,7 +18,8 @@ internal class ProjectedCallArguments(
     arguments: List<CallArgument>,
     readonlyArguments: List<TypedConstant>,
     val scope: ScopeId,
-    val receiver: Ref<*>? = null
+    val receiver: Ref<*>? = null,
+    val macroReceiver: Ref<*>? = null
 ) {
     val arguments = immutableList(arguments)
     val readonlyArguments = immutableList(readonlyArguments)
@@ -258,11 +259,7 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
                 fail(call.source, "Source call has no prepared compiler target")
             if (function.kind != FunctionKind.MACRO && parameters.any { it.mode() != ParamMode.VALUE })
                 fail(call.source, "Ordinary and native calls require the VALUE argument protocol")
-            call.receiver?.let { receiver ->
-                if (function.kind == FunctionKind.MACRO)
-                    fail(call.source, "Member macro calls are not registered by the source declaration view")
-                location(receiver, frame)
-            }
+            call.receiver?.let { location(it, frame) }
             if (call.arguments.size > parameters.size) fail(call.source, "Too many normal arguments")
             var declared = declarationFrame(target)
             readonly(call, frame).forEachIndexed { i, value ->
@@ -519,6 +516,11 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
         }
         val statements = arrayListOf<Stmt>()
         receiver?.statements?.let { statements.addAll(it) }
+        val macroReceiver = if (receiver != null && (target.function as? ImmutableFunctionRef<*>)?.kind == FunctionKind.MACRO) {
+            val local = arena.local(metadata(scope, call.source), receiver.reference.type(), "sourceMacroReceiver")
+            statements += arena.stmt(metadata(scope, call.source), StmtNode.LocalDecl(local, receiver.reference.load()))
+            local
+        } else null
         val arguments = target.function.parameters().mapIndexed { i, parameter ->
             val explicit = call.arguments.getOrNull(i)
             val argument = explicit ?: BoundCallArgument.Value(target.normalDefaultExpressions.getValue(i), parameter.mode())
@@ -574,7 +576,8 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
                 TypedConstant(closed.type, requireNotNull(closed.constant), value.source)
             },
             scope,
-            receiver?.reference
+            receiver?.reference,
+            macroReceiver
         )
     }
 
@@ -629,7 +632,7 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
         val nested = arena.childScope(scope)
         val prepared = arguments(call, nested, frame)
         val function = call.target.function as ImmutableFunctionRef<*>
-        val node = if (function.kind == FunctionKind.MACRO) ExprNode.MacroCall(function, prepared.arguments)
+        val node = if (function.kind == FunctionKind.MACRO) ExprNode.MacroCall(function, prepared.arguments, prepared.macroReceiver)
         else ExprNode.Call(function, prepared.arguments, prepared.readonlyArguments, prepared.receiver)
         val invocation = arena.expr(metadata(nested, call.source), function.returnType(), node)
         return if (kind(function.returnType()) == TypeKind.VOID)

@@ -300,7 +300,8 @@ object FunctionDeclarations {
             var index = 0
             val alias = if (site.AS() != null) identifiers[index++].text else null
             val from = if (site.FROM() != null) identifiers[index].text else null
-            ImportRecord(site.importType().namespacePath().text, site.importType().Identifier()?.text,
+            val target = site.importType()
+            ImportRecord(target.namespacePath().text, target.Identifier()?.text ?: target.MAP()?.text,
                 alias, from, packages(site).toList())
         }, owner)
 

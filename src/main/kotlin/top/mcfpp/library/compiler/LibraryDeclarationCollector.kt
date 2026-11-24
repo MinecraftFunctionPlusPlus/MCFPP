@@ -355,6 +355,9 @@ internal fun LibraryCaptureState.discoverAnnotationReferences(functions: List<Fu
 internal fun LibraryCaptureState.discoverNativeTypes() {
     selection.macros.forEach { macro ->
         val descriptor = macro.descriptor
+        descriptor.receiverType?.let { compounds.include(services.sourceType(macro.namespace, it)) }
+        descriptor.genericParameters.forEach { compounds.include(services.sourceType(macro.namespace, it)) }
+        val receiver = descriptor.receiverType?.let { services.sourceType(macro.namespace, it) }
         val binding = NativeBinding(services.sourceProvider(descriptor.providerClass), descriptor.providerClass, descriptor.methodName,
             descriptor.parameterClasses, descriptor.returnClass)
         val method = NativeDeclarations.resolveMethod(binding, services.native)
@@ -363,6 +366,7 @@ internal fun LibraryCaptureState.discoverNativeTypes() {
             is top.mcfpp.mni.expand.PreparedMacroType.Source -> compounds.include(services.sourceType(macro.namespace, value.expression))
             is top.mcfpp.mni.expand.PreparedMacroType.Callback -> { value.signature.parameters.forEach { type(it.type) }; type(value.signature.returnType) }
         } }
+        prepared.receiverType?.let(::type)
         prepared.parameters.forEach { type(it.type) }; type(prepared.returnType)
     }
     selection.helpers.forEach { helper -> helper.recipe.operandTypes.values.forEach(compounds::include) }
@@ -399,16 +403,29 @@ internal fun LibraryCaptureState.captureMacros() {
     selection.macros.sortedWith { a, b -> compareUtf8(a.namespace + ":" + a.descriptor.identifier + ":" + a.descriptor.methodDescriptor,
         b.namespace + ":" + b.descriptor.identifier + ":" + b.descriptor.methodDescriptor) }.forEach { macro ->
         val id = reserve()
-        val name = macro.descriptor.identifier.ifEmpty { macro.descriptor.methodName }
-        val common = DeclCommon(null, null, name, namespaces.getValue(macro.namespace), environment(macro.source, macro.namespace), DeclarationAccess.PUBLIC, 0)
-        val record = metadata.captureMacro(macro.namespace, common, macro.descriptor)
-        fun key(value: MacroType): KeyType = when (value) {
-            is MacroType.Source -> keyType(actualTypes.getValue(value.type).typeId)
-            is MacroType.Callback -> KeyType.Function(FunctionExecution.NORMAL, value.parameters.map { key(it.type) }, key(value.result))
+        val genericTypes = macro.descriptor.genericParameters.mapIndexed { index, name ->
+            val parameter = services.sourceType(macro.namespace, name) as? MCFPPGenericParamType
+                ?: unsupported("Macro generic '$name' has no prepared type parameter")
+            parameterTypes[parameter.typeId] = ReadonlySlot(id, index)
+            parameter.typeId to KeyType.Parameter(0, ParameterRole.READONLY, index.toLong())
         }
-        put(id, record.copy(common = common.copy(key = DeclarationKey(macro.namespace, emptyList(), 11, name,
-            DeclarationSignature(emptyList(), record.binding.parameters.map { key(it.type) })))))
-        register(macro.descriptor, id)
+        val previous = signatureParameters
+        signatureParameters = previous + genericTypes
+        try {
+            val name = macro.descriptor.identifier.ifEmpty { macro.descriptor.methodName }
+            val common = DeclCommon(null, null, name, namespaces.getValue(macro.namespace), environment(macro.source, macro.namespace), DeclarationAccess.PUBLIC, 0)
+            val record = metadata.captureMacro(macro.namespace, common, macro.descriptor)
+            fun key(value: MacroType): KeyType = when (value) {
+                is MacroType.Source -> keyType(actualTypes.getValue(value.type).typeId)
+                is MacroType.Callback -> KeyType.Function(FunctionExecution.NORMAL, value.parameters.map { key(it.type) }, key(value.result))
+            }
+            val receiver = record.binding.receiverType?.let { keyType(actualTypes.getValue(it).typeId) }
+            put(id, record.copy(common = common.copy(key = DeclarationKey(macro.namespace, emptyList(), 11, name,
+                DeclarationSignature(emptyList(), record.binding.parameters.map { key(it.type) }, receiver)))))
+            register(macro.descriptor, id)
+        } finally {
+            signatureParameters = previous
+        }
     }
 }
 

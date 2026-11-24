@@ -19,7 +19,6 @@ internal interface SourceCodeBinder {
     fun location(syntax: P.ExpressionContext, env: BindingEnvironment): BoundLocation
     fun callback(syntax: P.InlineLambdaContext, signature: InlineSignature<*>, env: BindingEnvironment): SourceCallbackSyntax
 }
-
 internal class SourceBindingFailure(val source: SourceSpan, message: String) : IllegalArgumentException("$message at $source")
 
 internal class SnapshotSourceCodeBinder : SourceCodeBinder {

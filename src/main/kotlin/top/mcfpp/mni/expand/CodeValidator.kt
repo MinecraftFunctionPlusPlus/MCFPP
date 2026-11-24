@@ -490,7 +490,7 @@ internal class CodeValidator {
                 )
                 is ExprNode.MacroCall -> {
                     if (phase == ValidationPhase.FINAL) fail(expr, "MacroCall remains after recursive expansion")
-                    call(node.function, node.arguments.map { it.payload }, expr, state, macro = true)
+                    call(node.function, node.arguments.map { it.payload }, expr, state, macro = true, receiver = node.receiver)
                 }
                 is ExprNode.ExprBlock -> {
                     nonVoid(node.resultType, expr)

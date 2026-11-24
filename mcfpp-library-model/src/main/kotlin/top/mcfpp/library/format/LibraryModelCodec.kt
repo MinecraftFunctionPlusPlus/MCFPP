@@ -294,6 +294,10 @@ class LibraryModelCodec(handlers: List<DeclarationPayloadHandler> = emptyList())
                 } else {
                     require(owner == null || owner.tag in setOf(2, 3, 4, 11)) { "T parameter owner is not parameterized" }
                     if (owner is FunctionDeclaration) require(it.index < owner.readonly.size.toLong()) { "T parameter index is outside its owner" }
+                    if (owner is MacroDeclaration) {
+                        require(it.role == ParameterRole.READONLY) { "Macro generic parameters use the readonly role" }
+                        require(it.index < owner.binding.genericParameters.size.toLong()) { "T parameter index is outside its macro owner" }
+                    }
                 }
             }
             is LibraryType.Intersection -> it.declaration?.let(context::declaration)

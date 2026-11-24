@@ -17,7 +17,9 @@ internal class BoundMacroCall(
     val orderedPrelude: Block,
     arguments: List<MacroInput>,
     readonlyArguments: List<TypedConstant>,
-    val scope: ScopeId
+    val scope: ScopeId,
+    val receiver: Value<*>? = null,
+    val receiverSource: Ref<*>? = null
 ) {
     val arguments: List<MacroInput> = immutableList(arguments)
     val readonlyArguments: List<TypedConstant> = immutableList(readonlyArguments)
@@ -28,6 +30,12 @@ internal class BoundMacroCall(
         }
         require(this.readonlyArguments.size == macro.reference.readonlyParameters().size) {
             "Macro readonly argument count differs from the prepared signature"
+        }
+        require((macro.receiverType != null) == (receiver != null && receiverSource != null)) {
+            "Macro receiver does not match its prepared signature"
+        }
+        require(receiver == null || macro.receiverType!!.sameType(receiver.type())) {
+            "Macro receiver type differs from the prepared signature"
         }
     }
 }
@@ -88,6 +96,8 @@ internal class MacroArgumentBinder(private val environment: SourceProjectionEnvi
                 }
             }
         }
-        BoundMacroCall(macro, call.source, projected.orderedPrelude, inputs, projected.readonlyArguments, projected.scope)
+        val receiver = projected.macroReceiver?.let { environment.session.arena.value(it.load()) }
+        BoundMacroCall(macro, call.source, projected.orderedPrelude, inputs, projected.readonlyArguments,
+            projected.scope, receiver, projected.macroReceiver)
     }
 }

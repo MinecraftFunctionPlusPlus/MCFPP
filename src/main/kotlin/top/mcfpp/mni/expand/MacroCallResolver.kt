@@ -9,7 +9,7 @@ import top.mcfpp.mni.api.*
  */
 internal class MacroCallResolver(private val environment: SourceProjectionEnvironment) {
     private val preparedMacros: List<MacroFunction> =
-        environment.macros.namespaces.values.flatMap { it.functions }
+        environment.macros.namespaces.values.flatMap { it.functions } + environment.macros.memberFunctions
 
     /** Resolve the target already selected by [SourceCodeBinder], including its lexical provenance. */
     fun resolve(call: SourceCall, lexical: BindingEnvironment = environment.binding): MacroFunction {

@@ -35,13 +35,12 @@ internal class SourceProjectionEnvironment(val bindings: CompilerSourceBindings)
             lexical.functions.none { it === call.target } ||
                 lexical.functions(call.name, call.source).none { it === call.target }
         } else {
-            if ((call.target.function as? ImmutableFunctionRef<*>)?.kind == FunctionKind.MACRO)
-                throw SourceBindingFailure(call.source, "Member macro calls are not registered by the source declaration view")
             lexical.memberFunctions(call.receiver.type, call.name, call.source).none { it === call.target }
         }
         if (canonical)
             throw SourceBindingFailure(call.source, "Selected target is outside its original declaration environment")
-        if (call.receiver != null && declarations[call.target.declarationIdentity] == null)
+        if (call.receiver != null && declarations[call.target.declarationIdentity] == null &&
+            (call.target.function as? ImmutableFunctionRef<*>)?.kind != FunctionKind.MACRO)
             throw SourceBindingFailure(call.source, "Selected member has no original declaration environment")
         return call.target
     }

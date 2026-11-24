@@ -153,6 +153,11 @@ internal object ExportSourceServices {
                 val prepared = source.withDeclarationContext { CompilerSourceIndex(caller).prepareDeclarationEnvironment(requireNotNull(anchor(unit))) }
                 prepared.requireCurrent()
                 prepared.macros.namespaces.forEach { (namespace, snapshot) -> snapshot.functions.forEach { function ->
+                    function.genericTypes.forEach { (name, reference) ->
+                        val type = snapshot.types.source(reference)
+                        val previous = resolved.put(namespace to name, type)
+                        require(previous == null || previous.typeId == type.typeId) { "Native author generic parameter has conflicting prepared bindings" }
+                    }
                     fun sourceType(syntax: PreparedMacroType, reference: MniTypeRef<*>) {
                         when (syntax) {
                             is PreparedMacroType.Source -> {
@@ -167,6 +172,7 @@ internal object ExportSourceServices {
                             }
                         }
                     }
+                    function.prepared.receiverType?.let { sourceType(it, requireNotNull(function.receiverType)) }
                     function.prepared.parameters.zip(function.parameters).forEach { (parameter, actual) -> sourceType(parameter.type, actual.type()) }
                     sourceType(function.prepared.returnType, function.returnType)
                 } }
