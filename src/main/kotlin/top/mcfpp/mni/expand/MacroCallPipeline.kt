@@ -172,6 +172,14 @@ internal object MacroCallPipeline {
         val syntax = MemberMacroSyntax.selection(selector, trailing) ?: return null
         val call = syntax.selector().last().`var`().functionCall()
         if (!isPotentialMember(call, caller, receiver.type)) return null
+        if (trailing == null) {
+            val binding = top.mcfpp.analysis.DeclarationBinding(caller, emptyMap())
+            val contextual = try { CollectionRuntimeCall.contextual(receiver.type, call, binding) }
+                catch (failure: top.mcfpp.analysis.DeclarationBinding.Failure) { return failed(failure.message.orEmpty()) }
+            contextual?.let { (arguments, plan) ->
+                return top.mcfpp.analysis.lambda.LambdaCollections.invoke(receiver, arguments, cache, plan)
+            }
+        }
         return visit(syntax, call, caller, runtime = { CollectionRuntimeCall.invoke(receiver, call, it, cache) }) {
             if (MemberMacroSyntax.usesValueReceiver(receiver.type)) {
                 val name = MemberMacroSyntax.receiverName

@@ -18,18 +18,25 @@ class DataPresenceTest {
             func number(box: Box): int { return box.number ?: -7; }
             func label(box: Box): string { return box.label ?: "fallback"; }
             func ready(box: Box): bool { return box.ready ?: true; }
-            func callReaders(box: Box) { number(box); label(box); ready(box); }
+            func main() {
+                external kept: Box = {number: 42, label: "kept", ready: false};
+                external missing: Box = {};
+                external observed = 0;
+                if (number(kept) == 42 && label(kept) == "kept" && !ready(kept)) { observed += 1; }
+                if (number(missing) == -7 && label(missing) == "fallback" && ready(missing)) { observed += 2; }
+            }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
-        for ((field, default) in mapOf("number" to "-7", "label" to "\"fallback\"", "ready" to "1b")) {
+        for (field in listOf("number", "label", "ready")) {
             val function = functions.getValue(field).single()
             assertTrue(requireNotNull(function.typedIR).blocks.any { block -> block.instructions.any { it is Instruction.Elvis } })
             val commands = function.commands.analyzeAll().filterNot { it.startsWith('#') }
-            assertTrue(commands.any { it.endsWith(" set value $default") }, commands.toString())
             assertTrue(commands.any { " set from storage " in it && it.endsWith(".box.$field") }, commands.toString())
             assertTrue(commands.none { it.startsWith("execute if ") || it.startsWith("execute unless ") }, commands.toString())
         }
+        val main = functions.getValue("main").single()
+        assertEquals(3, executePublishedFunctions(main).read(main.scope.getVar("observed") as MCInt))
     }
 
     @Test fun branchesForLazyDefaultsAndElvisReturns() {

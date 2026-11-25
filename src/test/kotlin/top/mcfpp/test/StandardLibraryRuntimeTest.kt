@@ -256,8 +256,10 @@ class StandardLibraryRuntimeTest {
                 /execute store result storage stdlib:results actions int 1 run scoreboard players get stdlib_actions mcfpp_default
             }
         """.trimIndent()
-        MCFPPStringTest.readFromString(source, version = "26.3")
-        assertEquals(0, Project.errorCount)
+        val diagnostics = top.mcfpp.test.util.compilerDiagnostics {
+            MCFPPStringTest.readFromString(source, version = "26.3")
+        }
+        assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
         export("values", mapOf(
             "mapped" to listOf(1, 3, 4, 7), "flattened" to listOf(1, 1, 2, 2, 2, 2, 4, 4), "selected" to listOf(2, 2, 4),
             "captured" to listOf(4, 5, 5, 7), "bounded" to 7, "parsed" to 12, "invalid" to 99, "floatBounded" to 3, "floatTotal" to 4,

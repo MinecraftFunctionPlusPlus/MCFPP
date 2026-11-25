@@ -231,9 +231,13 @@ internal class CompilerSourceBindings private constructor(
             }.groupBy({ it.first }, { it.second })
     }
 
-    private fun functionIdentity(key: FunctionKey, function: Function): MacroFunctionBinding =
-        MacroFunctionBinding(function.declarationId, canonicalMacroSignature(sourceFunctions.getValue(key).function),
-            readonly(key).map { it.value.compilerValue(binding.types) })
+    private fun functionIdentity(key: FunctionKey, function: Function): MacroFunctionBinding {
+        // Collection operations are recreated in each declaration snapshot.
+        val operation = key.declaration.takeIf { it.startsWith("collection:") }
+        return MacroFunctionBinding(function.declarationId.takeIf { operation == null },
+            canonicalMacroSignature(sourceFunctions.getValue(key).function),
+            readonly(key).map { it.value.compilerValue(binding.types) }, operation)
+    }
 
     fun detach(plan: LoweringPlan, helpers: Collection<LoweringPlan>): MacroPlanBindings {
         val operations = (listOf(plan) + helpers).flatMap { it.blocks }.flatMap { it.operations }

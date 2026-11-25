@@ -59,9 +59,10 @@ internal sealed interface CachedMacroPlan {
 /** Binding identities in the plan's original domain. Physical locations are captured at use. */
 internal data class MacroRootBinding(val name: String, val type: TypeId, val declaration: SymbolId?, val callerLocal: Boolean)
 internal data class MacroFunctionBinding(
-    val declaration: SymbolId,
+    val declaration: SymbolId?,
     val signature: String,
-    val readonly: List<CompilerValue>
+    val readonly: List<CompilerValue>,
+    val collectionOperation: String?
 )
 
 internal class MacroPlanBindings(

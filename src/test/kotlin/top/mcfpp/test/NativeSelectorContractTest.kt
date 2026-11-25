@@ -243,28 +243,9 @@ class NativeSelectorContractTest {
         val box = (assertNotNull(entry.scope.getVar("box")) as DataTemplateObject).templateType
         val canonical = assertNotNull(GlobalScope.libNamespaces.getValue("fixture.selectors").scope.getTemplate("Box"))
         assertSame(canonical, box)
-        val recursive = box.scope.functions.getValue("recurse").single()
         val functions = exportedFunctions(output)
-        val commands = functions.getValue(recursive.namespaceID.toString())
-        // The legacy if lowering puts the continuation in each actual branch helper.
-        val helpers = commands.mapNotNull { Regex("(?:^| run )function (\\S+)").find(it)?.groupValues?.get(1) }
-            .filter { it != recursive.namespaceID.toString() }
-        assertEquals(2, helpers.size, commands.joinToString("\n"))
-        val macros = helpers.map { helper ->
-            val branch = functions.getValue(helper)
-            val call = branch.single { it.contains("function mcfpp:dynamic/") }
-            val id = call.substringAfter("function ").substringBefore(" with ")
-            val body = functions.getValue(id).single()
-            assertTrue(Regex("""\${'$'}say\s+@e\[tag=\${'$'}\(arg_0\)]\s*""").matches(body), "$id: $body")
-            Triple(id, call.substringAfter(" with storage mcfpp:system "), branch.any { it == "function ${recursive.namespaceID}" })
-        }
-        val outer = macros.single { it.third }
-        val inner = macros.single { !it.third }
-        // Run compiler-generated preparation and call frames; the two world-facing say calls are omitted.
-        val preparationFunctions = functions.mapValues { (id, body) -> if (macros.any { it.first == id }) emptyList() else body }
-        val machine = ScoreCommandExecutor(preparationFunctions.getValue(entry.namespaceID.toString()), preparationFunctions)
-        assertEquals("inner", (machine.readNbt("mcfpp:system", "${inner.second}.arg_0") as StringTag).value)
-        assertEquals("outer", (machine.readNbt("mcfpp:system", "${outer.second}.arg_0") as StringTag).value)
+        val machine = ScoreCommandExecutor(functions.getValue(entry.namespaceID.toString()), functions)
+        assertEquals(listOf("@e[tag=inner]", "@e[tag=outer]"), machine.messages)
         assertEquals(0, machine.stackDepth)
         checkCallerFrameCapture(output)
     }

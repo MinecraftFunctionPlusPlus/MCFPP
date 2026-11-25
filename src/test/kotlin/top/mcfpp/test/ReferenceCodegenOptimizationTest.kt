@@ -31,7 +31,7 @@ class ReferenceCodegenOptimizationTest {
                 var qwq = nbtStorageRef<list<int>>("showcase:inputs", "values")
                 qwq.tryRead { input ->
                     external liveValues: list<int> = input
-                    print(rewardTotal(liveValues))
+                    print(liveValues.size())
                 }
                 qwq.set([0, 0, 0])
                 qwq.tryRead { input ->
@@ -50,7 +50,7 @@ class ReferenceCodegenOptimizationTest {
         assertFalse("stack_frame[0].label" in mainText, mainText)
         assertFalse("stack_frame[0].qwq" in mainText, mainText)
         assertFalse("reference_access" in mainText, mainText)
-        assertFalse("mcfpp:dynamic/macro_" in mainText, mainText)
+        assertFalse("mcfpp:dynamic/" in mainText, mainText)
         assertFalse("mcfpp_boolean" in mainText, mainText)
         assertEquals(2, mainCommands.count {
             it.startsWith("execute if data storage showcase:inputs values run function ")
@@ -58,7 +58,9 @@ class ReferenceCodegenOptimizationTest {
         assertTrue("data modify storage showcase:inputs values set value [0,0,0]" in mainCommands, mainText)
 
         val body = functions.values.first { it.identifier.startsWith("reference_read_body_") && "liveValues" in it.cmdStr }
-        val allBodyCommands = (listOf(body) + functions.values.filter { it.identifier.startsWith("ir_block_") })
+        val allBodyCommands = (listOf(body) + functions.values.filter {
+            it.identifier.startsWith("ir_block_") && body in it.parent
+        })
             .flatMap { it.commands.map { cmd -> cmd.toString() } }
         assertTrue(allBodyCommands.none { ".\$ir.read_" in it }, allBodyCommands.joinToString("\n"))
         assertTrue(allBodyCommands.none { ".\$ir.native_arg_" in it }, allBodyCommands.joinToString("\n"))

@@ -12,6 +12,7 @@ import top.mcfpp.optimization.mir.*
 import top.mcfpp.command.CommandTag
 import top.mcfpp.analysis.Instruction
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import java.io.PrintWriter
@@ -180,15 +181,12 @@ class DatapackExperienceTest {
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
         val callback = functions.single { it.identifier == "even" }
-        val traversal = functions.single { it.identifier.startsWith("collection_filter_") }
-        assertTrue(traversal.typedIR!!.blocks.any { block ->
-            block.instructions.any { it is Instruction.Call && it.declaration == callback.declarationId }
-        })
-        assertFalse(traversal.optimizedIR!!.blocks.any { block ->
-            block.instructions.any { it is Instruction.Call && it.declaration == callback.declarationId }
-        })
+        val selection = functions.single { it.identifier == "select" }
+        val traversal = selection.typedIR!!.blocks.flatMap { it.instructions }
+        assertTrue(traversal.any { it is Instruction.Binary && it.operation == "%" })
+        assertFalse(traversal.any { it is Instruction.Call && it.declaration == callback.declarationId })
         val bodies = functions.filter { it.mirBody != null }.associate { it.namespaceID.toString() to it.mirBody!! }
-        val select = functions.single { it.identifier == "select" }.namespaceID.toString()
+        val select = selection.namespaceID.toString()
         val target = callback.namespaceID.toString()
         val analysis = MirAnalysis(bodies)
         assertEquals(0, analysis.functionReferenceCounts.getOrDefault(target, 0))
@@ -228,21 +226,20 @@ class DatapackExperienceTest {
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
         val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions.values.flatten()
-        val fold = functions.single { it.identifier.startsWith("collection_fold_") }
-        val ir = fold.optimizedIR!!
-        val accumulator = ir.declarations.values.single { it.name == "accumulator" }
-        assertTrue(ir.blocks.any { block -> block.instructions.any {
-            it is Instruction.Write && it.place.root == accumulator.id
-        } })
+        val total = functions.single { it.identifier == "total" }
+        val ir = total.optimizedIR!!
+        val localScores = ir.declarations.values.filter { it.compilerTemporary }.associateBy {
+            OptimizationPipeline.scoreName(total, it.name, it)
+        }
         val bodies = functions.filter { it.mirBody != null }.associate { it.namespaceID.toString() to it.mirBody!! }
-        val loops = bodies.filterValues { body -> body.any {
-            val op = it.op as? MirInstruction.ScoreOp
-            op?.op == "+=" && "accumulator" in op.target.player
-        } }
-        assertTrue(loops.isNotEmpty())
+        val additions = bodies.mapValues { (_, body) -> body.mapNotNull { it.op as? MirInstruction.ScoreOp }
+            .filter { it.op == "+=" && it.target.player in localScores } }.filterValues { it.isNotEmpty() }
+        assertTrue(additions.isNotEmpty(), bodies.values.flatten().joinToString("\n", transform = MirCodec::render))
+        val accumulatorNames = additions.values.flatten().map { localScores.getValue(it.target.player).name }.toSet()
+        val loops = bodies.filterKeys { it in additions }
         val accesses = MirAnalysis(loops).instructionEffects.values.flatten().flatMap { it.nbtReads + it.nbtWrites }
         assertFalse(accesses.any { location ->
-            location.nbtAddress()?.path?.segments?.any { it is NbtSegment.Field && "accumulator" in it.name } == true
+            location.nbtAddress()?.path?.segments?.any { it is NbtSegment.Field && it.name in accumulatorNames } == true
         })
         val commands = bodies.mapValues { (_, body) -> body.map(MirCodec::render) } +
             top.mcfpp.Project.macroFunction.map { (name, body) -> "mcfpp:dynamic/$name" to body.lines() }

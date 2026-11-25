@@ -225,16 +225,18 @@ internal object LambdaCollections {
                 else -> "for (entry : source) { return entry; } return fallback();"
             })
         }
-        arity(if (name == "tryFirst") 2 else if (name in setOf("count", "any", "none")) 0 else 1,
-            if (name == "tryFirst") 2 else 1)
+        arity(if (name in setOf("fold", "tryFirst")) 2 else if (name in setOf("count", "any", "none")) 0 else 1,
+            if (name in setOf("fold", "tryFirst")) 2 else 1)
+        val initial = if (name == "fold") bind(call.arguments.first(), null).also { params += Parameter("initial", it) } else null
         val indexed = name in setOf("mapIndexed", "forEachIndexed")
-        val out = if (call.arguments.isEmpty()) bool else callback(0, "callback",
-            if (indexed) listOf(int, element) else listOf(element), when (name) {
-                "filterNot", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "tryFirst", "takeWhile", "dropWhile" -> bool
+        val out = if (call.arguments.isEmpty()) bool else callback(if (initial == null) 0 else 1, "callback",
+            if (initial != null) listOf(initial, element) else if (indexed) listOf(int, element) else listOf(element), when (name) {
+                "filter", "filterNot", "any", "all", "none", "count", "indexOfFirst", "indexOfLast", "tryFirst", "takeWhile", "dropWhile" -> bool
                 "foreach", "forEach", "forEachIndexed", "onEach" -> void
+                "fold" -> initial
                 else -> null
             })
-        if (name in setOf("mapIndexed", "flatMap", "sumOf") && out == void) throw DeclarationBinding.Failure("Collection $name callback must produce a value")
+        if (name in setOf("map", "mapIndexed", "flatMap", "sumOf") && out == void) throw DeclarationBinding.Failure("Collection $name callback must produce a value")
         if (name == "flatMap" && out !is MCFPPListType && out !is MCFPPImmutableListType) throw DeclarationBinding.Failure("flatMap callback must return a list")
         if (name == "sumOf" && out !in setOf(int, MCFPPBaseType.Float)) throw DeclarationBinding.Failure("sumOf callback must return int or float")
         if (name == "tryFirst") callback(1, "action", listOf(element), void)
@@ -243,6 +245,11 @@ internal object LambdaCollections {
         val initializeIndex = if (indexed) "var index = 0; " else ""
         val advanceIndex = if (indexed) " index += 1;" else ""
         return when (name) {
+            "map", "filter", "fold" -> top.mcfpp.mni.expand.CollectionRuntimeCall.plan(name, when (name) {
+                "map" -> MCFPPListType(out)
+                "filter" -> list
+                else -> requireNotNull(initial)
+            }, params)
             "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
                 "var output: CollectionResult = []; ${initializeIndex}for (entry : source) { output.${if (name == "flatMap") "addAll" else "add"}($mapped);$advanceIndex } return output;")
             "filterNot" -> result(list,

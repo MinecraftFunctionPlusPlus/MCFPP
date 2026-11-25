@@ -21,7 +21,7 @@ internal object CollectionCallbackCommand {
         val native = NativeFunction(name, "mcfpp.lang", method).apply {
             appendNormalParam(MCFPPBaseType.String, "command")
         }
-        val key = FunctionKey(universe, name)
+        val key = FunctionKey(universe, "collection:$name")
         val signature = FunctionSignature.of(listOf(ParameterView.of("command", catalog.ref(MCFPPBaseType.String), ParamMode.VALUE)),
             catalog.ref(MCFPPPrivateType.Void))
         declarations[key] = native

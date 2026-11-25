@@ -107,6 +107,8 @@ internal class DeclarationBinding private constructor(
                                  trailing: Parser.InlineLambdaContext? = selector.inlineLambda()): MCFPPType? {
         if (preparation != null) return null
         val selection = top.mcfpp.mni.expand.MemberMacroSyntax.selection(selector, trailing) ?: return null
+        if (trailing == null) top.mcfpp.mni.expand.CollectionRuntimeCall.contextual(receiver,
+            selection.selector().last().`var`().functionCall(), this)?.let { return it.second.result }
         return top.mcfpp.mni.expand.MacroCallPipeline.declaredMemberResultType(selection, receiver, function, values, contextDeclarations, trailing)
     }
 

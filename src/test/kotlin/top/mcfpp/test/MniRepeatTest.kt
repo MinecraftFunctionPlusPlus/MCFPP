@@ -166,6 +166,7 @@ class MniRepeatTest {
             Project.currNamespace = namespace.identifier
             Function.currFunction = caller
             MCFPPImVisitor().compileFunctionBody(caller.ast)
+            top.mcfpp.optimization.OptimizationPipeline.emitPendingBodies()
         }
 
         fun execute(): ScoreCommandExecutor {
