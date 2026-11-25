@@ -11,6 +11,7 @@ import top.mcfpp.annotations.MNIMacro
 import top.mcfpp.antlr.mcfppParser.FunctionCallContext
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.FunctionInventory
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.library.api.LibraryExport
@@ -187,14 +188,35 @@ class MniAcceptanceTest {
 
     private fun helpers() = FunctionInventory.all().filter { "acceptance_helper" in it.namespaceID.toString() }
 
-    private fun executeMain(): ScoreCommandExecutor {
+    private fun executeMain(prependFrame: Boolean = true): ScoreCommandExecutor {
         val functions = FunctionInventory.all().associate { it.namespaceID.toString() to it.commands.analyzeAll() } +
             Project.macroFunction.mapKeys { "mcfpp:dynamic/${it.key}" }.mapValues { it.value.lines() }
-        return ScoreCommandExecutor(
-            listOf("data modify storage mcfpp:system stack_frame prepend value {}") +
-                functions.getValue(main().namespaceID.toString()),
-            functions
-        )
+        val setup = if (prependFrame) listOf("data modify storage mcfpp:system stack_frame prepend value {}") else emptyList()
+        return ScoreCommandExecutor(setup + functions.getValue(main().namespaceID.toString()), functions, Project.config.version)
+    }
+
+    @Test fun runtimeListMacrosWorkOnMinecraft120InBothLowerings() {
+        for (legacy in listOf(false, true)) CompilationSession.runIsolated {
+            Project.config = ProjectConfig(optimization = OptimizationConfig(level = 2))
+            val forceLegacy = if (legacy) MCFPPStringTest.LEGACY_TYPE_EXPRESSION else ""
+            MCFPPStringTest.readFromString("""
+                func main() {
+                    $forceLegacy
+                    external values: list<int> = [2, 4, 7];
+                    var mapped = values.map { it * 2 };
+                    var selected = mapped.filter { it < 10 };
+                    external result = selected.fold(0) { total, entry -> total + entry };
+                }
+            """.trimIndent(), version = "1.20")
+            assertEquals(0, Project.errorCount, "legacy=$legacy")
+            assertEquals(legacy, main().typedIR == null)
+            assertTrue(Project.macroFunction.isEmpty(), Project.macroFunction.toString())
+            val commands = FunctionInventory.all().flatMap { it.commands.analyzeAll() }
+            val poppedHeads = commands.filter { it.startsWith("data remove storage ") && it.endsWith("[0]") }
+                .map { it.removePrefix("data remove ") }.toSet()
+            assertTrue(poppedHeads.any { head -> commands.any { " data $head run " in it } }, "legacy=$legacy")
+            assertEquals(12, executeMain(prependFrame = false).read(main().scope.getVar("result") as MCInt), "legacy=$legacy")
+        }
     }
 
     @Test fun example03O2ExecutesSourceTestsAndEntrypointsInSandbox263() = CompilationSession.runIsolated {
@@ -238,12 +260,57 @@ class MniAcceptanceTest {
         val functions = functionsIn(pack)
         val frames = functions.filter { genericFrame.containsMatchIn(it.nameWithoutExtension) }
         assertTrue(frames.isEmpty(), frames.joinToString())
+        verifyCollectionOptimization(pack, functions)
         for ((name, input, expectedTotal) in listOf(Triple("default", null, "50"), Triple("external", "[2,4,7]", "30"))) {
             verifyEntrypoints(sandbox, java, pack, name, input, expectedTotal)
         }
         println("Example 03 O2: ${functions.size} .mcfunction files, ${countCommands(functions)} commands, ${frames.size} generic frames")
         println("Example 03 O2 test pack: ${testFunctions.size} .mcfunction files, ${countCommands(testFunctions)} commands, ${testFrames.size} runtime foldWith frames")
         println("Datapack Sandbox 26.3: ${statuses.size} source tests and two entrypoint scenarios passed")
+    }
+
+    private fun verifyCollectionOptimization(pack: Path, functions: List<Path>) {
+        val dynamic = pack.resolve("data/mcfpp/function/dynamic")
+        val indexMacros = functions.filter { it.startsWith(dynamic) && "\$data modify" in it.readText() }
+        assertTrue(indexMacros.isEmpty(), indexMacros.joinToString())
+        val references = functions.filter { it.name.startsWith("reference_access_") }
+        assertTrue(references.isEmpty(), references.joinToString())
+
+        val folder = pack.resolve("data/showcase.collections/function")
+        val local = functions.filter { it.parent == folder }.associate { it.nameWithoutExtension to it.readLines() }
+        val main = local.getValue("main")
+        assertTrue(main.none { "stack_frame" in it }, main.joinToString("\n"))
+
+        val call = Regex("function showcase\\.collections:([a-z0-9_]+)")
+        fun reachable(prefix: String): Map<String, List<String>> {
+            val seen = linkedMapOf<String, List<String>>()
+            val pending = ArrayDeque(listOf(local.keys.single { it.startsWith(prefix) }))
+            while (pending.isNotEmpty()) {
+                val name = pending.removeFirst()
+                if (name in seen) continue
+                val commands = local.getValue(name)
+                seen[name] = commands
+                commands.mapNotNull { call.find(it)?.groupValues?.get(1) }.forEach(pending::add)
+            }
+            return seen
+        }
+        for (name in listOf("map_test_", "for_test_", "reward_total_")) {
+            val commands = reachable(name).values.flatten()
+            assertTrue(commands.any { "append compute default integer " in it }, "$name\n${commands.joinToString("\n")}")
+        }
+        val reward = reachable("reward_total_")
+        val filterAppends = reward.flatMap { (name, commands) ->
+            commands.filter { "append " in it }.map { name to it }
+        }
+        val filter = filterAppends.singleOrNull { (_, command) ->
+            command.startsWith("execute ") && " run data modify " in command
+        }
+        assertNotNull(filter, reward.toString())
+        val files = functions.size
+        val commands = countCommands(functions)
+        assertTrue(files in 36..40 && commands in 154..175, "$files .mcfunction files, $commands commands")
+        println("Example 03 O2 main.mcfunction:\n${main.joinToString("\n")}")
+        println("Example 03 O2 rewardTotal filter in ${filter.first}.mcfunction:\n${reward.getValue(filter.first).joinToString("\n")}")
     }
 
     private fun functionsIn(pack: Path): List<Path> = Files.walk(pack).use { paths ->

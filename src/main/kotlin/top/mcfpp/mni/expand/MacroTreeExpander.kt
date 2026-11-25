@@ -93,6 +93,11 @@ internal class MacroTreeExpander(private val expander: MacroExpander) {
                 if (condition === node.condition && body === node.body) statement
                 else session.arena.stmt(metadata, StmtNode.While(condition, body, node.region))
             }
+            is StmtNode.ForEachList -> {
+                val body = expandBlock(session, node.body)
+                if (body === node.body) statement
+                else session.arena.stmt(metadata, node.copy(body = body))
+            }
             is StmtNode.ScopeBlock -> {
                 val block = expandBlock(session, node.block)
                 if (block === node.block) statement else session.arena.stmt(metadata, StmtNode.ScopeBlock(block))

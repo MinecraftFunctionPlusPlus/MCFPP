@@ -205,6 +205,8 @@ internal sealed interface StmtNode : CodeNode {
         }
     }
     data class LocalDecl(val local: Local<*>, val initialValue: Expr<*>) : StmtNode
+    /** The head belongs to a private list snapshot declared before the loop. */
+    data class ForEachList(val head: Ref<*>, val body: Block) : StmtNode
     data class Assign(val destination: Ref<*>, val expression: Expr<*>) : StmtNode
     data class Eval(val expression: Expr<*>) : StmtNode
     data class If(val condition: Expr<*>, val thenBlock: Block, val elseBlock: Block?) : StmtNode

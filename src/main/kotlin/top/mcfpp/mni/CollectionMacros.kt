@@ -57,7 +57,7 @@ object CollectionMacros {
         val add = context.types().memberFunction(list, "add", listOf(result)) as FunctionRef<VoidT>
         return context.quote().expression(list) { builder ->
             val output = builder.localValue("output", builder.emptyList(list))
-            builder.traverse(context.types(), source, element) { entry -> append(output, add, entry) }
+            builder.forEachList(source.expr(), element) { loop, entry -> loop.append(output, add, entry) }
             builder.yield(output.load())
         }
     }
@@ -66,26 +66,12 @@ object CollectionMacros {
         context.quote().expression(initial.type()) { builder ->
             val accumulator = builder.local("accumulator", initial.type(), initial.expr())
             val element = operation.signature().parameters()[1].type()
-            builder.traverse(context.types(), source, element) { entry ->
-                val next = inline<Any>(operation, listOf(InlineArgument.value(accumulator.load()), InlineArgument.value(entry)))
-                assign(accumulator, next)
+            builder.forEachList(source.expr(), element) { loop, entry ->
+                val next = loop.inline<Any>(operation, listOf(InlineArgument.value(accumulator.load()), InlineArgument.value(entry)))
+                loop.assign(accumulator, next)
             }
             builder.yield(accumulator.load())
         }
-
-    private fun CodeBuilder.traverse(types: TypeService, input: Value<Any>, element: TypeRef<*>,
-                                     visit: CodeBuilder.(Expr<*>) -> Unit) {
-        @Suppress("UNCHECKED_CAST")
-        val size = types.memberFunction(input.type(), "size", emptyList()) as FunctionRef<IntT>
-        val source = local("source", input.type(), input.expr())
-        val length = local("length", types.intType(), call(source, size, emptyList()))
-        val offset = local("index", types.intType(), intLiteral(0))
-        whileLoop({ it.lt(offset.load(), length.load()) }) { loop ->
-            val value = loop.index(source.load(), offset.load(), element)
-            loop.visit(loop.localValue("entry", value).load())
-            loop.assign(offset, loop.add(offset.load(), loop.intLiteral(1)))
-        }
-    }
 
     private fun <T> CodeBuilder.localValue(name: String, value: Expr<T>): Local<T> = local(name, value.type(), value)
 }

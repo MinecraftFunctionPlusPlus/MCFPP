@@ -167,6 +167,8 @@ internal abstract class PrimitiveCommandValues(
                 (scoreDestinations[next.result] != place(instruction.place) ||
                     next.left == reference && next.operation in setOf("+", "-", "*", "&&"))
             is Instruction.Write -> next.value == reference && top.mcfpp.optimization.RuntimeValues.scalarRoot(next.location, symbols)
+            is Instruction.ListMember -> next.argument == reference &&
+                (next.operation == ListOperation.APPEND || next.operation == ListOperation.PREPEND)
             null -> function.optimizedScalar && (block.terminator as? Terminator.Return)?.value == reference
             else -> false
         }

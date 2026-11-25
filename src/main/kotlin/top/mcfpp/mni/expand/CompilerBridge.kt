@@ -132,6 +132,7 @@ internal class CompilerPlanEmitter(
     private val ambientExecutor: ExecutionContextId? = null
 ) {
     private var generated = false
+    private val supportsReturn = TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun == true
     private val token = reserved.substringAfter("mni/").substringBefore('/')
     val workspace: NBTPath = NBTPath.stack.intIndex(0).memberIndex("\$mni").memberIndex(token)
     val values = CompilerPlanValues(this)
@@ -253,6 +254,8 @@ internal class CompilerPlanEmitter(
     /** Dynamic path operands already live in immutable-per-capture frame slots. */
     fun emit(command: String) {
         if (command.contains("\$(")) {
+            if (TargetCapabilities.forVersion(Project.config.version)?.functionMacros != true)
+                fail("The selected command target does not support function macros")
             val key = "mni/$token/macro_${macroSequence++}"
             Project.macroFunction[key] = "\$$command"
             emitDebugCommand("function mcfpp:dynamic/$key with ${slot("addresses")}")
@@ -292,8 +295,8 @@ internal class CompilerPlanEmitter(
     fun generate(foldClosedResult: Boolean = false) {
         check(!generated) { "A lowering plan may be emitted only once" }
         generated = true
-        if (TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
-            fail("The selected command target does not support lowering plan control flow")
+        if (!supportsReturn && plan.contextRegions.isNotEmpty())
+            fail("The selected command target does not support lowering plan execution contexts")
         if (foldClosedResult && OptimizationPipeline.canEvaluateConstantCalls()) {
             ClosedScalarPlan.evaluate(plan, ::type)?.let { value ->
                 result = StorageAccess.literal(type(requireNotNull(plan.resultType)), value)
@@ -321,11 +324,12 @@ internal class CompilerPlanEmitter(
         try {
             Function.currFunction = target
             // NBT compound child nodes create missing parents while setting this private slot.
-            emit("data modify ${address(workspace)} set value {addresses:{}}")
+            val workspaceContents = if (supportsReturn) "{addresses:{}}" else "{addresses:{},branches:[]}"
+            emit("data modify ${address(workspace)} set value $workspaceContents")
             locations.initializeSources()
             emit("scoreboard players set $goto 0")
-            if (resultSlot == null) emit("function ${functions.getValue(plan.entry).namespaceID}")
-            else emit("return run function ${functions.getValue(plan.entry).namespaceID}")
+            val entry = "function ${functions.getValue(plan.entry).namespaceID}"
+            emit(if (resultSlot == null || !supportsReturn) entry else "return run $entry")
             target.child.add(functions.getValue(plan.entry))
             for (block in plan.blocks) {
                 currentBlock = block
@@ -342,6 +346,7 @@ internal class CompilerPlanEmitter(
                         is PlanOperation.CaptureScore -> locations.captureScore(operation.result, operation.address)
                         is PlanOperation.Read -> values.read(operation.result, locations.get(operation.location))
                         is PlanOperation.Write -> locations.write(locations.get(operation.location), operation.value)
+                        is PlanOperation.PopListHead -> emit("data remove ${listHead(operation.head)}")
                         is PlanOperation.DeclareLocal -> locations.declare(operation.location, operation.initialValue)
                         is PlanOperation.Literal -> values.literal(operation.result, operation.value)
                         is PlanOperation.Unary -> values.unary(operation)
@@ -360,16 +365,27 @@ internal class CompilerPlanEmitter(
                     is PlanTerminator.Jump -> {
                         if (exit.unwind.regions.isEmpty()) jump(exit.target) else contexts.jump(exit.target)
                     }
-                    is PlanTerminator.Branch -> contexts.branch(exit)
+                    is PlanTerminator.Branch -> {
+                        if (supportsReturn) contexts.branch(exit)
+                        else guardedBranch("unless score ${values.score(exit.condition)} matches 0", exit.ifTrue, exit.ifFalse)
+                    }
+                    is PlanTerminator.ListHeadBranch -> {
+                        val head = listHead(exit.head)
+                        if (supportsReturn) {
+                            edge(exit.ifAbsent)
+                            emit("execute unless data $head run return run function ${blockFunction(exit.ifAbsent).namespaceID}")
+                            jump(exit.ifPresent)
+                        } else guardedBranch("if data $head", exit.ifPresent, exit.ifAbsent)
+                    }
                     is PlanTerminator.Exit -> {
                         exit.value?.let { if (!values.compilerOnly(it)) values.copyTo(resultSlot ?: slot("result"), it) }
                         // A nonlocal exit records a plan-wide sentinel and unwinds every enclosing
                         // context before the generated function is allowed to return.
                         if (exit.unwind.regions.isNotEmpty()) emit("scoreboard players set $goto -1")
                         // This returns only the generated plan function, including CALLBACK exits.
-                        emit("return 0")
+                        if (supportsReturn) emit("return 0")
                     }
-                    is PlanTerminator.Unreachable -> emit("return 0")
+                    is PlanTerminator.Unreachable -> if (supportsReturn) emit("return 0") else Unit
                     is PlanTerminator.ContextEnter -> contexts.enter(
                         plan.contextRegions.getOrNull(exit.region.index)
                             ?: fail("Execution context region is not declared")
@@ -399,7 +415,25 @@ internal class CompilerPlanEmitter(
     }
     internal fun jump(id: PlanBlockId) {
         edge(id)
-        emit("return run function ${functions.getValue(id).namespaceID}")
+        val call = "function ${blockFunction(id).namespaceID}"
+        emit(if (supportsReturn) "return run $call" else call)
+    }
+
+    private fun listHead(id: PlanLocationId): String =
+        locations.get(id).address ?: fail("List head has no storage address")
+
+    private fun guardedBranch(condition: String, yes: PlanBlockId, no: PlanBlockId) {
+        // A recursive branch must preserve its choice while either successor runs.
+        val branches = path("branches")
+        val guard = branches.intIndex(0)
+        val selected = address(guard.memberIndex("selected"))
+        emit("data modify ${address(branches)} prepend value {}")
+        emit("execute $condition run data modify $selected set value 1b")
+        edge(yes)
+        edge(no)
+        emit("execute if data $selected run function ${blockFunction(yes).namespaceID}")
+        emit("execute unless data $selected run function ${blockFunction(no).namespaceID}")
+        emit("data remove ${address(guard)}")
     }
     internal fun recordGoto(id: PlanBlockId) {
         edge(id)

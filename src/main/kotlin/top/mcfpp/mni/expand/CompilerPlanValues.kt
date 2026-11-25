@@ -18,25 +18,6 @@ import top.mcfpp.core.lang.Var
 
 internal data class CompilerConstantLocation(val root: SymbolId, val path: List<PathSegment> = emptyList())
 
-private fun <K> joinReferenceTrees(left: Map<K, ReferenceMetadata>, right: Map<K, ReferenceMetadata>): Map<K, ReferenceMetadata> =
-    (left.keys + right.keys).associateWith { key ->
-        val first = left[key]
-        val second = right[key]
-        if (first != null && second != null) first.join(second) else (first ?: second!!).invalidated()
-    }
-
-private fun projectReferences(tree: Map<List<PathSegment>, ReferenceMetadata>, part: PathSegment): Map<List<PathSegment>, ReferenceMetadata> {
-    val projected = linkedMapOf<List<PathSegment>, ReferenceMetadata>()
-    tree.forEach { (path, metadata) ->
-        val first = path.firstOrNull() ?: return@forEach
-        if (first == part || first == PathSegment.UnknownIndex || part == PathSegment.UnknownIndex) {
-            val rest = path.drop(1)
-            projected[rest] = projected[rest]?.join(metadata) ?: metadata
-        }
-    }
-    return projected
-}
-
 /** Every plan register is a runtime snapshot, including mutable join registers. */
 internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
     private val strings = CompilerPlanStrings(out)
@@ -154,6 +135,7 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
             val successors = when (val exit = block.terminator) {
                 is PlanTerminator.Jump -> listOf(exit.target)
                 is PlanTerminator.Branch -> listOf(exit.ifTrue, exit.ifFalse)
+                is PlanTerminator.ListHeadBranch -> listOf(exit.ifPresent, exit.ifAbsent)
                 is PlanTerminator.ContextEnter -> out.plan.contextRegions[exit.region.index].let { listOf(it.body, it.after) }
                 is PlanTerminator.ContextNext -> out.plan.contextRegions[exit.region.index].let {
                     if (it.change is PlanContextChange.ExecuteAs) listOf(it.body, it.after) else listOf(it.after)
@@ -328,6 +310,11 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
                 write(location, state.registers[operation.value.index])
                 writeBorrow(location, state.borrows[operation.value.index])
                 writeReferences(location, state.referenceRegisters[operation.value.index].orEmpty())
+            }
+            is PlanOperation.PopListHead -> state.addresses[operation.head]?.let { head ->
+                val list = CompilerConstantLocation(head.root)
+                write(list, null)
+                writeReferences(list, dropListHeadReferences(state.referenceTree(list)))
             }
             is PlanOperation.Convert -> {
                 val source = state.registers[operation.operand.index]

@@ -1,6 +1,7 @@
 package top.mcfpp.mni.expand
 
 import top.mcfpp.mni.api.*
+import java.util.function.BiConsumer
 import java.util.function.Consumer
 import java.util.function.Function
 
@@ -114,6 +115,7 @@ internal class DefaultCodeBuilder(
                             exit.elseBlock?.let(::exits)
                         }
                         is StmtNode.While -> exits(exit.body)
+                        is StmtNode.ForEachList -> exits(exit.body)
                         is StmtNode.ScopeBlock -> exits(exit.block)
                         else -> Unit
                     }
@@ -179,6 +181,7 @@ internal class DefaultCodeBuilder(
             is StmtNode.Break -> node.region == region
             is StmtNode.If -> containsBreak(node.thenBlock, region) || node.elseBlock?.let { containsBreak(it, region) } == true
             is StmtNode.While -> containsBreak(node.body, region)
+            is StmtNode.ForEachList -> containsBreak(node.body, region)
             is StmtNode.ScopeBlock -> containsBreak(node.block, region)
             is StmtNode.ExecuteAs -> containsBreak(node.body, region)
             is StmtNode.At -> containsBreak(node.body, region)
@@ -219,6 +222,7 @@ internal class DefaultCodeBuilder(
                     node.elseBlock?.let { validateControlExits(it, loops) }
                 }
                 is StmtNode.While -> validateControlExits(node.body, loops + node.region)
+                is StmtNode.ForEachList -> validateControlExits(node.body, loops)
                 is StmtNode.ScopeBlock -> validateControlExits(node.block, loops)
                 is StmtNode.ExecuteAs -> validateControlExits(node.body, loops)
                 is StmtNode.At -> validateControlExits(node.body, loops)
@@ -281,6 +285,24 @@ internal class DefaultCodeBuilder(
         // The public builder has no exit from this loop other than yielding the enclosing result.
         completesResult = conditionBuilder.completesResult || constantBoolean(test) == true
     }
+
+    override fun <T> forEachList(source: Expr<*>, elementType: TypeRef<T>, body: BiConsumer<CodeBuilder, Expr<T>>) {
+        active()
+        val type = actual(source.type())
+        val sequence = type.graph?.constantSchema(type.key) as? ConstantSchema.Sequence
+        if (sequence?.element != actual(elementType).key) fail("Expected a list of ${elementType.name()}", source.source())
+        val snapshot = snapshotList(source)
+        val head = arena.ref(metadata(), elementType, NodeLocation(snapshot.symbol, listOf(LocationStep.Index(0)),
+            writable = false))
+        val loop = branch { child ->
+            val entry = child.local("entry", elementType, head.load())
+            body.accept(child, entry.load())
+        }
+        addStatement(StmtNode.ForEachList(head, loop.first))
+    }
+
+    private fun <T> snapshotList(source: Expr<T>): ImmutableLocal<T> =
+        local("source", source.type(), source) as ImmutableLocal<T>
 
     private fun argumentType(payload: ArgumentPayload): TypeRef<*>? = when (payload) {
         is ArgumentPayload.Value -> payload.expression.type()

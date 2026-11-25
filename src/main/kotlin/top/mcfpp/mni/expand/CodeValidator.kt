@@ -3,33 +3,6 @@ package top.mcfpp.mni.expand
 import top.mcfpp.mni.api.*
 import java.util.IdentityHashMap
 
-internal enum class ValidationPhase { PRE_EXPANSION, FINAL }
-internal data class ValidationRegion(val id: RegionId, val type: TypeRef<*>, val callback: Boolean = false)
-
-/** Bindings are compiler-issued capabilities, never inferred from a symbol's display name. */
-internal class ValidationEnvironment(
-    val arena: CodeArena,
-    externalBindings: List<Ref<*>> = emptyList(),
-    functions: List<FunctionRef<*>> = emptyList(),
-    inlineTargets: List<FunctionRef<*>> = emptyList(),
-    val resultRegion: ValidationRegion? = null,
-    types: List<TypeRef<*>> = emptyList(),
-    fieldCapabilities: Set<FieldKey>? = null
-) {
-    val externalBindings = immutableList(externalBindings)
-    val functions = immutableList(functions)
-    val inlineTargets = immutableList(inlineTargets)
-    val types = immutableList(types)
-    val fieldCapabilities = fieldCapabilities?.let(::immutableSet)
-}
-
-internal sealed interface ValidationResult {
-    val code: Code
-    val environment: ValidationEnvironment
-}
-internal sealed class PrevalidatedCode : ValidationResult
-internal sealed class ValidatedCode : ValidationResult
-
 /** No compiler state is changed by either validation phase. */
 internal class CodeValidator {
     private class Pre(override val code: Code, override val environment: ValidationEnvironment) : PrevalidatedCode()
@@ -315,6 +288,7 @@ internal class CodeValidator {
                                 exit.elseBlock?.let(::collect)
                             }
                             is StmtNode.While -> collect(exit.body)
+                            is StmtNode.ForEachList -> collect(exit.body)
                             is StmtNode.ScopeBlock -> collect(exit.block)
                             is StmtNode.ExecuteAs -> collect(exit.body)
                             is StmtNode.At -> collect(exit.body)
@@ -780,6 +754,10 @@ internal class CodeValidator {
                         condition.normal && (constantBoolean(node.condition) != true || breakExit in body.exits),
                         condition.exits + if (runs) body.exits - breakExit - continueExit else emptySet()
                     )
+                }
+                is StmtNode.ForEachList -> {
+                    reference(node.head, state)
+                    Flow(true, block(node.body, state).exits)
                 }
                 is StmtNode.ScopeBlock -> block(node.block, state)
                 is StmtNode.Yield -> {

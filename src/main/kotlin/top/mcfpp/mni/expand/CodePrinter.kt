@@ -233,6 +233,7 @@ internal class CodePrinter {
             is StmtNode.If -> "if ${expression(node.condition)} ${block(node.thenBlock)}" + (node.elseBlock?.let { " else ${block(it)}" } ?: "")
             is StmtNode.While -> "while ${region(node.region)} ${expression(node.condition)} ${block(node.body)}"
             is StmtNode.ScopeBlock -> "scope ${block(node.block)}"
+            is StmtNode.ForEachList -> "forEachList ${reference(node.head)} ${block(node.body)}"
             is StmtNode.CallbackReturn -> "return ${region(node.region)}" + (node.value?.let { " ${expression(it)}" } ?: "")
             is StmtNode.Yield -> "yield ${region(node.region)} ${expression(node.value)}"
             is StmtNode.Break -> "break ${region(node.region)}"

@@ -28,6 +28,10 @@ internal fun macroBlockOrder(plan: LoweringPlan): List<PlanBasicBlock> {
                     pending.add(exit.ifFalse to false)
                     pending.add(exit.ifTrue to false)
                 }
+                is PlanTerminator.ListHeadBranch -> {
+                    pending.add(exit.ifAbsent to false)
+                    pending.add(exit.ifPresent to false)
+                }
                 else -> Unit
             }
         }

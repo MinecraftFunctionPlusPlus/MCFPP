@@ -28,6 +28,8 @@ interface CodeBuilder {
 
     /** Builds the condition and body once. The generated loop evaluates the condition before each iteration. */
     fun whileLoop(condition: Function<CodeBuilder, Expr<BoolT>>, body: Consumer<CodeBuilder>)
+    /** Visit a snapshot of a list in order. The entry belongs to the iteration body. */
+    fun <T> forEachList(source: Expr<*>, elementType: TypeRef<T>, body: java.util.function.BiConsumer<CodeBuilder, Expr<T>>)
 
     /** Builds a call expression. The call executes where the returned expression is used. */
     fun <R> call(function: FunctionRef<R>, arguments: List<CallArgument>): Expr<R>

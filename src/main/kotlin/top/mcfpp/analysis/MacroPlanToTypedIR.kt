@@ -53,6 +53,11 @@ internal class MacroPlanToTypedIR(
                     if (condition.type != bool) fail()
                     Terminator.Branch(condition, blocks.getValue(exit.ifTrue).id, blocks.getValue(exit.ifFalse).id)
                 }
+                is PlanTerminator.ListHeadBranch -> {
+                    val head = address(exit.head)
+                    Terminator.PresenceBranch(head.location.place, head.type,
+                        blocks.getValue(exit.ifPresent).id, blocks.getValue(exit.ifAbsent).id)
+                }
                 is PlanTerminator.Exit -> {
                     requireEmpty(exit.unwind)
                     if (exit.kind == PlanExitKind.CALLBACK) fail()
@@ -81,6 +86,11 @@ internal class MacroPlanToTypedIR(
             is PlanOperation.CaptureLocation -> addresses[op.result] = locate(op.location)
             is PlanOperation.Read -> set(op.result, read(address(op.location)))
             is PlanOperation.Write -> write(address(op.location), value(op.value))
+            is PlanOperation.PopListHead -> {
+                val source = address(op.head).root
+                out.instructions += Instruction.ListMember(ListOperation.REMOVE_AT, out.location(source), source.declaredType,
+                    index = ValueRef.Constant(int, CompilerValue.Integral(0)), knownIndex = 0, declaration = source)
+            }
             is PlanOperation.Move -> set(op.result, value(op.value))
             is PlanOperation.Unary -> {
                 val operand = value(op.operand)

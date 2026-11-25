@@ -138,6 +138,10 @@ internal class CodeLowerer {
                         pending.add(exit.ifTrue)
                         pending.add(exit.ifFalse)
                     }
+                    is PlanTerminator.ListHeadBranch -> {
+                        pending.add(exit.ifPresent)
+                        pending.add(exit.ifAbsent)
+                    }
                     is PlanTerminator.ContextEnter -> {
                         val region = contextRegions[exit.region.index]
                         pending.add(region.body)
@@ -403,6 +407,22 @@ internal class CodeLowerer {
                     block(node.body)
                     jump(head, stmt)
                     loops.remove(node.region)
+                    current = after
+                }
+                is StmtNode.ForEachList -> {
+                    val head = capture(node.head, stmt)
+                    val header = newBlock(stmt)
+                    val body = newBlock(node.body)
+                    val after = newBlock(stmt)
+                    jump(header, stmt)
+                    current = header
+                    end(PlanTerminator.ListHeadBranch(head, body.id, after.id, site(stmt)))
+                    current = body
+                    block(node.body)
+                    if (current != null) {
+                        emit(PlanOperation.PopListHead(head, site(stmt)))
+                        jump(header, stmt)
+                    }
                     current = after
                 }
                 is StmtNode.Yield -> resultExit(node.region, node.value, stmt)

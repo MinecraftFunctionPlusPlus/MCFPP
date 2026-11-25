@@ -49,20 +49,6 @@ internal class CodeArena private constructor(
         }
     }
 
-    private fun useType(type: TypeRef<*>, source: SourceSpan) {
-        val ref = type as ImmutableTypeRef<*>
-        if (ref.graph?.owns(ref) == false) throw CodeModelException(source, "Type is not a canonical frozen handle")
-    }
-
-    private fun useConstant(value: ConstantValue, source: SourceSpan) {
-        when (value) {
-            is ConstantValue.TypeValue -> useType(value.type, source)
-            is ConstantValue.Sequence -> value.elements.forEach { useConstant(it, source) }
-            is ConstantValue.Record -> value.fields.values.forEach { useConstant(it, source) }
-            else -> Unit
-        }
-    }
-
     private fun useReadonly(arguments: List<TypedConstant>) = arguments.forEach {
         useType(it.type, it.source)
         useConstant(it.value, it.source)
@@ -403,6 +389,10 @@ internal class CodeArena private constructor(
                     use(node.condition, scope)
                     use(node.body, scope, true)
                 }
+                is StmtNode.ForEachList -> {
+                    use(node.head, scope)
+                    use(node.body, scope, true)
+                }
                 is StmtNode.ScopeBlock -> use(node.block, scope, true)
                 is StmtNode.CallbackReturn -> node.value?.let { use(it, scope) }
                 is StmtNode.Yield -> use(node.value, scope)
@@ -535,6 +525,10 @@ internal class CodeArena private constructor(
                 use(node.condition, scope)
                 use(node.body, scope, true)
                 require(node.region.session == sessionId)
+            }
+            is StmtNode.ForEachList -> {
+                use(node.head, scope)
+                use(node.body, scope, true)
             }
             is StmtNode.ScopeBlock -> use(node.block, scope, true)
             is StmtNode.CallbackReturn -> {
@@ -860,6 +854,7 @@ internal class CodeArena private constructor(
                 is StmtNode.Eval -> hasAddress(n.expression)
                 is StmtNode.If -> hasAddress(n.condition) || hasAddress(n.thenBlock) || n.elseBlock?.let(::hasAddress) == true
                 is StmtNode.While -> hasAddress(n.condition) || hasAddress(n.body)
+                is StmtNode.ForEachList -> hasAddress(n.head) || hasAddress(n.body)
                 is StmtNode.ScopeBlock -> hasAddress(n.block)
                 is StmtNode.CallbackReturn -> n.value?.let(::hasAddress) == true
                 is StmtNode.Yield -> hasAddress(n.value)
@@ -1047,6 +1042,10 @@ internal class CodeArena private constructor(
                     is StmtNode.While -> {
                         regions.getOrPut(n.region, ::freshRegion)
                         prepare(n.condition)
+                        prepare(n.body)
+                    }
+                    is StmtNode.ForEachList -> {
+                        prepare(n.head)
                         prepare(n.body)
                     }
                     is StmtNode.ScopeBlock -> prepare(n.block)
@@ -1415,6 +1414,7 @@ internal class CodeArena private constructor(
                         is StmtNode.Eval -> StmtNode.Eval(copy(n.expression) as Expr<*>)
                         is StmtNode.If -> StmtNode.If(copy(n.condition) as Expr<*>, copy(n.thenBlock) as Block, n.elseBlock?.let { copy(it) as Block })
                         is StmtNode.While -> StmtNode.While(copy(n.condition) as Expr<*>, copy(n.body) as Block, region(n.region))
+                        is StmtNode.ForEachList -> StmtNode.ForEachList(copy(n.head) as Ref<*>, copy(n.body) as Block)
                         is StmtNode.ScopeBlock -> StmtNode.ScopeBlock(copy(n.block) as Block)
                         is StmtNode.CallbackReturn -> StmtNode.CallbackReturn(region(n.region), n.value?.let { copy(it) as Expr<*> })
                         is StmtNode.Yield -> StmtNode.Yield(region(n.region), copy(n.value) as Expr<*>)

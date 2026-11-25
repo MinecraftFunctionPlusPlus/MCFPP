@@ -318,6 +318,7 @@ class MniExecutionContextPlanTest {
                         return exit.kind to exit.value?.let(::value)
                     }
                     is PlanTerminator.Unreachable -> error(exit.reason)
+                    is PlanTerminator.ListHeadBranch -> error("List traversal is outside this test backend")
                 }
             }
             error("Context plan exceeded execution limit")

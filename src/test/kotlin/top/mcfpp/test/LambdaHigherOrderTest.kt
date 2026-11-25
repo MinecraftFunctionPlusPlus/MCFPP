@@ -24,7 +24,11 @@ class LambdaHigherOrderTest {
         for (ir in listOf(assertNotNull(consume.typedIR), assertNotNull(consume.optimizedIR))) {
             val instructions = ir.blocks.flatMap { it.instructions }
             assertTrue(instructions.any { it is Instruction.ListMember && it.operation == ListOperation.APPEND })
-            assertTrue(instructions.any { it is Instruction.CaptureIndex })
+            assertTrue(ir.blocks.any { it.terminator is Terminator.PresenceBranch })
+            assertTrue(instructions.any {
+                it is Instruction.ListMember && it.operation == ListOperation.REMOVE_AT && it.knownIndex == 0
+            })
+            assertFalse(instructions.any { it is Instruction.CaptureIndex })
             assertTrue(instructions.any { it is Instruction.Binary && it.operation == "%" })
             assertTrue(instructions.any { it is Instruction.Binary && it.operation == "*" })
             assertEquals(1, ir.blocks.count { it.terminator is Terminator.Return }, "Callback return stays inside the traversal")

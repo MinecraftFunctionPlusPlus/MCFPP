@@ -235,6 +235,7 @@ internal sealed interface PlanOperation {
     data class CaptureScore(val result: PlanLocationId, val address: PlanScoreAddress, override val site: PlanSite) : PlanOperation
     data class Read(val result: PlanTemp, val location: PlanLocationId, override val site: PlanSite) : PlanOperation
     data class Write(val location: PlanLocationId, val value: PlanTemp, override val site: PlanSite) : PlanOperation
+    data class PopListHead(val head: PlanLocationId, override val site: PlanSite) : PlanOperation
     data class DeclareLocal(val location: PlanLocation, val hint: String, val initialValue: PlanTemp, override val site: PlanSite) : PlanOperation
     data class Unary(val result: PlanTemp, val operator: UnaryOperator, val operand: PlanTemp, override val site: PlanSite) : PlanOperation
     /** AND/OR never occur here: their right operand is guarded by a Branch. */
@@ -284,6 +285,13 @@ internal sealed interface PlanTerminator {
         override val site: PlanSite,
         val ifTrueUnwind: PlanContextUnwind = PlanContextUnwind(),
         val ifFalseUnwind: PlanContextUnwind = PlanContextUnwind()
+    ) : PlanTerminator
+    /** Both successors are in the same execution context as the list loop header. */
+    data class ListHeadBranch(
+        val head: PlanLocationId,
+        val ifPresent: PlanBlockId,
+        val ifAbsent: PlanBlockId,
+        override val site: PlanSite
     ) : PlanTerminator
     /** Evaluate in the parent frame. As enumerates once and enters body for the first entity,
      * or after when empty. At/rotated enter their body exactly once. */
