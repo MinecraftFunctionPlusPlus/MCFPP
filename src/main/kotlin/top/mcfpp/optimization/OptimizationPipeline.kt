@@ -77,6 +77,22 @@ internal object OptimizationPipeline {
         return "$scope.${scoreLabel(label, available - scope.length)}.$suffix"
     }
 
+    /** Score slots belonging to compiler-generated declarations, including inlined macro locals. */
+    fun privateLocalScores(functions: List<Function>): Set<MirLocation.Score> = buildSet {
+        for (function in functions) {
+            val ir = function.optimizedIR ?: continue
+            for (symbol in ir.declarations.values) {
+                if (!symbol.compilerTemporary || symbol.id in ir.externalRoots || symbol.id in ir.parameters) continue
+                val objective = when (symbol.declaredType) {
+                    MCFPPBaseType.Int.typeId -> "mcfpp_default"
+                    MCFPPBaseType.Bool.typeId -> "mcfpp_boolean"
+                    else -> continue
+                }
+                add(MirLocation.Score(scoreName(function, symbol.name, symbol), objective))
+            }
+        }
+    }
+
     /** One prepared module owns these summaries; scalar passes only replace their local IR. */
     class Module(
         val graph: Map<SymbolId, TypedIR>,

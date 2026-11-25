@@ -29,6 +29,57 @@ class TemporaryCopiesTest {
             optimize(load, consume.replace("result out", "result other")))
     }
 
+    @Test fun forwardsPrivateCopiesIntoGuardedAndUnguardedProviders() {
+        val source = MirLocation.Score("entry", "input")
+        val destination = MirLocation.Score("loop.local", "out")
+        val load = "execute store result score ${source.render()} run data get storage demo:input values[0] 1"
+        val copy = "scoreboard players operation ${destination.render()} = ${source.render()}"
+        val independent = "scoreboard players operation remainder out %= #2 constants"
+        val clobber = "execute if data storage demo:input enabled run scoreboard players set ${source.render()} 9"
+        fun append(score: MirLocation.Score) = "data modify storage demo:output values append compute default integer " +
+            FloatProviders.scoreProvider(score.player, score.objective)
+        fun forward(lines: List<String>, privateScores: Set<MirLocation.Score> = setOf(destination),
+                    observers: List<String> = emptyList()): List<String> {
+            val body = lines.map(MirCodec::parse)
+            val analysis = MirAnalysis(mapOf("demo:entry" to body, "demo:observer" to observers.map(MirCodec::parse)))
+            return MirCopyPropagationScores.forwardTemporaryCopies(body, analysis, privateScores).map(MirCodec::render)
+        }
+        for (guard in listOf("", "execute if score remainder out matches 0 run ")) {
+            val read = guard + append(destination)
+            val commands = listOf(load, copy, independent, read)
+            assertEquals(listOf(load, independent, guard + append(source)), forward(commands))
+            assertEquals(commands, forward(commands, privateScores = emptySet()))
+            assertEquals(commands, forward(commands, observers = listOf("scoreboard players reset * out")))
+            assertEquals(commands, forward(commands, observers = listOf("scoreboard players get ${destination.render()}")))
+            val changed = listOf(load, copy, clobber, read)
+            assertEquals(changed, forward(changed))
+        }
+    }
+
+    @Test fun forwardsScoreReadsIntoStoresArithmeticAndConditions() {
+        val seed = "scoreboard players set local in 3"
+        val copy = "scoreboard players operation temp_1 out = local in"
+        val store = "execute store result storage demo:output return int 1 run scoreboard players get temp_1 out"
+        fun forward(vararg lines: String): List<String> {
+            val body = lines.map(MirCodec::parse)
+            return MirCopyPropagationScores.forwardTemporaryCopies(body, MirAnalysis(mapOf("demo:entry" to body)))
+                .map(MirCodec::render)
+        }
+        val reads = listOf(store,
+            "execute if score temp_1 out matches 3 run say yes",
+            "execute unless score temp_1 out < limit out run say yes",
+            "execute if score limit out >= temp_1 out run say yes") +
+            listOf("=", "+=", "-=", "*=", "/=", "%=").map { "scoreboard players operation acc out $it temp_1 out" }
+        for (read in reads) assertEquals(listOf(seed, read.replace("temp_1 out", "local in")), forward(seed, copy, read))
+        val aliased = "scoreboard players operation local in += temp_1 out"
+        assertEquals(listOf(seed, "scoreboard players operation local in += local in"), forward(seed, copy, aliased))
+        val guardedWrite = "execute as @a if score temp_1 out matches 3 run scoreboard players add local in 1"
+        assertEquals(listOf(seed, copy, guardedWrite), forward(seed, copy, guardedWrite))
+        val swap = "scoreboard players operation acc out >< temp_1 out"
+        assertEquals(listOf(seed, copy, swap), forward(seed, copy, swap))
+        assertEquals(listOf(copy, store), forward(copy, store))
+    }
+
     @Test fun seedsNestedFrameLiteralsAndElidesAnEmptyFrameBetweenCommands() {
         val push = "data modify storage mcfpp:system stack_frame prepend value {}"
         val pop = "data remove storage mcfpp:system stack_frame[0]"

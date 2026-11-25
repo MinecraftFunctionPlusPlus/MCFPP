@@ -10,6 +10,7 @@ import top.mcfpp.io.DatapackLinker
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.optimization.OptimizationConfig
+import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPBaseType
 import java.util.IdentityHashMap
@@ -219,7 +220,8 @@ internal class LinkedMirProgram private constructor(
         val copies = config.enabled(PassIds.COPIES)
         if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS))
             MirCopyPropagationStorage.forwardListScores(this, writable)
-        if (copies) cleanScores(writable)
+        val privateScores = if (copies) OptimizationPipeline.privateLocalScores(functions) else emptySet()
+        if (copies) cleanScores(writable, privateScores)
         if (config.enabled(PassIds.CONTROL)) {
             val blocks = functions.asSequence().filterIsInstance<NoStackFunction>()
                 .map { it.namespaceID.toString() }.filter { it in privateHelpers }.toSet()
@@ -228,7 +230,7 @@ internal class LinkedMirProgram private constructor(
                 MirFrameElision.collapseScoreTransports(this, changed)
                 if (FloatProviders.enabled && config.enabled(PassIds.PROVIDERS))
                     MirCopyPropagationStorage.forwardListScores(this, changed)
-                cleanScores(changed)
+                cleanScores(changed, privateScores)
             }
         }
         if (config.enabled(PassIds.FRAMES)) for (id in writable) {
@@ -238,10 +240,10 @@ internal class LinkedMirProgram private constructor(
         }
     }
 
-    private fun cleanScores(writable: Set<String>) {
+    private fun cleanScores(writable: Set<String>, privateScores: Set<MirLocation.Score>) {
         for (id in writable) {
             val body = bodies[id] ?: continue
-            val forwarded = MirCopyPropagationScores.forwardScoreCopies(body, analysis, emptyMap())
+            val forwarded = MirCopyPropagationScores.forwardScoreCopies(body, analysis, emptyMap(), privateScores)
             replace(id, MirDeadStoreAndLoad.compact(forwarded))
         }
     }

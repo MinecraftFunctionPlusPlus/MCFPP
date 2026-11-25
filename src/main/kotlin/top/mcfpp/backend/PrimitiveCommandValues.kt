@@ -169,7 +169,7 @@ internal abstract class PrimitiveCommandValues(
             is Instruction.Write -> next.value == reference && top.mcfpp.optimization.RuntimeValues.scalarRoot(next.location, symbols)
             is Instruction.ListMember -> next.argument == reference &&
                 (next.operation == ListOperation.APPEND || next.operation == ListOperation.PREPEND)
-            null -> function.optimizedScalar && (block.terminator as? Terminator.Return)?.value == reference
+            null -> (block.terminator as? Terminator.Return)?.value == reference
             else -> false
         }
     }

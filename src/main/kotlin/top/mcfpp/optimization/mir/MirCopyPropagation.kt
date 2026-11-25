@@ -47,7 +47,9 @@ internal object MirCopyPropagation {
         if (nativeProviders) bodies = MirCopyPropagationFloat.sinkEntityComputations(bodies, macros)
         bodies = MirCopyPropagationStorage.forwardFrameReturns(bodies, macros)
         analysis = MirAnalysis(bodies, macroBodies)
-        bodies = bodies.mapValues { (_, body) -> forwardScores(body, analysis, scalarReturns) }
+        bodies = bodies.mapValues { (_, body) ->
+            MirCopyPropagationScores.forwardScoreCopies(body, analysis, scalarReturns)
+        }
         analysis = MirAnalysis(bodies, macroBodies)
         return bodies.mapValues { (_, body) -> MirDeadStoreAndLoad.removeDeadLoads(body, analysis) }
     }
@@ -470,10 +472,5 @@ internal object MirCopyPropagation {
     private fun MirLocation.FrameSlot.child(index: Int, field: String) = copy(tail = tail.append(NbtSegment.Index(index)).append(NbtSegment.Field(field)))
     private fun MirLocation.FrameSlot.child(field: String) = copy(tail = tail.append(NbtSegment.Field(field)))
     private fun NbtPath.append(segment: NbtSegment) = copy(segments = segments + segment)
-
-    // The caller invokes these here so the public pass surface stays MIR-only.
-    fun forwardScores(body: List<MirStatement>, analysis: MirAnalysis,
-                      scalarReturns: Map<String, MirLocation.Score> = emptyMap()): List<MirStatement> =
-        MirCopyPropagationScores.forwardScoreCopies(body, analysis, scalarReturns)
 
 }

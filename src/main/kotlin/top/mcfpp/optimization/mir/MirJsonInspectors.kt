@@ -62,6 +62,23 @@ internal object MirJsonInspectors {
     fun extractProviderScoreRefs(expr: String): List<MirLocation.Score> = references(parse(expr)).scores
     fun isContextFreeProvider(expr: String): Boolean = isContextFreeProvider(parse(expr))
 
+    fun replaceProviderScore(expr: String, from: MirLocation.Score, to: MirLocation.Score): String? {
+        val parsed = parse(expr)
+        fun rewrite(node: Any?): Any? = when (node) {
+            is Map<*, *> -> {
+                val children = node.mapValues { (_, value) -> rewrite(value) }
+                if (node["type"] in scoreTypes && providerScore(node) == from) {
+                    val target = children["target"] as Map<*, *>
+                    children + mapOf("target" to target + ("name" to to.player), "score" to to.objective)
+                } else children
+            }
+            is List<*> -> node.map(::rewrite)
+            else -> node
+        }
+        val rewritten = rewrite(parsed)
+        return if (rewritten == parsed) null else renderProvider(rewritten)
+    }
+
     internal fun references(value: Any?): References {
         val storage = mutableListOf<MirLocation.Nbt>()
         val scores = mutableListOf<MirLocation.Score>()

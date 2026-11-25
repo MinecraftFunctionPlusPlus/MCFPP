@@ -24,6 +24,7 @@ import top.mcfpp.mni.expand.MacroCallPipeline
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.optimization.OptimizationConfig
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.MCFPPType
@@ -298,19 +299,41 @@ class MniAcceptanceTest {
             val commands = reachable(name).values.flatten()
             assertTrue(commands.any { "append compute default integer " in it }, "$name\n${commands.joinToString("\n")}")
         }
-        val reward = reachable("reward_total_")
-        val filterAppends = reward.flatMap { (name, commands) ->
-            commands.filter { "append " in it }.map { name to it }
+        for (prefix in listOf("reward_total_", "reference_read_body_")) {
+            val reachable = reachable(prefix)
+            val filter = reachable.entries.single { (_, commands) ->
+                commands.any { it.startsWith("execute if score ") && " append compute default integer " in it }
+            }
+            val ops = filter.value.map { MirCodec.parse(it).op }
+            val append = ops.filterIsInstance<MirInstruction.Execute>().single {
+                (it.body as? MirInstruction.DataModify)?.mode == DataModifyMode.APPEND
+            }
+            val compute = (append.body as MirInstruction.DataModify).source as DataSource.Compute
+            val loadedEntry = ops.filterIsInstance<MirInstruction.Execute>().single { it.body is MirInstruction.DataGet }
+                .clauses.filterIsInstance<ExecuteClause.StoreScore>().single().score
+            assertEquals(listOf(loadedEntry), MirJsonInspectors.extractProviderScoreRefs(compute.expr), filter.value.toString())
+            val remainder = append.clauses.filterIsInstance<ExecuteClause.IfScoreMatches>().single().score
+            assertEquals(listOf(MirInstruction.ScoreOp(remainder, "=", loadedEntry)),
+                ops.filterIsInstance<MirInstruction.ScoreOp>().filter { it.op == "=" && it.source == loadedEntry },
+                filter.value.toString())
+            if (prefix == "reward_total_") {
+                println("Example 03 O2 rewardTotal filter in ${filter.key}.mcfunction:\n${filter.value.joinToString("\n")}")
+                val rewardOps = reachable.values.flatten().map { MirCodec.parse(it).op }
+                val returnStore = rewardOps.filterIsInstance<MirInstruction.Execute>().single { execute ->
+                    val store = execute.clauses.singleOrNull() as? ExecuteClause.StoreNbt
+                    store?.location?.nbtAddress()?.path?.segments?.lastOrNull() == NbtSegment.Field("return") &&
+                        execute.body is MirInstruction.ScoreGet
+                }
+                val accumulator = (returnStore.body as MirInstruction.ScoreGet).target
+                assertTrue(rewardOps.filterIsInstance<MirInstruction.ScoreOp>().any { it.op == "+=" && it.target == accumulator },
+                    returnStore.toString())
+                println("Example 03 O2 rewardTotal return store:\n${MirCodec.render(MirStatement(returnStore))}")
+            }
         }
-        val filter = filterAppends.singleOrNull { (_, command) ->
-            command.startsWith("execute ") && " run data modify " in command
-        }
-        assertNotNull(filter, reward.toString())
         val files = functions.size
         val commands = countCommands(functions)
-        assertTrue(files in 36..40 && commands in 154..175, "$files .mcfunction files, $commands commands")
+        assertTrue(files in 36..40 && commands in 150..175, "$files .mcfunction files, $commands commands")
         println("Example 03 O2 main.mcfunction:\n${main.joinToString("\n")}")
-        println("Example 03 O2 rewardTotal filter in ${filter.first}.mcfunction:\n${reward.getValue(filter.first).joinToString("\n")}")
     }
 
     private fun functionsIn(pack: Path): List<Path> = Files.walk(pack).use { paths ->
