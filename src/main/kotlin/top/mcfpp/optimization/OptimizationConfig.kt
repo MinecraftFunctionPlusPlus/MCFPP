@@ -53,5 +53,6 @@ object PassIds {
     const val COMMANDS = "minecraft-command-cleanup"
     const val PROVIDERS = "number-provider-fusion"
     const val CONTEXTS = "context-region-fusion"
-    val optional = setOf(CONSTANTS, SAVES, FRAMES, ALGEBRA, COPIES, COMMON, CONTROL, DEAD, INLINE, COMMANDS, PROVIDERS, CONTEXTS)
+    const val LIST_FUSION = "list-fusion"
+    val optional = setOf(CONSTANTS, SAVES, FRAMES, ALGEBRA, COPIES, COMMON, CONTROL, DEAD, INLINE, COMMANDS, PROVIDERS, CONTEXTS, LIST_FUSION)
 }

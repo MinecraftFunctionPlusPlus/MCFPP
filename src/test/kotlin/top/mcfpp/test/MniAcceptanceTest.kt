@@ -295,44 +295,36 @@ class MniAcceptanceTest {
             }
             return seen
         }
-        for (name in listOf("map_test_", "for_test_", "reward_total_")) {
+        for (name in listOf("map_test_", "for_test_")) {
             val commands = reachable(name).values.flatten()
             assertTrue(commands.any { "append compute default integer " in it }, "$name\n${commands.joinToString("\n")}")
         }
-        for (prefix in listOf("reward_total_", "reference_read_body_")) {
-            val reachable = reachable(prefix)
-            val filter = reachable.entries.single { (_, commands) ->
-                commands.any { it.startsWith("execute if score ") && " append compute default integer " in it }
-            }
-            val ops = filter.value.map { MirCodec.parse(it).op }
-            val append = ops.filterIsInstance<MirInstruction.Execute>().single {
-                (it.body as? MirInstruction.DataModify)?.mode == DataModifyMode.APPEND
-            }
-            val compute = (append.body as MirInstruction.DataModify).source as DataSource.Compute
-            val loadedEntry = ops.filterIsInstance<MirInstruction.Execute>().single { it.body is MirInstruction.DataGet }
-                .clauses.filterIsInstance<ExecuteClause.StoreScore>().single().score
-            assertEquals(listOf(loadedEntry), MirJsonInspectors.extractProviderScoreRefs(compute.expr), filter.value.toString())
-            val remainder = append.clauses.filterIsInstance<ExecuteClause.IfScoreMatches>().single().score
-            assertEquals(listOf(MirInstruction.ScoreOp(remainder, "=", loadedEntry)),
-                ops.filterIsInstance<MirInstruction.ScoreOp>().filter { it.op == "=" && it.source == loadedEntry },
-                filter.value.toString())
-            if (prefix == "reward_total_") {
-                println("Example 03 O2 rewardTotal filter in ${filter.key}.mcfunction:\n${filter.value.joinToString("\n")}")
-                val rewardOps = reachable.values.flatten().map { MirCodec.parse(it).op }
-                val returnStore = rewardOps.filterIsInstance<MirInstruction.Execute>().single { execute ->
+        for (prefix in listOf("reward_total_", "doubled_total_", "reference_read_body_")) {
+            val traversal = reachable(prefix)
+            val commands = traversal.values.flatten()
+            val description = "$prefix\n${commands.joinToString("\n")}"
+            val head = Regex("execute (?:if|unless) data storage .*\\[0] run ")
+            assertEquals(1, commands.count { head.containsMatchIn(it) }, description)
+            assertEquals(1, commands.count { it.startsWith("data remove storage ") && it.endsWith("[0]") }, description)
+            assertTrue(commands.none { " append " in it || " set value []" in it }, description)
+            if (prefix != "reference_read_body_") {
+                val ops = commands.map { MirCodec.parse(it).op }
+                val returnStore = ops.filterIsInstance<MirInstruction.Execute>().single { execute ->
                     val store = execute.clauses.singleOrNull() as? ExecuteClause.StoreNbt
                     store?.location?.nbtAddress()?.path?.segments?.lastOrNull() == NbtSegment.Field("return") &&
                         execute.body is MirInstruction.ScoreGet
                 }
                 val accumulator = (returnStore.body as MirInstruction.ScoreGet).target
-                assertTrue(rewardOps.filterIsInstance<MirInstruction.ScoreOp>().any { it.op == "+=" && it.target == accumulator },
+                assertTrue(ops.filterIsInstance<MirInstruction.ScoreOp>().any { it.op == "+=" && it.target == accumulator },
                     returnStore.toString())
-                println("Example 03 O2 rewardTotal return store:\n${MirCodec.render(MirStatement(returnStore))}")
+                for ((name, lines) in traversal) {
+                    println("Example 03 O2 $name.mcfunction:\n${lines.joinToString("\n")}")
+                }
             }
         }
         val files = functions.size
         val commands = countCommands(functions)
-        assertTrue(files in 36..40 && commands in 150..175, "$files .mcfunction files, $commands commands")
+        assertTrue(files < 38 && commands < 150, "$files .mcfunction files, $commands commands")
         println("Example 03 O2 main.mcfunction:\n${main.joinToString("\n")}")
     }
 

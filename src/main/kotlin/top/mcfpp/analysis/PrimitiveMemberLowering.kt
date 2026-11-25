@@ -422,6 +422,8 @@ internal fun PrimitiveLowering.emitCollectionMember(
             (argument as? ValueRef.Result)?.let { origins[it.instruction] }, index,
             (constant as? CompilerValue.Integral)?.value?.toInt(), result, resultPlace,
             declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
+        // A loop can build a runtime list from a concrete empty initializer.
+        if (!operation.query && (loops.isNotEmpty() || arguments.any(::runtime))) runtimeSymbols.add(location.place.root)
         return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
     }
     if (method.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported(Fallback.COLLECTION_OPERATION, context)

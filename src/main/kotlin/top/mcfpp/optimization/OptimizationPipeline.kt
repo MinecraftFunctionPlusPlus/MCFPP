@@ -138,7 +138,19 @@ internal object OptimizationPipeline {
             result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls()).simplify(result, context)
                 else manager.simplify(result, context)
         }
-        // Provider selection must see the final use counts and cannot precede inlining.
+        if (!Project.config.debugInfo && config.enabled(PassIds.LIST_FUSION, 2)) {
+            // Exported scope adapters also include ordinary source locals. Opaque operations can
+            // observe their frame addresses; otherwise only explicit runtime bindings escape.
+            val exposed = if (result.blocks.any { it.instructions.any(::opaqueToListFusion) }) observable
+                else observable.filterTo(hashSetOf()) { result.declarations[it]?.forceRuntime == true }
+            val fusion = PassManager(listOf(ListFusion(exposed)))
+            while (true) {
+                val next = fusion.run(result, context)
+                if (next === result) break
+                result = manager.simplify(next, context)
+            }
+        }
+        // Provider selection must see the final use counts and cannot precede inlining or fusion.
         result = PassManager(listOf(NumberProviderFusion())).run(result, context)
         IRVerifier.verify(result)
         function.optimizedIR = result

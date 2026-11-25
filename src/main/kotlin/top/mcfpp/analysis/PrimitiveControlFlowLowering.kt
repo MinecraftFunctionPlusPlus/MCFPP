@@ -224,7 +224,7 @@ private fun PrimitiveLowering.listIteration(context: Parser.ForeachStatementCont
     val name = context.Identifier().text
     val iteratorName = "\$foreach_${context.start.tokenIndex}_source"
     val iterator = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh),
-        iteratorName, source.type, mutable = true, forceRuntime = true, compilerTemporary = true).also { symbols[iteratorName] = it }
+        iteratorName, source.type, mutable = true, compilerTemporary = true).also { symbols[iteratorName] = it }
     val item = Symbol(declarationIds.getOrPut(-context.Identifier().symbol.tokenIndex - 1, SymbolId::fresh),
         name, elementType, mutable = true).also { symbols["\$foreach_${context.start.tokenIndex}_value"] = it }
     top.mcfpp.model.function.StructuredBodyContexts.declaration(context)?.let { semanticLocals[it] = item }

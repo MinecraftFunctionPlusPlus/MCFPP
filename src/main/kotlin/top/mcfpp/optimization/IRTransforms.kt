@@ -8,7 +8,7 @@ internal open class IRTransform {
     open fun result(value: Int): Int = value
     open fun block(value: Int): Int = value
     open fun declaration(value: Symbol): Symbol = value.copy(id = symbol(value.id))
-    fun place(value: Place) = Place(symbol(value.root), value.path)
+    open fun place(value: Place) = Place(symbol(value.root), value.path)
     fun location(value: Location): Location = Location(place(value.place), value.indices.mapValues { result(it.value) },
         value.keys.mapValues { ref(it.value) }, value.frameOffset, value.captured.mapValues { ref(it.value) },
         value.predicates, value.capturedLocations.mapValues { location(it.value) })
