@@ -138,13 +138,14 @@ internal fun Function.invokeTemplateMember(normalArgs: List<Var<*>>, data: DataT
     val sharedReceiver = boundReceiver != null && incoming?.storageBinding?.let { produced -> data.storageBinding?.let { actual ->
         produced.data === actual.data && produced.place == actual.place
     } } == true
-    val capturedReceiver = if (compilerOnly || sharedReceiver) data else top.mcfpp.analysis.StorageAccess.capture(data)
+    val freshReceiver = this is DataTemplateConstructor && !sharedReceiver
+    val capturedReceiver = if (compilerOnly || sharedReceiver || freshReceiver) data else top.mcfpp.analysis.StorageAccess.capture(data)
     val capturedArgs = captureArguments(normalArgs)
     //变量进栈
     fieldStore()
     //给函数开栈
     addCommand(Commands.stackIn())
-    if (!compilerOnly && !sharedReceiver) top.mcfpp.analysis.StorageAccess.encodeTo(NBTPath.stack.intIndex(0).memberIndex("this"),
+    if (!compilerOnly && !sharedReceiver && !freshReceiver) top.mcfpp.analysis.StorageAccess.encodeTo(NBTPath.stack.intIndex(0).memberIndex("this"),
         top.mcfpp.analysis.StorageAccess.callerValue(capturedReceiver))
     //参数传递
     argPass(capturedArgs)
@@ -236,7 +237,8 @@ internal fun Function.passFrameArguments(normalArgs: List<Var<*>>) {
         }
         if (this.normalParams[i].type.hasRuntimeRepresentation) {
             val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex(this.normalParams[i].identifier)
-            top.mcfpp.analysis.StorageAccess.encodeTo(destination, incoming)
+            top.mcfpp.analysis.StoragePathEncoding.encodeTo(destination, incoming, localReference =
+                staticFrame == null && actualCallBody && p.type is MCFPPReferenceType)
             continue
         }
         LogProcessor.error("Compiler-only argument '${this.normalParams[i].identifier}' requires an actual call binding")

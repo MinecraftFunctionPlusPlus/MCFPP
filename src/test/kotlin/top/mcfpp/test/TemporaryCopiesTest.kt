@@ -10,6 +10,41 @@ import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.test.util.ContextCommandExecutor
 
 class TemporaryCopiesTest {
+    @Test fun foldsFrameRecordsAcrossCallsThatWriteOtherSlots() {
+        val root = "storage mcfpp:system stack_frame[0]"
+        val first = "data modify $root.record set value {nested:{left:1}}"
+        val change = "data modify $root.record.nested.right set value 2"
+        val call = "function demo:update"
+        val copy = "data modify $root.result set from $root.record.nested"
+        val merge = "data modify $root.result merge value {left:3}"
+        fun fold(callee: String): List<String> {
+            val body = listOf(first, change, call, copy, merge).map(MirCodec::parse)
+            return MirRecordFolding.fold(body, MirAnalysis(mapOf("demo:update" to listOf(MirCodec.parse(callee)))))
+                .map(MirCodec::render)
+        }
+        val known = fold("data modify $root.other set value 9")
+        assertEquals(3, known.size, known.toString())
+        assertEquals("""data modify $root.result set value {"left":3,"right":2}""", known.last())
+        for (callee in listOf("data modify $root.record.nested.left set value 4", "function external:unknown"))
+            assertEquals(listOf(copy, merge), fold(callee).takeLast(2))
+    }
+
+    @Test fun cleansDeadEntityScoreLoadsAtLinkTimeAndKeepsBroadReaders() {
+        val dead = "execute store result score temp_1 out run data get entity @s Health 1"
+        val live = "execute store result score temp_2 out run data get entity @s Air 1"
+        val use = "execute if score temp_2 out matches 1 run say live"
+        fun optimize(vararg commands: String): List<String> {
+            val program = LinkedMirProgram.fromBodies(mapOf("demo:entry" to commands.map(MirCodec::parse)))
+            program.optimize(program.ids, emptySet(), emptyList(), null, OptimizationConfig())
+            return program.bodies.getValue("demo:entry").map(MirCodec::render)
+        }
+        assertEquals(listOf(live, use), optimize(dead, live, use))
+        val broad = "scoreboard players reset * out"
+        assertEquals(listOf(dead, broad), optimize(dead, broad))
+        val storage = dead.replace("entity @s Health", "storage demo:values health")
+        assertEquals(listOf("say independent"), optimize(storage, "say independent", storage))
+    }
+
     @Test fun forwardsSingleUseScoreCopiesAcrossIndependentCommands() {
         val save = "scoreboard players operation temp_1 out = acc out"
         val independent = "scoreboard players add unrelated out 1"

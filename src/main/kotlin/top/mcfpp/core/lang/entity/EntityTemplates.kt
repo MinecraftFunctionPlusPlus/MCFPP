@@ -3,13 +3,15 @@ package top.mcfpp.core.lang.entity
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPExprVisitor
+import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.backend.UUIDOperations
+import top.mcfpp.backend.mergeNbtFields
+import top.mcfpp.backend.setNbtField
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.core.lang.obj.DataTemplateObject
-import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
@@ -138,8 +140,14 @@ internal object EntityTemplates {
             LogProcessor.error("Entity initialNBT requires compound NBT data")
             return UnknownVar("summon").apply { isError = true }
         }
+        var literal = known?.copy()
+        fun flushLiteral() {
+            val value = literal ?: return
+            Function.addCommand(Commands.dataSetValue(payloadPath, value))
+            literal = null
+        }
         if (source == null) Function.addCommand(Commands.dataSetValue(payloadPath, CompoundTag()))
-        else StorageAccess.encodeTo(payloadPath, source)
+        else if (literal == null) StorageAccess.encodeTo(payloadPath, source)
         StorageAccess.publishNbt(payload)
 
         val frame = Function.currFunction
@@ -153,7 +161,11 @@ internal object EntityTemplates {
                     MCFPPExprVisitor().visitExpression(expression, field.type)
                 }
                 if (value.isError) return value
-                StorageAccess.encodeTo(nestedField(payloadPath, field), value)
+                val encoded = literal?.let { StorageAccess.constantEncoding(value) }
+                val fields = listOf("data", "mcfpp", declared.namespaceID, field.identifier)
+                if (encoded != null && literal?.setNbtField(fields, encoded) == true) continue
+                flushLiteral()
+                StorageAccess.encodeTo(fields.fold(payloadPath) { path, key -> path.memberIndex(StorageAccess.quotedKey(key)) }, value)
             }
         } finally {
             if (previousThis == null) frame.scope.removeVar("this") else frame.scope.putVar("this", previousThis, true)
@@ -167,14 +179,24 @@ internal object EntityTemplates {
                 LogProcessor.error("Entity summon requires compound NBT data")
                 return UnknownVar("summon").apply { isError = true }
             }
-            StorageAccess.materialize(data)
-            val sourcePath = StorageAccess.ensure(data).path
-            Function.addCommand(Command("data modify").build(payloadPath.toCommandPart()).build("merge from")
-                .build(sourcePath.toCommandPart()))
+            when (knownData) {
+                is CompoundTag -> if (literal != null) literal?.mergeNbtFields(knownData)
+                    else if (knownData.value.isNotEmpty()) Function.addCommand(
+                        Command("data modify").build(payloadPath.toCommandPart()).build("merge value").build(NbtEncoding.snbt(knownData)))
+                null -> {
+                    flushLiteral()
+                    StorageAccess.materialize(data)
+                    Function.addCommand(Command("data modify").build(payloadPath.toCommandPart()).build("merge from")
+                        .build(StorageAccess.ensure(data).path.toCommandPart()))
+                }
+            }
         }
+        flushLiteral()
 
-        val uuid = MCFPPUUIDType.buildUnConcrete(TempPool.getVarIdentify())
-        val uuidPath = StorageAccess.ensure(uuid).path
+        val result = resultType.buildUnConcrete(TempPool.getVarIdentify())
+        val nativeUuid = top.mcfpp.backend.UUIDOrigin.enabled
+        val capture = if (nativeUuid) result else MCFPPUUIDType.buildUnConcrete(TempPool.getVarIdentify())
+        val uuidPath = StorageAccess.ensure(capture).path
         Function.addCommand(Commands.dataSetValue(uuidPath, top.mcfpp.nbt.tags.collection.IntArrayTag(intArrayOf())))
         val (initialize, _) = Commands.tempFunction("entity_summon", frame) {
             Function.addCommand(Command("data modify entity @s {} merge from").build(payloadPath.toCommandPart()))
@@ -197,15 +219,12 @@ internal object EntityTemplates {
                 Command("execute positioned").build(encoded.single()).build("summon $kind run").build(initialize)
             }
         Function.addCommands(command.buildMacroFunction())
-        StorageAccess.publishNbt(uuid)
-        val result = resultType.buildUnConcrete(TempPool.getVarIdentify())
-        val value = if (top.mcfpp.backend.UUIDOrigin.enabled) uuid
-            else (UUIDOperations.target(uuid).entityTargetOrNull() as top.mcfpp.lib.EntityTarget.UUIDText).uuid
-        StorageAccess.encodeTo(StorageAccess.ensure(result).path, value)
+        if (!nativeUuid) {
+            val target = UUIDOperations.target(StorageAccess.publishNbt(capture)).entityTargetOrNull()
+                as top.mcfpp.lib.EntityTarget.UUIDText
+            StorageAccess.encodeTo(StorageAccess.ensure(result).path, target.uuid)
+        }
         return StorageAccess.publishNbt(result)
     }
 
-    private fun nestedField(root: NBTPath, field: Var<*>): NBTPath = root.memberIndex("data").memberIndex("mcfpp")
-        .memberIndex(StorageAccess.quotedKey(requireNotNull(field.declaredParentTemplate).namespaceID))
-        .memberIndex(StorageAccess.quotedKey(field.identifier))
 }

@@ -14,6 +14,32 @@ import top.mcfpp.util.LogProcessor
 import kotlin.test.*
 
 class EntityTemplateTest {
+    @Test fun literalSummonMergesOverridesWithoutMutatingTemplateDefaults() {
+        MCFPPStringTest.readFromString("""
+            namespace fixture.entityliteral
+            import mcfpp.minecraft.entity:*
+            entity Marker: BlockDisplay {
+                entity var count: int = 20
+                constructor(n: nbt): BlockDisplay(n)
+            }
+            func main() {
+                var template = Marker({nested: {keep: 1, replace: 2}})
+                var first = template.summon({nested: {replace: 3}})
+                var second = template.summon()
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val machine = execute("fixture.entityliteral:main")
+        val displays = machine.entities.filter { it.type == "minecraft:block_display" }
+        assertEquals(2, displays.size)
+        for ((index, display) in displays.withIndex()) {
+            assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(display.name, "nested.keep"))
+            assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(3 - index), machine.readEntity(display.name, "nested.replace"))
+            assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(20),
+                machine.readEntity(display.name, """data.mcfpp."fixture.entityliteral:Marker".count"""))
+        }
+    }
+
     private val declarations = """
         namespace fixture.entitytemplates
         import mcfpp.minecraft.entity:*
@@ -204,6 +230,9 @@ class EntityTemplateTest {
             if (data >= 0 && names.getOrNull(data + 2) == "function")
                 functions["${names[data + 1]}:${names.drop(data + 3).joinToString("/").removeSuffix(".mcfunction")}"] = Files.readAllLines(file)
         } }
+        val main = functions.getValue("fixture.entitytemplates:main")
+        assertFalse(main.any { it.startsWith("function ") && "/_init_stonedisplay_" in it }, main.joinToString("\n"))
+        assertFalse(main.any { it.endsWith(" merge value {}") }, main.joinToString("\n"))
         val commands = functions.values.flatten()
         val typeTags = commands.filter { it.startsWith("tag @s add mcfpp.entity.") }.map { it.removePrefix("tag @s add ") }
         assertTrue(typeTags.isNotEmpty() && typeTags.all { it.matches(Regex("[A-Za-z0-9_.+\\-]+")) })

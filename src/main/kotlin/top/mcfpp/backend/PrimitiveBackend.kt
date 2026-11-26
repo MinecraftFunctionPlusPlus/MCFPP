@@ -503,10 +503,13 @@ internal class PrimitiveBackend(
             requireNotNull(helperScope).removeFunction(absorbed)
         }
         // Use the generated addresses across every block, including macro arguments. A raw
-        // observer may address the scratch compound even when the typed body does not use it.
+        // observer in an instrumented body may address the scratch compound directly.
+        val dispatchOnly = reachable.singleOrNull()?.instructions?.all {
+            it is SourceMark || it is Instruction.Call && it.result == null && it.arguments.isEmpty() && it.receiver == null
+        } == true
         val unusedInitialization = scratchInitialization?.takeIf {
             !scratchReferenced && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.DEAD) &&
-                program.effects[function.declarationId]?.unknown == false
+                (dispatchOnly || program.effects[function.declarationId]?.unknown == false)
         }
         if (unusedInitialization != null) {
             function.commands.removeAt(unusedInitialization)

@@ -257,7 +257,8 @@ internal class LinkedMirProgram private constructor(
         for (id in writable) {
             val body = bodies[id] ?: continue
             val forwarded = MirCopyPropagationScores.forwardScoreCopies(body, analysis, emptyMap(), privateScores)
-            replace(id, MirDeadStoreAndLoad.compact(forwarded))
+            replace(id, forwarded)
+            replace(id, MirDeadStoreAndLoad.compact(MirDeadStoreAndLoad.removeDeadLoads(forwarded, analysis)))
         }
     }
 

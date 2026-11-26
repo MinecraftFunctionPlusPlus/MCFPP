@@ -1,5 +1,9 @@
 package top.mcfpp.test
 
+import com.alibaba.fastjson2.JSON
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.io.TempDir
+import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.DatapackLinker
@@ -18,12 +22,105 @@ import top.mcfpp.test.util.ScoreCommandExecutor
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
+    @Test fun example06O2FoldsEntityTemplatesAndRunsInSandbox263(@TempDir root: Path) = CompilationSession.runIsolated {
+        val example = Path.of("../MCFPP-Example/06-entities-context").toAbsolutePath().normalize()
+        val sandbox = Path.of("../mcfpp-language-support/intellij-plugin/src/main/resources/dps/datapack-sandbox-cli.jar")
+            .toAbsolutePath().normalize()
+        assumeTrue(example.isDirectory() && sandbox.isRegularFile(), "Example 06 and the bundled Datapack Sandbox are required")
+        for (name in listOf("mcfpp.toml", "mcfpp-packages.json")) example.resolve(name).copyTo(root.resolve(name))
+        Files.walk(example.resolve("src")).use { paths ->
+            paths.filter { it.isRegularFile() }.forEach { source ->
+                val copy = root.resolve(example.relativize(source))
+                copy.parent.createDirectories()
+                source.copyTo(copy)
+            }
+        }
+        val output = StringWriter()
+        val log = PrintWriter(output, true)
+        assertEquals(0, ProjectCli.run(arrayOf("--offline", "build", "--optimization-level=2"), log, log, root), output.toString())
+        val pack = root.resolve("build/entities")
+        val functions = pack.resolve("data/showcase.entities/function")
+        fun commands(name: String): List<String> = functions.resolve("$name.mcfunction").readLines()
+            .filter { it.isNotBlank() && !it.trimStart().startsWith('#') }
+        val main = commands("main")
+        val spawn = commands("spawn_from_template")
+        val defaults = commands("stone_marker_data_nbt")
+        val constructor = commands("stone_marker/_init_stonemarker_0_nbt")
+        val summons = spawn.filter { it.startsWith("execute summon ") }.map { it.substringAfter("run function showcase.entities:") }
+        for (name in listOf("main", "spawn_from_template", "stone_marker_data_nbt", "stone_marker/_init_stonemarker_0_nbt") + summons)
+            println("$name.mcfunction\n" + commands(name).joinToString("\n"))
+
+        val frame = "storage mcfpp:system stack_frame"
+        val current = "$frame[0]"
+        assertEquals(listOf("data modify $frame prepend value {}", "function showcase.entities:spawn_from_template",
+            "data remove $current"), main)
+        assertTrue(spawn.none { "$current.template" in it || "set value [I;]" in it }, spawn.toString())
+        assertEquals(listOf("stone", "granite"), spawn.filter { "showcase_marker" in it }.map { payload ->
+            assertTrue("set value" in payload && """"count":20""" in payload, payload)
+            payload.substringAfter("minecraft:").substringBefore('"')
+        })
+        assertEquals(2, summons.size)
+        val targets = listOf("first", "second")
+        for ((helper, field) in summons.zip(targets)) {
+            assertTrue("data modify $current.$field set from entity @s UUID" in commands(helper))
+            assertTrue(spawn.none { "data modify $current.$field set from $current." in it }, spawn.toString())
+        }
+        assertEquals(listOf(
+            """data modify $current.return set value {"Tags":["showcase_marker"],"block_state":"minecraft:stone"}""",
+            "data modify $current.return merge from $current.incoming", "return 1",
+        ), defaults)
+        val constructorCopy = assertNotNull(constructor.singleOrNull { "this.initialNBT set from" in it }, constructor.toString())
+        val constructorSource = constructorCopy.substringAfter("set from ")
+        assertTrue(constructor.any { it.startsWith("data modify $constructorSource merge from ") }, constructor.toString())
+        assertEquals(5, constructor.size, constructor.toString())
+        val reportFunction = commands("consume_and_report__entity_refu3c_stone_markeru3e__entity_refu3c_stone_markeru3e")
+        for (field in listOf("remaining", "untouched"))
+            assertTrue(reportFunction.count { "run data get $current.$field " in it } <= 1, reportFunction.toString())
+
+        val manifest = root.resolve("example06.dps.json")
+        val report = root.resolve("example06-report.json")
+        val sandboxLog = root.resolve("example06.log")
+        manifest.writeText(JSON.toJSONString(mapOf(
+            "version" to "26.3", "packs" to listOf(pack.toString()),
+            "steps" to listOf(mapOf("load" to true), mapOf("function" to "showcase.entities:main"),
+                mapOf("commands" to listOf("scoreboard objectives add example06 dummy",
+                    "execute store result score #visited example06 if entity @e[tag=showcase_marker,tag=showcase_visited]"))),
+            "assertions" to listOf(
+                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.remaining", "equals" to 19)),
+                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.untouched", "equals" to 20)),
+                mapOf("score" to mapOf("target" to "#visited", "objective" to "example06", "equals" to 2)),
+            ),
+        )))
+        val java = Path.of(System.getProperty("java.home"), "bin",
+            if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java")
+        val process = ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED", "-jar", sandbox.toString(),
+            "check", manifest.toString(), "--strict", "--validate-schema", "--report-file", report.toString())
+            .directory(root.toFile()).redirectErrorStream(true).redirectOutput(sandboxLog.toFile()).start()
+        try {
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Example 06 sandbox run timed out")
+            assertEquals(0, process.exitValue(), sandboxLog.readText())
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+        val result = JSON.parseArray(report.readText()).getJSONObject(0)
+        assertTrue(result.getBooleanValue("passed"), result.toString())
+        assertEquals(0, result.getIntValue("diagnosticCount"), result.toString())
+        val events = result.getJSONArray("outputs")
+        val chat = events.indices.map(events::getJSONObject).filter { it.getString("command") == "tellraw" }
+        assertEquals(listOf("19", "20"), chat.map { it.getString("text") })
+        println("Example 06 Datapack Sandbox 26.3: remaining=19, untouched=20, two showcase_visited entities, 0 diagnostics")
+    }
+
     @Test fun linkerKeepsPrivateHelpersReachedByCallsTagsAndOverrides() {
         MCFPPStringTest.readFromString("func entry() {}", version = "26.3")
         assertEquals(0, Project.errorCount)
@@ -283,6 +380,34 @@ class DatapackExperienceTest {
         } finally {
             top.mcfpp.Project.config = previousConfig
             root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun keepsLiteralCommandArgumentsAcrossReadOnlyTextInterpolation() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.lang:*
+            func label(points: int): text {
+                return "Points: ${'$'}{Text.of(points).color("green")}"
+                    .hover(Text.of("Help"))
+                    .suggestCommand("/help")
+            }
+            func main() {
+                var points = 25
+                print(label(points))
+                print("Key: ${'$'}{Text.keybind("key.jump")}")
+                /scoreboard objectives add example dummy
+                /scoreboard players set #points example ${'$'}{points}
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val output = Files.createTempDirectory("mcfpp-text-command-")
+        try {
+            val commands = top.mcfpp.test.util.exportDatapackFunctions(output).getValue("default.test:main")
+            assertTrue("scoreboard players set #points example 25" in commands, commands.joinToString("\n"))
+            assertTrue("# print(label(points))" in commands, commands.joinToString("\n"))
+            assertTrue("# /scoreboard players set #points example ${'$'}{points}" in commands)
+        } finally {
+            output.toFile().deleteRecursively()
         }
     }
 

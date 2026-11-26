@@ -200,10 +200,11 @@ internal class MirAnalysis(
         checkFrameDepth: Boolean = true,
         replacements: Map<String, List<MirStatement>> = emptyMap(),
         allowContextModifiers: Boolean = false,
+        allowCalleeUnknown: Boolean = false,
         replacementBody: (String) -> List<MirStatement>? = { replacements[it] },
     ): Boolean {
         val requiredFrame = framedTarget?.let(StorageId::normalize)
-        val trackDepth = checkFrameDepth || requiredFrame != null
+        val trackDepth = checkFrameDepth || requiredFrame != null || allowCalleeUnknown
         data class Invocation(val id: String, val depth: Int, val base: Int = depth)
         val visited = mutableSetOf<Invocation>()
         val pending = ArrayDeque(listOf(Invocation(StorageId.normalize(entry), 0)))
@@ -214,6 +215,8 @@ internal class MirAnalysis(
             val slot = path.asFrameSlot()
             if (checkFrameDepth && (slot == null || slot.first >= depth)) return false
             if (unusedMember == null) return true
+            // A concrete slot in another frame cannot observe the entry frame's local.
+            if (allowCalleeUnknown && slot != null && slot.first != depth) return true
             val member = slot?.second?.firstField() ?: return false
             return member != unusedMember
         }
@@ -229,10 +232,12 @@ internal class MirAnalysis(
             val summaries = instructionEffects.getValue(id)
             var depth = incoming
             var tailExit = false
+            val nested = allowCalleeUnknown && incoming >= 1
             for ((index, statement) in body.withIndex()) {
                 val op = statement.op
                 val effect = if (replacement != null) effects(op) else summaries[index]
-                if (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty()) return false
+                if (!nested && (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty())) return false
+                if (allowCalleeUnknown && checkFrameDepth && depth == 0 && effect.calledTargets.isNotEmpty()) return false
                 if (effect.nbtReads.any { !safeAccess(it, depth) }) return false
                 if (op is MirInstruction.Frame) {
                     if (trackDepth) {
@@ -243,8 +248,12 @@ internal class MirAnalysis(
                 }
                 val tail = returningTarget(op)?.let(StorageId::normalize)
                 if (effect.nbtWrites.any { !safeAccess(it, depth) } ||
-                    !validControl(op, depth == base, tail != null, allowContextModifiers)) return false
-                effect.calledTargets.forEach { pending.addLast(Invocation(it, depth, if (it == tail) base else depth)) }
+                    !validControl(op, depth == base, tail != null, allowContextModifiers ||
+                        allowCalleeUnknown && depth > 0, nested)) return false
+                for (target in effect.calledTargets) {
+                    if (target !in bodies && nested && (target != tail || depth == base)) continue
+                    pending.addLast(Invocation(target, depth, if (target == tail) base else depth))
+                }
                 if (op is MirInstruction.Call && op.returning) {
                     tailExit = true
                     break
@@ -255,19 +264,28 @@ internal class MirAnalysis(
         return true
     }
 
-    private fun validControl(op: MirInstruction, balanced: Boolean, tail: Boolean, allowContextModifiers: Boolean): Boolean = when (op) {
+    private fun validControl(
+        op: MirInstruction, balanced: Boolean, tail: Boolean, allowContextModifiers: Boolean, allowMacroArguments: Boolean,
+    ): Boolean = when (op) {
         is MirInstruction.Execute -> op.clauses.all { clause ->
             when (clause) {
                 is ExecuteClause.As -> allowContextModifiers || clause.target == "@s" || isUuid(clause.target)
-                is ExecuteClause.OpaqueClause -> allowContextModifiers && clause.tokens.firstOrNull() in contextModifiers
+                is ExecuteClause.OpaqueClause -> allowContextModifiers && (
+                    clause.tokens.firstOrNull() in contextModifiers || allowMacroArguments &&
+                        clause.tokens.firstOrNull() in conditionKeywords &&
+                        (clause.tokens.getOrNull(1) in frameIndependentConditions || clause.tokens.getOrNull(1) == "function"))
                 else -> true
             }
-        } && validControl(op.body, balanced, tail, allowContextModifiers)
-        is MirInstruction.Call -> op.withClause == null && (!op.returning || balanced || tail)
+        } && validControl(op.body, balanced, tail, allowContextModifiers, allowMacroArguments)
+        is MirInstruction.Call -> (op.withClause == null || allowMacroArguments) && (!op.returning || balanced || tail)
         is MirInstruction.Tellraw -> !op.returning || balanced
         is MirInstruction.Return, is MirInstruction.ReturnRun ->
-            balanced && (op !is MirInstruction.ReturnRun || validControl(op.body, balanced, tail, allowContextModifiers))
+            balanced && (op !is MirInstruction.ReturnRun ||
+                validControl(op.body, balanced, tail, allowContextModifiers, allowMacroArguments))
         is MirInstruction.Frame -> false // An execute or return may skip the matching push or pop.
+        is MirInstruction.Opaque -> op.macroBody?.let {
+            validControl(it, balanced, false, allowContextModifiers, allowMacroArguments)
+        } ?: true
         else -> true
     }
 
@@ -504,7 +522,8 @@ internal class MirAnalysis(
         val systemStorage = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
         val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
         val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
-        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience")
+        val conditionKeywords = setOf("if", "unless")
+        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag")
         val frameIndependentConditions = setOf("biome", "block", "blocks", "dimension", "loaded", "items")
 
         fun MirLocation.address(): MirLocation.Nbt? = when (this) {

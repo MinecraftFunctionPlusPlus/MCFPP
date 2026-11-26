@@ -1,6 +1,7 @@
 package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSONObject
+import top.mcfpp.analysis.Presence
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.command.FloatProviders
 
@@ -15,6 +16,66 @@ internal object MirCopyPropagationStorage {
         val type: String,
         val score: MirLocation.Score,
     )
+
+    /** Forward a sole consumer past independent literal writes in the same frame. */
+    fun forwardLocalReads(program: LinkedMirProgram, id: String, freshIncoming: Boolean) {
+        val analysis = program.analysis
+        val body = program.bodies.getValue(id)
+        if (body.none { statement ->
+                val write = statement.op as? MirInstruction.DataModify
+                write?.mode == DataModifyMode.SET && write.source is DataSource.From &&
+                    write.target.frameSlot()?.tail?.firstField()?.isTemporaryHolder() == true
+            }) return
+        val facts = MirStorageFacts(program.bodies, id)
+        val snapshots = mutableMapOf<String, Pair<Int, DataSource.From>>()
+        val removed = mutableSetOf<Int>()
+        val output = body.toMutableList()
+        for ((index, statement) in body.withIndex()) {
+            val write = statement.op as? MirInstruction.DataModify
+            val from = write?.source as? DataSource.From
+            val fromSlot = from?.location?.frameSlot()
+            val field = fromSlot?.takeIf { it.frame == 0 }?.tail?.fixedFieldChain()?.singleOrNull()
+            val snapshot = snapshots[field]
+            if (write != null && field != null && snapshot != null &&
+                (write.mode == DataModifyMode.MERGE || write.mode == DataModifyMode.SET) && fixedStorage(write.target)) {
+                val (seed, source) = snapshot
+                val proposed = statement.copy(op = write.copy(source = source)).withMetadataFrom(body[seed])
+                val remaining = body.filterIndexed { at, _ -> at != seed }.map {
+                    if (it === statement) proposed else it
+                }
+                if (analysis.checkFrameIsolation(id, unusedMember = field, checkFrameDepth = false,
+                        replacements = mapOf(id to remaining))) {
+                    output[index] = proposed
+                    removed += seed
+                    snapshots.clear()
+                    facts.advance(statement)
+                    continue
+                }
+            }
+
+            val path = write?.target?.nbtAddress()?.path
+            if (write != null && write.mode == DataModifyMode.SET && write.source is DataSource.Value &&
+                fixedStorage(write.target) && path?.segments?.none { it is NbtSegment.Index && it.index < 0 } == true) {
+                snapshots.values.removeAll { (_, source) -> overlaps(write.target, source.location) }
+            } else if (statement.op !is MirInstruction.Comment) snapshots.clear()
+
+            val slot = write?.target?.frameSlot()?.takeIf { it.frame == 0 }
+            val temporary = slot?.tail?.fixedFieldChain()?.singleOrNull()?.takeIf(String::isTemporaryHolder)
+            if (write?.mode == DataModifyMode.SET && from != null && fromSlot?.frame == 0 &&
+                fromSlot.tail.fixedFieldChain() != null && temporary != null &&
+                analysis.exactFrameFieldCounts[temporary] == 2 &&
+                (freshIncoming || facts.presence(from.location) == Presence.Present ||
+                    facts.presence(slot) == Presence.Absent)) snapshots[temporary] = index to from
+            facts.advance(statement)
+        }
+        if (removed.isNotEmpty()) program.replace(id, output.filterIndexed { index, _ -> index !in removed })
+    }
+
+    private fun overlaps(left: MirLocation, right: MirLocation): Boolean {
+        val a = left.nbtAddress() ?: return false
+        val b = right.nbtAddress() ?: return false
+        return a.target == b.target && a.path.overlaps(b.path)
+    }
 
     fun forwardListScores(program: LinkedMirProgram, writable: Set<String>) {
         val usage = program.analysis.temporaryStorageUsage()

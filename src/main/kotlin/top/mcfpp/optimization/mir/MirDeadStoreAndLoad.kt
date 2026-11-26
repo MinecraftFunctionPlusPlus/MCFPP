@@ -25,13 +25,29 @@ internal object MirDeadStoreAndLoad {
         }
     }
 
-    fun removeDeadLoads(body: List<MirStatement>, analysis: MirAnalysis): List<MirStatement> = body.filterNot { statement ->
-        if (statement.tags.isNotEmpty()) return@filterNot false
-        val execute = statement.op as? MirInstruction.Execute ?: return@filterNot false
-        val store = execute.clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return@filterNot false
-        val read = execute.body as? MirInstruction.DataGet ?: return@filterNot false
-        store.kind == StoreKind.RESULT && store.score.player.isTemporaryHolder() && read.target.isStorageRead() &&
-            analysis.exactScoreHolderCounts[store.score.player] == 1
+    fun removeDeadLoads(body: List<MirStatement>, analysis: MirAnalysis): List<MirStatement> {
+        val loads = body.map(::unobservedLoad)
+        val storageWrites = loads.mapNotNull { load ->
+            load?.first?.player?.takeIf { load.second is MirLocation.NbtTarget.Storage }
+        }.groupingBy { it }.eachCount()
+        return body.filterIndexed { index, _ ->
+            val (score, target) = loads[index] ?: return@filterIndexed true
+            val total = analysis.exactScoreHolderCounts[score.player]
+            when (target) {
+                is MirLocation.NbtTarget.Storage -> total != storageWrites[score.player]
+                is MirLocation.NbtTarget.Entity -> total != 1 || analysis.hasBroadScoreAccess(score.objective)
+                is MirLocation.NbtTarget.Block -> true
+            }
+        }
+    }
+
+    private fun unobservedLoad(statement: MirStatement): Pair<MirLocation.Score, MirLocation.NbtTarget>? {
+        if (statement.tags.isNotEmpty()) return null
+        val execute = statement.op as? MirInstruction.Execute ?: return null
+        val store = execute.clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return null
+        val read = execute.body as? MirInstruction.DataGet ?: return null
+        if (store.kind != StoreKind.RESULT || !store.score.player.isTemporaryHolder()) return null
+        return store.score to (read.target.nbtAddress()?.target ?: return null)
     }
 
     fun compact(input: List<MirStatement>): List<MirStatement> = buildList {
@@ -44,6 +60,15 @@ internal object MirDeadStoreAndLoad {
                 dataCopy?.let { it.mode == DataModifyMode.SET &&
                     (it.source as? DataSource.From)?.location?.nbtAddress() == it.target.nbtAddress() } == true
             if (selfCopy && statement.tags.isEmpty()) continue
+            val previousWrite = lastOrNull()?.op as? MirInstruction.DataModify
+            val slot = dataCopy?.target?.frameSlot()
+            if (slot?.tail?.fixedFieldChain()?.singleOrNull()?.isTemporaryHolder() == true &&
+                dataCopy.mode == DataModifyMode.SET && dataCopy.source is DataSource.Value &&
+                previousWrite?.target?.frameSlot() == slot && previousWrite.mode == DataModifyMode.SET &&
+                previousWrite.source is DataSource.Value) {
+                add(mergeMetadata(statement, removeAt(lastIndex)))
+                continue
+            }
             if (isRedundantStorageScoreLoad(op, lastOrNull()?.op)) {
                 val old = removeAt(lastIndex)
                 add(mergeMetadata(statement, old))
@@ -103,8 +128,6 @@ internal object MirDeadStoreAndLoad {
         if (store.kind != StoreKind.RESULT || store.score.isSelectorOrWildcard) return false
         return data.target.nbtAddress()?.target is MirLocation.NbtTarget.Storage
     }
-
-    private fun MirLocation.isStorageRead(): Boolean = nbtAddress()?.target is MirLocation.NbtTarget.Storage
 
     private fun sameCommands(left: List<MirStatement>, right: List<MirStatement>) =
         left.size == right.size && left.indices.all { left[it].op == right[it].op && left[it].tags == right[it].tags && left[it].comment === right[it].comment }

@@ -3,7 +3,9 @@ package top.mcfpp.optimization.mir
 import top.mcfpp.command.CommandTag
 import top.mcfpp.command.Comment
 import top.mcfpp.analysis.Presence
+import top.mcfpp.analysis.graphComponents
 import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.CompileSettings
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.optimization.OptimizationConfig
@@ -12,6 +14,7 @@ import top.mcfpp.optimization.PassIds
 /** Inline straight-line framed callees and move single-use values to their consumers. */
 internal object MirFrameElision {
     private val returned = frameMember(0, "return")
+    private val receiver = frameMember(0, "this")
     private val pop = MirInstruction.Frame(false)
     private val numericTypes = setOf("byte", "short", "int", "long", "float", "double")
 
@@ -25,12 +28,14 @@ internal object MirFrameElision {
         data object Absent : Value
         data class Literal(val tag: Tag<*>) : Value
         data class Read(val source: Slot) : Value
-        data class WithDefault(val read: Read, val fallback: Literal) : Value
+        data class WithDefault(val read: Read, val fallback: Value) : Value
         data class Record(val fields: Map<String, Value>) : Value
+        data class Merged(val base: Record, val source: Read) : Value
     }
 
     private sealed interface Step {
         data class Write(val target: Slot, val value: Value) : Step
+        data class Merge(val target: Slot, val value: Value) : Step
         data class LoadScore(val instruction: MirStatement, val input: Slot) : Step
         data class UpdateScore(val instruction: MirStatement) : Step
     }
@@ -48,29 +53,33 @@ internal object MirFrameElision {
 
     private data class Callee(
         val steps: List<Step>,
+        val output: MirLocation.FrameSlot?,
         val scoreResult: ScoreStore?,
         val codeSize: Int,
         val cost: Double,
         val tags: Set<CommandTag>,
         val comment: Comment?,
     )
-    private data class Rewrite(val end: Int, val commands: List<MirStatement>)
+    private data class Rewrite(val end: Int, val commands: List<MirStatement>, val projectsField: Boolean = false)
 
-    fun run(program: LinkedMirProgram, writable: Set<String>, config: OptimizationConfig) {
+    fun run(program: LinkedMirProgram, writable: Set<String>, config: OptimizationConfig, constructors: Set<String>) {
         val local = writable.intersect(program.ids)
         val cost = MirCostEstimator(config.costs)
-        val callees = if (config.enabled(PassIds.INLINE, 2) && config.enabled(PassIds.FRAMES)) {
-            local.mapNotNull { id -> program.bodies[id]?.let { summarize(it, cost)?.let { summary -> id to summary } } }.toMap()
-        } else emptyMap()
-        if (callees.isNotEmpty()) {
-            val input = program.bodies.toMap()
-            for (id in local) {
-                val body = input[id] ?: continue
-                program.replace(id, inline(body, callees, cost, if (config.enabled(PassIds.CONTROL))
-                    MirStorageFacts(input, id) else null))
+        val foldMerges = CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)
+        if (config.enabled(PassIds.INLINE, 2) && config.enabled(PassIds.FRAMES)) {
+            val callees = mutableMapOf<String, Callee>()
+            val groups = graphComponents(local) { id -> program.analysis.instructionEffects.getValue(id)
+                .flatMap { it.calledTargets } }
+            for (group in groups) {
+                for (id in group) {
+                    val body = program.bodies.getValue(id)
+                    if (callees.isNotEmpty()) program.replace(id, inline(body, callees, cost,
+                        if (config.enabled(PassIds.CONTROL)) MirStorageFacts(program.bodies, id) else null, foldMerges))
+                }
+                for (id in group) summarize(program.bodies.getValue(id), cost, id in constructors)?.let { callees[id] = it }
             }
         }
-        if (config.enabled(PassIds.COPIES)) for (id in local) sinkValues(program, id)
+        if (config.enabled(PassIds.COPIES)) for (id in local) sinkValues(program, id, foldMerges, id in constructors)
         if (config.enabled(PassIds.CONTROL)) {
             val input = program.bodies.toMap()
             for (id in local) program.replace(id, MirStorageFacts(input, id).simplify(input.getValue(id)))
@@ -108,27 +117,31 @@ internal object MirFrameElision {
         }
     }
 
-    private fun summarize(body: List<MirStatement>, cost: MirCostEstimator): Callee? {
+    private fun summarize(body: List<MirStatement>, cost: MirCostEstimator, constructor: Boolean): Callee? {
         val commands = body.filterNot { it.op is MirInstruction.Comment }
-        val exit = commands.lastOrNull()?.op as? MirInstruction.Return ?: return null
-        val score = scoreStore(commands.getOrNull(commands.lastIndex - 1))
+        val returns = commands.lastOrNull()?.op is MirInstruction.Return
+        val output = if (constructor) receiver else if (returns) returned else null
+        val work = if (returns) commands.dropLast(1) else commands
+        val score = if (output == returned) scoreStore(work.lastOrNull()) else null
         if (score != null && score.target != slot(returned)) return null
-        val steps = commands.dropLast(if (score == null) 1 else 2).map { step(it) ?: return null }
-        if (score == null && (steps.lastOrNull() as? Step.Write)?.target != slot(returned)) return null
+        val steps = (if (score == null) work else work.dropLast(1)).map { step(it) ?: return null }
+        if (output == null) {
+            if (steps.any { it !is Step.Write || it.target.frame != 1 || it.target.fields.first() != "this" }) return null
+        } else if (steps.any { it is Step.Write && it.target.frame != 0 }) return null
+        if (output == returned && score == null && (steps.lastOrNull() as? Step.Write)?.target != slot(returned)) return null
+        if (output == receiver && steps.none { it is Step.Write && it.target == slot(receiver) && it.value is Value.Record }) return null
         val operations = commands.map { it.op }
-        return Callee(steps, score, commands.sumOf { MirCodec.render(it).length }, cost.cost(operations),
+        return Callee(steps, output, score, commands.sumOf { MirCodec.render(it).length }, cost.cost(operations),
             commands.flatMapTo(linkedSetOf()) { it.tags }, commands.firstNotNullOfOrNull { it.comment })
     }
 
     private fun step(statement: MirStatement): Step? = when (val op = statement.op) {
-        is MirInstruction.DataModify -> write(statement)?.takeIf {
-            it.target.frame == 0 && ((it.value as? Value.Read)?.source?.frame ?: 0) == 0
-        }
+        is MirInstruction.DataModify -> dataStep(op)
         is MirInstruction.Execute -> {
             val get = op.body as? MirInstruction.DataGet
             val target = get?.target?.frameSlot()
             val store = op.clauses.singleOrNull() as? ExecuteClause.StoreScore
-            if (target?.frame == 0 && store?.kind == StoreKind.RESULT && fixedScore(store.score) && get?.scale in listOf(null, "1"))
+            if (target?.frame == 0 && store?.kind == StoreKind.RESULT && fixedScore(store.score) && get.scale in listOf(null, "1"))
                 slot(target)?.let { Step.LoadScore(statement, it) }
             else null
         }
@@ -138,12 +151,23 @@ internal object MirFrameElision {
         else -> null
     }
 
+    private fun dataStep(op: MirInstruction.DataModify): Step? {
+        val target = op.target.frameSlot()?.let(::slot) ?: return null
+        val value = dataValue(op.source) ?: return null
+        if (value is Value.Read && value.source.frame != 0) return null
+        return when (op.mode) {
+            DataModifyMode.SET -> Step.Write(target, value)
+            DataModifyMode.MERGE -> if (target.frame == 0) Step.Merge(target, value) else null
+            else -> null
+        }
+    }
+
     private fun inline(
-        body: List<MirStatement>, callees: Map<String, Callee>, cost: MirCostEstimator, facts: MirStorageFacts?,
+        body: List<MirStatement>, callees: Map<String, Callee>, cost: MirCostEstimator, facts: MirStorageFacts?, foldMerges: Boolean,
     ): List<MirStatement> = buildList {
         var index = 0
         while (index < body.size) {
-            val rewrite = inlineCall(body, index, callees, cost, facts)
+            val rewrite = inlineCall(body, index, callees, cost, facts, foldMerges)
             val commands = rewrite?.commands ?: listOf(body[index])
             addAll(commands)
             if (facts != null) commands.forEach(facts::advance)
@@ -152,7 +176,8 @@ internal object MirFrameElision {
     }
 
     private fun inlineCall(
-        body: List<MirStatement>, start: Int, callees: Map<String, Callee>, cost: MirCostEstimator, facts: MirStorageFacts?,
+        body: List<MirStatement>, start: Int, callees: Map<String, Callee>, cost: MirCostEstimator,
+        facts: MirStorageFacts?, foldMerges: Boolean,
     ): Rewrite? {
         val enter = body.getOrNull(start)?.op as? MirInstruction.Frame ?: return null
         if (!enter.enter) return null
@@ -172,16 +197,34 @@ internal object MirFrameElision {
         val call = body.getOrNull(index)?.op as? MirInstruction.Call ?: return null
         if (call.returning || call.withClause != null) return null
         val callee = callees[StorageId.normalize(call.target)] ?: callees[call.target] ?: return null
-        val capture = write(body.getOrNull(index + 1)) ?: return null
-        if (capture.target.frame != 1 || capture.value != Value.Read(slot(returned) ?: return null) ||
-            body.getOrNull(index + 2)?.op != pop) return null
+        val capture = callee.output?.let { output ->
+            write(body.getOrNull(index + 1))?.takeIf {
+                it.target.frame == 1 && it.value == Value.Read(requireNotNull(slot(output)))
+            } ?: return null
+        }
+        val end = index + if (capture == null) 2 else 3
+        if (body.getOrNull(end - 1)?.op != pop) return null
 
         val replacement = mutableListOf<MirStatement>()
+        val original = body.subList(start, end)
+        val budget = original.sumOf { MirCodec.render(it).length } + callee.codeSize
+        fun value(input: Value): Value? = if (input is Value.Read) resolve(state, input.source.fields) else input
         for (step in callee.steps) when (step) {
             is Step.Write -> {
-                val read = step.value as? Value.Read
-                val value = if (read == null) step.value else resolve(state, read.source.fields) ?: return null
-                state = assign(state, step.target.fields, value) ?: return null
+                val value = value(step.value) ?: return null
+                if (step.target.frame == 0) state = assign(state, step.target.fields, value) ?: return null
+                else {
+                    val writes = materialize(step.target.location.copy(frame = 0), value, budget, facts) ?: return null
+                    if (writes.any { (it.op as MirInstruction.DataModify).source !is DataSource.Value }) return null
+                    replacement += writes
+                }
+            }
+            is Step.Merge -> {
+                val base = resolve(state, step.target.fields) as? Value.Record ?: return null
+                val source = value(step.value) ?: return null
+                if (!foldMerges && source !is Value.Read) return null
+                val merged = mergeValue(base, source) ?: return null
+                state = assign(state, step.target.fields, merged) ?: return null
             }
             is Step.LoadScore -> {
                 val source = resolve(state, step.input.fields) as? Value.Read ?: return null
@@ -191,18 +234,13 @@ internal object MirFrameElision {
             }
             is Step.UpdateScore -> replacement += step.instruction
         }
-        val end = index + 3
-        val original = body.subList(start, end)
-        val destination = capture.target.location.copy(frame = 0)
-        if (callee.scoreResult != null) {
-            val carried = body[index + 1]
-            replacement += carried.copy(op = callee.scoreResult.at(destination))
-        }
-        else {
-            val budget = original.sumOf { MirCodec.render(it).length } + callee.codeSize
-            val value = state.fields["return"] ?: Value.Absent
-            val generated = materialize(destination, value, budget, facts) ?: return null
-            replacement += generated
+        if (capture != null) {
+            val destination = capture.target.location.copy(frame = 0)
+            if (callee.scoreResult != null) replacement += body[index + 1].copy(op = callee.scoreResult.at(destination))
+            else {
+                val value = state.fields[callee.output?.tail?.firstField()] ?: Value.Absent
+                replacement += materialize(destination, value, budget, facts) ?: return null
+            }
         }
         val carried = carryMetadata(replacement, original, callee.tags, callee.comment)
         if (carried.isEmpty() && (original.any { it.tags.isNotEmpty() } || callee.tags.isNotEmpty())) return null
@@ -210,8 +248,9 @@ internal object MirFrameElision {
             cost.cost(original.map(MirStatement::op)) + callee.cost }
     }
 
-    private fun sinkValues(program: LinkedMirProgram, id: String) {
-        var index = program.bodies.getValue(id).lastIndex
+    private fun sinkValues(program: LinkedMirProgram, id: String, foldMerges: Boolean, hasFrame: Boolean) {
+        var end = program.bodies.getValue(id).size
+        var index = end - 1
         while (index >= 0) {
             val body = program.bodies.getValue(id)
             val statement = body[index]
@@ -221,14 +260,30 @@ internal object MirFrameElision {
             val member = score?.target?.fields?.singleOrNull() ?: record?.target?.fields?.singleOrNull()
             val replacement = when {
                 score != null -> sinkScore(body, index, score)
-                record != null -> sinkRecord(body, index, record)
+                record != null -> sinkRecord(body, index, record, foldMerges) {
+                    MirStorageFacts(program.bodies, id, hasFrame).also { facts ->
+                        for (before in 0 until index) facts.advance(body[before])
+                    }
+                }
                 else -> null
             }
-            if (replacement == null || member == null) { index--; continue }
-            val next = body.take(index) + replacement.commands + body.drop(replacement.end)
-            if (program.analysis.checkFrameIsolation(id, unusedMember = member, replacements = mapOf(id to next))) {
+            if (replacement == null || member == null || replacement.end > end) { index--; continue }
+            var start = index
+            if (record != null) while (start > 0) {
+                val previous = body[start - 1].op as? MirInstruction.DataModify ?: break
+                if (previous.mode != DataModifyMode.SET || previous.source !is DataSource.Value ||
+                    previous.target.frameSlot() != record.target.location) break
+                start--
+            }
+            val commands = if (start == index) replacement.commands else
+                carryMetadata(replacement.commands, body.subList(start, replacement.end))
+            val next = body.take(start) + commands + body.drop(replacement.end)
+            if (program.analysis.checkFrameIsolation(id, unusedMember = member, checkFrameDepth = false,
+                    replacements = mapOf(id to next))) {
                 program.replace(id, next)
-                index = minOf(index - 1, program.bodies.getValue(id).lastIndex)
+                // Keep the source of a projected field copy available to that copy.
+                end = if (replacement.projectsField) start else end + commands.size - (replacement.end - start)
+                index = start - 1
             } else index--
         }
     }
@@ -245,22 +300,37 @@ internal object MirFrameElision {
         return Rewrite(end, prefix + merge(score.instruction.copy(op = score.at(consumer.target.location)), consumerStatement))
     }
 
-    private fun sinkRecord(body: List<MirStatement>, start: Int, seed: Step.Write): Rewrite? {
-        var state = seed.value as Value.Record
+    private fun sinkRecord(
+        body: List<MirStatement>, start: Int, seed: Step.Write, foldMerges: Boolean, facts: () -> MirStorageFacts,
+    ): Rewrite? {
+        var state: Value = seed.value
         var index = start + 1
         while (true) {
+            val merge = body.getOrNull(index)?.let(::step) as? Step.Merge
+            if (merge?.target == seed.target && state is Value.Record) {
+                val read = merge.value as? Value.Read
+                if (!foldMerges && read == null) return null
+                if (read != null && read.source.overlaps(seed.target)) return null
+                state = mergeValue(state, merge.value) ?: return null
+                index++
+                continue
+            }
             val part = write(body.getOrNull(index)) ?: return null
             if (!part.target.overlaps(seed.target) || part.target == seed.target) break
             val read = part.value as? Value.Read
             if (read != null && read.source.overlaps(seed.target)) return null
-            state = assign(state, part.target.fields.drop(1), part.value) ?: return null
+            state = assign(state as? Value.Record ?: return null, part.target.fields.drop(1), part.value) ?: return null
             index++
         }
         val consumer = write(body.getOrNull(index)) ?: return null
-        if (consumer.value != Value.Read(seed.target) || consumer.target.overlaps(seed.target)) return null
+        val read = (consumer.value as? Value.Read)?.source ?: return null
+        if (!read.overlaps(seed.target) || consumer.target.overlaps(seed.target)) return null
+        val value = resolve(state, read.fields.drop(seed.target.fields.size)) ?: return null
         val original = body.subList(start, index + 1)
-        val generated = materialize(consumer.target.location, state, original.sumOf { MirCodec.render(it).length }, null) ?: return null
-        return Rewrite(index + 1, carryMetadata(generated, original)).takeIf { generated.size < original.size }
+        val generated = materialize(consumer.target.location, value,
+            original.sumOf { MirCodec.render(it).length }, facts()) ?: return null
+        return Rewrite(index + 1, carryMetadata(generated, original), projectsField = read != seed.target)
+            .takeIf { generated.size < original.size }
     }
 
     private fun forwardStoredScores(program: LinkedMirProgram, id: String) {
@@ -354,12 +424,14 @@ internal object MirFrameElision {
         val data = statement?.op as? MirInstruction.DataModify ?: return null
         val target = data.target.frameSlot()?.let(::slot) ?: return null
         if (data.mode != DataModifyMode.SET) return null
-        val value = when (val source = data.source) {
-            is DataSource.Value -> parseValue(source.snbt)
-            is DataSource.From -> source.location.frameSlot()?.let(::slot)?.let(Value::Read)
-            else -> null
-        } ?: return null
+        val value = dataValue(data.source) ?: return null
         return Step.Write(target, value)
+    }
+
+    private fun dataValue(source: DataSource): Value? = when (source) {
+        is DataSource.Value -> parseValue(source.snbt)
+        is DataSource.From -> source.location.frameSlot()?.let(::slot)?.let(Value::Read)
+        else -> null
     }
 
     private fun scoreStore(statement: MirStatement?): ScoreStore? {
@@ -382,7 +454,10 @@ internal object MirFrameElision {
         val key = path.first()
         val old = record.fields[key]
         val updated = if (path.size == 1) {
-            if (old != null && value is Value.Read) Value.WithDefault(value, old as? Value.Literal ?: return null) else value
+            if (old != null && value is Value.Read) {
+                if (old !is Value.Literal && old !is Value.Record) return null
+                Value.WithDefault(value, old)
+            } else value
         } else assign(old as? Value.Record ?: return null, path.drop(1), value) ?: return null
         return Value.Record(record.fields + (key to updated))
     }
@@ -393,7 +468,27 @@ internal object MirFrameElision {
             is Value.Record -> resolve(value.fields[path.first()] ?: Value.Absent, path.drop(1))
             is Value.Read -> Value.Read(value.source.copy(fields = value.source.fields + path))
             Value.Absent, is Value.Literal -> Value.Absent
-            is Value.WithDefault -> null
+            is Value.WithDefault, is Value.Merged -> null
+        }
+    }
+
+    private fun mergeValue(base: Value.Record, source: Value): Value? {
+        return when (source) {
+            Value.Absent, is Value.Literal -> base
+            is Value.Read -> Value.Merged(base, source)
+            is Value.Record -> {
+                val fields = base.fields.toMutableMap()
+                for ((key, value) in source.fields) {
+                    val old = fields[key]
+                    fields[key] = when {
+                        old is Value.Record && value is Value.Record -> mergeValue(old, value) ?: return null
+                        value is Value.Record || value is Value.Literal -> value
+                        else -> return null
+                    }
+                }
+                Value.Record(fields)
+            }
+            else -> null
         }
     }
 
@@ -406,9 +501,9 @@ internal object MirFrameElision {
         var remaining = budget
         val copies = mutableListOf<MirStatement>()
         var valid = true
-        fun copyFrom(destination: MirLocation.FrameSlot, read: Value.Read) {
+        fun copyFrom(destination: MirLocation.FrameSlot, read: Value.Read, mode: DataModifyMode = DataModifyMode.SET) {
             if (read.source.overlaps(slot(target) ?: return)) valid = false
-            copies += MirStatement(MirInstruction.DataModify(destination, DataModifyMode.SET,
+            copies += MirStatement(MirInstruction.DataModify(destination, mode,
                 source = DataSource.From(read.source.location)))
         }
         fun seed(destination: MirLocation.FrameSlot, current: Value): Tag<*>? {
@@ -422,8 +517,14 @@ internal object MirFrameElision {
                 is Value.Read -> { copyFrom(destination, current); null }
                 is Value.WithDefault -> {
                     val presence = facts?.presence(current.read.source.location) ?: Presence.Unknown
+                    val fallback = if (presence != Presence.Present) seed(destination, current.fallback) else null
                     if (presence != Presence.Absent) copyFrom(destination, current.read)
-                    if (presence != Presence.Present) current.fallback.tag else null
+                    fallback
+                }
+                is Value.Merged -> {
+                    val base = seed(destination, current.base)
+                    copyFrom(destination, current.source, DataModifyMode.MERGE)
+                    base
                 }
             }
         }

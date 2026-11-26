@@ -1,18 +1,25 @@
 package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSON
+import top.mcfpp.CompileSettings
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.InternalFunction
+import top.mcfpp.model.function.NoStackFunction
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
 
 /** A source declaration can require its runtime location even when no generated command reads it. */
-internal fun Function.hasRequiredFrameStorage(): Boolean = scope.vars.values.any { value ->
-    val binding = value.storageBinding ?: return@any false
+internal fun Function.hasRequiredFrameStorage(): Boolean = requiredFramePaths().any()
+
+private fun Function.requiredFramePaths(): Sequence<String> = scope.vars.values.asSequence().mapNotNull { value ->
+    val binding = value.storageBinding ?: return@mapNotNull null
     val requiresStorage = value.symbol?.forceRuntime == true || binding.data.declarations[binding.place]?.forceRuntime == true
-    requiresStorage && binding.data.layoutAt(binding.place) is top.mcfpp.analysis.StorageLayout.Nbt &&
-        binding.path.toCommandPart().analyze().startsWith("storage mcfpp:system stack_frame[0].")
+    if (!requiresStorage || binding.data.layoutAt(binding.place) !is top.mcfpp.analysis.StorageLayout.Nbt) return@mapNotNull null
+    val prefix = "storage mcfpp:system stack_frame[0]."
+    val address = binding.path.toCommandPart().analyze()
+    address.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
 }
 
 internal data class NbtReadCallback(
@@ -83,11 +90,33 @@ internal object MirFramePlanning {
             if (entry in writable && program.analysis.exactlyCalls(entry, 1)) moveRead(program, writable, entry, callback)
         }
 
-        MirFrameElision.run(program, writable, config)
+        val constructors = functions.filterIsInstance<top.mcfpp.model.function.DataTemplateConstructor>()
+            .mapTo(hashSetOf()) { it.namespaceID.toString() }
+        MirFrameElision.run(program, writable, config, constructors)
 
         if (!config.enabled(PassIds.FRAMES)) return
+        if (config.enabled(PassIds.COPIES)) {
+            // Ordinary runtime calls allocate a fresh argument frame before entering the body.
+            val framed = functions.filter { it !is NoStackFunction && it !is InternalFunction &&
+                it.optimizedStaticFrame == null && !it.optimizedScalar }.mapTo(hashSetOf()) { it.namespaceID.toString() }
+            for (id in writable) MirCopyPropagationStorage.forwardLocalReads(program, id, id in framed)
+            MirSummonResults.forward(program, writable, privateHelpers)
+        }
+        if (CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)) {
+            val analysis = program.analysis
+            for (id in writable) program.replace(id, MirRecordFolding.fold(program.bodies.getValue(id), analysis))
+        }
+        if (config.enabled(PassIds.DEAD)) {
+            val fields = functions.asSequence().flatMap { it.requiredFramePaths() }
+                .map { NbtPathParser.parse(it)?.firstField() }.toSet()
+            if (null !in fields) {
+                val requiredFields = fields.filterNotNull().toSet()
+                for (id in writable) MirRecordFolding.removeDeadLocals(program, id, requiredFields)
+            }
+        }
         val inline = config.enabled(PassIds.INLINE, 2)
         if (inline) inlineTextReaders(program, writable, privateHelpers)
+        removeEmptyCallFrames(program, writable)
         val required = functions.filter { it.hasRequiredFrameStorage() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
         for (id in writable - required) {
             val body = program.bodies.getValue(id)
@@ -100,6 +129,32 @@ internal object MirFramePlanning {
                 !local
             }
             stripIfIsolated(program, id, body.take(first) + work + body.drop(last + 1))
+        }
+    }
+
+    /** An empty argument frame is redundant when the callee and its dependencies never use the stack. */
+    private fun removeEmptyCallFrames(program: LinkedMirProgram, writable: Set<String>) {
+        val analysis = program.analysis
+        val changesDepth = program.bodies.filterValues { body -> body.any { it.op is MirInstruction.Frame } }.keys
+        val independent = analysis.frameIndependentCalls() - analysis.callersOf(changesDepth)
+        for (id in writable) {
+            val body = program.bodies.getValue(id)
+            val rewritten = buildList {
+                var index = 0
+                while (index < body.size) {
+                    val enter = body[index]
+                    val dispatch = body.getOrNull(index + 1)
+                    val call = dispatch?.op as? MirInstruction.Call
+                    val leave = body.getOrNull(index + 2)
+                    if (enter.op == MirInstruction.Frame(true) && leave?.op == exit &&
+                        call != null && !call.returning && call.withClause == null &&
+                        StorageId.normalize(call.target) in independent) {
+                        add(dispatch.withMetadataFrom(enter, leave))
+                        index += 3
+                    } else add(body[index++])
+                }
+            }
+            if (rewritten.size != body.size) program.replace(id, rewritten)
         }
     }
 
@@ -165,7 +220,11 @@ internal object MirFramePlanning {
     private fun MirInstruction.executable() = this !is MirInstruction.Comment && !(this is MirInstruction.Opaque && text.isBlank())
 
     private fun stripIfIsolated(program: LinkedMirProgram, id: String, replacement: List<MirStatement>) {
-        if (program.analysis.checkFrameIsolation(id, replacements = mapOf(id to replacement))) program.replace(id, replacement)
+        val replacements = mapOf(id to replacement)
+        val analysis = program.analysis
+        if (analysis.checkFrameIsolation(id, replacements = replacements) ||
+            analysis.checkFrameIsolation(id, replacements = replacements, allowCalleeUnknown = true))
+            program.replace(id, replacement)
     }
 
     private fun moveRead(program: LinkedMirProgram, writable: Set<String>, entry: String, callback: NbtReadCallback) {

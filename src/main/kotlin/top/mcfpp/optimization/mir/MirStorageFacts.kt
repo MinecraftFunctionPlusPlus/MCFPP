@@ -12,6 +12,7 @@ import top.mcfpp.nbt.tags.Tag
 internal class MirStorageFacts(
     private val program: Map<String, List<MirStatement>>,
     entry: String,
+    hasFrame: Boolean = false,
 ) {
     private data class Root(val target: MirLocation.NbtTarget, val frame: Int? = null)
 
@@ -144,7 +145,7 @@ internal class MirStorageFacts(
 
     private val active = hashSetOf(entry)
     private var remaining = 0
-    private var flow = Flow(Facts())
+    private var flow = Flow(if (hasFrame) Facts(roots = mapOf(Root(system, 0) to openRecord)) else Facts())
 
     fun presence(location: MirLocation): Presence = address(location)?.let { flow.next?.read(it)?.presence } ?: Unknown
 
@@ -267,6 +268,8 @@ internal class MirStorageFacts(
     private fun data(command: MirInstruction.DataModify, facts: Facts): Facts {
         val target = address(command.target) ?: return facts.unknownEffects()
         if (isFrameRootMutation(target)) return facts.forget(system)
+        if (command.mode == DataModifyMode.MERGE && facts.read(target).compound == true)
+            return facts.write(target, openRecord)
         if (command.mode == DataModifyMode.SET) when (val source = command.source) {
             is DataSource.Value -> return parseShape(source.snbt)?.let { facts.write(target, it) } ?: facts.forget(target.root.target)
             is DataSource.From -> {

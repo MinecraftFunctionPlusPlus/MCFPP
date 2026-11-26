@@ -14,6 +14,63 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LinkedFramePlanningTest {
+    @Test fun stripsOnlyTheOuterFrameAroundNestedMacroCalls() {
+        val push = "data modify storage mcfpp:system stack_frame prepend value {}"
+        val pop = "data remove storage mcfpp:system stack_frame[0]"
+        val dispatch = "function demo:callee"
+        val inner = listOf(push, dispatch, pop)
+        val outer = listOf(push) + inner + pop
+        val macro = "\$data get storage mcfpp:system stack_frame[0].value \$(scale)"
+        fun plan(callee: List<String>, main: List<String> = outer): List<String> {
+            val program = LinkedMirProgram.fromBodies(mapOf("demo:main" to main, "demo:callee" to callee)
+                .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+            MirFramePlanning.link(program, program.ids, emptyList(), OptimizationConfig())
+            return program.bodies.getValue("demo:main").map(MirCodec::render)
+        }
+        assertEquals(inner, plan(listOf(macro, "function external:opaque")))
+        assertEquals(outer, plan(listOf(macro.replace("[0]", "[1]"))))
+        assertEquals(outer, plan(listOf(macro, "data get storage mcfpp:system stack_frame")))
+        val callsAtDepthZero = listOf(push, "function external:opaque") + inner + pop
+        assertEquals(callsAtDepthZero, plan(listOf(macro), callsAtDepthZero))
+    }
+
+    @Test fun forwardsSummonCaptureOnlyThroughOneUnconditionalHelper() {
+        val root = "storage mcfpp:system stack_frame[0]"
+        val seed = "data modify $root.temp_1 set value [I;]"
+        val dispatch = "execute summon minecraft:block_display run function demo:capture"
+        val copy = "data modify $root.result set from $root.temp_1"
+        val capture = "data modify $root.temp_1 set from entity @s UUID"
+        fun optimize(caller: List<String>, helper: List<String>, other: List<String> = emptyList()): List<List<String>> {
+            val program = LinkedMirProgram.fromBodies(mapOf("demo:main" to caller, "demo:capture" to helper,
+                "demo:other" to other).mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+            MirSummonResults.forward(program, program.ids, setOf("demo:capture"))
+            return listOf("demo:main", "demo:capture").map { id -> program.bodies.getValue(id).map(MirCodec::render) }
+        }
+        val caller = listOf(seed, dispatch, copy)
+        assertEquals(listOf(listOf(dispatch), listOf(capture.replace(".temp_1", ".result"))),
+            optimize(caller, listOf(capture)))
+        val conditional = caller.map { it.replace("execute summon", "execute if entity @s summon") }
+        assertEquals(conditional, optimize(conditional, listOf(capture)).first())
+        assertEquals(caller, optimize(caller, listOf("data get $root.result", capture)).first())
+        assertEquals(caller, optimize(caller, listOf(capture), listOf("function demo:capture")).first())
+    }
+
+    @Test fun removesTheArgumentFrameOnlyWhenTheCalleeDoesNotNeedIt() {
+        val push = "data modify storage mcfpp:system stack_frame prepend value {}"
+        val pop = "data remove storage mcfpp:system stack_frame[0]"
+        val owner = listOf("say start", push, "function demo:callee", pop)
+        fun plan(callee: List<String>): List<String> {
+            val program = LinkedMirProgram.fromBodies(mapOf("demo:main" to owner, "demo:callee" to callee)
+                .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+            MirFramePlanning.link(program, program.ids, emptyList(), OptimizationConfig())
+            return program.bodies.getValue("demo:main").map(MirCodec::render)
+        }
+        assertEquals(listOf("say start", "function demo:callee"), plan(listOf("kill @e[tag=old]")))
+        assertEquals(owner, plan(listOf("data get storage mcfpp:system stack_frame[0].arg")))
+        assertEquals(owner, plan(listOf("function demo:external")))
+        assertEquals(owner, plan(listOf(pop)))
+    }
+
     @Test fun forwardsScoreThroughAFrameTransportInATailBlock() {
         val slot = "storage mcfpp:system stack_frame[0].temp_2"
         val save = "execute store result $slot int 1 run scoreboard players get temp_1 out"
