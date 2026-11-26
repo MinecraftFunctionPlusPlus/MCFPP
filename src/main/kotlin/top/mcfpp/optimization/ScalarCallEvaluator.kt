@@ -138,6 +138,7 @@ internal class ScalarCallEvaluator(
                 val block = body.blocks[next] ?: return null
                 results.clear()
                 for (instruction in block.instructions) {
+                    if (instruction is SourceMark && instruction.site == null) continue
                     if (--remaining < 0) return null
                     when (instruction) {
                         is Instruction.Declare -> {

@@ -252,7 +252,12 @@ class MniAcceptanceTest {
         val testFrames = testFunctions.filter { genericFrame.containsMatchIn(it.nameWithoutExtension) }
         for (frame in testFrames) {
             assertTrue(frame.name.startsWith("list_fold_"), frame.name)
-            val callers = testFunctions.filter { ("function showcase.collections:" + frame.nameWithoutExtension) in it.readText() }
+            val target = "showcase.collections:" + frame.nameWithoutExtension
+            val callers = testFunctions.filter { path ->
+                val body = LinkedMirProgram.parseBody(path.readText()).body
+                MirAnalysis(mapOf("test:caller" to body)).directCallers(target).isNotEmpty()
+            }
+            assertEquals(1, callers.size, callers.joinToString())
             assertTrue(callers.single().name.startsWith("fold_with-call-"), callers.toString())
         }
 
@@ -268,6 +273,43 @@ class MniAcceptanceTest {
         println("Example 03 O2: ${functions.size} .mcfunction files, ${countCommands(functions)} commands, ${frames.size} generic frames")
         println("Example 03 O2 test pack: ${testFunctions.size} .mcfunction files, ${countCommands(testFunctions)} commands, ${testFrames.size} runtime foldWith frames")
         println("Datapack Sandbox 26.3: ${statuses.size} source tests and two entrypoint scenarios passed")
+    }
+
+    @Test fun example05O2ExecutesSourceTestsInSandbox263() = CompilationSession.runIsolated {
+        val example = Path.of("../MCFPP-Example/05-score-nbt").toAbsolutePath().normalize()
+        val sandbox = Path.of("../mcfpp-language-support/intellij-plugin/src/main/resources/dps/datapack-sandbox-cli.jar")
+            .toAbsolutePath().normalize()
+        assumeTrue(example.isDirectory() && sandbox.isRegularFile(), "Example 05 and the bundled Datapack Sandbox are required")
+        for (name in listOf("mcfpp.toml", "mcfpp-packages.json")) example.resolve(name).copyTo(temporary.resolve(name))
+        Files.walk(example.resolve("src")).use { paths ->
+            paths.filter { it.isRegularFile() }.forEach { source ->
+                val copy = temporary.resolve(example.relativize(source))
+                copy.parent.createDirectories()
+                source.copyTo(copy)
+            }
+        }
+        val output = StringWriter()
+        val log = PrintWriter(output, true)
+        val java = Path.of(System.getProperty("java.home"), "bin",
+            if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java")
+        assertEquals(0, ProjectCli.run(arrayOf("--offline", "test", "--optimization-level=2", "--tests=*",
+            "--dsb-java=$java", "--dsb-jar=$sandbox"), log, log, temporary), output.toString())
+        val results = JSON.parseObject(temporary.resolve("build/tests/mcfpp/results.json").readText()).getJSONArray("tests")
+        val statuses = results.indices.associate { index ->
+            results.getJSONObject(index).let { it.getString("id").substringAfter(':') to it.getString("status") }
+        }
+        assertTrue(statuses.keys.containsAll(listOf("addressCopiesKeepTheirTarget", "missingScoreDiffersFromZero")), statuses.toString())
+        assertTrue(statuses.values.all { it == "passed" }, statuses.toString())
+        println("Example 05 Datapack Sandbox 26.3: ${statuses.size} source tests passed")
+        assertEquals(0, ProjectCli.run(arrayOf("--offline", "build", "--optimization-level=2"), log, log, temporary), output.toString())
+        val pack = temporary.resolve("build/references")
+        val main = pack.resolve("data/showcase.references/function/main.mcfunction").readText()
+        println(main)
+        assertContains(main, "# points.set(10)")
+        assertContains(main, "execute if score #player showcase_points matches -2147483648..2147483647 run scoreboard players add #player showcase_points 1")
+        assertContains(main, "execute if data storage showcase:references missing run ")
+        assertContains(main, "execute unless data storage showcase:references missing run ")
+        assertFalse("stack_frame[0].present" in main || "mcfpp_boolean" in main, main)
     }
 
     private fun verifyCollectionOptimization(pack: Path, functions: List<Path>) {

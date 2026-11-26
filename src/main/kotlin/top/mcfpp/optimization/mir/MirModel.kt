@@ -147,12 +147,26 @@ internal data class MirStatement(
     val op: MirInstruction,
     val tags: Set<CommandTag> = emptySet(),
     val comment: Comment? = null,
+    val sources: List<String> = emptyList(),
 ) {
     // Source spelling belongs to a parsed statement. A copy renders from its structured instruction.
     internal var originalLine: String? = null
         private set
 
-    internal constructor(op: MirInstruction, tags: Set<CommandTag>, originalLine: String, comment: Comment?) : this(op, tags, comment) {
+    internal constructor(
+        op: MirInstruction, tags: Set<CommandTag>, originalLine: String, comment: Comment?, sources: List<String>,
+    ) : this(op, tags, comment, sources) {
         this.originalLine = originalLine
     }
+}
+
+internal fun MirStatement.withMetadataFrom(vararg preceding: MirStatement): MirStatement = copy(
+    tags = tags + preceding.flatMap { it.tags },
+    comment = comment ?: preceding.firstNotNullOfOrNull { it.comment },
+    sources = (preceding.flatMap { it.sources } + sources).distinct(),
+)
+
+internal fun List<MirStatement>.previousExecutable(before: Int = size): Int {
+    for (index in before - 1 downTo 0) if (this[index].op !is MirInstruction.Comment) return index
+    return -1
 }

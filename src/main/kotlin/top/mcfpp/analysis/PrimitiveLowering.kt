@@ -12,7 +12,6 @@ import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.analysis.lambda.LambdaCaptureScope
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.Var
-import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.*
@@ -90,8 +89,8 @@ internal class PrimitiveLowering(
     }
     data class Block(val id: Int, val instructions: MutableList<Instruction> = mutableListOf(), var terminator: Terminator? = null)
     val blocks = mutableListOf(Block(0))
-    val debugSites = mutableMapOf<Pair<Int, Int>, PrimitiveDebugSite>()
-    val debugExits = mutableMapOf<Int, PrimitiveDebugSite>()
+    val sourceSites = mutableMapOf<Pair<Int, Int>, SourceMark>()
+    val sourceExits = mutableMapOf<Int, SourceMark>()
     var current = blocks.first()
     val instructions get() = current.instructions
     val visible = linkedMapOf<String, Symbol>()
@@ -304,18 +303,19 @@ internal class PrimitiveLowering(
     }
 
     private fun markedInstructions(block: Block): List<Instruction> {
-        if (!Project.config.debugInfo) return block.instructions
+        if (!Project.config.debugInfo && !top.mcfpp.command.SourceStatement.enabled) return block.instructions
         return buildList {
-            add(SourceMark(null))
-            var previous: PrimitiveDebugSite? = null
+            val reset = SourceMark(null)
+            add(reset)
+            var previous = reset
             block.instructions.forEachIndexed { index, instruction ->
-                val site = debugSites[block.id to index]
-                if (site != previous) add(SourceMark(site))
+                val site = sourceSites[block.id to index] ?: reset
+                if (site != previous) add(site)
                 add(instruction)
                 previous = site
             }
-            val exit = debugExits[block.id]
-            if (exit != previous) add(SourceMark(exit))
+            val exit = sourceExits[block.id] ?: reset
+            if (exit != previous) add(exit)
         }
     }
 

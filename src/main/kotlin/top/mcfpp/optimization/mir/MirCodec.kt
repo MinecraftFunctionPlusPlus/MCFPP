@@ -9,7 +9,9 @@ internal object MirCodec {
         scanTokens(line) { text, _ -> add(text) }
     }
 
-    fun parse(line: String, tags: Set<CommandTag> = emptySet(), comment: Comment? = null): MirStatement {
+    fun parse(
+        line: String, tags: Set<CommandTag> = emptySet(), comment: Comment? = null, sources: List<String> = emptyList(),
+    ): MirStatement {
         val trimmed = line.trimStart()
         val op = when {
             trimmed.startsWith('$') -> MirInstruction.Opaque(line, isMacro = true)
@@ -19,7 +21,7 @@ internal object MirCodec {
                 else -> parsed
             }
         }
-        return MirStatement(op, tags.toSet(), line, comment)
+        return MirStatement(op, tags.toSet(), line, comment, sources)
     }
 
     fun render(stmt: MirStatement): String = stmt.originalLine ?: render(stmt.op)

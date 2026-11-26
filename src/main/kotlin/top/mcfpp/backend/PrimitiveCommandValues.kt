@@ -97,7 +97,8 @@ internal abstract class PrimitiveCommandValues(
             for (block in ir.blocks) for ((index, instruction) in block.instructions.withIndex()) {
                 if (instruction !is Instruction.Binary || instruction.operation !in destructiveArithmetic ||
                     instruction.result in scoreDestinations || resultUses[instruction.result] != 1) continue
-                val read = block.instructions.getOrNull(index - 1) as? Instruction.Read ?: continue
+                val previous = (index - 1 downTo 0).firstOrNull { block.instructions[it] !is SourceMark } ?: continue
+                val read = block.instructions[previous] as? Instruction.Read ?: continue
                 if (instruction.left != ValueRef.Result(read.type, read.result) || instruction.type != read.type ||
                     resultUses[read.result] != 1 || read.place.root !in ir.parameters || read.place.root in ir.externalRoots ||
                     symbols[read.place.root]?.forceRuntime != false || !RuntimeValues.scalarRoot(read.location, symbols)) continue
@@ -117,7 +118,7 @@ internal abstract class PrimitiveCommandValues(
     protected fun nextExecutable(block: BasicBlock, position: Int): Instruction? {
         for (index in position + 1..block.instructions.lastIndex) {
             val instruction = block.instructions[index]
-            if (instruction !is Instruction.Declare) return instruction
+            if (instruction !is Instruction.Declare && instruction !is SourceMark) return instruction
         }
         return null
     }
@@ -125,7 +126,8 @@ internal abstract class PrimitiveCommandValues(
     protected fun branchComparison(block: BasicBlock): Instruction.Binary? {
         if (!fuseBranchComparisons) return null
         val exit = block.terminator as? Terminator.Branch ?: return null
-        val binary = block.instructions.lastOrNull { it !is Instruction.Declare } as? Instruction.Binary ?: return null
+        val binary = block.instructions.lastOrNull { it !is Instruction.Declare && it !is SourceMark }
+            as? Instruction.Binary ?: return null
         if (binary.operation !in comparisons || exit.condition != ValueRef.Result(bool, binary.result) ||
             resultUses[binary.result] != 1 || !runtime(exit.condition)) return null
         val type = binary.left.type
@@ -157,7 +159,7 @@ internal abstract class PrimitiveCommandValues(
             for (index in position + 1..block.instructions.lastIndex) {
                 val next = block.instructions[index]
                 if (next === comparison) return true
-                if (next is Instruction.Declare) continue
+                if (next is Instruction.Declare || next is SourceMark) continue
                 if (next !is Instruction.Read || !RuntimeValues.scalarRoot(next.location, symbols)) break
             }
         }
@@ -183,6 +185,7 @@ internal abstract class PrimitiveCommandValues(
         for (index in position + 1..block.instructions.lastIndex) {
             val next = block.instructions[index]
             when (next) {
+                is SourceMark -> continue
                 is Instruction.Declare -> if (next.symbol.id == declaration.id) return false
                 is Instruction.Read -> if (!RuntimeValues.scalarRoot(next.location, symbols)) return false
                 is Instruction.Write -> if (!RuntimeValues.scalarRoot(next.location, symbols) || place(next.place) == source) return false
@@ -383,7 +386,9 @@ internal abstract class PrimitiveCommandValues(
     override fun emit(command: Command): MirStatement {
         // Every dynamic address parameter belongs to this frame's IR slots.
         if (command.isMacro) scratchReferenced = true
-        return mirLowering.lower(command.buildMacroFunction(scratch())).also { commands.add(it) }
+        val emitted = command.buildMacroFunction(scratch())
+        if (currentSources.isNotEmpty()) emitted.sources = currentSources
+        return mirLowering.lower(emitted).also { commands.add(it) }
     }
     protected fun encode(destination: NBTPath, value: ValueRef) {
         val existing = (value as? ValueRef.Result)?.let { nbtResults[it.instruction] }

@@ -10,12 +10,13 @@ import top.mcfpp.optimization.mir.*
 /** Structured emission shared by TypedIR values, calls and control flow. */
 internal abstract class PrimitiveMirCommands {
     protected val commands = arrayListOf<MirStatement>()
+    protected var currentSources: List<String> = emptyList()
     protected data class Score(val name: String, val objective: String) {
         val mir get() = MirLocation.Score(name, objective)
         override fun toString() = "$name $objective"
     }
 
-    protected fun emit(op: MirInstruction) { commands.add(MirStatement(op)) }
+    protected fun emit(op: MirInstruction) { commands.add(MirStatement(op, sources = currentSources)) }
     protected abstract fun emit(command: Command): MirStatement
 
     protected fun scoreOp(target: Score, op: String, source: Score) = emit(MirInstruction.ScoreOp(target.mir, op, source.mir))

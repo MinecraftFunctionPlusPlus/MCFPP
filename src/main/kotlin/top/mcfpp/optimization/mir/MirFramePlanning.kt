@@ -86,7 +86,8 @@ internal object MirFramePlanning {
         MirFrameElision.run(program, writable, config)
 
         if (!config.enabled(PassIds.FRAMES)) return
-        if (config.enabled(PassIds.INLINE, 2)) inlineTextReaders(program, writable, privateHelpers)
+        val inline = config.enabled(PassIds.INLINE, 2)
+        if (inline) inlineTextReaders(program, writable, privateHelpers)
         val required = functions.filter { it.hasRequiredFrameStorage() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
         for (id in writable - required) {
             val body = program.bodies.getValue(id)
@@ -132,9 +133,8 @@ internal object MirFramePlanning {
             val caller = program.bodies.getValue(owner)
             val rewritten = caller.map { statement ->
                 val op = replaceReadCall(statement.op, entry, direct)
-                if (op === statement.op) statement else statement.copy(op = op,
-                    tags = statement.tags + wrapper.flatMap { it.tags } + action.tags,
-                    comment = statement.comment ?: action.comment)
+                if (op === statement.op) statement else statement.copy(op = op)
+                    .withMetadataFrom(*(wrapper + action).toTypedArray())
             }
             program.replace(owner, rewritten)
         }
@@ -209,7 +209,7 @@ internal object MirFramePlanning {
                 if (index in removed) continue
                 if (index != executable[at].index) add(statement)
                 else if (scoreUsed) {
-                    add(MirStatement(MirInstruction.Execute(listOf(save, condition), MirInstruction.ConditionResult)))
+                    add(statement.copy(op = MirInstruction.Execute(listOf(save, condition), MirInstruction.ConditionResult)))
                     add(statement)
                 } else add(statement.copy(op = branch.copy(clauses = listOf(condition))))
             }
@@ -283,8 +283,7 @@ internal object MirFramePlanning {
                 val payload = if (nested) NbtEncoding.snbt(compound) else literals.joinToString(",", "{", "}")
                 val op = if (enter) MirInstruction.Frame(true, payload)
                     else MirInstruction.DataModify(frame, DataModifyMode.SET, source = DataSource.Value(payload))
-                add(seed.copy(op = op, tags = seed.tags + consumed.flatMap { it.tags },
-                    comment = seed.comment ?: consumed.firstNotNullOfOrNull { it.comment }))
+                add(seed.copy(op = op).withMetadataFrom(*consumed.toTypedArray()))
             }
             addAll(copies)
         }

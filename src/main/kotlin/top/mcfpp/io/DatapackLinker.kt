@@ -17,7 +17,8 @@ import java.util.Comparator
 internal object DatapackLinker {
     data class Plan(val retained: Map<String, String>, val omitted: Set<String>)
 
-    private fun Function.isInternalHelper() = isDerivedImplementation || this is NoStackFunction
+    private fun Function.isInternalHelper() = isDerivedImplementation || this is NoStackFunction ||
+        actualCallBody && normalParams.any { it.type is top.mcfpp.type.MCFPPReferenceType }
 
     fun libraryResources(): Map<String, ByteArray> {
         if (!Project.config.copyImport || Project.modules.isEmpty()) return emptyMap()
@@ -122,11 +123,17 @@ internal object DatapackLinker {
                 config.optimization, privateHelpers)
         }
         val plan = if (config.debugInfo) initial else program.resolve(roots)
+        val byPath = functions.associateBy { LinkedMirProgram.functionPath(it.namespaceID.toString()) }
         plan.retained.keys.forEach { path ->
             val output = data.resolve(path).normalize()
             require(output.startsWith(data.normalize())) { "Invalid datapack resource path: $path" }
             Files.createDirectories(output.parent)
-            Files.write(output, program.resource(path)!!.encode())
+            val resource = program.resource(path)!!
+            val contents = if (!config.debugInfo && config.commentLevel <= top.mcfpp.command.CommentLevel.INFO &&
+                resource is Resource.FunctionBody && path in emitted && path !in overrides) {
+                DatapackComments.render(path, byPath[path], resource)
+            } else resource.encode()
+            Files.write(output, contents)
         }
         IrTextDump.link(plan.copy(omitted = initial.omitted + (initial.retained.keys - plan.retained.keys)))
     }

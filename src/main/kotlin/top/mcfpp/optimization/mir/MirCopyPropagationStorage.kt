@@ -22,7 +22,8 @@ internal object MirCopyPropagationStorage {
             val body = program.bodies[id] ?: continue
             val rewritten = buildList<MirStatement> {
                 for (statement in body) {
-                    val save = lastOrNull()?.op as? MirInstruction.Execute
+                    val last = previousExecutable()
+                    val save = getOrNull(last)?.op as? MirInstruction.Execute
                     val store = save?.clauses?.singleOrNull() as? ExecuteClause.StoreNbt
                     val score = (save?.body as? MirInstruction.ScoreGet)?.target
                     val modify = statement.op as? MirInstruction.DataModify
@@ -35,7 +36,7 @@ internal object MirCopyPropagationStorage {
                         usage.hasOnlyStoreAndLoad(slot)) {
                         val provider = FloatProviders.scoreProvider(score.player, score.objective)
                         add(merge(statement.copy(op = modify.copy(source = DataSource.Compute("integer", provider))),
-                            removeAt(lastIndex)))
+                            removeAt(last)))
                     } else add(statement)
                 }
             }
@@ -66,11 +67,14 @@ internal object MirCopyPropagationStorage {
         nativeProviders: Boolean,
     ): Map<String, List<MirStatement>> {
         val analysis = MirAnalysis(functions, macros.mapIndexed { index, text -> "mcfpp:dynamic/$index" to text }.toMap())
+        val usage by lazy(analysis::temporaryStorageUsage)
         fun fieldCount(slot: MirLocation.FrameSlot) = analysis.exactFrameFieldCounts[slot.tail.firstField()]
         return functions.mapValues { (_, body) -> buildList {
             for (statement in body) {
-                val previous = lastOrNull()
-                val producer = getOrNull(lastIndex - 1)
+                val last = previousExecutable()
+                val before = previousExecutable(last)
+                val previous = getOrNull(last)
+                val producer = getOrNull(before)
                 val literalLoad = if (previous != null && statement.op is MirInstruction.Execute) {
                     val write = previous.op as? MirInstruction.DataModify
                     val slot = write?.target?.frameSlot()
@@ -79,25 +83,26 @@ internal object MirCopyPropagationStorage {
                     else null
                 } else null
                 if (literalLoad != null && previous != null) {
-                    val removed = removeAt(lastIndex)
+                    val removed = removeAt(last)
                     add(merge(statement.copy(op = literalLoad), removed))
                     continue
                 }
                 val save = scoreSave(statement)
                 val returnSave = if (save != null) forwardReturnSave(save, previous, producer, scalarReturns, analysis) else null
                 if (returnSave != null && save != null) {
-                    val removed = removeAt(lastIndex)
+                    val removed = removeAt(last)
                     add(merge(returnSave, removed, save.instruction))
                     continue
                 }
 
                 val previousSave = scoreSave(previous)
                 val currentWrite = statement.op as? MirInstruction.DataModify
+                val start = previousExecutable(before)
                 val boolSave = if (currentWrite != null && previousSave != null)
-                    directBooleanSave(currentWrite, previousSave, getOrNull(lastIndex - 2), producer,
+                    directBooleanSave(currentWrite, previousSave, getOrNull(start), producer,
                         fieldCount(previousSave.slot), analysis) else null
                 if (boolSave != null && previousSave != null) {
-                    val consumed = List(3) { removeAt(lastIndex) } + statement
+                    val consumed = listOf(removeAt(last), removeAt(before), removeAt(start))
                     add(merge(statement.copy(op = boolSave), *consumed.toTypedArray()))
                     continue
                 }
@@ -105,15 +110,16 @@ internal object MirCopyPropagationStorage {
                 val directWrite = if (previousSave != null && currentWrite != null && fieldCount(previousSave.slot) == 2)
                     writeSavedScore(previousSave, currentWrite, producer, scalarReturns, nativeProviders) else null
                 if (directWrite != null && previousSave != null) {
-                    val removed = removeAt(lastIndex)
+                    val removed = removeAt(last)
                     add(merge(statement.copy(op = directWrite), removed, previousSave.instruction))
                     continue
                 }
 
                 val roundTrip = if (previousSave != null && statement.op is MirInstruction.Execute)
-                    roundTrip(statement.op, previousSave, producer, fieldCount(previousSave.slot), analysis) else null
-                if (roundTrip != null && previousSave != null) {
-                    val removed = removeAt(lastIndex)
+                    roundTrip(statement.op, previousSave, producer, fieldCount(previousSave.slot)) else null
+                if (roundTrip != null && previousSave != null &&
+                    (previousSave.type != "byte" || usage.hasOnlyStoreAndLoad(previousSave.slot))) {
+                    val removed = removeAt(last)
                     add(merge(statement.copy(op = roundTrip), removed, previousSave.instruction))
                     continue
                 }
@@ -123,7 +129,7 @@ internal object MirCopyPropagationStorage {
                 val forwarded = if (prevWrite != null && slot != null && currentWrite != null && fieldCount(slot) == 2)
                     forwardStorageWrite(prevWrite, currentWrite, slot, nativeProviders) else null
                 if (forwarded != null) {
-                    val removed = removeAt(lastIndex)
+                    val removed = removeAt(last)
                     add(merge(statement.copy(op = forwarded), removed))
                     continue
                 }
@@ -132,8 +138,8 @@ internal object MirCopyPropagationStorage {
                     fieldCount(slot) == 3) defaultReturn(producer?.op as? MirInstruction.DataModify,
                     previous?.op as? MirInstruction.DataModify, currentWrite, slot) else null
                 if (default != null) {
-                    val copied = removeAt(lastIndex)
-                    val initialized = removeAt(lastIndex)
+                    val copied = removeAt(last)
+                    val initialized = removeAt(before)
                     add(merge(default[0], initialized))
                     add(merge(default[1], copied, statement))
                     continue
@@ -157,7 +163,7 @@ internal object MirCopyPropagationStorage {
         val name = save.slot.tail.firstField() ?: return null
         if ((save.score.player != name && !save.score.player.endsWith("_$name")) ||
             analysis.exactScoreHolderCounts[save.score.player] != 2) return null
-        return MirStatement(storeScore(save.slot, save.type, copy.source), save.instruction.tags, save.instruction.comment)
+        return save.instruction.copy(op = storeScore(save.slot, save.type, copy.source))
     }
 
     private fun writeSavedScore(
@@ -183,15 +189,36 @@ internal object MirCopyPropagationStorage {
         save: ScoreSave,
         producer: MirStatement?,
         fieldCount: Int?,
+    ): MirInstruction.ScoreOp? {
+        val transferred = scoreRoundTrip(load, save, fieldCount) ?: return null
+        val boolean = save.type == "byte" && transferred.target.objective == "mcfpp_boolean" &&
+            knownBoolean(producer?.op, save.score)
+        return transferred.takeIf { boolean || save.type == "int" && definesScore(producer?.op, save.score) }
+    }
+
+    fun booleanRoundTrip(
+        saveStatement: MirStatement?, load: MirStatement?, score: MirLocation.Score,
         analysis: MirAnalysis,
     ): MirInstruction.ScoreOp? {
+        val save = scoreSave(saveStatement) ?: return null
+        val execute = load?.op as? MirInstruction.Execute ?: return null
+        if (save.score != score || score.objective != "mcfpp_boolean" || save.type != "byte") return null
+        return scoreRoundTrip(execute, save, analysis.exactFrameFieldCounts[save.slot.tail.firstField()])
+            ?.takeIf { it.target.objective == "mcfpp_boolean" }
+    }
+
+    private fun scoreRoundTrip(load: MirInstruction.Execute, save: ScoreSave, fieldCount: Int?): MirInstruction.ScoreOp? {
         val get = load.body as? MirInstruction.DataGet ?: return null
         val store = load.clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return null
-        if (save.type != "int" || save.slot.frame != 0 || fieldCount != 2 || !definesScore(producer?.op, save.score) ||
+        if (save.slot.frame != 0 || fieldCount != 2 || !fixedScore(store.score) ||
             !save.score.player.isTemporaryHolder() || store.kind != StoreKind.RESULT || !store.score.player.isTemporaryHolder() ||
             get.target.nbtAddress() != save.slot.address() || get.scale !in listOf(null, "1")) return null
         return MirInstruction.ScoreOp(store.score, "=", save.score)
     }
+
+    private fun knownBoolean(op: MirInstruction?, score: MirLocation.Score): Boolean =
+        score.objective == "mcfpp_boolean" && (op is MirInstruction.ScoreSet && op.target == score &&
+            op.value in 0..1 || MirCopyPropagationScores.storedCondition(op)?.first == score)
 
     private fun directBooleanSave(
         copy: MirInstruction.DataModify,
@@ -305,17 +332,19 @@ internal object MirCopyPropagationStorage {
         val analysis = MirAnalysis(functions, macros.mapIndexed { index, text -> "mcfpp:dynamic/$index" to text }.toMap())
         return functions.mapValues { (_, body) -> buildList {
             for (statement in body) {
-                val call = getOrNull(lastIndex - 2)?.op as? MirInstruction.Call
-                val copy = getOrNull(lastIndex - 1)?.op as? MirInstruction.DataModify
+                val last = previousExecutable()
+                val before = previousExecutable(last)
+                val call = getOrNull(previousExecutable(before))?.op as? MirInstruction.Call
+                val copy = getOrNull(before)?.op as? MirInstruction.DataModify
                 val slot = copy?.target?.frameSlot()
                 val name = slot?.tail?.firstField()
-                if (lastOrNull()?.op == MirInstruction.Frame(false) && call != null && !call.returning && call.withClause == null &&
+                if (getOrNull(last)?.op == MirInstruction.Frame(false) && call != null && !call.returning && call.withClause == null &&
                     call.target in producers && slot?.frame == 1 && name?.startsWith("temp_") == true &&
                     analysis.exactFrameFieldCounts[name] == 2 && (copy.source as? DataSource.From)?.location?.nbtAddress() == returnSlot.address()) {
                     val consumer = beforePop(statement, slot.copy(frame = 0))
                     if (consumer != null) {
-                        val pop = removeAt(lastIndex)
-                        val movedCopy = removeAt(lastIndex)
+                        val pop = removeAt(last)
+                        val movedCopy = removeAt(before)
                         add(merge(consumer, statement, movedCopy, pop))
                         add(pop)
                         continue
@@ -427,11 +456,7 @@ internal object MirCopyPropagationStorage {
         return scale.toFloat().isFinite() && scale.toFloat() > 0f
     }
 
-    private fun merge(replacement: MirStatement, vararg removed: MirStatement): MirStatement = MirStatement(
-        replacement.op,
-        replacement.tags + removed.flatMap { it.tags },
-        replacement.comment ?: removed.firstNotNullOfOrNull { it.comment },
-    )
+    private fun merge(replacement: MirStatement, vararg removed: MirStatement) = replacement.withMetadataFrom(*removed)
 
     private fun NbtPath.appendField(name: String) = copy(segments = segments + NbtSegment.Field(name))
 }

@@ -5,6 +5,7 @@ import top.mcfpp.annotations.InsertCommand
 import top.mcfpp.command.Command
 import top.mcfpp.command.Comment
 import top.mcfpp.command.CommentLevel
+import top.mcfpp.command.SourceStatement
 import top.mcfpp.util.LogProcessor
 import java.lang.reflect.Method
 
@@ -27,6 +28,7 @@ internal fun Function.Companion.replaceEmittedCommand(command: Command, index: I
         LogProcessor.error("Unexpected command added to NullFunction")
         throw NullPointerException()
     }
+    if (command.sources.isEmpty()) command.sources = currFunction.commands[index].sources.ifEmpty(SourceStatement::current)
     currFunction.commands[index] = command
 }
 
@@ -40,6 +42,7 @@ internal fun Function.Companion.emitFunctionCommand(command: Command): Int {
         throw NullPointerException()
     }
     if (!currFunction.isReturned) {
+        if (command !is Comment && command.sources.isEmpty()) command.sources = SourceStatement.current()
         currFunction.commands.add(command)
     }
     return currFunction.commands.size - 1

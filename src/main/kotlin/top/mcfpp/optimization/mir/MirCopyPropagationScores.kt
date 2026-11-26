@@ -14,25 +14,34 @@ internal object MirCopyPropagationScores {
         val output = mutableListOf<MirStatement>()
         for ((position, statement) in input.withIndex()) {
             val execute = statement.op as? MirInstruction.Execute
-            val ret = if (execute != null) directReturnCondition(execute, output.lastOrNull(),
-                output.getOrNull(output.lastIndex - 1), scalarReturns, analysis) else null
+            val last = output.previousExecutable()
+            val before = output.previousExecutable(last)
+            val ret = if (execute != null) directReturnCondition(execute, output.getOrNull(last),
+                output.getOrNull(before), scalarReturns, analysis) else null
             if (ret != null) {
-                val removed = output.removeAt(output.lastIndex)
+                val removed = output.removeAt(last)
                 output += merge(statement.copy(op = ret), removed)
                 continue
             }
 
-            val branch = if (execute != null) directCondition(execute, output.getOrNull(output.lastIndex - 1),
-                output.lastOrNull(), analysis, privateScores) else null
+            val condition = storedCondition(output.getOrNull(last)?.op)
+            val direct = if (execute != null && condition != null && singleUse(condition.first, analysis, privateScores))
+                replaceCondition(execute, condition.first, condition.second) else null
+            if (direct != null) {
+                output += merge(statement.copy(op = direct), output.removeAt(last))
+                continue
+            }
+            val branch = if (execute != null) directCondition(execute, output.getOrNull(before),
+                output.getOrNull(last), analysis, privateScores) else null
             if (branch != null) {
-                val removed = listOf(output.removeAt(output.lastIndex), output.removeAt(output.lastIndex))
+                val removed = listOf(output.removeAt(last), output.removeAt(before))
                 output += merge(statement.copy(op = branch), *removed.toTypedArray())
                 continue
             }
 
             val copy = statement.op as? MirInstruction.ScoreOp
             val replacement = if (copy?.op == "=" && singleUse(copy.source, analysis, privateScores) && fixed(copy.target)) {
-                when (val previous = output.lastOrNull()?.op) {
+                when (val previous = output.getOrNull(last)?.op) {
                     is MirInstruction.ScoreSet -> if (previous.target == copy.source &&
                         input.drop(position + 1).none { writesScore(it.op, copy.target) }) previous.copy(target = copy.target) else null
                     is MirInstruction.Execute -> {
@@ -47,7 +56,7 @@ internal object MirCopyPropagationScores {
                 }
             } else null
             if (replacement != null) {
-                val removed = output.removeAt(output.lastIndex)
+                val removed = output.removeAt(last)
                 output += merge(statement.copy(op = replacement), removed)
                 continue
             }
@@ -124,7 +133,7 @@ internal object MirCopyPropagationScores {
         is MirInstruction.ScoreAdd -> op.target
         is MirInstruction.ScoreOp -> op.target
         is MirInstruction.Execute -> if (op.body is MirInstruction.DataGet)
-            (op.clauses.singleOrNull() as? ExecuteClause.StoreScore)?.score else null
+            (op.clauses.singleOrNull() as? ExecuteClause.StoreScore)?.score else storedCondition(op)?.first
         else -> null
     }
 
@@ -223,12 +232,13 @@ internal object MirCopyPropagationScores {
 
     private fun storeScoreConditions(input: List<MirStatement>): List<MirStatement> = buildList {
         for (statement in input) {
-            val reset = lastOrNull()?.op as? MirInstruction.ScoreSet
+            val last = previousExecutable()
+            val reset = getOrNull(last)?.op as? MirInstruction.ScoreSet
             val target = reset?.target
             val condition = if (target?.objective == "mcfpp_boolean") materializedCondition(target, reset, statement.op) else null
             if (target != null && condition != null && clauseScores(condition.single()).isNotEmpty() &&
                 fixed(target) && condition.none { clause -> clauseScores(clause).any { it == target || !fixed(it) } }) {
-                val removed = removeAt(lastIndex)
+                val removed = removeAt(last)
                 val store = ExecuteClause.StoreScore(StoreKind.SUCCESS, target)
                 add(merge(statement.copy(op = MirInstruction.Execute(listOf(store) + condition, MirInstruction.ConditionResult)), removed))
                 continue
@@ -258,6 +268,135 @@ internal object MirCopyPropagationScores {
         else -> emptyList()
     }
 
+    fun storedCondition(op: MirInstruction?): Pair<MirLocation.Score, List<ExecuteClause>>? {
+        val execute = op as? MirInstruction.Execute ?: return null
+        val save = execute.clauses.firstOrNull() as? ExecuteClause.StoreScore ?: return null
+        if (save.kind != StoreKind.SUCCESS || execute.body != MirInstruction.ConditionResult) return null
+        val condition = execute.clauses.drop(1)
+        if (condition.isEmpty() || condition.any { !readsScore(it) ||
+                clauseScores(it).any { score -> !fixed(score) || score == save.score } ||
+                "$(" in MirCodec.render(MirStatement(MirInstruction.Execute(listOf(it), MirInstruction.ConditionResult))) })
+            return null
+        return save.score to condition
+    }
+
+    fun replaceCondition(
+        branch: MirInstruction.Execute, score: MirLocation.Score, condition: List<ExecuteClause>,
+    ): MirInstruction.Execute? {
+        val test = branch.clauses.firstOrNull() as? ExecuteClause.IfScoreMatches ?: return null
+        if (test.score != score || test.range != "1" && test.range != "0") return null
+        val clauses = if (test.negated == (test.range == "0")) condition else {
+            val clause = condition.singleOrNull() ?: return null
+            listOf(when (clause) {
+                is ExecuteClause.IfData -> clause.copy(negated = !clause.negated)
+                is ExecuteClause.IfScoreMatches -> clause.copy(negated = !clause.negated)
+                is ExecuteClause.IfScoreCompare -> clause.copy(negated = !clause.negated)
+                is ExecuteClause.IfEntity -> clause.copy(negated = !clause.negated)
+                is ExecuteClause.IfPredicate -> clause.copy(negated = !clause.negated)
+                else -> return null
+            })
+        }
+        return branch.copy(clauses = clauses + branch.clauses.drop(1))
+    }
+
+    fun forwardLinkedConditions(
+        program: LinkedMirProgram, id: String, privateScores: Set<MirLocation.Score>,
+        usage: MirTemporaryStorageUsage,
+    ) {
+        val body = program.bodies[id] ?: return
+        val analysis = program.analysis
+        val executable = body.withIndex().filterNot { it.value.op is MirInstruction.Comment }
+        val rewritten = body.toMutableList<MirStatement?>()
+        for ((index, materialization) in executable.withIndex()) {
+            if (rewritten[materialization.index] == null) continue
+            val (score, condition) = storedCondition(materialization.value.op) ?: continue
+            if (!privateScore(score, analysis, privateScores) || condition.size != 1) continue
+            val first = executable.getOrNull(index + 1) ?: continue
+            val positive = first.value.op as? MirInstruction.Execute ?: continue
+            if (positive.clauses != listOf(ExecuteClause.IfScoreMatches(false, score, "1")) ||
+                positive.body.returns()) continue
+
+            val next = executable.getOrNull(index + 2) ?: continue
+            val load = executable.getOrNull(index + 3)
+            val transport = MirCopyPropagationStorage.booleanRoundTrip(next.value, load?.value, score, analysis)
+            if (transport != null && !privateFrameTransport(body, id, next.index, requireNotNull(load).index, analysis, usage))
+                continue
+            val alias = transport ?: (next.value.op as? MirInstruction.ScoreOp)?.takeIf {
+                it.op == "=" && it.source == score && it.target.objective == score.objective
+            }
+            if (alias != null && !singleUse(alias.target, analysis, privateScores)) continue
+            val second = executable.getOrNull(index + when {
+                transport != null -> 4
+                alias != null -> 3
+                else -> 2
+            }) ?: continue
+            val negative = second.value.op as? MirInstruction.Execute ?: continue
+            val negativeScore = alias?.target ?: score
+            val test = negative.clauses.firstOrNull() as? ExecuteClause.IfScoreMatches ?: continue
+            if (test.score != negativeScore || test.negated != (test.range == "1") ||
+                test.range !in setOf("0", "1")) continue
+            if (!analysis.allEffectsMatch(positive) {
+                    score !in it.scoreWrites && it.wildcardScoreObjectives.none { obj -> obj == "*" || obj == score.objective }
+                }) continue
+
+            val foldBoth = analysis.exactScoreHolderCounts[score.player] == 3 &&
+                stableAfter(condition.single(), positive, analysis)
+            if (foldBoth) {
+                rewritten[materialization.index] = null
+                rewritten[first.index] = first.value.copy(op = positive.copy(clauses = condition))
+                    .withMetadataFrom(materialization.value)
+            }
+            if (!foldBoth && alias == null) continue
+            val branch = if (foldBoth) replaceCondition(negative, negativeScore, condition) ?: continue
+                else negative.copy(clauses = listOf(test.copy(score = score)) + negative.clauses.drop(1))
+            val removed = buildList {
+                if (alias != null) {
+                    add(next.value)
+                    rewritten[next.index] = null
+                }
+                if (transport != null && load != null) {
+                    add(load.value)
+                    rewritten[load.index] = null
+                }
+            }
+            rewritten[second.index] = second.value.copy(op = branch).withMetadataFrom(*removed.toTypedArray())
+        }
+        program.replace(id, rewritten.filterNotNull())
+    }
+
+    private fun privateFrameTransport(
+        body: List<MirStatement>, owner: String, save: Int, load: Int,
+        analysis: MirAnalysis, usage: MirTemporaryStorageUsage,
+    ): Boolean {
+        val slot = ((body[save].op as MirInstruction.Execute).clauses.single() as ExecuteClause.StoreNbt).location
+        if (usage.hasOnlyStoreAndLoad(slot)) return true
+        val member = slot.frameSlot()?.tail?.fixedFieldChain()?.singleOrNull() ?: return false
+        val frames = body.take(save).mapNotNull { it.op as? MirInstruction.Frame }
+        val depth = frames.fold(0) { depth, frame -> depth + if (frame.enter) 1 else -1 }
+        if (depth != 1 || frames.firstOrNull()?.enter != true) return false
+        val replacement = body.filterIndexed { index, _ -> index != save && index != load }
+        return analysis.checkFrameIsolation(owner, unusedMember = member, checkFrameDepth = false,
+            replacements = mapOf(owner to replacement))
+    }
+
+    private fun stableAfter(clause: ExecuteClause, command: MirInstruction, analysis: MirAnalysis): Boolean {
+        val scoreReads = clauseScores(clause)
+        val data = when (clause) {
+            is ExecuteClause.IfData -> clause.takeIf {
+                it.target is MirLocation.NbtTarget.Storage && it.path.fixedFieldChain() != null
+            } ?: return false
+            is ExecuteClause.IfScoreCompare, is ExecuteClause.IfScoreMatches -> null
+            else -> return false
+        }
+        return analysis.allEffectsMatch(command) { effect ->
+            scoreReads.none { it in effect.scoreWrites || it.objective in effect.wildcardScoreObjectives ||
+                "*" in effect.wildcardScoreObjectives } && (data == null || effect.nbtWrites.none {
+                val address = it.nbtAddress()
+                address?.target == data.target && address.path.overlaps(data.path)
+            })
+        }
+    }
+
     private fun writesScore(op: MirInstruction, score: MirLocation.Score): Boolean = when (op) {
         is MirInstruction.ScoreSet -> op.target == score
         is MirInstruction.ScoreAdd -> op.target == score
@@ -269,9 +408,5 @@ internal object MirCopyPropagationScores {
     private fun fixed(score: MirLocation.Score) = !score.isSelectorOrWildcard &&
         "$(" !in score.player && "$(" !in score.objective
 
-    private fun merge(replacement: MirStatement, vararg removed: MirStatement): MirStatement = MirStatement(
-        replacement.op,
-        replacement.tags + removed.flatMap { it.tags },
-        replacement.comment ?: removed.firstNotNullOfOrNull { it.comment },
-    )
+    private fun merge(replacement: MirStatement, vararg removed: MirStatement) = replacement.withMetadataFrom(*removed)
 }

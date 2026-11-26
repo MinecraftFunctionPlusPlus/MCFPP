@@ -40,23 +40,20 @@ internal object MirLoopReturns {
             if (action != null && selected != null && branch != null && execute != null) {
                 target = selected
                 replacement = body.toMutableList().apply {
-                    this[branch.index] = branch.value.copy(op = execute.copy(body = action.op),
-                        tags = branch.value.tags + action.tags, comment = branch.value.comment ?: action.comment)
+                    this[branch.index] = branch.value.copy(op = execute.copy(body = action.op)).withMetadataFrom(action)
                 }
             } else if (inverse != null && branch != null && selected != null && arm != null &&
                 canInline(body.size - 1, arm, analysis)) {
                 target = selected
                 replacement = body.take(branch.index) + branch.value.copy(
                     op = MirInstruction.Execute(listOf(inverse), end.value.op),
-                    tags = branch.value.tags + end.value.tags, comment = branch.value.comment ?: end.value.comment,
-                ) + body.subList(branch.index + 1, end.index) + arm + body.drop(end.index + 1)
+                ).withMetadataFrom(end.value) + body.subList(branch.index + 1, end.index) + arm + body.drop(end.index + 1)
             } else {
                 target = tail
                 val next = candidate(target) ?: continue
                 if (!canInline(body.size - 1, next, analysis)) continue
                 val first = next.first()
-                replacement = body.take(end.index) + first.copy(tags = first.tags + end.value.tags,
-                    comment = first.comment ?: end.value.comment) + next.drop(1) + body.drop(end.index + 1)
+                replacement = body.take(end.index) + first.withMetadataFrom(end.value) + next.drop(1) + body.drop(end.index + 1)
             }
             program.replace(id, replacement)
             program.remove(target)
@@ -156,6 +153,7 @@ internal object MirLoopReturns {
             val direct = commands.mapIndexedNotNull { index, instruction -> when (index) {
                 code.last().index -> null
                 branch.index -> instruction.copy(op = guarded.copy(body = selectedCode.first().op))
+                    .withMetadataFrom(selectedCode.first())
                 else -> instruction
             } }
             program.replace(callerId, entry.take(callIndex) + direct + entry.drop(callIndex + 1))

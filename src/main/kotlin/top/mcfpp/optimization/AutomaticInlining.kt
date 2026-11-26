@@ -20,7 +20,9 @@ internal class AutomaticInlining(
     private companion object {
         private val inlinePrefix = Regex("""^(?:\${'$'}inline_[0-9]+_)+""")
     }
-    private fun size(ir: TypedIR): Long = ir.blocks.size.toLong() + ir.blocks.sumOf { it.instructions.size.toLong() }
+    private fun size(ir: TypedIR): Long = ir.blocks.size.toLong() + ir.blocks.sumOf { block ->
+        block.instructions.count { it !is SourceMark || it.site != null }.toLong()
+    }
     private val moduleSize by lazy { graph.values.sumOf(::size) }
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val prepared = mutableMapOf<SymbolId, TypedIR>()

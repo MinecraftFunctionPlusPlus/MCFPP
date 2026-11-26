@@ -38,7 +38,7 @@ internal object OptimizationPipeline {
         val scalar = graph.filter { (id, ir) -> id !in stackFrames && analysis.effects[id]?.unknown == false &&
             (id !in analysis.recursive || !Project.config.debugInfo && ir.externalRoots.isEmpty()) &&
             ir.declarations.values.all { it.declaredType in scalars } && ir.blocks.all { block -> block.instructions.all {
-                it is Instruction.Declare || it is Instruction.Read || it is Instruction.Write || it is Instruction.Binary ||
+                    it is SourceMark || it is Instruction.Declare || it is Instruction.Read || it is Instruction.Write || it is Instruction.Binary ||
                     it is Instruction.Call && (it.returnType in scalars || it.returnType == MCFPPPrivateType.Void.typeId) ||
                     it is Instruction.RawCommand && it.effect != Effect.Unknown
             } } }.keys.toMutableSet()
@@ -213,7 +213,6 @@ internal object OptimizationPipeline {
             functions.forEach { put(LinkedMirProgram.functionPath(it.namespaceID.toString()), lowering.function(it)) }
             macros.forEach { (name, id) -> put(LinkedMirProgram.functionPath(id), lowering.macro(Project.macroFunction.getValue(name))) }
         })
-        if (dead && cleanup) MirDeadReferenceDescriptors.run(program)
         if (hasResults) {
             val analysis = program.analysis
             val independent = analysis.frameIndependentCalls()
@@ -236,7 +235,10 @@ internal object OptimizationPipeline {
                 staticFloatFrames = if (nativeProviders) staticFloatFrames(functions) else emptyMap())
             program.replaceAll(copies)
             MirCopyPropagation.forwardScoreReadCallbacks(program, functions)
+            MirScoreReadStores.combine(program)
+            if (config.enabled(PassIds.INLINE, 2) && frames) MirReferenceCalls.run(program, functions)
         }
+        if (dead && cleanup) MirDeadReferenceDescriptors.run(program)
         for (function in functions) {
             val id = function.namespaceID.toString()
             val before = traceInput[id] ?: continue

@@ -313,10 +313,7 @@ internal object MirCopyPropagation {
 
     private fun sameLocation(left: MirLocation, right: MirLocation) = left.nbtAddress() == right.nbtAddress()
 
-    private fun mergeMetadata(replacement: MirStatement, removed: MirStatement) = replacement.copy(
-        tags = replacement.tags + removed.tags,
-        comment = replacement.comment ?: removed.comment,
-    )
+    private fun mergeMetadata(replacement: MirStatement, removed: MirStatement) = replacement.withMetadataFrom(removed)
 
     private fun fixedPath(path: NbtPath) = path.rootFilter == null && path.segments.all {
         it is NbtSegment.Field || it is NbtSegment.Index
@@ -379,7 +376,12 @@ internal object MirCopyPropagation {
             val ownerBody = commands.toMutableList()
             val readIndex = ownerOps[branchAt - 2].index
             val clearIndex = ownerOps[branchAt - 1].index
-            val rewrittenRead = success.copy(body = numeric.copy(clauses = fetch.clauses))
+            val valueIsUnused = analysis.exactScoreHolderCounts[store.score.player] == 1 &&
+                !analysis.hasBroadScoreAccess(store.score.objective)
+            val rewrittenRead = if (valueIsUnused) MirInstruction.Execute(
+                listOf(scoreSave, ExecuteClause.IfScoreMatches(false, get.target, "${Int.MIN_VALUE}..${Int.MAX_VALUE}")),
+                MirInstruction.ConditionResult,
+            ) else success.copy(body = numeric.copy(clauses = fetch.clauses))
             val newOwner = buildList {
                 for ((index, statement) in ownerBody.withIndex()) when {
                     index == readIndex -> add(statement.copy(op = rewrittenRead))
@@ -454,13 +456,12 @@ internal object MirCopyPropagation {
             original.forEach(::add)
             if (index != 0) add(leafRoot)
         })
-        val mergedTags = initialStatement.tags + seedStatement.tags
-        val consumerTags = convertStatement.tags + appendStatement.tags
         return listOf(
-            MirStatement(seed.copy(source = DataSource.Value(NbtEncoding.snbt(list))), mergedTags, seedStatement.comment),
-            MirStatement(convert.copy(target = result.copy(tail = result.tail.append(NbtSegment.Index(0))
-                .append(NbtSegment.Field("extra")).append(NbtSegment.Index(index)).append(NbtSegment.Field("text")))),
-                consumerTags, convertStatement.comment),
+            seedStatement.copy(op = seed.copy(source = DataSource.Value(NbtEncoding.snbt(list))))
+                .withMetadataFrom(initialStatement),
+            convertStatement.copy(op = convert.copy(target = result.copy(tail = result.tail.append(NbtSegment.Index(0))
+                .append(NbtSegment.Field("extra")).append(NbtSegment.Index(index)).append(NbtSegment.Field("text")))))
+                .withMetadataFrom(appendStatement),
         )
     }
 

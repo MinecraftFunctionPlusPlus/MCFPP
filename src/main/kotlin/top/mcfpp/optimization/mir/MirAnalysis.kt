@@ -142,6 +142,20 @@ internal class MirAnalysis(
 
     fun effects(op: MirInstruction): MirEffects = summary(op).effects
 
+    /** Check the direct command and all of its possible static callees. */
+    fun allEffectsMatch(op: MirInstruction, predicate: (MirEffects) -> Boolean): Boolean {
+        val pending = ArrayDeque(listOf(effects(op)))
+        val visited = hashSetOf<String>()
+        while (pending.isNotEmpty()) {
+            val effect = pending.removeFirst()
+            if (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty() || !predicate(effect)) return false
+            for (target in effect.calledTargets) if (visited.add(target)) {
+                pending.addAll(instructionEffects[target] ?: return false)
+            }
+        }
+        return true
+    }
+
     fun temporaryStorageUsage() = MirTemporaryStorageUsage(
         instructionEffects.values.asSequence().flatten() + resourceEffects.asSequence(), bodies.keys,
     )

@@ -13,7 +13,7 @@ data class TypedIR(val entry: Int, val blocks: List<BasicBlock>, val runtimeValu
                    val borrowedFloatReads: Set<Int> = emptySet())
 data class BasicBlock(val id: Int, val instructions: List<Instruction>, val terminator: Terminator)
 
-internal data class SourceMark(val site: top.mcfpp.debug.PrimitiveDebugSite?) : Instruction
+internal data class SourceMark(val site: top.mcfpp.debug.PrimitiveDebugSite?, val text: String? = null) : Instruction
 
 sealed interface Instruction {
     data class Declare(val symbol: Symbol) : Instruction

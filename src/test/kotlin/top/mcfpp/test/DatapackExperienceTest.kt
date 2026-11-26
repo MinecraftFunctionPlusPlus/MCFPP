@@ -286,6 +286,57 @@ class DatapackExperienceTest {
         }
     }
 
+    @Test fun inlinesFixedReferenceCallsAndRemovesTheirDescriptor() {
+        MCFPPStringTest.readFromString("""
+            func increment(points: ScoreRef) {
+                points.tryRead { value -> points.set(value + 1) }
+            }
+            func main() {
+                /scoreboard objectives add example dummy
+                const points = scoreRef("#player", "example")
+                points.set(10)
+                increment(points)
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val output = Files.createTempDirectory("mcfpp-fixed-reference-")
+        try {
+            val functions = top.mcfpp.test.util.exportDatapackFunctions(output)
+            val commands = functions.getValue("default.test:main").joinToString("\n")
+            assertFalse("increment-call" in commands || "\"score_holder\"" in commands, commands)
+            assertTrue("execute if score #player example matches -2147483648..2147483647 run scoreboard players add #player example 1"
+                in commands, commands)
+            assertTrue("# points.set(10)" in commands, commands)
+            assertTrue("# increment(points)" in commands, commands)
+            assertFalse("reference_read_entry_" in commands || functions.keys.any { "reference_read_entry_" in it }, commands)
+            for (generic in listOf("Check a score before continuing", "Read a score and save its result", "Update scores",
+                "Call a function", "Display text", "Prepare runtime command data"))
+                assertFalse(functions.values.any { "# $generic" in it }, generic)
+        } finally {
+            output.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun testsScorePresenceWithoutReadingAnUnusedValue() {
+        MCFPPStringTest.readFromString("""
+            func check(): bool {
+                const address = scoreRef("#point", "example")
+                return address.tryRead { value ->
+                    /say Score exists
+                }
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val output = Files.createTempDirectory("mcfpp-score-presence-")
+        try {
+            val commands = top.mcfpp.test.util.exportDatapackFunctions(output).getValue("default.test:check").joinToString("\n")
+            assertTrue("if score #point example matches -2147483648..2147483647" in commands, commands)
+            assertFalse("scoreboard players get #point example" in commands, commands)
+        } finally {
+            output.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun authoredLifecycleOverridesAndTagEntriesArePreserved() {
         val previousConfig = top.mcfpp.Project.config
         val root = Files.createTempDirectory("mcfpp-lifecycle-")

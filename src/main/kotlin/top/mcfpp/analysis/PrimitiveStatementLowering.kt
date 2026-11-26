@@ -6,6 +6,7 @@ import top.mcfpp.analysis.PrimitiveTypes.any
 import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.command.SourceStatement
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.type.*
 
@@ -26,8 +27,10 @@ private fun PrimitiveLowering.writeOptionalField(target: Parser.VarWithSelectorC
 
 internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
     val debugSite = if (Project.config.debugInfo) PrimitiveDebugSite(function, context, visible.values.toList()) else null
-    val debugStarts = if (debugSite != null) blocks.associate { it.id to it.instructions.size } else emptyMap()
-    val debugTerminators = if (debugSite != null) blocks.associate { it.id to it.terminator } else emptyMap()
+    val source = SourceStatement.capture(context)
+    val mark = if (debugSite != null || source != null) SourceMark(debugSite, source) else null
+    val starts = if (mark != null) blocks.associate { it.id to it.instructions.size } else emptyMap()
+    val terminators = if (mark != null) blocks.associate { it.id to it.terminator } else emptyMap()
     // An error in a nested statement must not erase the loop's remaining body or backedge.
     try { lowerStatement(context) } catch (invalid: PrimitiveInvalid) {
         diagnostics += invalid.diagnostic
@@ -37,9 +40,9 @@ internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
             if (name !in declaredHere) declare(declaration, declaration.type()?.let(::type)?.typeId ?: any)
         }
     } finally {
-        if (debugSite != null) for (block in blocks) {
-            (debugStarts.getOrDefault(block.id, 0) until block.instructions.size).forEach { debugSites.putIfAbsent(block.id to it, debugSite) }
-            if (block.terminator != null && debugTerminators[block.id] !== block.terminator) debugExits.putIfAbsent(block.id, debugSite)
+        if (mark != null) for (block in blocks) {
+            (starts.getOrDefault(block.id, 0) until block.instructions.size).forEach { sourceSites.putIfAbsent(block.id to it, mark) }
+            if (block.terminator != null && terminators[block.id] !== block.terminator) sourceExits.putIfAbsent(block.id, mark)
         }
     }
 }

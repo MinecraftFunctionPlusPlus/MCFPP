@@ -32,6 +32,7 @@ internal enum class CommandTag { SCORE_LITERAL_ASSIGNMENT, REFERENCE_DESCRIPTOR_
 open class Command: Serializable {
     var debugPoint: top.mcfpp.debug.DebugPoint? = null
     var debugPointCaptured: Boolean = false
+    internal var sources: List<String> = emptyList()
 
     /**
      * 命令片段的列表
@@ -360,6 +361,7 @@ open class Command: Serializable {
         c.commandParts.clear()
         c.commandParts.addAll(commandParts)
         c.replacePoint.putAll(replacePoint)
+        c.sources = sources
         return c
     }
 
@@ -387,12 +389,14 @@ open class Command: Serializable {
         val savedTags = tags.toList()
         val points = HashMap(replacePoint)
         val completed = isCompleted
+        val savedSources = sources
         return {
             partRestores.forEach { it() }
             commandParts.clear(); commandParts.addAll(parts)
             tags.clear(); tags.addAll(savedTags)
             replacePoint.clear(); replacePoint.putAll(points)
             isCompleted = completed
+            sources = savedSources
         }
     }
 

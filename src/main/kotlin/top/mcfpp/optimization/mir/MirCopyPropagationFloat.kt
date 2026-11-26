@@ -253,8 +253,7 @@ internal object MirCopyPropagationFloat {
         if (index in setOf(8, 13, 18, 23)) value[index] == '-' else value[index].digitToIntOrNull(16) != null
     }
 
-    private fun merge(replacement: MirStatement, removed: MirStatement) = MirStatement(
-        replacement.op, replacement.tags + removed.tags, replacement.comment ?: removed.comment)
+    private fun merge(replacement: MirStatement, removed: MirStatement) = replacement.withMetadataFrom(removed)
 
     private fun NbtPath.appendField(name: String) = copy(segments = segments + NbtSegment.Field(name))
 }

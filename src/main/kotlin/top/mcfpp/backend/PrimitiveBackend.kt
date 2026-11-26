@@ -101,6 +101,7 @@ internal class PrimitiveBackend(
         for (block in reachable) {
             blockId = block.id
             commands.clear()
+            currentSources = emptyList()
             val comparison = branchComparison(block)
             var branchClause: ExecuteClause? = null
             var immediateArgument: Pair<Int, ScoreArgument>? = null
@@ -133,6 +134,7 @@ internal class PrimitiveBackend(
             for ((position, instruction) in block.instructions.withIndex()) {
                 if (instruction is SourceMark) {
                     debugSite = instruction.site
+                    currentSources = listOfNotNull(instruction.text)
                     continue
                 }
                 if (Project.config.debugInfo) debugCommands[commands.size] = debugPoint(debugSite, block.id, position)

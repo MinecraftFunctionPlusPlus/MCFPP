@@ -2,6 +2,7 @@ package top.mcfpp.test
 
 import top.mcfpp.Project
 import top.mcfpp.io.FunctionInventory
+import top.mcfpp.optimization.mir.*
 import top.mcfpp.test.util.MCFPPStringTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,6 +10,76 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ReferenceCodegenOptimizationTest {
+    private val presence = "data storage example:refs missing"
+    private val materialize = "execute store success score temp_1 mcfpp_boolean if $presence"
+
+    @Test fun foldsStoredConditionsAcrossCommentsAndKeepsRemainingClauses() {
+        val tests = listOf("if" to "1", "if" to "0", "unless" to "1")
+        for ((kind, match) in tests) {
+            val body = LinkedMirProgram.parseBody("""
+                $materialize
+                # An authored comment
+                execute $kind score temp_1 mcfpp_boolean matches $match if score #other obj matches 5 run say present
+            """.trimIndent()).body
+            val analysis = MirAnalysis(mapOf("example:main" to body))
+            val folded = MirCopyPropagationScores.forwardScoreCopies(body, analysis, emptyMap()).map(MirCodec::render)
+            val guard = if (kind == "if" && match == "1") "if" else "unless"
+            assertEquals(listOf("# An authored comment",
+                "execute $guard $presence if score #other obj matches 5 run say present"), folded)
+        }
+    }
+
+    @Test fun removesBooleanRoundTripAndOnlyRetestsUnchangedStorage() {
+        for (mutates in listOf(false, true)) {
+            val callback = if (mutates) "data remove storage example:refs missing" else "say present"
+            val main = """
+                $materialize
+                execute if score temp_1 mcfpp_boolean matches 1 run function example:callback
+                execute store result storage mcfpp:system stack_frame[0].present byte 1 run scoreboard players get temp_1 mcfpp_boolean
+                # Between the store and load
+                execute store result score temp_2 mcfpp_boolean run data get storage mcfpp:system stack_frame[0].present 1
+                execute unless score temp_2 mcfpp_boolean matches 1 run return run function example:missing
+            """.trimIndent()
+            val program = LinkedMirProgram.fromBodies(mapOf(
+                "example:main" to LinkedMirProgram.parseBody(main).body,
+                "example:callback" to LinkedMirProgram.parseBody("function example:change").body,
+                "example:change" to LinkedMirProgram.parseBody(callback).body,
+                "example:missing" to emptyList(),
+            ))
+            MirCopyPropagationScores.forwardLinkedConditions(program, "example:main", emptySet(), program.analysis.temporaryStorageUsage())
+            val commands = program.bodies.getValue("example:main").map(MirCodec::render)
+            assertFalse(commands.any { "temp_2" in it || "stack_frame" in it }, commands.toString())
+            assertEquals(if (mutates) listOf(
+                materialize,
+                "execute if score temp_1 mcfpp_boolean matches 1 run function example:callback",
+                "# Between the store and load",
+                "execute unless score temp_1 mcfpp_boolean matches 1 run return run function example:missing",
+            ) else listOf(
+                "execute if $presence run function example:callback",
+                "# Between the store and load",
+                "execute unless $presence run return run function example:missing",
+            ), commands)
+        }
+    }
+
+    @Test fun unwrapsOnlyPrivateFramelessGuardedCallsWithUnobservedResults() {
+        val guard = "if score #points points matches -2147483648..2147483647"
+        val call = "function example:reference_read_entry"
+        val action = "scoreboard players add #points points 1"
+        val program = LinkedMirProgram.fromBodies(mapOf(
+            "example:main" to LinkedMirProgram.parseBody("execute $guard run $call").body,
+            "example:reference_read_entry" to LinkedMirProgram.parseBody("function example:body").body,
+            "example:body" to LinkedMirProgram.parseBody(action).body,
+        ))
+        val helpers = setOf("example:reference_read_entry", "example:body")
+        MirReferenceCalls.simplifyGuardedCalls(program, setOf("example:main"), helpers)
+        assertEquals("execute $guard run $action", MirCodec.render(program.bodies.getValue("example:main").single()))
+        val observed = "execute store result score #points output $guard run $call"
+        program.replace("example:main", LinkedMirProgram.parseBody(observed).body)
+        MirReferenceCalls.simplifyGuardedCalls(program, setOf("example:main"), helpers)
+        assertEquals(observed, MirCodec.render(program.bodies.getValue("example:main").single()))
+    }
+
     @Test fun staticStorageRefTryReadAndSetAvoidMacrosDeadLocalsAndCopyChains() {
         MCFPPStringTest.readFromString("""
             func doubled(value: int): int { return value * 2 }

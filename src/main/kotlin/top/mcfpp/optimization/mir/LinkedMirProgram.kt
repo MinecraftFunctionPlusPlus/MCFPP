@@ -52,12 +52,14 @@ internal class LinkedMirProgram private constructor(
             val text = command.analyze()
             val tags = CommandTag.entries.filterTo(mutableSetOf(), command::hasTag)
             val previous = commands[command]
-            if (previous != null && MirCodec.render(previous) == text && previous.tags == tags) return previous
-            return MirCodec.parse(text, tags, command as? Comment).also { commands[command] = it }
+            if (previous != null && MirCodec.render(previous) == text && previous.tags == tags &&
+                previous.sources == command.sources) return previous
+            return MirCodec.parse(text, tags, command as? Comment, command.sources).also { commands[command] = it }
         }
 
         fun publish(statement: MirStatement): Command = statement.comment ?: Command(MirCodec.render(statement)).also { command ->
             statement.tags.forEach(command::tagged)
+            command.sources = statement.sources
             // Generated replacements have canonical spelling and can be reused by the next phase.
             commands[command] = statement
         }
@@ -67,7 +69,7 @@ internal class LinkedMirProgram private constructor(
                 val statement = lower(command)
                 val line = MirCodec.render(statement)
                 if ('\n' !in line && '\r' !in line) listOf(statement)
-                else line.lines().map { MirCodec.parse(it, statement.tags) }
+                else line.lines().map { MirCodec.parse(it, statement.tags, sources = statement.sources) }
             }, true)
 
         fun macro(text: String): Resource.FunctionBody = macros.getOrPut(text) { parseBody(text) }
@@ -221,7 +223,18 @@ internal class LinkedMirProgram private constructor(
         if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS))
             MirCopyPropagationStorage.forwardListScores(this, writable)
         val privateScores = if (copies) OptimizationPipeline.privateLocalScores(functions) else emptySet()
-        if (copies) cleanScores(writable, privateScores)
+        if (copies) {
+            MirScoreReadStores.combine(this)
+            val inlineHelpers = privateHelpers.takeIf { config.enabled(PassIds.INLINE, 2) }.orEmpty()
+            for (id in writable) MirScoreReadStores.foldPresence(this, id, inlineHelpers)
+            cleanScores(writable, privateScores)
+            // Local copies can expose the second branch after removing a negated boolean transport.
+            val usage = analysis.temporaryStorageUsage()
+            for (id in writable)
+                MirCopyPropagationScores.forwardLinkedConditions(this, id, privateScores, usage)
+        }
+        if (config.enabled(PassIds.FRAMES) && config.enabled(PassIds.INLINE, 2))
+            MirReferenceCalls.simplifyGuardedCalls(this, writable, privateHelpers)
         if (config.enabled(PassIds.CONTROL)) {
             val blocks = functions.asSequence().filterIsInstance<NoStackFunction>()
                 .map { it.namespaceID.toString() }.filter { it in privateHelpers }.toSet()

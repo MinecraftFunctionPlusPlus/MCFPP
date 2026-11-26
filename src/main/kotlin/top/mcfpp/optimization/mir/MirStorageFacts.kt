@@ -174,9 +174,7 @@ internal class MirStorageFacts(
             }?.let { execute -> facts?.let { condition(execute.clauses, it)?.value } }
             if (folded != null) {
                 val reset = statement.op as MirInstruction.ScoreSet
-                add(statement.copy(op = reset.copy(value = if (folded) 1 else 0),
-                    tags = statement.tags + next!!.tags,
-                    comment = statement.comment ?: next.comment))
+                add(statement.copy(op = reset.copy(value = if (folded) 1 else 0)).withMetadataFrom(next!!))
                 flow = Flow(facts!!.score(reset.target, folded))
                 index++
                 continue
@@ -400,10 +398,7 @@ internal class MirStorageFacts(
         }
     }
 
-    private fun withMetadata(replacement: MirStatement, removed: MirStatement) = replacement.copy(
-        tags = replacement.tags + removed.tags,
-        comment = replacement.comment ?: removed.comment,
-    )
+    private fun withMetadata(replacement: MirStatement, removed: MirStatement) = replacement.withMetadataFrom(removed)
 
     private fun address(location: MirLocation): Address? {
         val frame = location.frameSlot()

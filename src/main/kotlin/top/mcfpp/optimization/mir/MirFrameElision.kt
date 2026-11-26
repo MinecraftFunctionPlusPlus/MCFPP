@@ -88,19 +88,20 @@ internal object MirFrameElision {
             val body = program.bodies[id] ?: continue
             val rewritten = buildList<MirStatement> {
                 for (statement in body) {
-                    val save = scoreStore(lastOrNull())
+                    val last = previousExecutable()
+                    val save = scoreStore(getOrNull(last))
                     val load = statement.op as? MirInstruction.Execute
                     val read = load?.body as? MirInstruction.DataGet
                     if (save == null || read == null || !temporary(save.target) || !load.loadsStorageScore() ||
                         read.scale !in listOf(null, "1") || read.target.nbtAddress() != save.target.address() ||
                         save.valueType != "int" ||
                         !usage.hasOnlyStoreAndLoad(save.target.location) ||
-                        !hasScore(this, lastIndex, save.score)) {
+                        !hasScore(this, last, save.score)) {
                         add(statement)
                         continue
                     }
                     val target = (load.clauses.single() as ExecuteClause.StoreScore).score
-                    add(merge(statement.copy(op = MirInstruction.ScoreOp(target, "=", save.score)), removeAt(lastIndex)))
+                    add(merge(statement.copy(op = MirInstruction.ScoreOp(target, "=", save.score)), removeAt(last)))
                 }
             }
             program.replace(id, rewritten)
@@ -323,9 +324,10 @@ internal object MirFrameElision {
         val display = displayStatement?.let { statement ->
             MirCopyPropagationScores.forwardDisplay(statement.op, target, store.score)?.let { statement.copy(op = it) }
         }
-        val seed = write(body.getOrNull(storeIndex - 1))
+        val seedIndex = body.previousExecutable(storeIndex)
+        val seed = write(body.getOrNull(seedIndex))
         val member = store.target.fields.first()
-        val start = if (seed?.value is Value.Record && seed.target == Slot(0, listOf(member))) storeIndex - 1 else storeIndex
+        val start = if (seed?.value is Value.Record && seed.target == Slot(0, listOf(member))) seedIndex else storeIndex
         val analysis = program.analysis
         val canForwardDisplay = display != null && analysis.exactScoreHolderCounts[target.player] == 2 &&
             !analysis.hasBroadScoreAccess(target.objective)
@@ -343,7 +345,7 @@ internal object MirFrameElision {
 
     private fun discard(program: LinkedMirProgram, id: String, start: Int, end: Int, member: String) {
         val body = program.bodies.getValue(id)
-        val next = body.toMutableList().apply { subList(start, end).clear() }
+        val next = body.take(start) + body.subList(start, end).filter { it.op is MirInstruction.Comment } + body.drop(end)
         if (program.analysis.checkFrameIsolation(id, unusedMember = member, replacements = mapOf(id to next))) program.replace(id, next)
         else program.replace(id, body)
     }
@@ -459,13 +461,10 @@ internal object MirFrameElision {
 
     private fun MirLocation.address(): MirLocation.Nbt? = nbtAddress()
 
-    private fun merge(replacement: MirStatement, other: MirStatement): MirStatement = MirStatement(
-        replacement.op, replacement.tags + other.tags, replacement.comment ?: other.comment)
+    private fun merge(replacement: MirStatement, other: MirStatement) = replacement.withMetadataFrom(other)
 
-    private fun mergeMetadata(replacement: MirStatement, removed: List<MirStatement>) = replacement.copy(
-        tags = replacement.tags + removed.flatMap { it.tags },
-        comment = replacement.comment ?: removed.firstNotNullOfOrNull { it.comment },
-    )
+    private fun mergeMetadata(replacement: MirStatement, removed: List<MirStatement>) =
+        replacement.withMetadataFrom(*removed.toTypedArray())
 
     private fun carryMetadata(
         generated: List<MirStatement>,
@@ -477,7 +476,8 @@ internal object MirFrameElision {
         val tags = original.flatMapTo(linkedSetOf()) { it.tags } + additionalTags
         val comment = original.firstNotNullOfOrNull { it.comment } ?: additionalComment
         return generated.mapIndexed { index, statement -> if (index == 0) statement.copy(tags = statement.tags + tags,
-            comment = statement.comment ?: comment) else statement }
+            comment = statement.comment ?: comment, sources = (original.flatMap { it.sources } + statement.sources).distinct())
+            else statement }
     }
 
     private fun Slot.address(): MirLocation.Nbt = location.address()!!

@@ -89,11 +89,7 @@ internal object MirDeadStoreAndLoad {
         return instruction.copy(text = text)
     }
 
-    private fun mergeMetadata(replacement: MirStatement, removed: MirStatement) = MirStatement(
-        replacement.op,
-        replacement.tags + removed.tags,
-        replacement.comment ?: removed.comment,
-    )
+    private fun mergeMetadata(replacement: MirStatement, removed: MirStatement) = replacement.withMetadataFrom(removed)
 
     private fun isRedundantStorageScoreLoad(current: MirInstruction, previous: MirInstruction?): Boolean {
         val now = current as? MirInstruction.Execute ?: return false
