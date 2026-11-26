@@ -2,6 +2,7 @@ package top.mcfpp.testing
 
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
+import top.mcfpp.CompilerFlags
 import top.mcfpp.CompilerOptions
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
@@ -35,17 +36,25 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         }
         val work = project.output.resolve("tests/mcfpp")
         val configRoot = project.root.resolve(project.values["root"] as? String ?: "").normalize()
+        val name = project.values["name"] as? String ?: project.root.fileName.toString()
         val options = CompilerOptions().also {
             it.debugInfo = debugInfo
             it.renderInfo = renderInfo
+            it.runInfo = false
             it.optimizationLevel = optimizationLevel
         }
-        val cache = if (reuseBuild && !list) CompilationCache.create(project, "tests", options) else null
+        val mode = CompilationOutput.select(options, CompilerFlags())
+        val variant = if (mode == CompilationOutput.BUILD) "tests" else "tests-${mode.variant}"
+        val staging = if (mode == CompilationOutput.BUILD) work else work.resolve(mode.variant)
+        val compiled = mode.directory(work.resolve("compiled"))
+        val source = staging.resolve("sources")
+        val config = staging.resolve("mcfpp.toml")
+        val allCases = staging.resolve("compiled-tests.json")
+        val cache = if (reuseBuild) CompilationCache.create(project, variant, options) else null
         val input = cache?.inputFingerprint()
-        val allCases = work.resolve("compiled-tests.json")
-        val artifacts = listOf(work.resolve("compiled"), work.resolve("sources"), work.resolve("mcfpp.toml"), allCases)
+        fun artifacts() = mode.packFiles(compiled, name) + listOf(source, config, allCases)
         var cases: List<McfppTestCase>
-        if (cache?.matches(input, artifacts) == true) {
+        if (cache?.matches(input, artifacts()) == true) {
             cases = JSON.parseArray(Files.readString(allCases)).map { raw ->
                 val item = raw as com.alibaba.fastjson2.JSONObject
                 McfppTestCase(item.getString("id"), item.getString("function"), item.getString("file"), item.getIntValue("line"),
@@ -54,8 +63,8 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
             out.println("MCFPP test compilation is up-to-date.")
         } else {
         cache?.invalidate()
-        deleteTree(work, project.root)
-        val source = Files.createDirectories(work.resolve("sources"))
+        deleteTree(source, project.root)
+        Files.createDirectories(source)
         val origins = linkedMapOf<Path, Path>()
         fun copy(root: Path, test: Boolean) {
             if (!Files.isDirectory(root)) return
@@ -74,8 +83,8 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         require(!Files.exists(assertions)) { "Reserved test source name: ${assertions.fileName}" }
         val api = requireNotNull(javaClass.getResourceAsStream("/testing/assertions.mcfpp")) { "Missing bundled MCFPP test API" }
         api.use { Files.copy(it, assertions) }
-        val config = work.resolve("mcfpp.toml")
         val values = LinkedHashMap(project.values).apply {
+            put("name", name)
             put("root", configRoot.toString()); put("sourcePath", source.toString())
             put("targetPath", work.resolve("compiled").toString())
             put("noMcLib", true); put("noDatapack", false)
@@ -103,10 +112,10 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
             }
         } finally { init.remove(register); emitted.remove(collect) }
         if (exit != 0) return exit
-        if (debugInfo && !renderInfo) remapDebugSources(work.resolve("compiled/debug/mcfpp.debug.json"), origins)
+        if (mode == CompilationOutput.DEBUG) remapDebugSources(requireNotNull(mode.metadata(compiled)), origins)
         if (cache != null) {
             atomicWrite(allCases, JSON.toJSONBytes(cases, JSONWriter.Feature.PrettyFormat))
-            cache.store(input, artifacts)
+            cache.store(input, artifacts())
         }
         }
         val pattern = filter?.let { glob(it) }
@@ -120,8 +129,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         require(cases.all { it.disabled != null } || jar != null && Files.isRegularFile(jar)) {
             "Set --dsb-jar <datapack-sandbox-cli.jar> or DSB_JAR. See https://dbs.afox.moe/workflows/installation.html"
         }
-        val pack = work.resolve(when { renderInfo -> "compiled/preview"; debugInfo -> "compiled/debug"; else -> "compiled" })
-            .resolve(project.values["name"] as? String ?: configRoot.fileName.toString())
+        val pack = compiled.resolve(name)
         event("testSuiteStarted", "name" to "MCFPP")
         val results = try { cases.mapIndexed { index, test -> execute(test, index, project, work, pack, jar, java) } }
             finally { event("testSuiteFinished", "name" to "MCFPP") }

@@ -1,9 +1,13 @@
 package top.mcfpp.test
 
 import top.mcfpp.CompilerFlags
+import top.mcfpp.cli.ProjectCli
 import top.mcfpp.project.*
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import kotlin.test.*
 import kotlin.test.Test
 
@@ -51,5 +55,45 @@ class CompilationCacheTest {
         assertNull(CompilationCache.create(project.copy(values = project.values + ("mni" to mapOf("enabled" to true))), "build", CompilerFlags()))
         assertNull(CompilationCache.create(project.copy(packages = PackageDeclarations(mapOf("example:library" to "1.0.0"))), "build", CompilerFlags()))
         assertNull(CompilationCache.create(project.copy(values = project.values + ("includes" to listOf("external"))), "build", CompilerFlags()))
+    }
+
+    @Test fun projectCommandsReuseOnlyTheOutputsOfTheirMode() = project { project, root ->
+        val tests = Files.createDirectories(root.resolve("src/test/mcfpp"))
+        Files.writeString(tests.resolve("smoke.mcfpp"), """
+            import mcfpp.test:*
+            @Test
+            func smoke() { assertEquals(1, 1); }
+        """.trimIndent())
+        fun compile(vararg args: String, cached: Boolean = false) {
+            val output = StringWriter()
+            val writer = PrintWriter(output, true)
+            assertEquals(0, ProjectCli.run(arrayOf(*args, "--offline", "--reuse-build"), writer, writer, root), output.toString())
+            assertEquals(cached, "up-to-date" in output.toString(), output.toString())
+        }
+        val modes = listOf(
+            "build" to arrayOf("build"),
+            "run" to arrayOf("build", "--run-info"),
+            "debug" to arrayOf("build", "--debug-info"),
+            "preview" to arrayOf("build", "--render-info"),
+            "tests" to arrayOf("test", "--list"),
+            "tests-debug" to arrayOf("test", "--list", "--debug-info"),
+            "tests-preview" to arrayOf("test", "--list", "--render-info"),
+        )
+        for ((variant, args) in modes) {
+            compile(*args)
+            assertTrue(Files.isRegularFile(project.generated.resolve("compilation-cache/$variant.json")), variant)
+        }
+        for ((_, args) in modes) compile(*args, cached = true)
+        val index = project.output.resolve("mcfpp.run.json")
+        Files.delete(index)
+        compile("build", "--run-info")
+        assertTrue(Files.isRegularFile(index))
+        compile("build", "--run-info", cached = true)
+
+        val source = Files.list(root.resolve("src/main/mcfpp")).use { it.findFirst().orElseThrow() }
+        Files.writeString(source, "\n// Changed source input\n", StandardOpenOption.APPEND)
+        compile("build", "--run-info")
+        compile("build", "--debug-info")
+        compile("test", "--list", "--debug-info")
     }
 }

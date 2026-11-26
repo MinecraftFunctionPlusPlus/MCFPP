@@ -358,7 +358,7 @@ internal class PrimitiveLowering(
         val modifier = context.fieldModifier()?.start?.text
         val storedName = if (depth == 0) name else "\$local_${context.start.tokenIndex}_$name"
         val symbol = Symbol(declarationIds.getOrPut(context.start.tokenIndex, SymbolId::fresh), name,
-            type, modifier != "const", forceRuntime = context.fieldModifier()?.EXTERNAL() != null || Project.config.debugInfo && modifier != "const")
+            type, modifier != "const", forceRuntime = context.fieldModifier()?.EXTERNAL() != null)
         symbols[storedName] = symbol
         declarationSites[symbol.id] = context
         top.mcfpp.model.function.StructuredBodyContexts.declaration(context)?.let { semanticLocals[it] = symbol }

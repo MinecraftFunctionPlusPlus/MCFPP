@@ -332,8 +332,8 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             top.mcfpp.analysis.ConstantBinding.requireValue(ctx.Identifier().text, null)
             return null
         }
-        val isExternal = ctx.fieldModifier()?.EXTERNAL() != null ||
-            Project.config.debugInfo && fieldModifier !in setOf("const", "import")
+        val explicitExternal = ctx.fieldModifier()?.EXTERNAL() != null
+        val debugRuntime = Project.config.debugInfo && fieldModifier != "const" && fieldModifier != "import"
         var type = ctx.type()?.let {
             MCFPPType.parseFromContextNotNull(it, Function.currFunction.scope)
         }
@@ -391,12 +391,11 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             if (debugBlock != null) `var`.nbtPath = NBTPath.stack.intIndex(0)
                 .memberIndex("${`var`.identifier}__debug_${ctx.start.startIndex}")
         }
-        //一定是函数变量
         if (Function.currField.containVar(ctx.Identifier().text)) {
             LogProcessor.error("Duplicate defined variable:" + ctx.Identifier().text)
         }
         `var`.isConst = fieldModifier == "const"
-        `var`.bindDeclaration(forceRuntime = isExternal)
+        `var`.bindDeclaration(forceRuntime = explicitExternal)
         if (debugBlock != null && StorageAccess.hasRuntimeRepresentation(`var`)) {
             val binding = `var`.storageBinding ?: StorageAccess.declare(`var`, requireNotNull(`var`.symbol))
             if (binding.data.layout == top.mcfpp.analysis.StorageLayout.Constant) {
@@ -418,7 +417,7 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             scope.fieldVarSet.add(`var`.identifier)
         }
         top.mcfpp.analysis.StructuredBindings.publish(ctx, Function.currFunction, stored)
-        if (isExternal && !stored.isError) makeRuntime(stored)
+        if ((explicitExternal || debugRuntime) && !stored.isError) makeRuntime(stored)
         return null
     }
 

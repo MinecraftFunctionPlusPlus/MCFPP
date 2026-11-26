@@ -76,7 +76,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             require((function != null) != (testId != null)) { "Select exactly one function or MCFPP test" }
             test = testId != null
             stopOnEntry = args["stopOnEntry"] == true
-            val commands = mutableListOf(if (test) "test" else "build", "--project", project.root.toString(), "--debug-info")
+            val commands = mutableListOf(if (test) "test" else "build", "--project", project.root.toString(), "--debug-info", "--reuse-build")
             args["optimizationLevel"]?.let { level ->
                 val selected = (level as? Number)?.toInt() ?: level.toString().toIntOrNull()
                 require(selected != null && selected in 0..2) { "Optimization level must be 0, 1 or 2" }
@@ -85,6 +85,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             if (test) commands.addAll(listOf("--list", "--tests", testId!!))
             if (args["offline"] == true) commands.add("--offline")
             if (args["locked"] == true) commands.add("--locked")
+            output("Compiling debug build...\n", "important")
             compile(project.root, commands)
             val sidecar = project.output.resolve(if (test) "tests/mcfpp/compiled/debug/mcfpp.debug.json" else "debug/mcfpp.debug.json")
             metadata = JSON.parseObject(Files.readString(sidecar))
@@ -110,6 +111,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             require(Files.isRegularFile(jar)) { "Datapack Sandbox JAR does not exist: $jar" }
             val java = args["dsbJava"]?.toString() ?: System.getenv("DSB_JAVA")
                 ?: Path.of(System.getProperty("java.home"), "bin", if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java").toString()
+            output("Launching Datapack Sandbox...\n", "important")
             sandbox = SandboxDebugClient(java, jar, project.root, { name, body ->
                 if (!closed) owner.execute { if (!closed) handleEvent(name, body) }
             }, { output(it, "stderr") })

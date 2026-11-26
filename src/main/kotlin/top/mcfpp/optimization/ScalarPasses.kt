@@ -366,6 +366,7 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                         live.remove(i.place)
                     }
                     when (i) {
+                        is SourceMark -> i.site?.variables?.forEach { if (it.mutable) live.add(Place(it.id)) }
                         is Instruction.Read -> {
                             live.add(i.place)
                             i.location.captured.values.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }

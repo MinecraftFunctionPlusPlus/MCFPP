@@ -101,16 +101,31 @@ object ProjectCli {
             val progress = if (level != null && level >= LogLevel.WARN) PrintWriter(java.io.Writer.nullWriter()) else root.err
             ProjectPackages(progress).prepare(project, root.offline, root.locked, mode = "build").use { prepared ->
                 prepared.commit()
-                val output = when {
-                    (flags.runInfo ?: fileFlags.runInfo) == true -> project.output
-                    (flags.renderInfo ?: fileFlags.renderInfo) == true -> project.output.resolve("preview")
-                    (flags.debugInfo ?: fileFlags.debugInfo) == true -> project.output.resolve("debug")
-                    else -> project.output
+                val mode = CompilationOutput.select(flags, fileFlags)
+                val output = mode.directory(project.output)
+                val name = project.values["name"] as? String ?: project.root.fileName.toString()
+                val irFiles = (flags.dumpIR ?: fileFlags.dumpIR)?.let { directory ->
+                    val path = project.output.resolve(directory).normalize()
+                    listOf("01-compiled.ir", "02-optimized.ir", "03-linked.ir").map(path::resolve)
+                }.orEmpty()
+                fun artifacts(): List<Path> = buildList {
+                    if (project.values["noDatapack"] != true || mode != CompilationOutput.BUILD)
+                        addAll(mode.packFiles(output, name))
+                    if (project.values["noMcLib"] != true) {
+                        add(output.resolve("bin.mclib"))
+                        add(output.resolve("module.json"))
+                        val resources = output.resolve("datapack").resolve(name)
+                        if (Files.exists(resources)) add(resources)
+                    }
+                    addAll(irFiles)
                 }
-                val cache = if (reuseBuild) CompilationCache.create(project, "build", flags) else null
+                val cache = if (reuseBuild) CompilationCache.create(project, mode.variant, flags) else null
                 val input = cache?.inputFingerprint()
-                val cached = cache?.matches(input, listOf(output)) == true
-                if (!cached) cache?.invalidate()
+                val cached = cache?.matches(input, artifacts()) == true
+                if (!cached) {
+                    cache?.invalidate()
+                    mode.metadata(output)?.let(Files::deleteIfExists)
+                }
                 URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), LibraryCompilerApi::class.java.classLoader).use { loader ->
                     val options = CompilerOptions().also {
                         it.file = project.file.toFile()
@@ -125,17 +140,12 @@ object ProjectCli {
                     }
                     val exit = if (cached) 0 else McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err)
                     if (exit == 0) {
-                        if (!cached) cache?.store(input, listOf(output))
+                        if (!cached) cache?.store(input, artifacts())
                         root.out.println(if (cached) "Build is up-to-date: $output" else "Built $output")
-                        val name = project.values["name"] as? String ?: project.root.fileName.toString()
                         root.out.println("Data pack: ${output.resolve(name)}")
                         val resourcePack = output.resolve(name + "-resources")
                         if (Files.isDirectory(resourcePack)) root.out.println("Resource pack: $resourcePack")
-                        (flags.dumpIR ?: fileFlags.dumpIR)?.let { directory ->
-                            val path = Path.of(directory).let { if (it.isAbsolute) it else project.output.resolve(it) }
-                            for (name in listOf("01-compiled.ir", "02-optimized.ir", "03-linked.ir"))
-                                root.out.println("MCFPP IR: ${path.resolve(name)}")
-                        }
+                        irFiles.forEach { root.out.println("MCFPP IR: $it") }
                     }
                     exit
                 }

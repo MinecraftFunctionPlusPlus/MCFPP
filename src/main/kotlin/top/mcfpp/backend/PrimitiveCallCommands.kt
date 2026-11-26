@@ -372,6 +372,9 @@ internal abstract class PrimitiveCallCommands(
         // Values read without a full constant, and values crossing a conditional write,
         // need locations. Unchanged unrelated constants remain unmaterialized.
         for (block in reachable) for (instruction in block.instructions) {
+            if (instruction is SourceMark) instruction.site?.variables?.forEach {
+                if (it.mutable) storagePlaces.add(Place(it.id))
+            }
             if (instruction is Instruction.Read && ((facts.values[block.id to instruction.result]?.value !is ValueKnowledge.Constant) || instruction.result in backendRuntime)) storagePlaces.add(instruction.place)
             if (block.id != 0 && instruction is Instruction.Write) storagePlaces.add(instruction.place)
             if (instruction is Instruction.Call && instruction.effect is Effect.Writes) {
