@@ -259,6 +259,11 @@ internal class LinkedMirProgram private constructor(
             replace(id, MirFramePlanning.seedLiterals(body, seedStaticFrames =
                 top.mcfpp.CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)))
         }
+        if (copies) {
+            val entityMethods = functions.filter { it.isEntityMember }.mapTo(hashSetOf()) { it.namespaceID.toString() }
+            val changed = MirEntityFieldForwarding.run(this, writable, entityMethods)
+            if (changed.isNotEmpty()) cleanScores(changed, privateScores)
+        }
         if (copies && TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.plainNbtText == true) {
             val framed = MirFramePlanning.runtimeFrameEntries(functions)
             for (id in writable) MirCopyPropagationScores.forwardIntDisplays(this, id, id in framed, privateScores)

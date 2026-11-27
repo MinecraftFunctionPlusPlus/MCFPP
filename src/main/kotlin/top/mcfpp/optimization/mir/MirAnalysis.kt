@@ -11,6 +11,8 @@ internal data class MirEffects(
     val calledTargets: Set<String> = emptySet(),
     val dynamicCallPrefixes: Set<String> = emptySet(),
     val unknown: Boolean = false,
+    val changesEntityAvailability: Boolean = false,
+    val shiftsFrames: Boolean = false,
 )
 
 /** Per-program facts from one structured walk of the commands and linked resources. */
@@ -309,9 +311,11 @@ internal class MirAnalysis(
         private val calledTargets = mutableSetOf<String>()
         private val dynamicPrefixes = mutableSetOf<String>()
         private var unknown = false
+        private var changesEntityAvailability = false
+        private var shiftsFrames = false
 
         fun result() = MirEffects(scoreReads, scoreWrites, nbtReads, nbtValueReads, nbtWrites, wholeFrameEscapes,
-            wildcardObjectives, calledTargets, dynamicPrefixes, unknown)
+            wildcardObjectives, calledTargets, dynamicPrefixes, unknown, changesEntityAvailability, shiftsFrames)
 
         private fun score(location: MirLocation.Score, read: Boolean, write: Boolean = false, record: Boolean = true) {
             if (read) scoreReads += location
@@ -435,6 +439,7 @@ internal class MirAnalysis(
                     if (!MirJsonInspectors.isInspectableText(node)) unknown = true
                 }
                 is MirInstruction.Frame -> {
+                    shiftsFrames = true
                     nbtWrites += if (op.enter) MirLocation.Nbt(systemStorage, frameRoot)
                         else MirLocation.FrameSlot(0, NbtPath(segments = emptyList()))
                     if (op.enter) {
@@ -465,6 +470,7 @@ internal class MirAnalysis(
                 is ExecuteClause.StoreNbt -> nbt(clause.location, read = false, write = true)
                 is ExecuteClause.OpaqueClause -> {
                     val leader = clause.tokens.firstOrNull()
+                    if (leader == "summon") changesEntityAvailability = true
                     val condition = clause.tokens.getOrNull(1)
                     val test = leader == "if" || leader == "unless"
                     if (!(leader in contextModifiers || test && condition in frameIndependentConditions) ||
@@ -485,6 +491,17 @@ internal class MirAnalysis(
             }
             val tokens = MirCodec.tokenize(op.text)
             val first = tokens.firstOrNull()?.removePrefix("minecraft:")
+            if (first in entityAvailabilityCommands) changesEntityAvailability = true
+            // These commands are frame independent but can change values read through entity NBT.
+            val entityWrite = when {
+                first == "tag" && tokens.getOrNull(2) in tagMutations -> tokens.getOrNull(1)
+                first in experienceCommands && tokens.getOrNull(1) in experienceMutations -> tokens.getOrNull(2)
+                else -> null
+            }
+            if (entityWrite != null) nbt(
+                MirLocation.Nbt(MirLocation.NbtTarget.Entity(entityWrite), NbtPath(segments = emptyList())),
+                read = false, write = true,
+            )
             if (first == null || first in frameIndependentCommands) return
             if (first == "data" && tokens.size == 5 && tokens[1] == "merge" && tokens[2] == "entity" &&
                 "$(" !in tokens[3] && tokens[4].startsWith('{')) {
@@ -528,6 +545,10 @@ internal class MirAnalysis(
         val conditionKeywords = setOf("if", "unless")
         val embeddedFunctionCommand = Regex("""\bfunction\s+(#?[a-z0-9_.:/-]+)""")
         val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag")
+        val entityAvailabilityCommands = setOf("summon", "kill", "tp", "teleport")
+        val experienceCommands = setOf("xp", "experience")
+        val experienceMutations = setOf("add", "set")
+        val tagMutations = setOf("add", "remove")
         val frameIndependentConditions = setOf("biome", "block", "blocks", "dimension", "loaded", "items")
 
         fun MirLocation.address(): MirLocation.Nbt? = when (this) {

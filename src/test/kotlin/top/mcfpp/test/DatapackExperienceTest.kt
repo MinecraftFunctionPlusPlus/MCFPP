@@ -195,8 +195,19 @@ class DatapackExperienceTest {
         assertEquals(ephemeral, allCommands.any { "execute summon minecraft:item run" in it })
         assertEquals(ephemeral, allCommands.any { it == "kill @s" })
         if (!ephemeral) assertFalse(packFunctions.any { it.name.startsWith("uuid_access_") })
+        if (!ephemeral) {
+            val remaining = reportFunction.single { "store result $current.remaining int 1" in it }
+            val score = remaining.substringAfter("run scoreboard players get ", "")
+            assertTrue(score.startsWith("temp_"), remaining)
+            assertEquals(1, reportFunction.count { " Thrower set from $current.first" in it }, reportFunction.toString())
+            val consumeCall = reportFunction.indexOfFirst { "on origin run function showcase.entities:stone_marker/consume" in it }
+            assertTrue(consumeCall > 0, reportFunction.toString())
+            assertEquals("scoreboard players set $score 0", reportFunction[consumeCall - 1])
+            assertFalse(reportFunction.any { "data modify $current.remaining set value 0" in it }, reportFunction.toString())
+        }
         for (field in listOf("remaining", "untouched")) {
-            assertTrue(allCommands.any { "store result $current.$field int 1 run data get entity @s" in it })
+            if (ephemeral || field == "untouched")
+                assertTrue(allCommands.any { "store result $current.$field int 1 run data get entity @s" in it })
             assertFalse(reportFunction.any { "data modify $current.$field set from $current.temp_" in it })
             assertTrue(reportFunction.any { it.startsWith("tellraw @a ") && "\"nbt\":\"stack_frame[0].$field\"" in it &&
                 "\"plain\":true" in it }, reportFunction.toString())
@@ -206,19 +217,46 @@ class DatapackExperienceTest {
         val manifest = root.resolve("example06.dps.json")
         val report = root.resolve("example06-report.json")
         val sandboxLog = root.resolve("example06.log")
+        val markerData = """data.mcfpp."showcase.entities:StoneMarker""""
+        val deadEntitySteps = buildList {
+            add("data modify storage showcase:entities alive set from storage showcase:entities result")
+            add("data modify $frame prepend value {}")
+            for ((field, count) in listOf("first" to 19, "second" to 20)) {
+                add("execute as @e[tag=showcase_marker] if data entity @s $markerData{count:$count} " +
+                    "run data modify $current.$field set from entity @s UUID")
+            }
+            add("execute store success score #captured example06 if data $current.first")
+            add("execute as @e[tag=showcase_marker] if data entity @s $markerData{count:19} run kill @s")
+            add("execute store result score #survivors example06 if entity @e[tag=showcase_marker]")
+            add("function showcase.entities:$reportName")
+            if (!ephemeral) {
+                val carrier = reportFunction.first { " Thrower set from $current.first" in it }.split(' ')[3]
+                add("data modify entity $carrier Thrower set from $current.first")
+                add("scoreboard players set #skipped example06 42")
+                add("execute as $carrier on origin run execute store result score #skipped example06 " +
+                    "run data get entity @s $markerData.count 1")
+            }
+            add("data remove $current")
+        }
         manifest.writeText(JSON.toJSONString(mapOf(
             "version" to "26.3", "packs" to listOf(pack.toString()),
             "steps" to listOf(mapOf("load" to true), mapOf("function" to "showcase.entities:main"),
                 mapOf("commands" to listOf("scoreboard objectives add example06 dummy",
                     "execute store result score #visited example06 if entity @e[tag=showcase_marker,tag=showcase_visited]",
                     "execute store result score #typed example06 if entity @e[type=minecraft:block_display,tag=$nominalTag]",
-                    "execute store result score #items example06 if entity @e[type=minecraft:item]"))),
-            "assertions" to listOf(
-                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.remaining", "equals" to 19)),
+                    "execute store result score #items example06 if entity @e[type=minecraft:item]")),
+                mapOf("commands" to deadEntitySteps)),
+            "assertions" to listOfNotNull(
+                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "alive.remaining", "equals" to 19)),
+                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "alive.untouched", "equals" to 20)),
+                mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.remaining", "equals" to 0)),
                 mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.untouched", "equals" to 20)),
                 mapOf("score" to mapOf("target" to "#visited", "objective" to "example06", "equals" to 2)),
                 mapOf("score" to mapOf("target" to "#typed", "objective" to "example06", "equals" to 2)),
                 mapOf("score" to mapOf("target" to "#items", "objective" to "example06", "equals" to if (ephemeral) 0 else 1)),
+                mapOf("score" to mapOf("target" to "#captured", "objective" to "example06", "equals" to 1)),
+                mapOf("score" to mapOf("target" to "#survivors", "objective" to "example06", "equals" to 1)),
+                if (ephemeral) null else mapOf("score" to mapOf("target" to "#skipped", "objective" to "example06", "equals" to 42)),
             ),
         )))
         val java = Path.of(System.getProperty("java.home"), "bin",
@@ -237,8 +275,8 @@ class DatapackExperienceTest {
         assertEquals(0, result.getIntValue("diagnosticCount"), result.toString())
         val events = result.getJSONArray("outputs")
         val chat = events.indices.map(events::getJSONObject).filter { it.getString("command") == "tellraw" }
-        assertEquals(listOf("19", "20"), chat.map { it.getString("text") })
-        println("Example 06 Datapack Sandbox 26.3 ($mode): chat 19/20, remaining=19, untouched=20, " +
+        assertEquals(listOf("19", "20", "0", "20"), chat.map { it.getString("text") })
+        println("Example 06 Datapack Sandbox 26.3 ($mode): chat 19/20 alive and 0/20 after killing first, " +
             "two showcase_visited entities, ${if (ephemeral) 0 else 1} item entities, 0 diagnostics")
     }
 
