@@ -7,12 +7,14 @@ import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.backend.EnumLookup
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.command.Command
+import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.context.ContextBorrowing
 import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.property.AbstractAccessor
+import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPEnumType
 import top.mcfpp.type.MCFPPType
@@ -38,9 +40,15 @@ internal class EntityFieldAccessor(private var receiver: EntityRefVar, private v
         val enum = destination.type as? MCFPPEnumType
         val raw = if (enum == null) output else top.mcfpp.lib.NBTPath.stack.intIndex(0)
             .memberIndex(TempPool.getVarIdentify())
-        Function.addCommand(Command("data remove").build(raw.toCommandPart()))
-        emit { target -> Command("data modify").build(raw.toCommandPart()).build("set from entity")
-            .build(target).build(path) }
+        if (destination.type == MCFPPBaseType.Int) {
+            Function.addCommand(Commands.dataSetValue(raw, IntTag(0)))
+            emit { target -> Command("execute store result").build(raw.toCommandPart())
+                .build("int 1 run data get entity").build(target).build(path).build("1") }
+        } else {
+            Function.addCommand(Command("data remove").build(raw.toCommandPart()))
+            emit { target -> Command("data modify").build(raw.toCommandPart()).build("set from entity")
+                .build(target).build(path) }
+        }
         if (enum != null) EnumLookup().decode(enum.enum, raw, output)
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
         return StorageAccess.publishNbt(destination)

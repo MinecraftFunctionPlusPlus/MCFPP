@@ -1,5 +1,6 @@
 package top.mcfpp.optimization.mir
 
+import top.mcfpp.analysis.graphComponents
 import top.mcfpp.command.CommandTag
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPPrivateType
@@ -7,6 +8,34 @@ import top.mcfpp.type.MCFPPReferenceType
 
 /** Inlines a void reference specialization once its actual body no longer needs its argument frame. */
 internal object MirReferenceCalls {
+    fun inlineStraightLineCalls(
+        program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>, returns: MirUnusedReturns,
+    ) {
+        val analysis = program.analysis
+        val groups = graphComponents(program.ids) { id ->
+            analysis.instructionEffects.getValue(id).flatMap { it.calledTargets }
+        }
+        val candidates = privateHelpers.filterTo(hashSetOf(), returns::ignoresAllResults)
+        val inlinable = mutableMapOf<String, List<MirStatement>>()
+        for (group in groups) for (id in group) {
+            if (id !in writable) continue
+            val body = program.bodies.getValue(id)
+            val rewritten = body.flatMap { statement ->
+                val call = (statement.op as? MirInstruction.Call)?.takeIf(::plainCall)
+                val inline = call?.let { inlinable[StorageId.normalize(it.target)] }
+                if (inline == null) listOf(statement)
+                else inline.map { it.withMetadataFrom(statement) }
+            }
+            program.replace(id, rewritten)
+            if (id !in candidates || group.size != 1 || id in analysis.directCallers(id)) continue
+            val code = rewritten.filter(MirStatement::isExecutable)
+            if (code.isEmpty() || code.size > 8 || code.size > 2 && !analysis.exactlyCalls(id, 1)) continue
+            if (code.any { it.op.returns() || it.op is MirInstruction.Frame || it.op is MirInstruction.Opaque && it.op.isMacro } ||
+                !analysis.checkFrameIsolation(id, checkFrameDepth = false, allowContextModifiers = true)) continue
+            inlinable[id] = code
+        }
+    }
+
     fun simplifyGuardedCalls(program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>) {
         val analysis = program.analysis
         for (owner in writable) {

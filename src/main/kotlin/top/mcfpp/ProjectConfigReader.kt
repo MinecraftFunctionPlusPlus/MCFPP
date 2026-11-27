@@ -45,6 +45,8 @@ internal class ProjectFileConfig {
     var library: LibraryPublicationConfig? = null
     @field:JSONField(deserializeUsing = OptimizationConfigReader::class)
     var optimization: top.mcfpp.optimization.OptimizationConfig = top.mcfpp.optimization.OptimizationConfig()
+    @field:JSONField(deserializeUsing = CompilerBehaviorConfigReader::class)
+    var behavior: CompilerBehaviorConfig = defaults.behavior
     var args: Array<String> = emptyArray()
 
     fun toProjectConfig(file: File): ProjectConfig {
@@ -79,6 +81,7 @@ internal class ProjectFileConfig {
             macroExpansion = macroExpansion ?: MacroExpansionConfig(),
             library = library,
             optimization = optimization,
+            behavior = behavior,
         )
     }
 }
@@ -140,6 +143,9 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
 
     // Preserve the established ordering of compiler switches and macro overrides.
     config.macroExpansion = options.applyMacroOverrides(fileFlags.applyMacroOverrides(config.macroExpansion))
+    config.behavior = config.behavior.copy(
+        uuidOrigin = options.uuidOrigin ?: fileFlags.uuidOrigin ?: config.behavior.uuidOrigin,
+    )
     try {
         config.optimization = config.optimization.copy(
             level = options.optimizationLevel ?: fileFlags.optimizationLevel ?: config.optimization.level,
@@ -158,6 +164,23 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
         config.targetPath = config.targetPath!!.resolve("preview")
     }
     return config
+}
+
+internal class CompilerBehaviorConfigReader : ObjectReader<CompilerBehaviorConfig> {
+    override fun readObject(reader: JSONReader, type: Type?, name: Any?, features: Long): CompilerBehaviorConfig {
+        val defaults = CompilerBehaviorConfig()
+        val values = reader.readAny() as? Map<*, *> ?: run {
+            reader.configError("behavior: expected a table")
+            return defaults
+        }
+        for (key in values.keys - "uuidOrigin") reader.configError("behavior.$key: unsupported behavior item")
+        if ("uuidOrigin" !in values) return defaults
+        val mode = (values["uuidOrigin"] as? String)?.let(UuidOriginMode::parse) ?: run {
+            reader.configError("behavior.uuidOrigin: expected global, global-checked, or ephemeral")
+            return defaults
+        }
+        return defaults.copy(uuidOrigin = mode)
+    }
 }
 
 internal class OptimizationConfigReader : ObjectReader<top.mcfpp.optimization.OptimizationConfig> {

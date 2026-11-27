@@ -33,7 +33,76 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
-    @Test fun example06O2FoldsEntityTemplatesAndRunsInSandbox263(@TempDir root: Path) = CompilationSession.runIsolated {
+    @Test fun onlyUnusedTailResultsAreStripped() {
+        val prefix = "fixture:"
+        val cases = mapOf(
+            "entry" to """
+                function fixture:middle
+                execute store result score result fixture run function fixture:observed
+                execute if function fixture:condition run say true
+                execute store success score success fixture run function fixture:relay
+                schedule function fixture:scheduled 1t
+            """.trimIndent(),
+            "leaf" to "execute if entity @s run return 8\nreturn run say tail",
+            "middle" to "return run function fixture:leaf",
+            "observed" to "return 3",
+            "condition" to "return 4",
+            "relay" to "return run function fixture:relayed",
+            "relayed" to "return 5",
+            "scheduled" to "return 6",
+            "tagged" to "return 7",
+            "resource" to "return 9",
+        )
+        val resources = cases.mapKeys { (id, _) -> LinkedMirProgram.functionPath(prefix + id) }
+            .mapValues { (_, body) -> LinkedMirProgram.parseBody(body) }
+        val program = LinkedMirProgram.fromResources(resources + ("fixture/tags/function/run.json" to
+            LinkedMirProgram.decode("fixture/tags/function/run.json", """{"values":["fixture:tagged"]}""".encodeToByteArray())) +
+            ("fixture/dialog/run.json" to LinkedMirProgram.decode(
+                "fixture/dialog/run.json", """{"command":"/function fixture:resource"}""".encodeToByteArray())))
+        MirUnusedReturns(program).strip(program.ids - "fixture:entry")
+        fun body(id: String) = program.bodies.getValue(prefix + id).map(MirCodec::render)
+        assertEquals(listOf("function fixture:leaf"), body("middle"))
+        assertEquals(listOf("execute if entity @s run return 8", "say tail"), body("leaf"))
+        for (id in cases.keys - setOf("entry", "middle", "leaf"))
+            assertEquals(listOf(cases.getValue(id)), body(id))
+    }
+
+    @Test fun directNbtDisplayRequiresPresentIntAndAnUnusedScore() {
+        val score = """tellraw @a {"type":"score","score":{"name":"temp_1","objective":"mcfpp_default"}}"""
+        val load = "execute store result score temp_1 mcfpp_default run data get storage fixture:state value 1"
+        fun rewrite(vararg commands: String): List<String> {
+            val id = "fixture:entry"
+            val program = LinkedMirProgram.fromBodies(mapOf(id to (commands.toList() + load + score).map { MirCodec.parse(it) }))
+            MirCopyPropagationScores.forwardIntDisplays(program, id, hasFrame = false, emptySet())
+            return program.bodies.getValue(id).map(MirCodec::render)
+        }
+        for (producer in listOf(
+            arrayOf("data modify storage fixture:state value set value 19"),
+            arrayOf("data modify storage fixture:state source set value 19",
+                "data modify storage fixture:state value set from storage fixture:state source"),
+            arrayOf("execute store success storage fixture:state value int 1 run execute if entity @s"),
+        )) {
+            assertEquals(producer.size + 1, rewrite(*producer).size)
+            assertTrue("\"plain\":true" in rewrite(*producer).last())
+        }
+        for (producer in listOf(
+            emptyArray(),
+            arrayOf("data modify storage fixture:state value set value 19.5f"),
+            arrayOf("data modify entity @s value set value 19",
+                "data modify storage fixture:state value set from entity @s value"),
+            arrayOf("execute if entity @s run data modify storage fixture:state value set value 19"),
+            arrayOf("data modify storage fixture:state value set value 19", "data remove storage fixture:state value"),
+            arrayOf("data modify storage fixture:state value set value 19", "scoreboard players get temp_1 mcfpp_default"),
+        )) assertEquals(listOf(load, score), rewrite(*producer).takeLast(2))
+    }
+
+    @Test fun example06O2FoldsEntityTemplatesAndRunsInSandbox263(@TempDir root: Path) =
+        example06(root, ephemeral = false)
+
+    @Test fun example06O2RunsWithEphemeralCarriersInSandbox263(@TempDir root: Path) =
+        example06(root, ephemeral = true)
+
+    private fun example06(root: Path, ephemeral: Boolean) = CompilationSession.runIsolated {
         val example = Path.of("../MCFPP-Example/06-entities-context").toAbsolutePath().normalize()
         val sandbox = Path.of("../mcfpp-language-support/intellij-plugin/src/main/resources/dps/datapack-sandbox-cli.jar")
             .toAbsolutePath().normalize()
@@ -48,7 +117,10 @@ class DatapackExperienceTest {
         }
         val output = StringWriter()
         val log = PrintWriter(output, true)
-        assertEquals(0, ProjectCli.run(arrayOf("--offline", "build", "--optimization-level=2"), log, log, root), output.toString())
+        val mode = if (ephemeral) "ephemeral" else "global"
+        val args = arrayOf("--offline", "build", "--optimization-level=2") +
+            if (ephemeral) arrayOf("--uuid-origin=ephemeral") else emptyArray()
+        assertEquals(0, ProjectCli.run(args, log, log, root), output.toString())
         val pack = root.resolve("build/entities")
         val packFunctions = Files.walk(pack).use { paths ->
             paths.filter { it.extension == "mcfunction" }.toList()
@@ -56,7 +128,7 @@ class DatapackExperienceTest {
         val commandCount = packFunctions.sumOf { function ->
             function.readLines().count { it.isNotBlank() && !it.trimStart().startsWith('#') }
         }
-        println("Example 06 O2: ${packFunctions.size} functions, $commandCount commands")
+        println("Example 06 O2 ($mode): ${packFunctions.size} functions, $commandCount commands")
         val functions = pack.resolve("data/showcase.entities/function")
         fun commands(name: String): List<String> = functions.resolve("$name.mcfunction").readLines()
             .filter { it.isNotBlank() && !it.trimStart().startsWith('#') }
@@ -111,15 +183,25 @@ class DatapackExperienceTest {
         assertFalse(consume.any { "stack_frame" in it || "uuid_access" in it }, consume.toString())
         val reportFunction = commands(reportName)
         assertFalse(reportFunction.any { "stack_frame prepend" in it || "$current.this" in it ||
-            "set from $current.first" in it || ".target.operand" in it }, reportFunction.toString())
+            it.startsWith("data modify storage ") && "set from $current.first" in it ||
+            ".target.operand" in it }, reportFunction.toString())
         assertFalse(packFunctions.any { it.name.startsWith("reference_access_") })
-        val uuidHelpers = packFunctions.filter { it.name.startsWith("uuid_access_") }.flatMap { it.readLines() }
+        val allCommands = packFunctions.flatMap { it.readLines() }.filterNot { it.startsWith('#') }
+        assertFalse(packFunctions.any { it.name.startsWith("uuid_recover_") })
+        assertFalse(allCommands.any { "unless data" in it && ("first[3]" in it || "second[3]" in it) })
+        assertFalse(allCommands.any { it.startsWith('$') && "entity \$(" in it }, allCommands.toString())
+        assertEquals(!ephemeral, allCommands.any { "forceload add 0 0" in it })
+        assertEquals(!ephemeral, packFunctions.any { it.name == "__uuid_originu2fensure.mcfunction" })
+        assertEquals(ephemeral, allCommands.any { "execute summon minecraft:item run" in it })
+        assertEquals(ephemeral, allCommands.any { it == "kill @s" })
+        if (!ephemeral) assertFalse(packFunctions.any { it.name.startsWith("uuid_access_") })
         for (field in listOf("remaining", "untouched")) {
-            assertTrue(uuidHelpers.any { "data modify $current.$field set from entity @s" in it })
+            assertTrue(allCommands.any { "store result $current.$field int 1 run data get entity @s" in it })
             assertFalse(reportFunction.any { "data modify $current.$field set from $current.temp_" in it })
+            assertTrue(reportFunction.any { it.startsWith("tellraw @a ") && "\"nbt\":\"stack_frame[0].$field\"" in it &&
+                "\"plain\":true" in it }, reportFunction.toString())
+            assertFalse(reportFunction.any { "run data get $current.$field " in it }, reportFunction.toString())
         }
-        for (field in listOf("remaining", "untouched"))
-            assertTrue(reportFunction.count { "run data get $current.$field " in it } <= 1, reportFunction.toString())
 
         val manifest = root.resolve("example06.dps.json")
         val report = root.resolve("example06-report.json")
@@ -129,12 +211,14 @@ class DatapackExperienceTest {
             "steps" to listOf(mapOf("load" to true), mapOf("function" to "showcase.entities:main"),
                 mapOf("commands" to listOf("scoreboard objectives add example06 dummy",
                     "execute store result score #visited example06 if entity @e[tag=showcase_marker,tag=showcase_visited]",
-                    "execute store result score #typed example06 if entity @e[type=minecraft:block_display,tag=$nominalTag]"))),
+                    "execute store result score #typed example06 if entity @e[type=minecraft:block_display,tag=$nominalTag]",
+                    "execute store result score #items example06 if entity @e[type=minecraft:item]"))),
             "assertions" to listOf(
                 mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.remaining", "equals" to 19)),
                 mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.untouched", "equals" to 20)),
                 mapOf("score" to mapOf("target" to "#visited", "objective" to "example06", "equals" to 2)),
                 mapOf("score" to mapOf("target" to "#typed", "objective" to "example06", "equals" to 2)),
+                mapOf("score" to mapOf("target" to "#items", "objective" to "example06", "equals" to if (ephemeral) 0 else 1)),
             ),
         )))
         val java = Path.of(System.getProperty("java.home"), "bin",
@@ -143,7 +227,7 @@ class DatapackExperienceTest {
             "check", manifest.toString(), "--strict", "--validate-schema", "--report-file", report.toString())
             .directory(root.toFile()).redirectErrorStream(true).redirectOutput(sandboxLog.toFile()).start()
         try {
-            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Example 06 sandbox run timed out")
+            assertTrue(process.waitFor(120, TimeUnit.SECONDS), "Example 06 sandbox run timed out in $mode mode")
             assertEquals(0, process.exitValue(), sandboxLog.readText())
         } finally {
             if (process.isAlive) process.destroyForcibly()
@@ -154,7 +238,8 @@ class DatapackExperienceTest {
         val events = result.getJSONArray("outputs")
         val chat = events.indices.map(events::getJSONObject).filter { it.getString("command") == "tellraw" }
         assertEquals(listOf("19", "20"), chat.map { it.getString("text") })
-        println("Example 06 Datapack Sandbox 26.3: remaining=19, untouched=20, two showcase_visited entities, 0 diagnostics")
+        println("Example 06 Datapack Sandbox 26.3 ($mode): chat 19/20, remaining=19, untouched=20, " +
+            "two showcase_visited entities, ${if (ephemeral) 0 else 1} item entities, 0 diagnostics")
     }
 
     @Test fun linkerKeepsPrivateHelpersReachedByCallsTagsAndOverrides() {
@@ -177,7 +262,8 @@ class DatapackExperienceTest {
         val functions = listOf(entry, dead, deadDerived, called, tagged, overridden)
         fun path(function: Function) = LinkedMirProgram.functionPath(function.namespaceID.toString())
         val resources = functions.associate { path(it) to LinkedMirProgram.parseBody(
-            if (it === entry) "function ${called.namespaceID}" else "say ${it.identifier}"
+            if (it === entry) "execute store result score observed fixture run function ${called.namespaceID}"
+            else "say ${it.identifier}"
         ) } + ("default.test/tags/function/test.json" to LinkedMirProgram.Resource.Json(
             com.alibaba.fastjson2.JSON.parseObject("""{"values":["${tagged.namespaceID}"]}""")))
         val data = Files.createTempDirectory("mcfpp-private-functions-")

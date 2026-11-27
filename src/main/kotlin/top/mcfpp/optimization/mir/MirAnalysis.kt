@@ -369,6 +369,9 @@ internal class MirAnalysis(
             if (counts == null) return
             val id = resourceId(raw)
             if (id != null && ':' in raw) counts.function(id)
+            else for (match in embeddedFunctionCommand.findAll(raw)) {
+                resourceId(match.groupValues[1])?.let(counts::function)
+            }
         }
 
         fun references(refs: MirJsonInspectors.References, record: Boolean) {
@@ -523,6 +526,7 @@ internal class MirAnalysis(
         val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
         val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
         val conditionKeywords = setOf("if", "unless")
+        val embeddedFunctionCommand = Regex("""\bfunction\s+(#?[a-z0-9_.:/-]+)""")
         val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag")
         val frameIndependentConditions = setOf("biome", "block", "blocks", "dimension", "loaded", "items")
 

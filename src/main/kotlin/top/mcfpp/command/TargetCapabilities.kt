@@ -13,7 +13,8 @@ data class TargetCapability(
     val functionMacros: Boolean,
     val heterogeneousLists: Boolean,
     val emptyNbtPathKeys: Boolean,
-    val executeRelations: Set<String> = emptySet()
+    val executeRelations: Set<String> = emptySet(),
+    val plainNbtText: Boolean = false,
 ) {
     val itemCommands: Boolean get() = packFormat != null || (legacyPackFormat ?: 0) >= 7
     val damageCommand: Boolean get() = packFormat != null || (legacyPackFormat ?: 0) >= 12
@@ -48,9 +49,9 @@ object TargetCapabilities {
         legacy(6, "1.16.5", "1.16.4", "1.16.3", "1.16.2")
         legacy(5, "1.16.1", "1.16", "1.15.2", "1.15.1", "1.15")
         legacy(4, "1.14.4", "1.14.3", "1.14.2", "1.14.1", "1.14", "1.13.2", "1.13.1", "1.13")
-        put("26.1", TargetCapability("26.1", FloatBackend.SCOREBOARD_EMULATION, null, listOf(101, 1), true, true, true, false, relations))
-        put("26.2", TargetCapability("26.2", FloatBackend.SCOREBOARD_EMULATION, null, listOf(107, 1), true, true, true, false, relations))
-        put("26.3", TargetCapability("26.3", FloatBackend.NUMBER_PROVIDER, null, listOf(121, 0), true, true, true, false, relations))
+        put("26.1", TargetCapability("26.1", FloatBackend.SCOREBOARD_EMULATION, null, listOf(101, 1), true, true, true, false, relations, plainNbtText = true))
+        put("26.2", TargetCapability("26.2", FloatBackend.SCOREBOARD_EMULATION, null, listOf(107, 1), true, true, true, false, relations, plainNbtText = true))
+        put("26.3", TargetCapability("26.3", FloatBackend.NUMBER_PROVIDER, null, listOf(121, 0), true, true, true, false, relations, plainNbtText = true))
     })
 
     val supportedVersions: Set<String> get() = targets.keys

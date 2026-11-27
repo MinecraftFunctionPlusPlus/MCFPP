@@ -49,6 +49,17 @@ data class MacroExpansionConfig(
     }
 }
 
+enum class UuidOriginMode {
+    GLOBAL, GLOBAL_CHECKED, EPHEMERAL;
+
+    companion object {
+        internal fun parse(value: String): UuidOriginMode? =
+            entries.firstOrNull { it.name.lowercase().replace('_', '-') == value }
+    }
+}
+
+data class CompilerBehaviorConfig(val uuidOrigin: UuidOriginMode = UuidOriginMode.GLOBAL)
+
 //TODO 标准库引用逻辑优化
 open class ProjectConfig(
     /**
@@ -157,6 +168,7 @@ open class ProjectConfig(
     var debugInfo: Boolean = false,
     var renderInfo: Boolean = false,
     var runInfo: Boolean = false,
+    var behavior: CompilerBehaviorConfig = CompilerBehaviorConfig(),
 ) {
     companion object {
         const val DEFAULT_VERSION = "26.3"

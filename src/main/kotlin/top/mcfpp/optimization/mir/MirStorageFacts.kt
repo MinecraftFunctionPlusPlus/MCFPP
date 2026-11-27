@@ -7,6 +7,7 @@ import top.mcfpp.analysis.Presence.Unknown
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
+import top.mcfpp.nbt.tags.primitive.IntTag
 
 /** Forward must-facts for NBT shape and boolean scoreboard predicates. */
 internal class MirStorageFacts(
@@ -21,6 +22,7 @@ internal class MirStorageFacts(
         val compound: Boolean? = null,
         val complete: Boolean = false,
         val fields: Map<String, Shape> = emptyMap(),
+        val int: Boolean = false,
     ) {
         private val missingByDefault get() = complete || presence == Absent || compound == false
         fun member(name: String) = fields[name] ?: if (missingByDefault) missing else unknown
@@ -74,7 +76,7 @@ internal class MirStorageFacts(
             if (this == other) return this
             val common = (fields.keys + other.fields.keys).associateWith { member(it).join(other.member(it)) }
             return Shape(if (presence == other.presence) presence else Unknown,
-                compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common)
+                compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common, int && other.int)
         }
     }
 
@@ -116,6 +118,10 @@ internal class MirStorageFacts(
             frameListUsable = frameListUsable && storage != system,
         )
 
+        fun withoutEntityAndBlockFacts(): Facts = copy(
+            roots = roots.filterKeys { it.target is MirLocation.NbtTarget.Storage },
+        )
+
         fun score(target: MirLocation.Score, value: Boolean? = null): Facts = copy(predicates = when {
             target.isSelectorOrWildcard || "$(" in target.render() -> emptyMap()
             value == null -> predicates - target
@@ -139,7 +145,7 @@ internal class MirStorageFacts(
     private data class Flow(val next: Facts?, val returned: Facts? = null)
     private data class Condition(val size: Int, val value: Boolean?, val address: Address? = null, val positive: Boolean = true) {
         fun refine(facts: Facts, selected: Boolean): Facts = address?.let { target ->
-            facts.refine(target, if (positive == selected) Shape(Present) else missing)
+            facts.refine(target, if (positive == selected) facts.read(target).copy(presence = Present) else missing)
         } ?: facts
     }
 
@@ -148,6 +154,10 @@ internal class MirStorageFacts(
     private var flow = Flow(if (hasFrame) Facts(roots = mapOf(Root(system, 0) to openRecord)) else Facts())
 
     fun presence(location: MirLocation): Presence = address(location)?.let { flow.next?.read(it)?.presence } ?: Unknown
+
+    fun isPresentInt(location: MirLocation): Boolean = address(location)?.let {
+        flow.next?.read(it) == intTag
+    } == true
 
     fun hasCompoundParent(location: MirLocation): Boolean {
         val target = address(location) ?: return false
@@ -246,7 +256,9 @@ internal class MirStorageFacts(
                     else -> it
                 }
             })
-            is MirInstruction.DataRemove -> address(op.target)?.let { Flow(facts.remove(it)) }
+            is MirInstruction.DataRemove -> address(op.target)?.let {
+                Flow(if (isFrameRootMutation(it)) facts.forget(system) else facts.remove(it))
+            }
                 ?: Flow(facts.unknownEffects())
             is MirInstruction.DataModify -> Flow(data(op, facts))
             is MirInstruction.Execute -> execute(op, facts)
@@ -273,7 +285,9 @@ internal class MirStorageFacts(
         if (command.mode == DataModifyMode.SET) when (val source = command.source) {
             is DataSource.Value -> return parseShape(source.snbt)?.let { facts.write(target, it) } ?: facts.forget(target.root.target)
             is DataSource.From -> {
-                val read = address(source.location)?.let(facts::read) ?: unknown
+                // Different entity selectors and block coordinates can name the same source.
+                val read = address(source.location)?.takeIf { it.root.target is MirLocation.NbtTarget.Storage }
+                    ?.let(facts::read) ?: unknown
                 if (read.presence == Absent) return facts
                 val written = facts.write(target, read.copy(presence = Present))
                 return if (read.presence == Present) written else facts.join(written)
@@ -303,6 +317,18 @@ internal class MirStorageFacts(
             else Flow(join(selected.next, failed()), selected.returned)
         }
         if (command.clauses.any { it !is ExecuteClause.StoreScore && it !is ExecuteClause.StoreNbt }) {
+            val context = command.clauses.indexOfFirst { it !is ExecuteClause.StoreScore }
+            if (command.clauses.getOrNull(context)?.selectsAtMostOneContext() == true) {
+                val base = facts.withoutEntityAndBlockFacts()
+                val stores = command.clauses.take(context)
+                val rest = stores + command.clauses.drop(context + 1)
+                val selected = transfer(if (rest.isEmpty()) command.body else command.copy(clauses = rest), base)
+                val skipped = stores.fold(base) { state, store -> state.score((store as ExecuteClause.StoreScore).score) }
+                return Flow(join(skipped, selected.next?.withoutEntityAndBlockFacts()),
+                    selected.returned?.withoutEntityAndBlockFacts())
+            }
+            if (command.clauses.all { it is ExecuteClause.As || it is ExecuteClause.OpaqueClause && it.tokens == listOf("at", "@s") } &&
+                command.body.isEntityOnlyCommand()) return Flow(facts.withoutEntityAndBlockFacts())
             // Context modifiers can skip or repeat the body and change the entity a location denotes.
             val unknown = facts.unknownEffects()
             return Flow(unknown, unknown.takeIf { command.body.returns() })
@@ -317,9 +343,17 @@ internal class MirStorageFacts(
                 returned = returned?.score(clause.score, result)
             }
             is ExecuteClause.StoreNbt -> address(clause.location)?.let { target ->
-                val sourcePresence = (command.body as? MirInstruction.DataGet)?.target?.let(::address)
-                    ?.let(facts::read)?.presence
-                val stored = scalar
+                if (isFrameRootMutation(target)) {
+                    next = next?.forget(system)
+                    returned = returned?.forget(system)
+                    continue
+                }
+                val sourcePresence = when (val body = command.body) {
+                    is MirInstruction.DataGet -> address(body.target)?.let(facts::read)?.presence ?: Unknown
+                    is MirInstruction.ScoreGet, is MirInstruction.ConditionResult -> Present
+                    else -> Unknown
+                }
+                val stored = if (clause.valueType == "int") intTag else scalar
                 if (sourcePresence == Absent && clause.kind == StoreKind.RESULT) Unit
                 else {
                     val after = next?.write(target, stored)
@@ -333,6 +367,13 @@ internal class MirStorageFacts(
         return Flow(next, returned)
     }
 
+    private fun ExecuteClause.selectsAtMostOneContext(): Boolean = when (this) {
+        is ExecuteClause.As -> target == "@s" || !target.startsWith('@') && "$(" !in target
+        is ExecuteClause.OpaqueClause -> tokens == listOf("on", "origin") || tokens == listOf("at", "@s") ||
+            tokens.firstOrNull() == "summon"
+        else -> false
+    }
+
     private fun conditionValue(clauses: List<ExecuteClause>, facts: Facts): Boolean? {
         val tests = clauses.filter { it is ExecuteClause.IfData || it is ExecuteClause.IfScoreMatches }
         if (tests.isEmpty() || clauses.any { it !in tests && it !is ExecuteClause.StoreNbt && it !is ExecuteClause.StoreScore }) return null
@@ -343,7 +384,11 @@ internal class MirStorageFacts(
     private fun call(command: MirInstruction.Call, facts: Facts): Facts {
         val target = StorageId.normalize(command.target)
         val body = program[target] ?: return facts.unknownEffects()
-        if (command.withClause != null || active.size >= 16 || !active.add(target)) return facts.unknownEffects()
+        if (command.withClause != null) return body.singleOrNull { it.isExecutable() }?.op
+            ?.let { (it as? MirInstruction.Opaque)?.macroBody as? MirInstruction.DataModify }
+            ?.takeIf { it.mode == DataModifyMode.SET && it.source is DataSource.Value }
+            ?.target?.let(::address)?.let { facts.forget(it.root.target) } ?: facts.unknownEffects()
+        if (active.size >= 16 || !active.add(target)) return facts.unknownEffects()
         try {
             var next: Facts? = facts
             var returned: Facts? = null
@@ -371,11 +416,18 @@ internal class MirStorageFacts(
             }
             tokens.firstOrNull() == "return" -> Flow(null, facts)
             tokens.firstOrNull() in setOf("say", "tellraw", "title") -> Flow(facts)
+            op.isEntityOnlyCommand() -> Flow(facts.withoutEntityAndBlockFacts())
             tokens.take(3) == listOf("scoreboard", "players", "get") -> Flow(facts)
             tokens.size == 6 && tokens.take(2) == listOf("scoreboard", "players") &&
                 tokens[2] in setOf("add", "remove") -> Flow(facts.score(MirLocation.Score(tokens[3], tokens[4])))
             else -> Flow(facts.unknownEffects())
         }
+    }
+
+    private fun MirInstruction.isEntityOnlyCommand(): Boolean {
+        if (this !is MirInstruction.Opaque || isMacro) return false
+        val tokens = MirCodec.tokenize(text)
+        return tokens.firstOrNull() in setOf("tag", "kill") || tokens.take(3) == listOf("data", "merge", "entity")
     }
 
     private fun condition(clauses: List<ExecuteClause>, facts: Facts): Condition? {
@@ -411,11 +463,12 @@ internal class MirStorageFacts(
             is MirLocation.NbtTarget.Storage -> MirLocation.NbtTarget.Storage(StorageId.normalize(address.storage))
             else -> address
         }
+        if (target is MirLocation.NbtTarget.Storage && "$(" in target.storage) return null
         return Address(Root(target), nbt.path)
     }
 
     private fun isFrameRootMutation(address: Address): Boolean = address.root.target == system &&
-        address.root.frame == null && address.path.fixedFieldChain()?.firstOrNull() == "stack_frame"
+        address.root.frame == null && (address.path.firstField() == "stack_frame" || address.path.firstField() == null)
 
     private fun overlaps(left: Address, right: Address): Boolean = left.root == right.root &&
         (left.path.isPrefixOf(right.path) || right.path.isPrefixOf(left.path))
@@ -424,7 +477,7 @@ internal class MirStorageFacts(
 
     private fun shape(tag: Tag<*>): Shape = if (tag is CompoundTag) {
         Shape(Present, compound = true, complete = true, fields = tag.value.mapValues { shape(it.value) })
-    } else scalar
+    } else if (tag is IntTag) intTag else scalar
 
     private fun join(left: Facts?, right: Facts?): Facts? = when {
         left == null -> right
@@ -437,6 +490,7 @@ internal class MirStorageFacts(
         val unknown = Shape(Unknown)
         val missing = Shape(Absent)
         val scalar = Shape(Present, compound = false)
+        val intTag = scalar.copy(int = true)
         val openRecord = Shape(Present, compound = true)
         val emptyRecord = openRecord.copy(complete = true)
     }

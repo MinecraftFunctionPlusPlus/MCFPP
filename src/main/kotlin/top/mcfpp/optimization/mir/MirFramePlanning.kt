@@ -96,9 +96,7 @@ internal object MirFramePlanning {
 
         if (!config.enabled(PassIds.FRAMES)) return
         if (config.enabled(PassIds.COPIES)) {
-            // Ordinary runtime calls allocate a fresh argument frame before entering the body.
-            val framed = functions.filter { it !is NoStackFunction && it !is InternalFunction &&
-                it.optimizedStaticFrame == null && !it.optimizedScalar }.mapTo(hashSetOf()) { it.namespaceID.toString() }
+            val framed = runtimeFrameEntries(functions)
             for (id in writable) MirCopyPropagationStorage.forwardLocalReads(program, id, id in framed)
             MirSummonResults.forward(program, writable, privateHelpers)
         }
@@ -132,6 +130,11 @@ internal object MirFramePlanning {
             stripIfIsolated(program, id, body.take(first) + work + body.drop(last + 1))
         }
     }
+
+    /** Ordinary runtime calls allocate a fresh argument frame before entering the body. */
+    fun runtimeFrameEntries(functions: List<Function>): Set<String> = functions.asSequence()
+        .filter { it !is NoStackFunction && it !is InternalFunction && it.optimizedStaticFrame == null && !it.optimizedScalar }
+        .mapTo(hashSetOf()) { it.namespaceID.toString() }
 
     /** An empty argument frame is redundant when the callee and its dependencies never use the stack. */
     private fun removeEmptyCallFrames(program: LinkedMirProgram, writable: Set<String>) {

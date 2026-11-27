@@ -5,6 +5,40 @@ import com.alibaba.fastjson2.JSON
 
 /** Forward one-use score values and materialized boolean conditions. */
 internal object MirCopyPropagationScores {
+    fun forwardIntDisplays(
+        program: LinkedMirProgram, id: String, hasFrame: Boolean, privateScores: Set<MirLocation.Score>,
+    ) {
+        val body = program.bodies[id] ?: return
+        if (body.none { it.op is MirInstruction.Tellraw }) return
+        val analysis = program.analysis
+        val facts = MirStorageFacts(program.bodies, id, hasFrame)
+        val output = mutableListOf<MirStatement>()
+        for (statement in body) {
+            val display = statement.op as? MirInstruction.Tellraw
+            if (display != null && display.kind == DisplayKind.TELLRAW && !display.returning) {
+                val previous = output.previousExecutable()
+                val read = output.getOrNull(previous)?.op as? MirInstruction.Execute
+                val store = read?.clauses?.singleOrNull() as? ExecuteClause.StoreScore
+                val get = read?.body as? MirInstruction.DataGet
+                val address = get?.target?.nbtAddress()
+                val storage = address?.target as? MirLocation.NbtTarget.Storage
+                val score = scoreComponent(display)?.second
+                if (store?.kind == StoreKind.RESULT && get?.scale == "1" && storage != null &&
+                    address.path.segments.isNotEmpty() && facts.isPresentInt(get.target) &&
+                    store.score.objective == "mcfpp_default" && score?.get("name") == store.score.player &&
+                    score["objective"] == store.score.objective && singleUse(store.score, analysis, privateScores)) {
+                    val payload = JSONObject.of("type", "nbt", "nbt", address.path.renderOperand(),
+                        "storage", storage.storage, "plain", true).toJSONString()
+                    output += statement.copy(op = display.copy(payload = payload)).withMetadataFrom(output.removeAt(previous))
+                    continue
+                }
+            }
+            output += statement
+            facts.advance(statement)
+        }
+        program.replace(id, output)
+    }
+
     fun forwardScoreCopies(
         input: List<MirStatement>,
         analysis: MirAnalysis,

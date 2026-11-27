@@ -27,7 +27,7 @@ class ReferenceCodegenOptimizationTest {
         assertFalse(functions.any { it.identifier.startsWith("reference_access_") })
         val access = functions.filter { it.identifier.startsWith("uuid_access_") }.joinToString("\n") { it.cmdStr }
         assertTrue("Thrower set from storage mcfpp:system stack_frame[0].target" in access, access)
-        assertTrue("stack_frame[0].count set from entity @s" in access, access)
+        assertTrue("stack_frame[0].count int 1 run data get entity @s" in access, access)
     }
 
     @Test fun foldsStoredConditionsAcrossCommentsAndKeepsRemainingClauses() {

@@ -20,6 +20,10 @@ open class CompilerFlags {
     @CommandLine.Option(names = ["--disable-pass"], split = ",", description = ["Disable optional optimization passes by readable ID."])
     var disabledPasses: Set<String>? = null
 
+    @CommandLine.Option(names = ["--uuid-origin"], converter = [UuidOriginModeConverter::class],
+        description = ["UUID origin carrier: global, global-checked, or ephemeral (default: global)."])
+    var uuidOrigin: UuidOriginMode? = null
+
     /** Enable compiler debugging. */
     @CommandLine.Option(names = ["-debug"], description = ["Enable compiler debugging."])
     var debug: Boolean? = null
@@ -127,6 +131,11 @@ internal fun reportInputError(message: String) {
 internal class PositiveIntConverter : CommandLine.ITypeConverter<Int> {
     override fun convert(value: String): Int = value.toIntOrNull()?.takeIf { it > 0 }
         ?: throw CommandLine.TypeConversionException("expected a positive Int")
+}
+
+internal class UuidOriginModeConverter : CommandLine.ITypeConverter<UuidOriginMode> {
+    override fun convert(value: String): UuidOriginMode = UuidOriginMode.parse(value)
+        ?: throw CommandLine.TypeConversionException("expected global, global-checked, or ephemeral")
 }
 
 internal class StrictBooleanConverter : CommandLine.ITypeConverter<Boolean> {

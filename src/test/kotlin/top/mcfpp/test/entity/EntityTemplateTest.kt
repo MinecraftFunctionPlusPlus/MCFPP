@@ -195,7 +195,7 @@ class EntityTemplateTest {
             if (data >= 0 && names.getOrNull(data + 2) == "function")
                 functions["${names[data + 1]}:${names.drop(data + 3).joinToString("/").removeSuffix(".mcfunction")}"] = Files.readAllLines(file)
         } }
-        return ContextCommandExecutor(listOf("function $entry"), functions,
+        return ContextCommandExecutor(listOf("function default:load", "function $entry"), functions,
             macros = Project.macroFunction.toMap(), commandBudget = 60_000)
     }
 
@@ -283,7 +283,7 @@ class EntityTemplateTest {
         assertTrue(typeTags.isNotEmpty() && typeTags.all { it.matches(Regex("[A-Za-z0-9_.+\\-]+")) })
         assertTrue(typeTags.none { it.startsWith("mcfpp.entity.mcfpp.minecraft.entity+") })
         assertTrue(commands.any { command -> typeTags.any { "@s[tag=$it]" in command } })
-        val machine = ContextCommandExecutor(listOf("function fixture.entitytemplates:main"), functions,
+        val machine = ContextCommandExecutor(listOf("function default:load", "function fixture.entitytemplates:main"), functions,
             macros = Project.macroFunction.toMap(), commandBudget = 60_000)
         assertEquals(19, machine.values["a fixture"])
         assertEquals(30, machine.values["b fixture"])

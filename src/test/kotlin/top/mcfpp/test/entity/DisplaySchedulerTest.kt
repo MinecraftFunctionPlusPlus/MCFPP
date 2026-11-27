@@ -6,6 +6,8 @@ import kotlin.test.*
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
+import top.mcfpp.CompilerBehaviorConfig
+import top.mcfpp.UuidOriginMode
 import top.mcfpp.io.DatapackCreator
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
@@ -135,7 +137,7 @@ class DisplaySchedulerTest {
             update("0-0-0-0-9")
             updateTextRef("0-0-0-0-1")
         }
-    """.trimIndent(), "26.3") { functions ->
+    """.trimIndent(), "26.3", UuidOriginMode.GLOBAL_CHECKED) { functions ->
         val ids = listOf("0-0-0-0-1", "ffffffff-ffff-ffff-ffff-ffffffffffff", "12345678-abcd-ef01-2345-6789abcdef01")
         assertTrue(functions.values.flatten().any { it.contains(" on origin run ") })
         assertTrue(functions.keys.none { ":uuid_text_" in it })
@@ -159,6 +161,37 @@ class DisplaySchedulerTest {
             }
             assertEquals(FloatTag(3f), machine.readEntity("display0", "transformation.translation[0]"))
         }
+    }
+
+    @Test fun ephemeralAccessCleansUpAfterLiveAndMissingOrigins() = fixture("""
+        entity Marker: BlockDisplay {
+            entity var count: int = 1
+            entity func visit() {
+                /tag @s add visited
+            }
+        }
+        func update(display: EntityRef<Marker>) {
+            display.visit()
+            var count = display.count
+            /data modify storage fixture:state counts append value ${'$'}{count}
+        }
+        func main() {
+            /data modify storage fixture:state counts set value []
+            update(entityByUUID<Marker>("00000000-0000-0000-0000-000000000001"))
+            update(entityByUUID<Marker>(UUID("00000000-0000-0000-0000-000000000002")))
+        }
+    """.trimIndent(), "26.3", UuidOriginMode.EPHEMERAL) { functions ->
+        val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
+            entities = listOf(ContextEntity("display", "minecraft:block_display", position = ContextPosition(0.0, 0.0, 0.0),
+                rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID(0, 1),
+                nbt = mapOf("data" to top.mcfpp.nbt.tags.Tag.toNBT("""{mcfpp:{"default.test:Marker":{count:7}}}""")))),
+            macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") })
+        assertEquals(setOf("visited"), machine.entities.single().tags)
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(7), machine.readStorage("fixture:state", "counts[0]"))
+        assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(0), machine.readStorage("fixture:state", "counts[1]"))
+        assertEquals(listOf("display"), machine.entities.map { it.name })
+        assertEquals(4, machine.executed.count { it == "kill @s" })
+        assertTrue(functions.values.flatten().none { "forceload" in it || "unless data" in it && "[3]" in it })
     }
 
     @Test fun legacyFloatValuesWriteVanillaFloatTags() = fixture("""
@@ -188,7 +221,8 @@ class DisplaySchedulerTest {
             start("0-0-0-0-2")
         }
     """.trimIndent(), "26.3") { functions ->
-        val machine = ContextCommandExecutor(listOf("function default.test:main") + List(3) { "function default:__tick" }, functions,
+        val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main") +
+            List(3) { "function default:__tick" }, functions,
             entities = (1..2).map { id -> ContextEntity("display$id", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
                 rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-$id")) },
             macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
@@ -400,13 +434,16 @@ class DisplaySchedulerTest {
         assertEquals(3, machine.values["second fixture"])
     }
 
-    private fun fixture(source: String, version: String, action: (Map<String, List<String>>) -> Unit) {
+    private fun fixture(
+        source: String, version: String, uuidOrigin: UuidOriginMode = UuidOriginMode.GLOBAL,
+        action: (Map<String, List<String>>) -> Unit,
+    ) {
         val previous = Project.config
         val ignored = CompileSettings.ignoreStdLib
         val debug = CompileSettings.isDebug
         val output = Files.createTempDirectory("mcfpp-display-scheduler-")
         try {
-            Project.config = ProjectConfig()
+            Project.config = ProjectConfig(behavior = CompilerBehaviorConfig(uuidOrigin))
             CompileSettings.ignoreStdLib = false
             MCFPPStringTest.readFromString(source, version = version)
             assertEquals(0, Project.errorCount, "Source must compile for $version")

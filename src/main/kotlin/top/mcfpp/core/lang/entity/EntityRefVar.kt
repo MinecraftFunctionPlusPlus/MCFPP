@@ -16,8 +16,10 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.*
+import top.mcfpp.nbt.tags.collection.IntArrayTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.*
+import top.mcfpp.util.MCUUID
 
 class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVar(identifier) {
     init { type = refType }
@@ -38,8 +40,15 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
         EntityTemplates.kind(refType.templateType.template)?.let(::setOf))
 
     override fun entityTargetOrNull(): EntityTarget {
-        (StorageAccess.constantEncoding(this) as? StringTag)?.let { return EntityTarget.UUIDText(MCString(it)) }
-        return EntityTarget.UUIDText(UUIDOrigin.text(StorageAccess.ensure(this).path))
+        when (val known = StorageAccess.constantEncoding(this)) {
+            is StringTag -> return EntityTarget.UUIDText(MCString(known))
+            is IntArrayTag -> return EntityTarget.UUIDText(MCString(StringTag(
+                if (known.value.isEmpty()) "" else MCUUID(known).uuid.toString(),
+            )))
+            else -> Unit
+        }
+        StorageAccess.materialize(this)
+        return EntityTarget.UUIDText(UUIDOrigin.text(StorageAccess.ensure(this).path, knownUuidArray = true))
     }
 
     internal fun access(operation: (Command) -> Command): Command {
@@ -47,7 +56,7 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
         val known = StorageAccess.constantEncoding(this) as? StringTag
         if (known != null) return operation(Command(known.value))
         StorageAccess.materialize(this)
-        return UUIDOrigin.access(StorageAccess.ensure(this).path, operation)
+        return UUIDOrigin.access(StorageAccess.ensure(this).path, knownUuidArray = true, operation = operation)
     }
 
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {

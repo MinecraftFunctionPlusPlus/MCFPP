@@ -8,10 +8,13 @@ import top.mcfpp.backend.NativeStdCommandOperations
 import top.mcfpp.backend.UUIDOperations
 import top.mcfpp.backend.UUIDOrigin
 import top.mcfpp.core.lang.MCFPPTypeVar
+import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.entity.SelectorVar
 import top.mcfpp.lib.EntitySelector
+import top.mcfpp.nbt.tags.collection.IntArrayTag
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
+import top.mcfpp.util.TempPool
 
 object EntityValuesData {
     private fun requested(value: top.mcfpp.core.lang.Var<*>?): MCFPPType? =
@@ -33,6 +36,11 @@ object EntityValuesData {
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["string"], returnType = "EntityRef<T>")
     fun typedTextTarget(context: NativeCallContext) = context.withArguments { args ->
         val type = requested(args[0]) ?: return@withArguments
+        if (UUIDOrigin.enabled && type is MCFPPDataTemplateType) {
+            val uuid = UUIDOperations.fromText(args[1])
+            if (!uuid.isError) context.publishResult(typedArray(uuid, type))
+            return@withArguments
+        }
         val nested = NativeCallContext(context.function, null, listOf(args[1]), MCFPPEntityType.NormalSelector)
         NativeEntityTargetOperations.entityByUUID(nested)
         val result = nested.resultAdapter() as? SelectorVar ?: return@withArguments
@@ -50,11 +58,18 @@ object EntityValuesData {
     fun typedUUIDTarget(context: NativeCallContext) = context.withArguments { args ->
         val type = requested(args[0]) ?: return@withArguments
         val uuid = args[1]
-        if (UUIDOrigin.enabled && type is MCFPPDataTemplateType && StorageAccess.constantEncoding(uuid) == null) {
-            val result = MCFPPEntityRefType(type).buildUnConcrete(top.mcfpp.util.TempPool.getVarIdentify())
-            StorageAccess.encodeTo(StorageAccess.ensure(result).path, uuid)
-            context.publishResult(StorageAccess.publishNbt(result))
-        } else context.publishResult(typed(UUIDOperations.target(uuid), type))
+        context.publishResult(if (UUIDOrigin.enabled && type is MCFPPDataTemplateType) typedArray(uuid, type)
+            else typed(UUIDOperations.target(uuid), type))
+    }
+
+    private fun typedArray(uuid: Var<*>, type: MCFPPDataTemplateType): Var<*> {
+        val ref = MCFPPEntityRefType(type)
+        val name = TempPool.getVarIdentify()
+        val known = StorageAccess.constantEncoding(uuid) as? IntArrayTag
+        if (known != null) return ref.build(name, known)
+        val result = ref.buildUnConcrete(name)
+        StorageAccess.encodeTo(StorageAccess.ensure(result).path, uuid)
+        return StorageAccess.publishNbt(result)
     }
 
     private fun typed(value: SelectorVar, type: MCFPPType): SelectorVar {

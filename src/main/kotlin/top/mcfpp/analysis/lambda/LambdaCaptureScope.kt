@@ -193,8 +193,8 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         val snapshot = StorageAccess.snapshot(source) ?: return null
         val primitive = (type as? MCFPPLiteralType)?.primitive ?: type
         val scalar = LambdaCaptureRules.contractFor(primitive) == LambdaCopyContract.SCALAR_SNAPSHOT
-        val fixedEntity = type is MCFPPEntityRefType &&
-            (snapshot as? CompilerValue.Typed)?.payload is CompilerValue.Text
+        val payload = (snapshot as? CompilerValue.Typed)?.payload
+        val fixedEntity = type is MCFPPEntityRefType && (payload is CompilerValue.Text || payload is CompilerValue.Nbt)
         // Each lambda owns the value at creation. Later writes to a mutable scalar
         // cannot change that snapshot, and loop widening removes stale constants.
         return snapshot.takeIf { scalar && (!symbol.mutable || top.mcfpp.CompileSettings.foldIRConstants) ||

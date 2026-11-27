@@ -6,6 +6,7 @@ import top.mcfpp.command.Command
 import top.mcfpp.command.CommandTag
 import top.mcfpp.command.Comment
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.command.TargetCapabilities
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NoStackFunction
@@ -246,10 +247,21 @@ internal class LinkedMirProgram private constructor(
                 cleanScores(changed, privateScores)
             }
         }
+        val privateWritable = writable.intersect(privateHelpers)
+        if (privateWritable.isNotEmpty() && config.enabled(PassIds.CONTROL)) {
+            val returns = MirUnusedReturns(this)
+            returns.strip(privateWritable)
+            if (config.enabled(PassIds.INLINE, 2))
+                MirReferenceCalls.inlineStraightLineCalls(this, writable, privateWritable, returns)
+        }
         if (config.enabled(PassIds.FRAMES)) for (id in writable) {
             val body = bodies[id] ?: continue
             replace(id, MirFramePlanning.seedLiterals(body, seedStaticFrames =
                 top.mcfpp.CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)))
+        }
+        if (copies && TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.plainNbtText == true) {
+            val framed = MirFramePlanning.runtimeFrameEntries(functions)
+            for (id in writable) MirCopyPropagationScores.forwardIntDisplays(this, id, id in framed, privateScores)
         }
     }
 

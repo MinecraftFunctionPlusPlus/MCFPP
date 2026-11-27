@@ -284,7 +284,7 @@ object ReferenceValues {
                 values["target"] = CompilerValue.Record(mapOf("kind" to CompilerValue.Text("bound_executor"),
                     "borrow" to CompilerValue.Text(borrowIdentity(borrow))))
             } else if (entity is top.mcfpp.core.lang.entity.EntityRefVar && top.mcfpp.backend.UUIDOrigin.enabled &&
-                StorageAccess.constantEncoding(entity) !is top.mcfpp.nbt.tags.primitive.StringTag) {
+                StorageAccess.constantEncoding(entity) == null) {
                 shape = ReferenceTargetShape.UUIDValue
                 targetFacts = entity.entityFacts
                 val target = linkedMapOf<String, CompilerValue>("kind" to CompilerValue.Text("uuid_value"))

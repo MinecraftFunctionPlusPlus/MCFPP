@@ -1,6 +1,10 @@
 package top.mcfpp.test
 
 import top.mcfpp.CompilerFlags
+import top.mcfpp.UuidOriginMode
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.parseCompilerArgs
+import top.mcfpp.readProjectConfig
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.project.*
 import java.io.PrintWriter
@@ -12,6 +16,25 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class CompilationCacheTest {
+    @Test fun uuidOriginPrecedenceAndParsing() = project { project, _ ->
+        val original = Files.readString(project.file)
+        fun read(vararg cli: String) = CompilationSession.runIsolated {
+            val options = parseCompilerArgs(arrayOf(project.file.toString(), *cli))
+            assertTrue(options.parseResult.errors().isEmpty())
+            readProjectConfig(options).behavior.uuidOrigin
+        }
+        assertEquals(UuidOriginMode.GLOBAL, read())
+        for (mode in UuidOriginMode.entries) {
+            val label = mode.name.lowercase().replace('_', '-')
+            Files.writeString(project.file, "$original\n[behavior]\nuuidOrigin = \"$label\"\n")
+            assertEquals(mode, read())
+            assertEquals(mode, read("--uuid-origin=$label"))
+        }
+        Files.writeString(project.file, "args = [\"--uuid-origin=global-checked\"]\n$original\n[behavior]\nuuidOrigin = \"ephemeral\"\n")
+        assertEquals(UuidOriginMode.GLOBAL_CHECKED, read())
+        assertEquals(UuidOriginMode.GLOBAL, read("--uuid-origin=global"))
+    }
+
     private fun project(action: (ProjectDefinition, Path) -> Unit) {
         val root = Files.createTempDirectory("mcfpp-cache-")
         try { action(ProjectTemplates.create(root, false), root) } finally { root.toFile().deleteRecursively() }
@@ -89,6 +112,10 @@ class CompilationCacheTest {
         compile("build", "--run-info")
         assertTrue(Files.isRegularFile(index))
         compile("build", "--run-info", cached = true)
+        compile("build", "--uuid-origin=ephemeral")
+        compile("build", "--uuid-origin=ephemeral", cached = true)
+        compile("build", "--uuid-origin=global-checked")
+        compile("build", "--uuid-origin=global-checked", cached = true)
 
         val source = Files.list(root.resolve("src/main/mcfpp")).use { it.findFirst().orElseThrow() }
         Files.writeString(source, "\n// Changed source input\n", StandardOpenOption.APPEND)
