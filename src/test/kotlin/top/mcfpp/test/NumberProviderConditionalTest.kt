@@ -39,6 +39,9 @@ class NumberProviderConditionalTest {
         assertEquals(listOf(dispatcher), code)
         val functions = bounce.parent
         val callback = commands(functions.resolve("scheduled_callback_19.mcfunction"))
+        val scheduledTick = commands(functions.resolve("__scheduleru2ftick.mcfunction"))
+        val keep = callback.single { "if data storage showcase.animation:scheduler active[0].state{keep:1b}" in it }
+        assertTrue(scheduledTick.any { "active set from storage showcase.animation:scheduler queued" in it })
         val write = callback.single { "transformation.translation[1] set compute default float" in it }
         assertTrue("minecraft:number_dispatcher" in write && "minecraft:sub" in write && "4.0" in write, write)
         assertFalse(callback.any { "function showcase.animation:bounce_float" in it || "display_write_temp_" in it || ".return\"}" in it })
@@ -49,6 +52,7 @@ class NumberProviderConditionalTest {
         assertFalse(files.any { it.fileName.toString() in setOf("sys.stack_tick.mcfunction", "sys.stack_recovery.mcfunction") })
         println("Example 07 O2: ${files.size} functions, ${files.sumOf { commands(it).size }} commands")
         println("scheduled_callback_19.mcfunction\n${callback.joinToString("\n")}")
+        println("__scheduleru2ftick.mcfunction\n${scheduledTick.joinToString("\n")}\n$keep")
 
         val samples = listOf(0f, 0.2f, 0.5f, 0.8f, 0.95f, 1f)
         val frame = """storage mcfpp:frames "showcase.animation:bounce_float""""

@@ -2,9 +2,65 @@ package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSONObject
 import com.alibaba.fastjson2.JSON
+import top.mcfpp.nbt.tags.CompoundTag
 
 /** Forward one-use score values and materialized boolean conditions. */
 internal object MirCopyPropagationScores {
+    fun forwardIntConditions(program: LinkedMirProgram, id: String, facts: MirStorageFacts,
+                             privateScores: Set<MirLocation.Score>) {
+        val body = program.bodies[id] ?: return
+        if (body.none { (it.op as? MirInstruction.Execute)?.body is MirInstruction.DataGet }) return
+        val analysis = program.analysis
+        val output = mutableListOf<MirStatement>()
+        for (statement in body) {
+            val previous = output.previousExecutable()
+            val read = output.getOrNull(previous)?.op as? MirInstruction.Execute
+            val store = read?.clauses?.singleOrNull() as? ExecuteClause.StoreScore
+            val get = read?.body as? MirInstruction.DataGet
+            val execute = statement.op as? MirInstruction.Execute
+            if (store?.kind == StoreKind.RESULT && store.score.objective == "mcfpp_default" &&
+                get != null && get.scale in setOf(null, "1") && execute != null &&
+                singleUse(store.score, analysis, privateScores) && facts.isPresentInt(get.target)) {
+                val index = execute.clauses.indexOfFirst { it !is ExecuteClause.StoreScore }
+                val test = execute.clauses.getOrNull(index) as? ExecuteClause.IfScoreMatches
+                val value = test?.range?.toIntOrNull()
+                val address = get.target.nbtAddress()
+                if (test?.score == store.score && value != null && address?.target is MirLocation.NbtTarget.Storage) {
+                    val path = integerMatch(address, value, facts)
+                    if (path != null) {
+                        val clauses = execute.clauses.toMutableList()
+                        clauses[index] = ExecuteClause.IfData(test.negated, address.target, path)
+                        val replacement = statement.copy(op = execute.copy(clauses = clauses))
+                            .withMetadataFrom(output.removeAt(previous))
+                        output += replacement
+                        facts.advance(replacement)
+                        continue
+                    }
+                }
+            }
+            output += statement
+            facts.advance(statement)
+        }
+        program.replace(id, output)
+    }
+
+    private fun integerMatch(address: MirLocation.Nbt, value: Int, facts: MirStorageFacts): NbtPath? {
+        val path = address.path
+        if (path.rootFilter != null || path.segments.any { it !is NbtSegment.Field && it !is NbtSegment.Index }) return null
+        val field = path.segments.lastOrNull() as? NbtSegment.Field ?: return null
+        val tag = CompoundTag(field.name to value)
+        val parent = path.segments.dropLast(1)
+        return when (val last = parent.lastOrNull()) {
+            null -> NbtPath(rootFilter = tag, segments = emptyList())
+            is NbtSegment.Field -> NbtPath(segments = parent + NbtSegment.Filter(tag, NbtSegment.Filter.Placement.ATTACHED))
+            // An index cannot carry a compound matcher. A list filter is equivalent for a proven singleton.
+            is NbtSegment.Index -> if (last.index == 0 &&
+                facts.isSingletonList(address.copy(path = NbtPath(segments = parent.dropLast(1)))))
+                NbtPath(segments = parent.dropLast(1) + NbtSegment.Filter(tag)) else null
+            else -> null
+        }
+    }
+
     fun forwardIntDisplays(
         program: LinkedMirProgram, id: String, facts: MirStorageFacts, privateScores: Set<MirLocation.Score>,
     ) {

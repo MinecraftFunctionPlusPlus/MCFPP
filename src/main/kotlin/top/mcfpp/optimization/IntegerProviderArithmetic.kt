@@ -1,0 +1,46 @@
+package top.mcfpp.optimization
+
+/** Native integer providers reject overflow where scoreboard arithmetic wraps. */
+internal object IntegerProviderArithmetic {
+    val intRange = Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+    val operations = setOf("+", "-", "*", "/", "%")
+
+    fun nativeName(operation: String) = when (operation) {
+        "/" -> "floor_div"
+        "%" -> "floor_mod"
+        else -> operation
+    }
+
+    fun bounds(
+        operation: String,
+        left: LongRange,
+        right: LongRange,
+        leftExcluded: Set<Long> = emptySet(),
+        rightExcluded: Set<Long> = emptySet(),
+    ): LongRange? {
+        val result = when (operation) {
+            "+" -> left.first + right.first..left.last + right.last
+            "-" -> left.first - right.last..left.last - right.first
+            "*" -> endpoints(left, right, Long::times)
+            "/", "%" -> {
+                if (0L in right && 0L !in rightExcluded) return null
+                if (operation == "%") return minOf(0L, right.first + 1)..maxOf(0L, right.last - 1)
+                if (intRange.first in left && intRange.first !in leftExcluded && -1L in right && -1L !in rightExcluded)
+                    return null
+                // An interval with holes still bounds the result, even when zero is excluded.
+                val divisors = listOf(right.first, right.last, -1L, 1L).filter { it in right && it != 0L }
+                if (divisors.isEmpty()) return null
+                val quotients = divisors.flatMap { listOf(Math.floorDiv(left.first, it), Math.floorDiv(left.last, it)) }
+                return quotients.min().coerceIn(intRange)..quotients.max().coerceIn(intRange)
+            }
+            else -> return null
+        }
+        return result.takeIf { it.first in intRange && it.last in intRange }
+    }
+
+    private fun endpoints(left: LongRange, right: LongRange, operation: (Long, Long) -> Long): LongRange {
+        val values = listOf(operation(left.first, right.first), operation(left.first, right.last),
+            operation(left.last, right.first), operation(left.last, right.last))
+        return values.min()..values.max()
+    }
+}

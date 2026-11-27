@@ -9,12 +9,15 @@ import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.IntTag
+import top.mcfpp.optimization.IntegerProviderArithmetic
+import top.mcfpp.optimization.IntegerProviderArithmetic.intRange
 
 /** Forward must-facts for NBT shape and boolean scoreboard predicates. */
 internal class MirStorageFacts(
     private val program: Map<String, List<MirStatement>>,
     entry: String,
     hasFrame: Boolean = false,
+    private val trackIntegerBounds: Boolean = false,
 ) {
     private data class Root(val target: MirLocation.NbtTarget, val frame: Int? = null)
 
@@ -25,6 +28,7 @@ internal class MirStorageFacts(
         val fields: Map<String, Shape> = emptyMap(),
         val int: Boolean = false,
         val elements: List<Shape>? = null,
+        val intBounds: LongRange? = null,
     ) {
         private val missingByDefault get() = complete || presence == Absent || compound == false
         fun member(name: String) = fields[name] ?: if (missingByDefault) missing else unknown
@@ -108,7 +112,7 @@ internal class MirStorageFacts(
                 elements.zip(other.elements, Shape::join) else null
             return Shape(if (presence == other.presence) presence else Unknown,
                 compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common,
-                int && other.int, commonElements)
+                int && other.int, commonElements, union(intBounds, other.intBounds))
         }
     }
 
@@ -118,6 +122,7 @@ internal class MirStorageFacts(
         val roots: Map<Root, Shape> = emptyMap(),
         val predicates: Map<MirLocation.Score, Boolean> = emptyMap(),
         val frameListUsable: Boolean = true,
+        val scoreBounds: Map<MirLocation.Score, LongRange> = emptyMap(),
     ) {
         private fun root(key: Root): Shape = roots[key] ?: if (key.frame == null) openRecord else unknown
         fun read(address: Address) = root(address.root).read(address.path)
@@ -154,16 +159,18 @@ internal class MirStorageFacts(
             roots = roots.filterKeys { it.target is MirLocation.NbtTarget.Storage },
         )
 
-        fun score(target: MirLocation.Score, value: Boolean? = null): Facts = copy(predicates = when {
-            target.isSelectorOrWildcard || "$(" in target.render() -> emptyMap()
-            value == null -> predicates - target
-            else -> predicates + (target to value)
-        })
+        fun score(target: MirLocation.Score, value: Boolean? = null, bounds: LongRange? = null): Facts {
+            if (target.isSelectorOrWildcard || "$(" in target.render())
+                return copy(predicates = emptyMap(), scoreBounds = emptyMap())
+            return copy(predicates = if (value == null) predicates - target else predicates + (target to value),
+                scoreBounds = if (bounds == null) scoreBounds - target else scoreBounds + (target to bounds))
+        }
 
         fun join(other: Facts): Facts = if (this == other) this else Facts(
             (roots.keys + other.roots.keys).associateWith { root(it).join(other.root(it)) },
             predicates.filter { (score, value) -> other.predicates[score] == value },
             frameListUsable && other.frameListUsable,
+            scoreBounds.mapNotNull { (score, range) -> union(range, other.scoreBounds[score])?.let { score to it } }.toMap(),
         )
 
         fun unknownEffects(): Facts = Facts(
@@ -188,9 +195,19 @@ internal class MirStorageFacts(
 
     fun presence(location: MirLocation): Presence = address(location)?.let { flow.next?.read(it)?.presence } ?: Unknown
 
-    fun isPresentInt(location: MirLocation): Boolean = address(location)?.let {
-        flow.next?.read(it) == intTag
-    } == true
+    fun isPresentInt(location: MirLocation): Boolean = intBounds(location) != null
+
+    fun intBounds(location: MirLocation): LongRange? = flow.next?.let { intBounds(location, it) }
+
+    fun scoreBounds(score: MirLocation.Score): LongRange? = flow.next?.scoreBounds?.get(score)
+
+    fun isSingletonList(location: MirLocation.Nbt): Boolean =
+        address(location)?.let { flow.next?.read(it)?.elements?.size } == 1
+
+    private fun intBounds(location: MirLocation, facts: Facts): LongRange? {
+        val shape = address(location)?.let(facts::read) ?: return null
+        return if (shape.presence == Present && shape.int) shape.intBounds ?: intRange else null
+    }
 
     fun hasCompoundParent(location: MirLocation): Boolean {
         val target = address(location) ?: return false
@@ -219,7 +236,8 @@ internal class MirStorageFacts(
             if (folded != null) {
                 val reset = statement.op as MirInstruction.ScoreSet
                 add(statement.copy(op = reset.copy(value = if (folded) 1 else 0)).withMetadataFrom(next!!))
-                flow = Flow(facts!!.score(reset.target, folded))
+                val value = if (folded) 1L else 0L
+                flow = Flow(facts!!.score(reset.target, folded, (value..value).takeIf { trackIntegerBounds }))
                 index++
                 continue
             }
@@ -280,13 +298,22 @@ internal class MirStorageFacts(
         }
         return when (op) {
             is MirInstruction.DataGet, is MirInstruction.ScoreGet, is MirInstruction.ConditionResult, is MirInstruction.Tellraw -> Flow(facts)
-            is MirInstruction.ScoreSet -> Flow(facts.score(op.target).let { if (op.value == 0 || op.value == 1) it.score(op.target, op.value == 1) else it })
-            is MirInstruction.ScoreAdd -> Flow(facts.score(op.target))
+            is MirInstruction.ScoreSet -> Flow(facts.score(op.target,
+                op.value.takeIf { it == 0 || it == 1 }?.let { it == 1 },
+                if (trackIntegerBounds) exact(op.value) else null))
+            is MirInstruction.ScoreAdd -> Flow(facts.score(op.target, bounds = facts.scoreBounds[op.target]?.let {
+                IntegerProviderArithmetic.bounds(if (op.isRemove) "-" else "+", it, exact(op.delta))
+            }))
             is MirInstruction.ScoreOp -> Flow(facts.score(op.target).let {
                 when (op.op) {
                     "><" -> it.score(op.source)
-                    "=" -> it.score(op.target, facts.predicates[op.source])
-                    else -> it
+                    "=" -> it.score(op.target, facts.predicates[op.source], facts.scoreBounds[op.source])
+                    else -> {
+                        val left = facts.scoreBounds[op.target]
+                        val right = facts.scoreBounds[op.source]
+                        if (left == null || right == null) it
+                        else it.score(op.target, bounds = IntegerProviderArithmetic.bounds(op.op.removeSuffix("="), left, right))
+                    }
                 }
             })
             is MirInstruction.DataRemove -> address(op.target)?.let {
@@ -336,7 +363,7 @@ internal class MirStorageFacts(
             val conditionIndex = test.size - 1
             fun failed(): Facts = command.clauses.take(conditionIndex).fold(test.refine(facts, false)) { state, clause ->
                 when (clause) {
-                    is ExecuteClause.StoreScore -> state.score(clause.score, false)
+                    is ExecuteClause.StoreScore -> state.score(clause.score, false, if (trackIntegerBounds) 0L..0L else null)
                     is ExecuteClause.StoreNbt -> address(clause.location)?.let { state.forget(it.root.target) }
                         ?: state.unknownEffects()
                     else -> state
@@ -372,8 +399,15 @@ internal class MirStorageFacts(
         for (clause in command.clauses) when (clause) {
             is ExecuteClause.StoreScore -> {
                 val result = if (command.body == MirInstruction.ConditionResult) conditionValue(command.clauses, facts) else null
-                next = next?.score(clause.score, result)
-                returned = returned?.score(clause.score, result)
+                val bounds = when {
+                    !trackIntegerBounds -> null
+                    clause.kind == StoreKind.SUCCESS -> if (result == null) 0L..1L else exact(if (result) 1 else 0)
+                    command.body is MirInstruction.DataGet && command.body.scale in setOf(null, "1") ->
+                        intBounds(command.body.target, facts)
+                    else -> null
+                }
+                next = next?.score(clause.score, result, bounds)
+                returned = returned?.score(clause.score, result, bounds)
             }
             is ExecuteClause.StoreNbt -> address(clause.location)?.let { target ->
                 if (isFrameRootMutation(target)) {
@@ -386,7 +420,10 @@ internal class MirStorageFacts(
                     is MirInstruction.ScoreGet, is MirInstruction.ConditionResult -> Present
                     else -> Unknown
                 }
-                val stored = if (clause.valueType == "int") intTag else scalar
+                val bounds = (command.body as? MirInstruction.ScoreGet)?.takeIf {
+                    clause.kind == StoreKind.RESULT && clause.scale == "1"
+                }?.let { facts.scoreBounds[it.target] }
+                val stored = if (clause.valueType == "int") intTag.copy(intBounds = bounds) else scalar
                 if (sourcePresence == Absent && clause.kind == StoreKind.RESULT) Unit
                 else {
                     val after = next?.write(target, stored)
@@ -512,7 +549,7 @@ internal class MirStorageFacts(
     private fun shape(tag: Tag<*>): Shape = when (tag) {
         is CompoundTag -> Shape(Present, compound = true, complete = true, fields = tag.value.mapValues { shape(it.value) })
         is ListTag -> scalar.copy(elements = tag.map(::shape))
-        is IntTag -> intTag
+        is IntTag -> if (trackIntegerBounds) intTag.copy(intBounds = exact(tag.value)) else intTag
         else -> scalar
     }
 
@@ -530,6 +567,10 @@ internal class MirStorageFacts(
         private val intTag = scalar.copy(int = true)
         private val openRecord = Shape(Present, compound = true)
         private val emptyRecord = openRecord.copy(complete = true)
+
+        private fun exact(value: Int) = value.toLong().let { it..it }
+        private fun union(a: LongRange?, b: LongRange?): LongRange? =
+            if (a == null || b == null) null else minOf(a.first, b.first)..maxOf(a.last, b.last)
 
         /** Join storage facts only for private helpers with a complete set of modeled call sites. */
         fun displayEntries(

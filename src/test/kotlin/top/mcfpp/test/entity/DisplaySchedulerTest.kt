@@ -105,7 +105,7 @@ class DisplaySchedulerTest {
         assertTrue(idleTick.startsWith("execute if data storage default:scheduler queued[0] run function "))
         val batch = functions.getValue("default:__scheduleru2fbatch")
         assertEquals(1, batch.count { it == "data remove storage default:scheduler active[0]" })
-        assertTrue(functions.values.flatten().any { it.startsWith("data modify storage default:scheduler active[0].remaining set compute") })
+        assertTrue(functions.values.flatten().any { it.startsWith("data modify storage default:scheduler active[0].state.remaining set compute") })
         assertFalse(batch.any { it.startsWith("data modify storage default:scheduler current set from") })
         val idle = ContextCommandExecutor(listOf("function default:__tick"), functions)
         assertEquals(listOf("function default:__tick", idleTick), idle.executed)

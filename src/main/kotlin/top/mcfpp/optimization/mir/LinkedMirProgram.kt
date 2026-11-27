@@ -269,11 +269,18 @@ internal class LinkedMirProgram private constructor(
             val changed = MirEntityFieldForwarding.run(this, writable, entityMethods)
             if (changed.isNotEmpty()) cleanScores(changed, privateScores)
         }
-        if (copies && TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.plainNbtText == true) {
+        if (copies) {
             val framed = MirFramePlanning.runtimeFrameEntries(functions)
-            val displays = writable.filter { id -> bodies[id]?.any { it.op is MirInstruction.Tellraw } == true }
-            for ((id, entry) in MirStorageFacts.displayEntries(this, privateHelpers, framed, displays))
-                MirCopyPropagationScores.forwardIntDisplays(this, id, entry, privateScores)
+            if (TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.plainNbtText == true) {
+                val displays = writable.filter { id -> bodies[id]?.any { it.op is MirInstruction.Tellraw } == true }
+                for ((id, entry) in MirStorageFacts.displayEntries(this, privateHelpers, framed, displays))
+                    MirCopyPropagationScores.forwardIntDisplays(this, id, entry, privateScores)
+            }
+            if (FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)) {
+                for (id in writable)
+                    MirCopyPropagationScores.forwardIntConditions(this, id, MirStorageFacts(bodies, id, id in framed), privateScores)
+                MirStorageIntRmw.run(this, writable, framed)
+            }
         }
     }
 

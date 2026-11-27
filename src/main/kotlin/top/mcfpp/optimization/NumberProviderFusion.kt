@@ -19,8 +19,9 @@ internal class NumberProviderFusion : FunctionPass {
         val optimizeCopies = context.config.enabled(PassIds.COPIES) && !Project.config.debugInfo
         val rewritten = if (optimizeCopies && ir.blocks.any { it.terminator is Terminator.Branch })
             NumberProviderConditionals(ir).run() else ir
-        val current = if (rewritten !== ir && context.config.enabled(PassIds.CONTROL))
+        val simplified = if (rewritten !== ir && context.config.enabled(PassIds.CONTROL))
             ControlFlowSimplification().run(rewritten, context) else rewritten
+        val current = if (optimizeCopies) IntegerProviderChains.run(simplified) else simplified
         val float = MCFPPBaseType.Float.typeId
         val arithmetic = setOf("+", "-", "*", "/", "%")
         val consumers = arithmetic + setOf("==", "!=", "<", "<=", ">", ">=")

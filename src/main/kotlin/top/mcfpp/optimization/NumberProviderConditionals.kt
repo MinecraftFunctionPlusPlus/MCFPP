@@ -4,6 +4,7 @@ import top.mcfpp.analysis.*
 import top.mcfpp.analysis.PrimitiveTypes.bool
 import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.int
+import top.mcfpp.optimization.IntegerProviderArithmetic.intRange
 import top.mcfpp.type.TypeId
 
 /** Symbolically execute a bounded region, keeping local snapshots separate on each path. */
@@ -289,32 +290,20 @@ internal class NumberProviderConditionals(private val ir: TypedIR) {
             // Native integers reject overflow. Prove bounds before replacing wrapping scoreboard arithmetic.
             val x = range(left, state)
             val y = range(right, state)
-            val bounds = when (op) {
-                "+" -> x.first + y.first..x.last + y.last
-                "-" -> x.first - y.last..x.last - y.first
-                "*" -> listOf(x.first * y.first, x.first * y.last, x.last * y.first, x.last * y.last)
-                    .let { it.min()..it.max() }
-                "/", "%" -> {
-                    if (possible(right, y, 0, state) || op == "/" &&
-                        possible(left, x, Int.MIN_VALUE.toLong(), state) && possible(right, y, -1, state)) reject()
-                    intRange
-                }
-                else -> reject()
-            }
-            if (bounds.first !in intRange || bounds.last !in intRange) {
+            val bounds = IntegerProviderArithmetic.bounds(op, x, y, excluded(left, state), excluded(right, state))
+            if (bounds == null) {
                 if (op != "-" || x != 0L..0L) reject()
                 return Expression(operation("conditional", listOf(check(int, "==", b, literal(Int.MIN_VALUE)),
                     literal(Int.MIN_VALUE), operation("-", listOf(a, b)))), int)
             }
-            val native = when (op) { "/" -> "floor_div"; "%" -> "floor_mod"; else -> op }
-            return Expression(operation(native, listOf(a, b)), type, bounds)
+            return Expression(operation(IntegerProviderArithmetic.nativeName(op), listOf(a, b)), type, bounds)
         }
 
         private fun range(value: Expression, state: State) =
             (value.node as? ProviderNode.Input)?.let { state.bounds[it.index] } ?: value.range ?: intRange
 
-        private fun possible(value: Expression, range: LongRange, number: Long, state: State) =
-            number in range && number !in (value.node as? ProviderNode.Input)?.let { state.excluded[it.index] }.orEmpty()
+        private fun excluded(value: Expression, state: State) =
+            (value.node as? ProviderNode.Input)?.let { state.excluded[it.index] }.orEmpty()
 
         private fun narrow(node: ProviderNode, truth: Boolean, state: State) {
             val operation = node as? ProviderNode.Operation ?: return
@@ -362,8 +351,7 @@ internal class NumberProviderConditionals(private val ir: TypedIR) {
     private companion object {
         val scalarTypes = setOf(int, float, bool)
         val numericTypes = setOf(int, float)
-        val arithmetic = setOf("+", "-", "*", "/", "%")
+        val arithmetic = IntegerProviderArithmetic.operations
         val comparisons = setOf("<", "<=", ">", ">=", "==", "!=")
-        val intRange = Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
     }
 }

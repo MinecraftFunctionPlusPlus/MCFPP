@@ -68,13 +68,14 @@ internal class SchedulerRuntime {
                 StorageAccess.bindIncomingParameter(frame)
                 listOf(frame)
             } else emptyList()
-            if (repeating && directReturn) LambdaLowering.invokeBooleanInto(runtimeCallback, args, task().memberIndex("keep"))
+            val keepPath = taskState().memberIndex("keep")
+            if (repeating && directReturn) LambdaLowering.invokeBooleanInto(runtimeCallback, args, keepPath)
             else {
                 val result = LambdaLowering.invoke(runtimeCallback, args)
-                if (repeating && result is BaseBool) StorageAccess.encodeTo(task().memberIndex("keep"), result)
+                if (repeating && result is BaseBool) StorageAccess.encodeTo(keepPath, result)
             }
             if (nativeUpdates && repeating) {
-                val keep = "predicate ${intCheck(taskNumber("keep"), 1)}"
+                val keep = "data storage $runtimeStorage $activeHead.state{keep:1b}"
                 if (known != 1L) Function.addCommand("execute if $keep run ${resetDelay()}")
                 Function.addCommand(Command("execute if $keep run").build(Commands.function(requireNotNull(repeatTask))))
             }
@@ -90,7 +91,8 @@ internal class SchedulerRuntime {
         process!!.child.add(entry)
         entry.parent.add(process!!)
 
-        val record = CompoundTag("code" to code)
+        val state = CompoundTag("code" to code)
+        val record = if (nativeUpdates) CompoundTag().apply { put("state", state) } else state
         if (repeating || !nativeUpdates) record.put("frame", IntTag(0))
         if (!nativeUpdates) {
             record.put("keep", ByteTag(0))
@@ -99,7 +101,7 @@ internal class SchedulerRuntime {
         val needsInterval = !nativeUpdates || (repeating && known != 1L)
         if (known != null) {
             if (needsInterval) record.put("interval", IntTag(known.toInt()))
-            record.put("remaining", IntTag(known.toInt()))
+            state.put("remaining", IntTag(known.toInt()))
         }
         fun enqueueRecord() {
             if (known != null && !needsPayload) {
@@ -110,7 +112,8 @@ internal class SchedulerRuntime {
             Function.addCommand(Commands.dataSetValue(slot, record))
             if (known == null) {
                 if (needsInterval) StorageAccess.encodeTo(slot.memberIndex("interval"), interval)
-                StorageAccess.encodeTo(slot.memberIndex("remaining"), interval)
+                val stateSlot = if (nativeUpdates) slot.memberIndex("state") else slot
+                StorageAccess.encodeTo(stateSlot.memberIndex("remaining"), interval)
             }
             if (needsPayload) StorageAccess.encodeTo(slot.memberIndex("callback"), callable)
             Function.addCommand(Command("data modify storage $runtimeStorage queued append from").build(slot.toCommandPart()))
@@ -136,13 +139,17 @@ internal class SchedulerRuntime {
 
     private fun taskNumber(field: String) = FloatProviders.storageProvider(runtimeStorage, "$taskPath.$field")
 
+    private fun taskState() = if (nativeUpdates) task().memberIndex("state") else task()
+
+    // A compound matcher attaches to a named field. Keep the index on the frozen queue head.
+    private val statePath get() = if (nativeUpdates) "$activeHead.state" else "current"
+
     private fun intCheck(provider: String, number: Int) =
         "{type:\"minecraft:int_value_check\",value:$provider,test:$number}"
 
-    private fun dispatchTest(code: Int) = if (nativeUpdates) "predicate ${intCheck(taskNumber("code"), code)}"
-        else "data storage $runtimeStorage current{code:$code}"
+    private fun dispatchTest(code: Int) = "data storage $runtimeStorage $statePath{code:$code}"
 
-    private fun resetDelay() = "data modify storage $runtimeStorage $taskPath.remaining set from storage $runtimeStorage $taskPath.interval"
+    private fun resetDelay() = "data modify storage $runtimeStorage $statePath.remaining set from storage $runtimeStorage $taskPath.interval"
 
     private fun pendingTasks() = "data storage $runtimeStorage queued[0]"
 
@@ -203,7 +210,7 @@ internal class SchedulerRuntime {
             if (nativeUpdates) {
                 emitNativeFrameAdvance()
                 // A queued task has no repeat flag. Only completed repeating callbacks can set it.
-                Function.addCommand("data remove storage $runtimeStorage $taskPath.keep")
+                Function.addCommand("data remove storage $runtimeStorage $statePath.keep")
             } else {
                 val frame = MCInt()
                 Function.addCommand("execute store result score ${frame.name} ${frame.sbObject} run data get storage $runtimeStorage current.frame")
@@ -268,10 +275,10 @@ internal class SchedulerRuntime {
 
     private fun emitNativeCountdown(dispatch: Function) {
         // New and repeated tasks enter the queue with a positive remaining delay.
-        val remaining = taskNumber("remaining")
-        Function.addCommand("execute if predicate ${intCheck(remaining, 1)} run return run function ${dispatch.namespaceID}")
+        val remaining = FloatProviders.storageProvider(runtimeStorage, "$statePath.remaining")
+        Function.addCommand("execute if data storage $runtimeStorage $statePath{remaining:1} run return run function ${dispatch.namespaceID}")
         val decrement = FloatProviders.arithmeticProvider(remaining, "1", "-")
-        Function.addCommand("data modify storage $runtimeStorage $taskPath.remaining set compute default integer $decrement")
+        Function.addCommand("data modify storage $runtimeStorage $statePath.remaining set compute default integer $decrement")
         Function.addCommand("data modify storage $runtimeStorage queued append from storage $runtimeStorage $taskPath")
     }
 
