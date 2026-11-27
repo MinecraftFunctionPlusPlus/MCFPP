@@ -27,6 +27,9 @@ import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 
 class DisplaySchedulerTest {
+    private val identityTransform = "{translation:[0f,0f,0f],scale:[1f,1f,1f],left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}"
+    private val displayDefaults get() = mapOf("transformation" to Tag.toNBT(identityTransform))
+
     @Test fun schedulerFramesStayWhenTheCallbackCanObserveThem() = fixture("""
         func main() {
             tick { frame ->
@@ -63,7 +66,7 @@ class DisplaySchedulerTest {
         """.trimIndent(), version) { functions ->
             val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main"), functions,
                 entities = listOf(ContextEntity("display", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
-                    rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-1"))),
+                    rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-1"), nbt = displayDefaults)),
                 macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") })
             assertEquals(FloatTag(0.5f), machine.readEntity("display", "transformation.translation[1]"))
             assertEquals(FloatTag(-6.25f), machine.readEntity("display", "transformation.translation[2]"))
@@ -151,10 +154,11 @@ class DisplaySchedulerTest {
         })
         val displays = ids.mapIndexed { index, id -> ContextEntity("display$index", "minecraft:item_display",
             position = ContextPosition(0.0, 0.0, 0.0), rotation = ContextRotation(0.0, 0.0),
-            dimension = if (index == 1) "minecraft:the_nether" else "minecraft:overworld", uuid = java.util.UUID.fromString(id)) }
+            dimension = if (index == 1) "minecraft:the_nether" else "minecraft:overworld", uuid = java.util.UUID.fromString(id),
+            nbt = displayDefaults) }
         val macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") }
         for (carrierChunkReady in listOf(true, false)) {
-            val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
+            val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main"), functions,
                 entities = displays, macros = macros, commandBudget = 100_000,
                 chunkLoaded = { dimension, x, z -> carrierChunkReady || dimension != "minecraft:overworld" || x != 0 || z != 0 })
             assertEquals(if (carrierChunkReady) 1 else 0, machine.executed.count { it.startsWith("summon minecraft:item ") })
@@ -185,7 +189,7 @@ class DisplaySchedulerTest {
             update(entityByUUID<Marker>(UUID("00000000-0000-0000-0000-000000000002")))
         }
     """.trimIndent(), "26.3", UuidOriginMode.EPHEMERAL) { functions ->
-        val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
+        val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main"), functions,
             entities = listOf(ContextEntity("display", "minecraft:block_display", position = ContextPosition(0.0, 0.0, 0.0),
                 rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID(0, 1),
                 nbt = mapOf("data" to top.mcfpp.nbt.tags.Tag.toNBT("""{mcfpp:{"default.test:Marker":{count:7}}}""")))),
@@ -206,7 +210,7 @@ class DisplaySchedulerTest {
     """.trimIndent(), "1.21.8") { functions ->
         val machine = ContextCommandExecutor(listOf("function default.test:main"), functions,
             entities = listOf(ContextEntity("display", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
-                rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-1"))),
+                rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-1"), nbt = displayDefaults)),
             macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
             commandBudget = 100_000)
         assertEquals(FloatTag(-2.25f), machine.readEntity("display", "transformation.translation[1]"))
@@ -228,7 +232,7 @@ class DisplaySchedulerTest {
         val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main") +
             List(3) { "function default:__tick" }, functions,
             entities = (1..2).map { id -> ContextEntity("display$id", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
-                rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-$id")) },
+                rotation = ContextRotation(0.0, 0.0), uuid = java.util.UUID.fromString("0-0-0-0-$id"), nbt = displayDefaults) },
             macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
             commandBudget = 100_000)
         for (id in 1..2) assertEquals(FloatTag(1f), machine.readEntity("display$id", "transformation.translation[1]"))
@@ -243,6 +247,8 @@ class DisplaySchedulerTest {
             })
             val commands = mutableListOf("function default:load", "function default.test:main")
             val displaySelector = if (version == "26.3") "@e[type=minecraft:item_display,limit=1]" else "0-0-0-0-1"
+            // The legacy test interpreter does not populate the display's built-in NBT on summon.
+            if (version != "26.3") commands += "data modify entity $displaySelector transformation set value $identityTransform"
             repeat(51) { frame ->
                 commands += "function default:__tick"
                 commands += "data modify storage fixture:animation height_$frame set from entity $displaySelector transformation.translation[1]"
@@ -346,7 +352,11 @@ class DisplaySchedulerTest {
             position = ContextPosition(0.0, 0.0, 0.0), rotation = ContextRotation(0.0, 0.0),
             uuid = java.util.UUID.fromString("0-0-0-0-$id"), nbt = nbt)
         val transformation = Tag.toNBT("{translation:[1f,4f,3f],scale:[2f,2f,2f],left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}")
-        val machine = ContextCommandExecutor(listOf("function default.test:main"), functions, entities = listOf(
+        assertFalse(functions.values.flatten().any { "unless data entity @s transformation" in it })
+        val viewReads = functions.values.flatMap { body -> body.zipWithNext().filter { "set from entity @s view_range" in it.second } }
+        assertTrue(viewReads.isNotEmpty())
+        for ((seed, read) in viewReads) assertEquals(read.substringBefore(" set from") + " set value 1.0f", seed)
+        val machine = ContextCommandExecutor(listOf("function default:load", "function default.test:main"), functions, entities = listOf(
             entity(1, "minecraft:item_display", mapOf("transformation" to transformation)), entity(2, "minecraft:text_display"),
             entity(3, "minecraft:block_display")), macros = Project.macroFunction.toMap())
         assertEquals(listOf("correct-type", "checked-runtime-type", "missing-type"), machine.messages)

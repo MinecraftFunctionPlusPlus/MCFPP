@@ -5,6 +5,7 @@ import top.mcfpp.ProjectConfig
 import top.mcfpp.command.CommentLevel
 import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.MCFloat
+import top.mcfpp.core.lang.context.ContextRuntime
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.lib.SbObject
 import top.mcfpp.model.function.Function
@@ -26,6 +27,10 @@ internal object RuntimeInitialization {
         val linked = try { DatapackLinker.runtimeCommands() } finally { ticks.add(index, systemTick) }
         if ("mcfpp_gc" in linked || SbObject.MCFPP_POINTER_COUNTER.name in linked)
             return "$linked\n${systemTick.cmdStr}"
+        if (!config.behavior.stackLeakCheck) {
+            ticks.removeAt(index)
+            return linked
+        }
 
         // Leave the legacy function ID available to packs that still schedule GC.
         val scope = GlobalScope.stdNamespaces.getValue("mcfpp").scope
@@ -50,6 +55,11 @@ internal object RuntimeInitialization {
      * 因此调用方在这些命令之后追加已编译的初始化函数体。
      */
     fun emit(config: ProjectConfig, scoreboards: Collection<SbObject>, runtimeCommands: String) {
+        for (list in listOf("frames", "operations")) {
+            val path = "storage ${ContextRuntime.STORAGE} $list"
+            if ("data modify $path prepend" in runtimeCommands)
+                Function.addCommand("data modify $path set value []")
+        }
         // 目标名按完整 token 匹配，避免把名称包含关系误判为运行时依赖。
         for (scoreboard in scoreboards.filter {
             Regex("(?<![a-zA-Z0-9_.-])" + Regex.escape(it.name) + "(?![a-zA-Z0-9_.-])")

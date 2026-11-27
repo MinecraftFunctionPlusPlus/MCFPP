@@ -25,8 +25,13 @@ internal class CompilerPlanStrings(private val out: CompilerPlanEmitter) {
     private val runtime = RuntimeStringConcatenation(out.slot("addresses"),
         { hint -> out.bindings.session.reserveCompilerName("string_$hint", "backend") }, out.bindings.target,
         out::score, out::emit)
-    fun add(operation: PlanOperation.Binary) = runtime.add(
-        { out.values.copyTo(it, operation.left) }, { out.values.copyTo(it, operation.right) }, out.values.slot(operation.result))
+    fun add(operation: PlanOperation.Binary) {
+        runtime.add(
+            { out.values.copyTo(it, operation.left, preserveDefault = true) },
+            { out.values.copyTo(it, operation.right, preserveDefault = true) },
+            out.values.slot(operation.result),
+        )
+    }
 }
 
 /** Shared escaping engine for source macros and native string members. */
@@ -79,8 +84,6 @@ internal class RuntimeStringConcatenation(
         )
         copyLeft("$state.srcL")
         copyRight("$state.srcR")
-        emit("execute unless data $state.srcL run data modify $state.srcL set value $quote$quote")
-        emit("execute unless data $state.srcR run data modify $state.srcR set value $quote$quote")
 
         val counter = score("counter")
         val lenL = score("lenL")

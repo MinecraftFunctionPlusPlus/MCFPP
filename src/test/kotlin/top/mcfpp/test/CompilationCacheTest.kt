@@ -16,6 +16,26 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class CompilationCacheTest {
+    @Test fun stackLeakCheckPrecedenceAndCacheIdentity() = project { project, _ ->
+        val original = Files.readString(project.file)
+        fun read(vararg cli: String) = CompilationSession.runIsolated {
+            val options = parseCompilerArgs(arrayOf(project.file.toString(), *cli))
+            assertTrue(options.parseResult.errors().isEmpty())
+            readProjectConfig(options).behavior.stackLeakCheck
+        }
+        assertFalse(read())
+        Files.writeString(project.file, "$original\n[behavior]\nstackLeakCheck = true\n")
+        assertTrue(read())
+        assertFalse(read("--no-stack-leak-check"))
+        Files.writeString(project.file, "args = [\"--no-stack-leak-check\"]\n$original\n[behavior]\nstackLeakCheck = true\n")
+        assertFalse(read())
+        assertTrue(read("--stack-leak-check"))
+
+        val input = CompilationCache.create(project, "build", CompilerFlags(), "compiler-a")!!.inputFingerprint()
+        val enabled = CompilerFlags().apply { stackLeakCheck = true }
+        assertNotEquals(input, CompilationCache.create(project, "build", enabled, "compiler-a")!!.inputFingerprint())
+    }
+
     @Test fun uuidOriginPrecedenceAndParsing() = project { project, _ ->
         val original = Files.readString(project.file)
         fun read(vararg cli: String) = CompilationSession.runIsolated {

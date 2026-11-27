@@ -414,17 +414,19 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
         }
         copyTo(slot(result), value)
     }
-    fun copyTo(destination: String, value: PlanTemp) {
+    fun copyTo(destination: String, value: PlanTemp, preserveDefault: Boolean = false) {
         if (borrowed(value) != null) out.fail("Scoped context values cannot be serialized into runtime storage")
         if (compilerOnly(value)) {
             if (isNull(requireClosed(value))) {
-                out.emit("data remove $destination")
+                if (!preserveDefault) out.emit("data remove $destination")
                 return
             }
             out.fail("Compiler-only constant has no runtime storage representation")
         }
         if (destination != slot(value)) {
-            if (known(value)?.let(::isNull) == true) out.emit("data remove $destination")
+            if (known(value)?.let(::isNull) == true) {
+                if (!preserveDefault) out.emit("data remove $destination")
+            } else if (preserveDefault) out.emit("data modify $destination set from ${slot(value)}")
             else {
                 // Replacing a list element must preserve its index; removing it first shifts its siblings.
                 val source = slot(value)

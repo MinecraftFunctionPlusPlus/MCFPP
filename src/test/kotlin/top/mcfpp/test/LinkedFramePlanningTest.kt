@@ -14,6 +14,72 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LinkedFramePlanningTest {
+    @Test fun foldsSeededIrRecordsAndKeepsSubfieldsWhenTheirParentIsRead() {
+        val frame = "storage mcfpp:system stack_frame"
+        val ir = "$frame[0].\$ir"
+        val writes = listOf("data modify $frame prepend value {\"\$ir\":{}}",
+            "data modify $ir.dead set value [2,9]", "data modify $ir.record set value {values:[2,9]}",
+            "data modify $frame[0].payload set from $ir.record")
+        fun rewrite(tail: List<String>): List<String> {
+            val id = "demo:entry"
+            val program = LinkedMirProgram.fromBodies(mapOf(id to (writes + tail).map(MirCodec::parse)))
+            program.replace(id, MirRecordFolding.fold(program.bodies.getValue(id), program.analysis))
+            MirRecordFolding.removeDeadIrFields(program, program.ids)
+            return program.bodies.getValue(id).map(MirCodec::render)
+        }
+        val payload = "data modify $frame[0].payload set value {\"values\":[2,9]}"
+        assertEquals(listOf("data modify $frame prepend value {}", payload), rewrite(emptyList()))
+        val observe = "data get $ir"
+        assertEquals(writes.dropLast(1) + payload + observe, rewrite(listOf(observe)))
+    }
+
+    @Test fun tailReturnsStripThroughPlainCallsAndKeepObservedResults() {
+        val functions = mapOf(
+            "demo:main" to "return run function demo:block",
+            "demo:block" to "execute if score guard example matches 1 run return 3\nsay still reached\nreturn run function demo:leaf",
+            "demo:leaf" to "say leaf\nreturn 0",
+            "demo:condition" to "return 1",
+            "demo:stored" to "return 7",
+            "demo:tagged" to "return 5",
+            "demo:scheduled" to "return 8",
+            "demo:observer" to "execute if function demo:condition run say yes\n" +
+                "execute store result score kept example run function demo:stored\nschedule function demo:scheduled 1t",
+        )
+        val resources = functions.mapKeys { LinkedMirProgram.functionPath(it.key) }.mapValues { it.value.encodeToByteArray() } +
+            ("demo/tags/function/check.json" to """{"values":["demo:tagged"]}""".encodeToByteArray())
+        val program = LinkedMirProgram.fromBytes(resources)
+        MirUnusedReturns(program).strip(program.ids)
+        fun body(id: String) = program.bodies.getValue("demo:$id").map(MirCodec::render)
+        assertEquals(listOf("function demo:block"), body("main"))
+        assertEquals(listOf("execute if score guard example matches 1 run return 3", "say still reached", "function demo:leaf"), body("block"))
+        assertEquals(listOf("say leaf"), body("leaf"))
+        assertEquals(listOf("return 1"), body("condition"))
+        assertEquals(listOf("return 7"), body("stored"))
+        assertEquals(listOf("return 5"), body("tagged"))
+        assertEquals(listOf("return 8"), body("scheduled"))
+    }
+
+    @Test fun listElementFactsJoinAcrossPrivateCallers() {
+        val slot = "storage mcfpp:system stack_frame[0].payload"
+        val push = "data modify storage mcfpp:system stack_frame prepend value {}"
+        fun forwards(other: String): Boolean {
+            val program = LinkedMirProgram.fromBodies(mapOf(
+                "demo:main" to listOf(push, "data modify $slot set value {values:[2,9]}", "function demo:pass"),
+                "demo:other" to listOf(push, "data modify $slot set value {values:$other}", "function demo:pass"),
+                "demo:pass" to listOf("return run function demo:show"),
+                "demo:show" to listOf("execute store result score temp_1 mcfpp_default run data get $slot.values[1] 1",
+                    """tellraw @a {"type":"score","score":{"name":"temp_1","objective":"mcfpp_default"}}"""),
+            ).mapValues { (_, body) -> body.map(MirCodec::parse) })
+            val id = "demo:show"
+            val facts = MirStorageFacts.displayEntries(program, setOf("demo:pass", id), emptySet(), listOf(id)).getValue(id)
+            MirCopyPropagationScores.forwardIntDisplays(program, id, facts, emptySet())
+            return program.bodies.getValue(id).singleOrNull()?.let { "\"plain\":true" in MirCodec.render(it) } == true
+        }
+        assertTrue(forwards("[5,8]"))
+        assertFalse(forwards("[5]"))
+        assertFalse(forwards("[5f,8f]"))
+    }
+
     @Test fun stripsOnlyTheOuterFrameAroundNestedMacroCalls() {
         val push = "data modify storage mcfpp:system stack_frame prepend value {}"
         val pop = "data remove storage mcfpp:system stack_frame[0]"
@@ -389,7 +455,9 @@ class LinkedFramePlanningTest {
         val factory = "demo/function/factory.mcfunction"
         val resources = mapOf(
             main to """
-                data modify storage mcfpp:system stack_frame prepend value {input:7,output:{nested:{value:8}}}
+                data modify storage mcfpp:system stack_frame prepend value {output:{nested:{}}}
+                data modify storage mcfpp:system stack_frame[0].input set from storage demo:arguments input
+                data modify storage mcfpp:system stack_frame[0].output.nested.value set from storage demo:arguments alternate
                 data modify storage mcfpp:system stack_frame prepend value {label:"run"}
                 data modify storage mcfpp:system stack_frame[0].source set from storage mcfpp:system stack_frame[1].$input
                 function demo:factory

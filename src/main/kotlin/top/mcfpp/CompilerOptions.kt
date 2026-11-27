@@ -24,6 +24,10 @@ open class CompilerFlags {
         description = ["UUID origin carrier: global, global-checked, or ephemeral (default: global)."])
     var uuidOrigin: UuidOriginMode? = null
 
+    @CommandLine.Option(names = ["--stack-leak-check"], negatable = true,
+        description = ["Check for leaked stack frames each tick (default: disabled)."])
+    var stackLeakCheck: Boolean? = null
+
     /** Enable compiler debugging. */
     @CommandLine.Option(names = ["-debug"], description = ["Enable compiler debugging."])
     var debug: Boolean? = null

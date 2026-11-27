@@ -187,8 +187,10 @@ internal object MirCopyPropagationStorage {
 
                 val prevWrite = previous?.op as? MirInstruction.DataModify
                 val slot = prevWrite?.target?.frameSlot()
-                val forwarded = if (prevWrite != null && slot != null && currentWrite != null && fieldCount(slot) == 2)
-                    forwardStorageWrite(prevWrite, currentWrite, slot, nativeProviders) else null
+                val writtenField = slot?.tail?.firstField()
+                val forwarded = if (prevWrite != null && slot != null && currentWrite != null && writtenField != null &&
+                    analysis.hasOnlyFrameReferences(writtenField, prevWrite, currentWrite))
+                    forwardStorageWrite(prevWrite, currentWrite, slot.address(), nativeProviders) else null
                 if (forwarded != null) {
                     val removed = removeAt(last)
                     add(merge(statement.copy(op = forwarded), removed))
@@ -356,35 +358,117 @@ internal object MirCopyPropagationStorage {
     private fun forwardStorageWrite(
         previous: MirInstruction.DataModify,
         next: MirInstruction.DataModify,
-        slot: MirLocation.FrameSlot,
+        slot: MirLocation.Nbt,
         nativeProviders: Boolean,
+        preceding: MirInstruction.DataModify? = null,
     ): MirInstruction.DataModify? {
-        if (!fixedStorage(next.target)) return null
+        val target = next.target.nbtAddress() ?: return null
+        if (!fixedPath(target.path) || target.target !is MirLocation.NbtTarget.Storage &&
+            target.target != MirLocation.NbtTarget.Entity("@s")) return null
         val literal = previous.mode == DataModifyMode.SET && previous.source is DataSource.Value
         val computed = previous.mode == DataModifyMode.SET && previous.source is DataSource.Compute
         if (!literal && !computed) return null
         val nextSource = next.source as? DataSource.From
-        if (next.mode == DataModifyMode.SET && nextSource?.location?.nbtAddress() == slot.address())
-            return previous.copy(target = next.target)
+        if (next.mode == DataModifyMode.SET && nextSource?.location?.nbtAddress() == slot &&
+            (fixedStorage(next.target) || literal || (previous.source as? DataSource.Compute)?.let {
+                MirJsonInspectors.isContextFreeProvider(it.expr)
+            } == true)) return previous.copy(target = next.target)
         if (literal && next.mode in setOf(DataModifyMode.MERGE, DataModifyMode.APPEND, DataModifyMode.PREPEND) &&
-            nextSource?.location?.nbtAddress() == slot.address()) {
+            nextSource?.location?.nbtAddress() == slot) {
             return next.copy(source = previous.source)
         }
         val left = previous.source as? DataSource.Compute
         val right = next.source as? DataSource.Compute
         if (left?.valueType == "float" && right?.valueType == "float" && next.mode == DataModifyMode.SET) {
-            val producer = MirJsonInspectors.parse(left.expr)
+            val producer = MirJsonInspectors.parse(left.expr) ?: return null
             val expression = MirJsonInspectors.parse(right.expr)
-            val oldProvider = providerStorage(SYSTEM_STORAGE, slot.address().path.renderOperand())
-            val newProviderAllowed = isIntConversion(producer) || nativeProviders && positiveFloatScale(expression, oldProvider) &&
-                MirJsonInspectors.isContextFreeProvider(producer)
+            val storage = slot.target as? MirLocation.NbtTarget.Storage ?: return null
+            val oldProvider = providerStorage(storage.storage, slot.path.renderOperand())
+            val priorAddress = preceding?.target?.nbtAddress()
+            val priorStorage = priorAddress?.target as? MirLocation.NbtTarget.Storage
+            val prior = (preceding?.source as? DataSource.Compute)?.takeIf {
+                preceding.mode == DataModifyMode.SET && it.valueType == "float" && priorStorage != null &&
+                    fixedPath(priorAddress.path) && MirJsonInspectors.isContextFreeProvider(it.expr)
+            }
+            val known = prior?.let {
+                providerStorage(priorStorage!!.storage, priorAddress!!.path.renderOperand()) to MirJsonInspectors.parse(it.expr)
+            }
+            val newProviderAllowed = MirJsonInspectors.isContextFreeProvider(producer) &&
+                (isIntConversion(producer) || nativeProviders &&
+                    (MirFloatProviderBounds.isFinite(producer, known) || previous.target.frameSlot() != null &&
+                        positiveFloatScale(expression, oldProvider)))
             if (newProviderAllowed) {
-                val updated = replaceProvider(expression, oldProvider,
-                    producer ?: return null) ?: return null
+                val updated = fuseProvider(expression, oldProvider, producer) ?: return null
                 return next.copy(source = DataSource.Compute("float", MirJsonInspectors.renderProvider(updated)))
             }
         }
         return null
+    }
+
+    /** Consume the local transports exposed by inlining, including writes under a single executor. */
+    fun forwardInlinedWrites(program: LinkedMirProgram, writable: Set<String>, staticFrames: Set<String>) {
+        val analysis = program.analysis
+        val staticStorage = MirLocation.NbtTarget.Storage("mcfpp:frames")
+        val reads = mutableMapOf<String, Int>()
+        var broadRead = false
+        var broadFrameRead = false
+        val frameStorage = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
+        val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
+        val effects = analysis.instructionEffects.values.asSequence().flatten() + analysis.resourceEffects.asSequence()
+        for (effect in effects) for (location in effect.nbtReads) {
+            val address = location.nbtAddress() ?: continue
+            if (address.target == frameStorage && location in effect.nbtValueReads && address.path.overlaps(frameRoot) &&
+                location.frameSlot()?.tail?.firstField() == null) broadFrameRead = true
+            if (address.target != staticStorage) continue
+            val field = address.path.firstField()
+            if (field == null) broadRead = true
+            else if (field in staticFrames) {
+                val returnPath = NbtPath(segments = listOf(NbtSegment.Field(field), NbtSegment.Field("return")))
+                if (address.path.overlaps(returnPath)) reads.merge(field, 1, Int::plus)
+            }
+        }
+
+        for (id in writable.intersect(program.ids)) program.replace(id, buildList {
+            for (statement in program.bodies.getValue(id)) {
+                val index = previousExecutable()
+                val previous = getOrNull(index)?.op as? MirInstruction.DataModify
+                val source = previous?.target?.nbtAddress()
+                val execute = statement.op as? MirInstruction.Execute
+                val executor = (execute?.clauses?.singleOrNull() as? ExecuteClause.As)?.target
+                val inner = if (executor != null && (executor == "@s" || MirCopyPropagationFloat.isUuid(executor)))
+                    execute.body as? MirInstruction.DataModify else null
+                val next = inner ?: statement.op as? MirInstruction.DataModify
+                val slot = previous?.target?.frameSlot()
+                val staticPath = source?.takeIf { it.target == staticStorage }?.path?.fixedFieldChain()
+                val usable = if (slot != null) {
+                    val field = slot.tail.fixedFieldChain()?.singleOrNull()
+                    !broadFrameRead && slot.frame == 0 && field != null && next != null &&
+                        analysis.hasOnlyFrameReferences(field, previous, statement.op)
+                } else !broadRead && staticPath?.size == 2 && staticPath.last() == "return" &&
+                    reads[staticPath.first()] == 1 && freshStaticFrame(this, index, source)
+                val replacement = if (usable && previous != null && source != null && next != null &&
+                    (inner == null || inner.target.nbtAddress()?.target == MirLocation.NbtTarget.Entity("@s"))) {
+                    val preceding = getOrNull(previousExecutable(index))?.op as? MirInstruction.DataModify
+                    forwardStorageWrite(previous, next, source, nativeProviders = true, preceding)
+                } else null
+                if (replacement == null) add(statement)
+                else add(merge(statement.copy(op = if (inner == null) replacement else execute!!.copy(body = replacement)),
+                    removeAt(index)))
+            }
+        })
+    }
+
+    private fun freshStaticFrame(body: List<MirStatement>, producer: Int, slot: MirLocation.Nbt): Boolean {
+        val frame = slot.path.copy(segments = slot.path.segments.dropLast(1))
+        for (i in producer - 1 downTo 0) {
+            if (!body[i].isExecutable()) continue
+            val write = body[i].op as? MirInstruction.DataModify ?: return false
+            val target = write.target.nbtAddress() ?: return false
+            if (write.mode != DataModifyMode.SET || target.target != slot.target || !frame.isPrefixOf(target.path) ||
+                target.path.overlaps(slot.path) && target.path != frame) return false
+            if (target.path == frame) return write.source == DataSource.Value("{}")
+        }
+        return false
     }
 
     fun forwardFrameReturns(functions: Map<String, List<MirStatement>>, macros: Collection<String>): Map<String, List<MirStatement>> {
@@ -510,11 +594,37 @@ internal object MirCopyPropagationStorage {
         MirJsonInspectors.isContextFreeProvider(node["input"])
 
     private fun positiveFloatScale(node: Any?, input: Any?): Boolean {
-        if (node !is Map<*, *> || (node["type"] != "minecraft:mul" && node["type"] != "mul")) return false
+        if (node !is Map<*, *> || node["type"] !in setOf("minecraft:mul", "mul")) return false
         val operands = node["inputs"] as? List<*> ?: return false
         if (operands.size != 2 || input !in operands) return false
         val scale = operands.singleOrNull { it is Number } as? Number ?: return false
         return scale.toFloat().isFinite() && scale.toFloat() > 0f
+    }
+
+    private fun fuseProvider(expression: Any?, reference: Any?, producer: Any): Any? {
+        if (reference == null) return null
+        var occurrences = 0
+        fun measure(node: Any?, depth: Int, expand: Boolean): Int {
+            if (depth > 24) return 97
+            if (expand && node == reference) {
+                occurrences++
+                return measure(producer, depth, false)
+            }
+            val children = when (node) {
+                is Map<*, *> -> node.values
+                is List<*> -> node
+                else -> return if (node is Number) 1 else 0
+            }
+            var count = if (node is Map<*, *> && "type" in node) 1 else 0
+            for (child in children) {
+                count += measure(child, depth + 1, expand)
+                if (count > 96) break
+            }
+            return count
+        }
+        if (measure(expression, 0, true) > 96 || occurrences == 0 ||
+            occurrences > 1 && measure(producer, 0, false) > 4) return null
+        return replaceProvider(expression, reference, producer)
     }
 
     private fun merge(replacement: MirStatement, vararg removed: MirStatement) = replacement.withMetadataFrom(*removed)

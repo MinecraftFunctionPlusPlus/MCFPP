@@ -6,12 +6,10 @@ import com.alibaba.fastjson2.JSON
 /** Forward one-use score values and materialized boolean conditions. */
 internal object MirCopyPropagationScores {
     fun forwardIntDisplays(
-        program: LinkedMirProgram, id: String, hasFrame: Boolean, privateScores: Set<MirLocation.Score>,
+        program: LinkedMirProgram, id: String, facts: MirStorageFacts, privateScores: Set<MirLocation.Score>,
     ) {
         val body = program.bodies[id] ?: return
-        if (body.none { it.op is MirInstruction.Tellraw }) return
         val analysis = program.analysis
-        val facts = MirStorageFacts(program.bodies, id, hasFrame)
         val output = mutableListOf<MirStatement>()
         for (statement in body) {
             val display = statement.op as? MirInstruction.Tellraw

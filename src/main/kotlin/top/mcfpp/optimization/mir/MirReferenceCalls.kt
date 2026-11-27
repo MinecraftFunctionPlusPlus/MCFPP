@@ -6,7 +6,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPReferenceType
 
-/** Inlines a void reference specialization once its actual body no longer needs its argument frame. */
+/** Inline frame independent bodies at call sites that discard their command result. */
 internal object MirReferenceCalls {
     fun inlineStraightLineCalls(
         program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>, returns: MirUnusedReturns,
@@ -15,7 +15,7 @@ internal object MirReferenceCalls {
         val groups = graphComponents(program.ids) { id ->
             analysis.instructionEffects.getValue(id).flatMap { it.calledTargets }
         }
-        val candidates = privateHelpers.filterTo(hashSetOf(), returns::ignoresAllResults)
+        val candidates = writable.filterTo(hashSetOf(), returns::ignoresAllResults)
         val inlinable = mutableMapOf<String, List<MirStatement>>()
         for (group in groups) for (id in group) {
             if (id !in writable) continue
@@ -29,7 +29,8 @@ internal object MirReferenceCalls {
             program.replace(id, rewritten)
             if (id !in candidates || group.size != 1 || id in analysis.directCallers(id)) continue
             val code = rewritten.filter(MirStatement::isExecutable)
-            if (code.isEmpty() || code.size > 8 || code.size > 2 && !analysis.exactlyCalls(id, 1)) continue
+            val largerPrivateHelper = id in privateHelpers && code.size <= 8 && analysis.exactlyCalls(id, 1)
+            if (code.isEmpty() || code.size > 3 && !largerPrivateHelper) continue
             if (code.any { it.op.returns() || it.op is MirInstruction.Frame || it.op is MirInstruction.Opaque && it.op.isMacro } ||
                 !analysis.checkFrameIsolation(id, checkFrameDepth = false, allowContextModifiers = true)) continue
             inlinable[id] = code
@@ -63,7 +64,7 @@ internal object MirReferenceCalls {
                         call = next
                         continue
                     }
-                    if (guarded.clauses.none { it is ExecuteClause.As || it is ExecuteClause.OpaqueClause } &&
+                    if (guarded.clauses.none { it is ExecuteClause.OpaqueClause } &&
                         safeInline(single.op, analysis)) {
                         carried += single
                         op = single.op

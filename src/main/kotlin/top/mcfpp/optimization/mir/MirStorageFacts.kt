@@ -7,6 +7,7 @@ import top.mcfpp.analysis.Presence.Unknown
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
+import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.IntTag
 
 /** Forward must-facts for NBT shape and boolean scoreboard predicates. */
@@ -23,18 +24,43 @@ internal class MirStorageFacts(
         val complete: Boolean = false,
         val fields: Map<String, Shape> = emptyMap(),
         val int: Boolean = false,
+        val elements: List<Shape>? = null,
     ) {
         private val missingByDefault get() = complete || presence == Absent || compound == false
         fun member(name: String) = fields[name] ?: if (missingByDefault) missing else unknown
 
-        fun read(path: NbtPath): Shape = path.fixedFieldChain()?.fold(this) { parent, key -> parent.member(key) } ?: unknown
+        fun read(path: NbtPath): Shape = if (path.rootFilter != null) unknown else path.segments.fold(this) { parent, segment ->
+            when (segment) {
+                is NbtSegment.Field -> parent.member(segment.name)
+                is NbtSegment.Index -> if (segment.index < 0) unknown
+                    else parent.elements?.let { it.getOrNull(segment.index) ?: missing } ?: unknown
+                else -> unknown
+            }
+        }
+
+        private fun updateElement(index: Int, transform: (Shape) -> Shape?): Shape {
+            val list = elements ?: return unknown
+            if (index < 0) return copy(elements = null)
+            val before = list.getOrNull(index) ?: return this
+            val after = transform(before)
+            val updated = list.toMutableList().apply {
+                if (after == null) removeAt(index) else this[index] = after
+            }
+            return copy(elements = updated)
+        }
 
         fun update(path: NbtPath, transform: (Shape) -> Shape): Shape {
-            val fields = path.fixedFieldChain() ?: return unknown
+            if (path.rootFilter != null) return unknown
             fun write(shape: Shape, index: Int): Shape {
-                if (index == fields.size) return transform(shape)
+                val segment = path.segments.getOrNull(index) ?: return transform(shape)
+                if (segment is NbtSegment.Index) return shape.updateElement(segment.index) { before ->
+                    val after = write(before, index + 1)
+                    // On homogeneous lists a type-changing replacement may be rejected.
+                    if (index < path.segments.lastIndex || before.int && after.int ||
+                        before.compound == true && after.compound == true) after else before.join(after)
+                }
+                val key = (segment as? NbtSegment.Field)?.name ?: return unknown
                 if (shape.compound == false) return shape
-                val key = fields[index]
                 val parent = when {
                     shape.compound == true -> shape
                     shape.presence == Absent -> emptyRecord
@@ -49,18 +75,21 @@ internal class MirStorageFacts(
         fun write(path: NbtPath, value: Shape): Shape = update(path) { value }
 
         fun markAbsent(path: NbtPath): Shape {
-            val fields = path.fixedFieldChain() ?: return unknown
+            if (path.rootFilter != null) return unknown
             fun remove(shape: Shape, index: Int): Shape {
-                if (index == fields.size) return missing
+                val segment = path.segments.getOrNull(index) ?: return missing
+                if (segment is NbtSegment.Index) return shape.updateElement(segment.index) {
+                    if (index == path.segments.lastIndex) null else remove(it, index + 1)
+                }
+                val key = (segment as? NbtSegment.Field)?.name ?: return unknown
                 if (shape.presence == Absent || shape.compound == false) return shape
-                val key = fields[index]
                 return shape.copy(fields = shape.fields + (key to remove(shape.member(key), index + 1)))
             }
             return remove(this, 0)
         }
 
         fun refine(path: NbtPath, value: Shape): Shape {
-            val fields = path.fixedFieldChain() ?: return unknown
+            val fields = path.fixedFieldChain() ?: return this
             if (value.presence == Absent) return markAbsent(path)
             fun present(shape: Shape, index: Int): Shape {
                 if (index == fields.size) return value
@@ -75,8 +104,11 @@ internal class MirStorageFacts(
         fun join(other: Shape): Shape {
             if (this == other) return this
             val common = (fields.keys + other.fields.keys).associateWith { member(it).join(other.member(it)) }
+            val commonElements = if (elements != null && other.elements?.size == elements.size)
+                elements.zip(other.elements, Shape::join) else null
             return Shape(if (presence == other.presence) presence else Unknown,
-                compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common, int && other.int)
+                compound.takeIf { it == other.compound }, missingByDefault && other.missingByDefault, common,
+                int && other.int, commonElements)
         }
     }
 
@@ -151,6 +183,7 @@ internal class MirStorageFacts(
 
     private val active = hashSetOf(entry)
     private var remaining = 0
+    private var onCall: ((String, Facts) -> Unit)? = null
     private var flow = Flow(if (hasFrame) Facts(roots = mapOf(Root(system, 0) to openRecord)) else Facts())
 
     fun presence(location: MirLocation): Presence = address(location)?.let { flow.next?.read(it)?.presence } ?: Unknown
@@ -388,6 +421,7 @@ internal class MirStorageFacts(
             ?.let { (it as? MirInstruction.Opaque)?.macroBody as? MirInstruction.DataModify }
             ?.takeIf { it.mode == DataModifyMode.SET && it.source is DataSource.Value }
             ?.target?.let(::address)?.let { facts.forget(it.root.target) } ?: facts.unknownEffects()
+        if (active.size == 1) onCall?.invoke(target, facts)
         if (active.size >= 16 || !active.add(target)) return facts.unknownEffects()
         try {
             var next: Facts? = facts
@@ -475,9 +509,12 @@ internal class MirStorageFacts(
 
     private fun parseShape(text: String): Shape? = runCatching { shape(NbtEncoding.parse(text)) }.getOrNull()
 
-    private fun shape(tag: Tag<*>): Shape = if (tag is CompoundTag) {
-        Shape(Present, compound = true, complete = true, fields = tag.value.mapValues { shape(it.value) })
-    } else if (tag is IntTag) intTag else scalar
+    private fun shape(tag: Tag<*>): Shape = when (tag) {
+        is CompoundTag -> Shape(Present, compound = true, complete = true, fields = tag.value.mapValues { shape(it.value) })
+        is ListTag -> scalar.copy(elements = tag.map(::shape))
+        is IntTag -> intTag
+        else -> scalar
+    }
 
     private fun join(left: Facts?, right: Facts?): Facts? = when {
         left == null -> right
@@ -485,13 +522,82 @@ internal class MirStorageFacts(
         else -> left.join(right)
     }
 
-    private companion object {
-        val system = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
-        val unknown = Shape(Unknown)
-        val missing = Shape(Absent)
-        val scalar = Shape(Present, compound = false)
-        val intTag = scalar.copy(int = true)
-        val openRecord = Shape(Present, compound = true)
-        val emptyRecord = openRecord.copy(complete = true)
+    companion object {
+        private val system = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
+        private val unknown = Shape(Unknown)
+        private val missing = Shape(Absent)
+        private val scalar = Shape(Present, compound = false)
+        private val intTag = scalar.copy(int = true)
+        private val openRecord = Shape(Present, compound = true)
+        private val emptyRecord = openRecord.copy(complete = true)
+
+        /** Join storage facts only for private helpers with a complete set of modeled call sites. */
+        fun displayEntries(
+            program: LinkedMirProgram, privateHelpers: Set<String>, framed: Set<String>, displays: List<String>,
+        ): Map<String, MirStorageFacts> {
+            if (displays.isEmpty() || privateHelpers.isEmpty()) return emptyDisplayEntries(program, framed, displays)
+            val analysis = program.analysis
+            val callers = mutableMapOf<String, MutableList<String>>()
+            for ((owner, body) in program.bodies) for (statement in body) {
+                val target = modeledCall(statement.op) ?: continue
+                if (target in privateHelpers && target !in framed) callers.getOrPut(target, ::mutableListOf).add(owner)
+            }
+            val eligible = callers.filter { (id, sites) -> analysis.exactlyCalls(id, sites.size) }
+            val tracked = mutableSetOf<String>()
+            val roots = mutableSetOf<String>()
+            val pending = ArrayDeque(displays)
+            while (pending.isNotEmpty()) {
+                val id = pending.removeFirst()
+                val incoming = eligible[id]
+                if (incoming == null) roots += id
+                else if (tracked.add(id)) pending.addAll(incoming)
+            }
+
+            val entries = mutableMapOf<String, Facts>()
+            val changes = mutableMapOf<String, Int>()
+            pending.addAll(roots)
+            val queued = roots.toMutableSet()
+            var converged = true
+            while (pending.isNotEmpty()) {
+                val id = pending.removeFirst()
+                queued.remove(id)
+                val entry = MirStorageFacts(program.bodies, id, id in framed)
+                entries[id]?.let { entry.flow = Flow(it) }
+                entry.onCall = update@{ target, facts ->
+                    if (target !in tracked) return@update
+                    val before = entries[target]
+                    val after = before?.join(facts.withoutEntityAndBlockFacts()) ?: facts.withoutEntityAndBlockFacts()
+                    if (after != before) {
+                        // A recursive helper can build an arbitrarily deep record.
+                        val count = changes.merge(target, 1, Int::plus)!!
+                        if (count > 8) {
+                            converged = false
+                            return@update
+                        }
+                        entries[target] = after
+                        if (queued.add(target)) pending.add(target)
+                    }
+                }
+                program.bodies.getValue(id).forEach(entry::advance)
+                if (!converged) return emptyDisplayEntries(program, framed, displays)
+            }
+            return emptyDisplayEntries(program, framed, displays).onEach { (id, tracker) ->
+                entries[id]?.let { tracker.flow = Flow(it) }
+            }
+        }
+
+        private fun emptyDisplayEntries(program: LinkedMirProgram, framed: Set<String>, displays: List<String>) =
+            displays.associateWith { MirStorageFacts(program.bodies, it, it in framed) }
+
+        private fun modeledCall(op: MirInstruction): String? = when (op) {
+            is MirInstruction.Call -> op.target.takeIf { op.withClause == null && !it.startsWith('#') && "$(" !in it }
+                ?.let(StorageId::normalize)
+            is MirInstruction.ReturnRun -> modeledCall(op.body)
+            is MirInstruction.Execute -> if (op.clauses.all {
+                    it is ExecuteClause.IfData || it is ExecuteClause.IfScoreMatches || it is ExecuteClause.IfScoreCompare ||
+                        it is ExecuteClause.IfEntity || it is ExecuteClause.IfPredicate
+                }) modeledCall(op.body) else null
+            else -> null
+        }
     }
 }

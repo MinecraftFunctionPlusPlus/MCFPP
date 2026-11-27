@@ -197,15 +197,9 @@ internal object MirCopyPropagationFloat {
                     val code = helperBody?.filterNot { it.op is MirInstruction.Comment }
                     val tail = code?.lastOrNull()?.op as? MirInstruction.DataModify
                     val target = tail?.target?.nbtAddress()
-                    val guard = code?.firstOrNull()?.op as? MirInstruction.Execute
-                    val guardData = guard?.clauses?.singleOrNull() as? ExecuteClause.IfData
-                    val mergeTokens = (guard?.body as? MirInstruction.Opaque)?.text?.let(MirCodec::tokenize)
-                    val initializes = guardData?.negated == true && guardData.target == MirLocation.NbtTarget.Entity("@s") &&
-                        target?.target == MirLocation.NbtTarget.Entity("@s") && guardData.path.isPrefixOf(target.path) &&
-                        mergeTokens?.take(4) == listOf("data", "merge", "entity", "@s") && mergeTokens.size >= 5
                     val copiedFrom = (tail?.source as? DataSource.From)?.location?.frameSlot()
                     if (tail != null && target?.target == MirLocation.NbtTarget.Entity("@s") && tail.mode == DataModifyMode.SET &&
-                        copiedFrom == slot && (code?.size == 1 || code?.size == 2 && initializes) &&
+                        copiedFrom == slot && code?.size == 1 &&
                         MirJsonInspectors.isContextFreeProvider(MirJsonInspectors.parse(provider.expr))) {
                         removeAt(lastIndex)
                         helpers[call.target] = helperBody!!.map { item ->
@@ -249,7 +243,7 @@ internal object MirCopyPropagationFloat {
         it is NbtSegment.Field || it is NbtSegment.Index
     }
 
-    private fun isUuid(value: String) = value.length == 36 && value.indices.all { index ->
+    internal fun isUuid(value: String) = value.length == 36 && value.indices.all { index ->
         if (index in setOf(8, 13, 18, 23)) value[index] == '-' else value[index].digitToIntOrNull(16) != null
     }
 

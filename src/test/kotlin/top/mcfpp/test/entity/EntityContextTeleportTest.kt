@@ -141,6 +141,8 @@ class EntityContextTeleportTest {
         assertEquals(listOf("Alice", "Bob"), machine.teleports.map { it.target })
         assertEquals(List(2) { ContextPosition(1.0, 2.0, 3.0) }, machine.teleports.map { it.to })
         assertEquals(listOf("moved-result", "moved-success", "missed-result", "missed-failure"), machine.messages)
+        assertTrue(functions.values.flatten().none { it.startsWith("execute unless data storage mcfpp:context operations run") })
+        assertEquals(1, Project.projectLoad.commands.count { it.analyze() == "data modify storage mcfpp:context operations set value []" })
         assertCleanFrame(machine)
     }
 

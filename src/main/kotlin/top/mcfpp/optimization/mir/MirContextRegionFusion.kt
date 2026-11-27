@@ -15,7 +15,6 @@ internal data class ContextRegionInfo(
 
 internal object MirContextRegionFusion {
     private val setup = setOf(
-        "execute unless data storage mcfpp:context frames run data modify storage mcfpp:context frames set value []",
         "data modify storage mcfpp:context frames prepend value {}",
         "data remove storage mcfpp:context frames[0]",
     ).mapTo(hashSetOf()) { MirCodec.parse(it).op }

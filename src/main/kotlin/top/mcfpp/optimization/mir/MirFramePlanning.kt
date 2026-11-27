@@ -111,6 +111,7 @@ internal object MirFramePlanning {
             if (null !in fields) {
                 val requiredFields = fields.filterNotNull().toSet()
                 for (id in writable) MirRecordFolding.removeDeadLocals(program, id, requiredFields)
+                if ("\$ir" !in requiredFields) MirRecordFolding.removeDeadIrFields(program, writable)
             }
         }
         val inline = config.enabled(PassIds.INLINE, 2)

@@ -28,12 +28,14 @@ class EntityContextEntryTest {
         ContextEntity("second", "minecraft:player", position = ContextPosition(-6.0, 80.0, 5.0), rotation = ContextRotation(180.0, 20.0))
     )
 
-    private fun compile(source: String, version: String = "26.3", check: (Function) -> Unit) {
+    private fun compile(source: String, version: String = "26.3", level: Int = 2, check: (Function) -> Unit) {
         val config = Project.config
         val ignored = CompileSettings.ignoreStdLib
         val debug = CompileSettings.isDebug
         try {
-            Project.config = ProjectConfig().apply { includes = arrayListOf() }
+            Project.config = ProjectConfig(optimization = top.mcfpp.optimization.OptimizationConfig(level)).apply {
+                includes = arrayListOf()
+            }
             MCFPPStringTest.readFromString(source, args = arrayOf("-ignoreStdLib"), version = version)
             val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
             check(main)
@@ -50,7 +52,7 @@ class EntityContextEntryTest {
             .associate { it.namespaceID.toString() to it.commands.flatMap { command -> command.analyze().lines() } }
             .toMutableMap()
         Project.macroFunction.forEach { (name, body) -> functions["mcfpp:dynamic/$name"] = body.lines() }
-        val commands = listOf(Commands.stackIn().analyze(),
+        val commands = listOf("function ${Project.projectLoad.namespaceID}", Commands.stackIn().analyze(),
             "data modify storage mcfpp:system stack_frame[0].sentinel set value 73",
             "function ${main.namespaceID}")
         return ContextCommandExecutor(commands, functions, listOf(ambient) + players, root,
@@ -61,6 +63,24 @@ class EntityContextEntryTest {
     private fun ContextCommandExecutor.assertCleanFrame() {
         assertEquals(73, assertIs<IntTag>(readStorage("mcfpp:system", "stack_frame[0].sentinel")).value)
         assertEquals(1, stackDepth, "Only the driver frame may remain")
+    }
+
+    @Test fun loadInitializesContextFramesOnceBeforeRepeatedEntries() = compile("""
+        func main() {
+            @a.withPosCtx { ctx ->
+                /say first
+            }
+            @a.withPosCtx { ctx ->
+                /say second
+            }
+        }
+    """.trimIndent(), level = 0) { main ->
+        val machine = execute(main)
+        assertEquals(listOf("first", "first", "second", "second"), machine.messages)
+        assertEquals(1, machine.executedFunctionLines.count { it == "data modify storage mcfpp:context frames set value []" })
+        assertEquals(4, machine.executedFunctionLines.count { it == "data modify storage mcfpp:context frames prepend value {}" })
+        assertTrue(machine.executedFunctionLines.none { it.startsWith("execute unless data storage mcfpp:context frames run") })
+        machine.assertCleanFrame()
     }
 
     @Test fun withPosCtxUsesAtAndInheritsTheOriginalExecutor() = compile("""

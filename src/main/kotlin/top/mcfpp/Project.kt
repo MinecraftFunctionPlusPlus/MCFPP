@@ -334,15 +334,17 @@ object Project {
     val mcfppSystemTick: Function get() = state.systemTick
 
     private fun createSystemTick() = Function("sys.tick", "mcfpp", null).apply {
-        commands.addAll(
-            arrayOf(
-                //指针清理
-                Command("execute as @e[type=marker,tag=mcfpp_gc] if score @s ${SbObject.MCFPP_POINTER_COUNTER} matches ..0 run kill @s"),
-                //内存泄露检查
-                Command("execute if data storage mcfpp:system stack_frame[0] run tellraw @a {\"text\":\"[MCFPP]Stack Leak\"}"),
-                Command("execute if data storage mcfpp:system stack_frame[0] run data modify storage mcfpp:system stack_frame set value []"),
-            )
+        commands.add(Command("execute as @e[type=marker,tag=mcfpp_gc] if score @s ${SbObject.MCFPP_POINTER_COUNTER} matches ..0 run kill @s"))
+    }
+
+    private fun configureStackLeakCheck() {
+        val checks = listOf(
+            "execute if data storage mcfpp:system stack_frame[0] run tellraw @a {\"text\":\"[MCFPP]Stack Leak\"}",
+            "execute if data storage mcfpp:system stack_frame[0] run data modify storage mcfpp:system stack_frame set value []",
         )
+        val commands = mcfppSystemTick.commands
+        commands.removeAll { it.analyze() in checks }
+        if (config.behavior.stackLeakCheck) checks.forEach(commands::add)
     }
 
     /**
@@ -650,6 +652,7 @@ object Project {
             }
         }
         val loweredCommands = top.mcfpp.optimization.OptimizationPipeline.prepareRuntimeLink()
+        configureStackLeakCheck()
         val runtimeCommands = RuntimeInitialization.linkRuntimeCommands(config)
         val initializers = projectLoad.commands.toList()
         projectLoad.commands.clear()

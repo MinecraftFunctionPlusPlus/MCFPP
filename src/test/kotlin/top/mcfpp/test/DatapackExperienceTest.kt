@@ -33,6 +33,30 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
+    @Test fun runtimeStringConcatenationKeepsItsSeededOperands(@TempDir root: Path) {
+        val sandbox = top.mcfpp.test.util.DatapackSandbox263
+        assumeTrue(sandbox.jar.isRegularFile(), "The bundled Datapack Sandbox is required")
+        CompilationSession.runIsolated {
+            MCFPPStringTest.readFromString("""
+                func join(left: string, right: string) {
+                    var result = left.contact(right)
+                    /data modify storage fixture:strings result set from storage mcfpp:system stack_frame[0].result
+                }
+                func main() { join("left", "right") }
+            """.trimIndent(), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            top.mcfpp.io.DatapackCreator.createDatapack(root.toString())
+            val pack = Files.walk(root).use { paths -> paths.filter { it.name == "pack.mcmeta" }.findFirst().orElseThrow().parent }
+            val code = Files.walk(pack).use { paths ->
+                paths.filter { it.extension == "mcfunction" }.toList().flatMap { it.readLines() }
+            }
+            assertTrue(code.any { "srcL set from" in it } && code.any { "srcR set from" in it })
+            assertFalse(code.any { "unless data" in it && ("srcL" in it || "srcR" in it) })
+            val result = sandbox.snapshot(root, pack, listOf("function default.test:main"), load = true)
+            assertEquals("leftright", result.getJSONObject("storage").getJSONObject("fixture:strings").getString("result"))
+        }
+    }
+
     @Test fun onlyUnusedTailResultsAreStripped() {
         val prefix = "fixture:"
         val cases = mapOf(
@@ -73,7 +97,7 @@ class DatapackExperienceTest {
         fun rewrite(vararg commands: String): List<String> {
             val id = "fixture:entry"
             val program = LinkedMirProgram.fromBodies(mapOf(id to (commands.toList() + load + score).map { MirCodec.parse(it) }))
-            MirCopyPropagationScores.forwardIntDisplays(program, id, hasFrame = false, emptySet())
+            MirCopyPropagationScores.forwardIntDisplays(program, id, MirStorageFacts(program.bodies, id), emptySet())
             return program.bodies.getValue(id).map(MirCodec::render)
         }
         for (producer in listOf(
@@ -146,7 +170,8 @@ class DatapackExperienceTest {
         assertEquals(listOf("data modify $frame prepend value {}", "function showcase.entities:spawn_from_template",
             "data remove $current"), main)
         assertTrue(spawn.none { "$current.template" in it || "set value [I;]" in it }, spawn.toString())
-        assertFalse(spawn.any { "showcase_marker" in it || "$current.temp_" in it }, spawn.toString())
+        assertEquals("kill @e[tag=showcase_marker]", spawn.first())
+        assertFalse(spawn.drop(1).any { "showcase_marker" in it || "$current.temp_" in it }, spawn.toString())
         val nominalTag = "mcfpp.entity.showcase.entities+3a+StoneMarker"
         assertEquals(listOf("stone", "granite"), summons.map { helper ->
             val payload = commands(helper).first()
@@ -513,7 +538,7 @@ class DatapackExperienceTest {
             ProjectTemplates.create(root, false)
             val output = StringWriter()
             val errors = StringWriter()
-            assertEquals(0, ProjectCli.run(arrayOf("build", "--dump-ir", "-level=WARN"),
+            assertEquals(0, ProjectCli.run(arrayOf("build", "--dump-ir", "--stack-leak-check", "-level=WARN"),
                 PrintWriter(output, true), PrintWriter(errors, true), root), errors.toString())
             val pack = root.resolve("build/${root.fileName}")
             val paths = Files.walk(pack).use { files -> files.filter(Files::isRegularFile).map { pack.relativize(it).toString().replace('\\','/') }.toList() }

@@ -95,7 +95,6 @@ internal object ContextRuntime : ContextCommandEncoder {
     }
 
     fun pushFrame(): List<Command> = listOf(
-        Command("execute unless data storage $STORAGE frames run data modify storage $STORAGE frames set value []"),
         Command("data modify storage $STORAGE frames prepend value {}")
     )
 
@@ -232,7 +231,6 @@ internal object ContextRuntime : ContextCommandEncoder {
         val path = "operations[0]"
         val wrapper = function("context_operation", emptyList())
         wrapper.runInFunction {
-            Function.addCommand(Command("execute unless data storage $STORAGE operations run data modify storage $STORAGE operations set value []"))
             Function.addCommand(Command("data modify storage $STORAGE operations prepend value {result:0,success:0b}"))
             // Sequence tags identify the whole original target set, retaining a single core command.
             Function.addCommand(Command("execute store result storage $STORAGE $path.sequence int 1 run scoreboard players add #mcfpp_context mcfpp_temp 1"))

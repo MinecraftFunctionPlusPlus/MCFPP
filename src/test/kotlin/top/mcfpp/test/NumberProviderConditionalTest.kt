@@ -1,6 +1,7 @@
 package top.mcfpp.test
 
 import com.alibaba.fastjson2.JSON
+import com.alibaba.fastjson2.JSONObject
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import top.mcfpp.Project
@@ -28,24 +29,26 @@ class NumberProviderConditionalTest {
     private val sandbox = DatapackSandbox263.jar
 
     @Test fun example07BounceAndDisplayRunInSandbox(@TempDir root: Path) {
-        assumeTrue(example.isDirectory() && sandbox.isRegularFile(), "Example 07 and the bundled Datapack Sandbox are required")
-        for (name in listOf("mcfpp.toml", "mcfpp-packages.json")) example.resolve(name).copyTo(root.resolve(name))
-        Files.walk(example.resolve("src")).use { paths ->
-            paths.filter { it.isRegularFile() }.forEach { source ->
-                val target = root.resolve(example.relativize(source))
-                target.parent.createDirectories()
-                source.copyTo(target)
-            }
-        }
+        copyExample(example, root)
         val pack = compileProject(root, "animation")
         val files = Files.walk(pack).use { paths -> paths.filter { it.extension == "mcfunction" }.toList() }
         val bounce = pack.resolve("data/showcase.animation/function/bounce_float.mcfunction")
         val code = commands(bounce)
         val dispatcher = code.single { "minecraft:number_dispatcher" in it }
         assertTrue(".return set compute default float " in dispatcher, dispatcher)
-        assertTrue(code.all { it == dispatcher || it == "return 0" }, code.toString())
+        assertEquals(listOf(dispatcher), code)
+        val functions = bounce.parent
+        val callback = commands(functions.resolve("scheduled_callback_19.mcfunction"))
+        val write = callback.single { "transformation.translation[1] set compute default float" in it }
+        assertTrue("minecraft:number_dispatcher" in write && "minecraft:sub" in write && "4.0" in write, write)
+        assertFalse(callback.any { "function showcase.animation:bounce_float" in it || "display_write_temp_" in it || ".return\"}" in it })
+        val main = commands(functions.resolve("main.mcfunction"))
+        assertTrue(main.any { it == "kill @e[tag=showcase_animation]" })
+        assertTrue(main.any { "transformation.translation[1] set value 4.0f" in it }, main.toString())
+        assertFalse(files.any { it.fileName.toString().startsWith("display_write_temp_") })
+        assertFalse(files.any { it.fileName.toString() in setOf("sys.stack_tick.mcfunction", "sys.stack_recovery.mcfunction") })
         println("Example 07 O2: ${files.size} functions, ${files.sumOf { commands(it).size }} commands")
-        println("bounce_float.mcfunction\n${code.joinToString("\n")}")
+        println("scheduled_callback_19.mcfunction\n${callback.joinToString("\n")}")
 
         val samples = listOf(0f, 0.2f, 0.5f, 0.8f, 0.95f, 1f)
         val frame = """storage mcfpp:frames "showcase.animation:bounce_float""""
@@ -76,6 +79,7 @@ class NumberProviderConditionalTest {
         val manifest = root.resolve("example07.dps.json").apply {
             writeText(JSON.toJSONString(mapOf(
                 "version" to "26.3", "packs" to listOf(pack.toString()),
+                "world" to mapOf("players" to listOf(mapOf("name" to "Preview", "position" to listOf(0, 64, 0)))),
                 "steps" to listOf(mapOf("load" to true), mapOf("commands" to invocation),
                     mapOf("ticks" to 50), mapOf("commands" to verify)),
                 "assertions" to listOf(mapOf("score" to mapOf("target" to "#exact", "objective" to "provider_check", "equals" to 1))),
@@ -87,6 +91,59 @@ class NumberProviderConditionalTest {
         assertTrue(result.getBooleanValue("passed"), result.toString())
         assertEquals(0, result.getInteger("diagnosticCount"), result.toString())
         println("Sandbox 26.3 after 50 ticks: ${samples.zip(expected)} and display y=0.0, 0 diagnostics")
+        verifySourceTests(root, "2 passed, 0 failed, 0 skipped")
+    }
+
+    @Test fun example09RecordsAndTailBlocksRunInSandbox(@TempDir root: Path) {
+        copyExample(example.resolveSibling("09-tests-debugger"), root)
+        val pack = compileProject(root, "debugger")
+        val files = Files.walk(pack).use { paths -> paths.filter { it.extension == "mcfunction" }.toList() }
+        val functions = pack.resolve("data/showcase.debugger/function")
+        val main = commands(functions.resolve("main.mcfunction"))
+        val tail = commands(functions.resolve("ir_block_4.mcfunction"))
+        assertFalse(main.any { "\$ir" in it || it.startsWith("return ") }, main.toString())
+        assertTrue(main.any { "payload" in it && "[2,9]" in it }, main.toString())
+        assertTrue(tail.any { """"nbt":"stack_frame[0].payload.values[1]"""" in it && """"plain":true""" in it }, tail.toString())
+        assertFalse(tail.any { "run data get" in it || it.startsWith("return ") }, tail.toString())
+        println("Example 09 O2: ${files.size} functions, ${files.sumOf { commands(it).size }} commands")
+        println("main.mcfunction\n${main.joinToString("\n")}\nir_block_4.mcfunction\n${tail.joinToString("\n")}")
+
+        val manifest = root.resolve("example09.dps.json").apply {
+            writeText(JSON.toJSONString(mapOf(
+                "version" to "26.3", "packs" to listOf(pack.toString()),
+                "steps" to listOf(mapOf("load" to true), mapOf("function" to "showcase.debugger:main")),
+            )))
+        }
+        val report = root.resolve("report.json")
+        DatapackSandbox263.run(root, "check", manifest.toString(), "--strict", "--validate-schema", "--report-file", report.toString())
+        val result = JSON.parseArray(report.readText()).getJSONObject(0)
+        assertTrue(result.getBooleanValue("passed"), result.toString())
+        assertEquals(0, result.getInteger("diagnosticCount"), result.toString())
+        val chat = result.getJSONArray("outputs").filterIsInstance<JSONObject>()
+            .filter { it.getString("command") == "tellraw" }.map { it.getString("text") }
+        assertEquals(listOf("4", "6", "9"), chat)
+        println("Example 09 Sandbox 26.3: chat ${chat.joinToString(" / ")}, 0 diagnostics")
+        verifySourceTests(root, "2 passed, 0 failed, 1 skipped")
+    }
+
+    private fun copyExample(source: Path, root: Path) {
+        assumeTrue(source.isDirectory() && sandbox.isRegularFile(), "The example and the bundled Datapack Sandbox are required")
+        for (name in listOf("mcfpp.toml", "mcfpp-packages.json")) source.resolve(name).copyTo(root.resolve(name))
+        Files.walk(source.resolve("src")).use { paths ->
+            paths.filter { it.isRegularFile() }.forEach { file ->
+                val target = root.resolve(source.relativize(file))
+                target.parent.createDirectories()
+                file.copyTo(target)
+            }
+        }
+    }
+
+    private fun verifySourceTests(root: Path, summary: String) {
+        val output = StringWriter()
+        val log = PrintWriter(output, true)
+        assertEquals(0, ProjectCli.run(arrayOf("test", "--offline", "--dsb-jar=$sandbox"), log, log, root), output.toString())
+        assertTrue(summary in output.toString(), output.toString())
+        println(output.toString())
     }
 
     @Test fun returnsDiamondsAndCompoundPredicatesRunInSandbox(@TempDir root: Path) {

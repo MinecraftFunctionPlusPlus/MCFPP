@@ -396,13 +396,12 @@ class TemporaryCopiesTest {
         val expression = "{type:\"minecraft:mul\",inputs:[${FloatProviders.storageProvider("source:state", "height")},4.0]}"
         val compute = "data modify $slot set compute default float $expression"
         val call = "execute as 00000000-0000-0000-0000-000000000049 run function out:display_write"
-        val guard = "execute unless data entity @s transformation.translation run data merge entity @s {transformation:{translation:[0f,0f,0f]}}"
         val copy = "data modify $target set from $slot"
-        val program = mapOf("out:update" to listOf(compute, call), "out:display_write" to listOf(guard, copy))
+        val program = mapOf("out:update" to listOf(compute, call), "out:display_write" to listOf(copy))
         fun optimize(input: Map<String, List<String>>, macros: List<String> = emptyList()) = module(
             input.mapValues { (_, body) -> body.map(MirCodec::parse) }, macros, nativeProviders = true,
         ).mapValues { (_, body) -> body.map(MirCodec::render) }
-        assertEquals(mapOf("out:update" to listOf(call), "out:display_write" to listOf(guard,
+        assertEquals(mapOf("out:update" to listOf(call), "out:display_write" to listOf(
             "data modify $target set compute default float $expression")), optimize(program))
         val random = program + ("out:update" to listOf(compute.replace(expression, "{type:\"minecraft:uniform\",min:0.0,max:1.0}"), call))
         assertEquals(random, optimize(random))
@@ -430,10 +429,19 @@ class TemporaryCopiesTest {
             for (body in listOf(original, optimized))
                 assertEquals(FloatTag(expected), ContextCommandExecutor(body, emptyMap()).readStorage("out:height", "value"))
 
-            val negative = commands(divide, FloatProviders.arithmeticProvider(input, "-4.0", "*"))
-            val addition = commands(divide, FloatProviders.arithmeticProvider(input, "4.0", "+"))
-            assertEquals(negative, optimize(negative))
-            assertEquals(addition, optimize(addition))
+            for ((expression, result) in listOf(
+                FloatProviders.arithmeticProvider(input, "-4.0", "*") to -10.0f,
+                FloatProviders.arithmeticProvider("4.0", input, "-") to 1.5f,
+                FloatProviders.arithmeticProvider(input, input, "+") to 5.0f,
+            )) {
+                val originalWrite = commands(divide, expression)
+                val fused = optimize(originalWrite)
+                if (denominator == "0.0") assertEquals(originalWrite, fused)
+                else {
+                    assertEquals(listOf(originalWrite.first(), "$destination ${expression.replace(input, divide)}"), fused)
+                    assertEquals(FloatTag(result), ContextCommandExecutor(fused).readStorage("out:height", "value"))
+                }
+            }
         }
     }
 

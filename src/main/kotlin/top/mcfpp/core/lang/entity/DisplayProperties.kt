@@ -117,7 +117,6 @@ internal object DisplayProperties {
                 val address = ReferenceValues.create(MCFPPNBTRefType(MCFPPNBTType.NBT), ReferenceKind.NBT_ENTITY,
                     mapOf("path" to MCString(StringTag(propertyPath))), target)
                 val write = Commands.tempFunction("display_vector_write", Function.currFunction) {
-                    initializeTransform(propertyPath)
                     Function.addCommand(Command("data modify entity @s").build(propertyPath).build("set from").build(path.toCommandPart()))
                 }.first
                 command(address) { entity -> Command("execute as").build(entity).build("run").build(write) }
@@ -175,7 +174,6 @@ internal object DisplayProperties {
         if (value.isError) return value
         StorageAccess.materialize(value)
         val write = Commands.tempFunction("display_write", Function.currFunction) {
-            if (field.path.startsWith("transformation.")) initializeTransform(field.path)
             Function.addCommand(Command("data modify entity @s").build(field.path).build("set from")
                 .build(StorageAccess.ensure(value).path.toCommandPart()))
         }.first
@@ -188,7 +186,6 @@ internal object DisplayProperties {
         val field = requireNotNull(description(reference))
         val score = StorageAccess.intRegister(input)
         val write = Commands.tempFunction("display_write", Function.currFunction) {
-            if (field.path.startsWith("transformation.")) initializeTransform(field.path)
             Function.addCommand("execute store result entity @s ${field.path} float $scale run scoreboard players get ${score.player} ${score.objective}")
         }.first
         command(reference) { target -> Command("execute as").build(target).build("run").build(write) }
@@ -208,10 +205,10 @@ internal object DisplayProperties {
         Function.addCommand(Command("data remove").build(path.toCommandPart()))
         Function.addCommand("scoreboard players set ${success.name} ${success.boolObject} 0")
         val read = Commands.tempFunction("display_read", Function.currFunction) {
-            Function.addCommand(Command("data remove").build(raw.toCommandPart()))
+            val default = field.default
+            Function.addCommand(if (default == null) Command("data remove").build(raw.toCommandPart())
+                else Commands.dataSetValue(raw, default))
             Function.addCommand(Command("data modify").build(raw.toCommandPart()).build("set from entity @s").build(field.path))
-            field.default?.let { tag -> Function.addCommand(Command("execute unless data").build(raw.toCommandPart())
-                .build("run").build(Commands.dataSetValue(raw, tag))) }
             when (val type = field.type()) {
                 MCFPPBaseType.Float -> VanillaFloatEncoding.decode(raw, path)
                 is MCFPPEnumType -> top.mcfpp.backend.EnumLookup().decode(type.enum, raw, path)
@@ -248,19 +245,6 @@ internal object DisplayProperties {
 
     private fun command(reference: Var<*>, build: (Command) -> Command) {
         ReferenceAccess.emitKnown(reference, requireNotNull(ReferenceValues.descriptor(reference))) { target -> build(requireNotNull(target)) }
-    }
-    private fun initializeTransform(path: String) {
-        if ('[' !in path) {
-            Function.addCommand("execute unless data entity @s transformation run data modify entity @s transformation set value {}")
-            return
-        }
-        val component = path.substringAfter("transformation.").substringBefore('[')
-        val identity = when (component) {
-            "translation" -> "[0f,0f,0f]"
-            "scale" -> "[1f,1f,1f]"
-            else -> "[0f,0f,0f,1f]"
-        }
-        Function.addCommand("execute unless data entity @s transformation.$component run data merge entity @s {transformation:{$component:$identity}}")
     }
     private fun fail(message: String): Var<*> { LogProcessor.error(message); return UnknownVar("display").apply { isError = true } }
 }

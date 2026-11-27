@@ -121,6 +121,12 @@ internal class MirAnalysis(
 
     fun mayCallDynamically(target: String) = dynamicPrefixes.keys.any(target::startsWith)
 
+    fun hasOnlyFrameReferences(field: String, producer: MirInstruction, consumer: MirInstruction): Boolean {
+        val written = summary(producer).counts.fields[field] ?: return false
+        val read = summary(consumer).counts.fields[field] ?: return false
+        return counts.fields[field] == written + read
+    }
+
     fun usesObjective(objective: String) = objective in counts.objectives
 
     fun hasBroadScoreAccess(objective: String) = objective in counts.broadScores || "*" in counts.broadScores

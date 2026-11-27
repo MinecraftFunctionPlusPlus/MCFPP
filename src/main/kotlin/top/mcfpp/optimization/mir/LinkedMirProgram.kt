@@ -248,11 +248,16 @@ internal class LinkedMirProgram private constructor(
             }
         }
         val privateWritable = writable.intersect(privateHelpers)
-        if (privateWritable.isNotEmpty() && config.enabled(PassIds.CONTROL)) {
+        if (config.enabled(PassIds.CONTROL)) {
             val returns = MirUnusedReturns(this)
-            returns.strip(privateWritable)
+            returns.strip(writable, preserveSuccess = writable - privateWritable)
             if (config.enabled(PassIds.INLINE, 2))
                 MirReferenceCalls.inlineStraightLineCalls(this, writable, privateWritable, returns)
+        }
+        pruneUnusedHelpers(privateWritable)
+        if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)) {
+            val staticFrames = functions.mapNotNullTo(hashSetOf()) { it.optimizedStaticFrame }
+            MirCopyPropagationStorage.forwardInlinedWrites(this, writable, staticFrames)
         }
         if (config.enabled(PassIds.FRAMES)) for (id in writable) {
             val body = bodies[id] ?: continue
@@ -266,7 +271,21 @@ internal class LinkedMirProgram private constructor(
         }
         if (copies && TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.plainNbtText == true) {
             val framed = MirFramePlanning.runtimeFrameEntries(functions)
-            for (id in writable) MirCopyPropagationScores.forwardIntDisplays(this, id, id in framed, privateScores)
+            val displays = writable.filter { id -> bodies[id]?.any { it.op is MirInstruction.Tellraw } == true }
+            for ((id, entry) in MirStorageFacts.displayEntries(this, privateHelpers, framed, displays))
+                MirCopyPropagationScores.forwardIntDisplays(this, id, entry, privateScores)
+        }
+    }
+
+    private fun pruneUnusedHelpers(helpers: Set<String>) {
+        val pending = ArrayDeque(helpers.intersect(ids))
+        val analysis = analysis
+        while (pending.isNotEmpty()) {
+            val id = pending.removeFirst()
+            if (id in analysis.functionReferenceCounts || analysis.mayCallDynamically(id)) continue
+            val effects = analysis.instructionEffects[id] ?: continue
+            remove(id)
+            effects.flatMap { it.calledTargets }.filterTo(pending) { it in helpers }
         }
     }
 

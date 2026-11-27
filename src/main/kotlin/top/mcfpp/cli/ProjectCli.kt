@@ -137,6 +137,7 @@ object ProjectCli {
                         it.runInfo = flags.runInfo
                         it.optimizationLevel = flags.optimizationLevel; it.disabledPasses = flags.disabledPasses
                         it.uuidOrigin = flags.uuidOrigin
+                        it.stackLeakCheck = flags.stackLeakCheck
                         it.macroMaxDepth = flags.macroMaxDepth; it.macroMaxNodes = flags.macroMaxNodes; it.dumpMacroExpansion = flags.dumpMacroExpansion
                     }
                     val exit = if (cached) 0 else McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err)
