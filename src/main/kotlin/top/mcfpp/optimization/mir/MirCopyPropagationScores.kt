@@ -47,8 +47,7 @@ internal object MirCopyPropagationScores {
                     is MirInstruction.Execute -> {
                         val save = previous.clauses.singleOrNull() as? ExecuteClause.StoreScore
                         val get = previous.body as? MirInstruction.DataGet
-                        if (save?.kind == StoreKind.RESULT && save.score == copy.source && get != null &&
-                            copy.source.objective == copy.target.objective)
+                        if (save?.kind == StoreKind.RESULT && save.score == copy.source && get != null)
                             previous.copy(clauses = listOf(ExecuteClause.StoreScore(StoreKind.RESULT, copy.target)))
                         else null
                     }

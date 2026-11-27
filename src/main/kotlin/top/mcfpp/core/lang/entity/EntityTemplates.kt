@@ -5,6 +5,7 @@ import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.backend.UUIDOperations
+import top.mcfpp.backend.appendNbtStrings
 import top.mcfpp.backend.mergeNbtFields
 import top.mcfpp.backend.setNbtField
 import top.mcfpp.command.Command
@@ -132,23 +133,20 @@ internal object EntityTemplates {
             return UnknownVar("summon").apply { isError = true }
         }
         val resultType = MCFPPEntityRefType(owner.getType())
-        val payload = NBTBasedData()
-        val payloadPath = StorageAccess.ensure(payload).path
+        val payloadPath by lazy { StorageAccess.ensure(NBTBasedData()).path }
         val source = (template.getMemberVar("initialNBT", Member.AccessModifier.PRIVATE).first as? PropertyVar)?.get()
         val known = source?.let(StorageAccess::constantEncoding)
         if (known != null && known !is CompoundTag) {
             LogProcessor.error("Entity initialNBT requires compound NBT data")
             return UnknownVar("summon").apply { isError = true }
         }
-        var literal = known?.copy()
+        var literal = if (source == null) CompoundTag() else known?.copy()
         fun flushLiteral() {
             val value = literal ?: return
             Function.addCommand(Commands.dataSetValue(payloadPath, value))
             literal = null
         }
-        if (source == null) Function.addCommand(Commands.dataSetValue(payloadPath, CompoundTag()))
-        else if (literal == null) StorageAccess.encodeTo(payloadPath, source)
-        StorageAccess.publishNbt(payload)
+        if (source != null && literal == null) StorageAccess.encodeTo(payloadPath, source)
 
         val frame = Function.currFunction
         val previousThis = frame.scope.vars["this"]
@@ -191,7 +189,17 @@ internal object EntityTemplates {
                 }
             }
         }
-        flushLiteral()
+        val identity = CompoundTag("data" to CompoundTag("mcfpp" to CompoundTag("type" to StringTag(owner.namespaceID))))
+        val tags = nominalTags(owner)
+        val initialNbt = literal
+        val extraTags = if (initialNbt != null) {
+            initialNbt.mergeNbtFields(identity)
+            if (initialNbt.appendNbtStrings("Tags", tags)) emptyList() else tags
+        } else {
+            Function.addCommand(Command("data modify").build(payloadPath.toCommandPart())
+                .build("merge value").build(NbtEncoding.snbt(identity)))
+            tags
+        }
 
         val result = resultType.buildUnConcrete(TempPool.getVarIdentify())
         val nativeUuid = top.mcfpp.backend.UUIDOrigin.enabled
@@ -199,19 +207,9 @@ internal object EntityTemplates {
         val uuidPath = StorageAccess.ensure(capture).path
         Function.addCommand(Commands.dataSetValue(uuidPath, top.mcfpp.nbt.tags.collection.IntArrayTag(intArrayOf())))
         val (initialize, _) = Commands.tempFunction("entity_summon", frame) {
-            Function.addCommand(Command("data modify entity @s {} merge from").build(payloadPath.toCommandPart()))
-            // Persistent nominal identity also permits recovery without retaining the template object.
-            Function.addCommand(Command("data modify entity @s data.mcfpp.type set value")
-                .build(top.mcfpp.backend.NbtEncoding.snbt(StringTag(owner.namespaceID))))
-            val pending = ArrayDeque<DataTemplate>()
-            val visited = hashSetOf<TypeId>()
-            pending.add(owner)
-            while (pending.isNotEmpty()) {
-                val current = pending.removeFirst()
-                if (!visited.add(current.inheritanceIdentity)) continue
-                if (usesNominalTag(current)) Function.addCommand("tag @s add ${typeTag(current)}")
-                pending.addAll(current.parent.filterIsInstance<DataTemplate>())
-            }
+            if (initialNbt != null) Function.addCommand("data merge entity @s ${NbtEncoding.snbt(initialNbt)}")
+            else Function.addCommand(Command("data modify entity @s {} merge from").build(payloadPath.toCommandPart()))
+            extraTags.forEach { Function.addCommand("tag @s add $it") }
             Function.addCommand(Command("data modify").build(uuidPath.toCommandPart()).build("set from entity @s UUID"))
         }
         val command = if (position == null) Command("execute summon $kind run").build(initialize)
@@ -227,4 +225,14 @@ internal object EntityTemplates {
         return StorageAccess.publishNbt(result)
     }
 
+    private fun nominalTags(owner: DataTemplate): List<String> = buildList {
+        val pending = ArrayDeque(listOf(owner))
+        val visited = hashSetOf<TypeId>()
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            if (!visited.add(current.inheritanceIdentity)) continue
+            if (usesNominalTag(current)) add(typeTag(current))
+            pending.addAll(current.parent.filterIsInstance<DataTemplate>())
+        }
+    }
 }

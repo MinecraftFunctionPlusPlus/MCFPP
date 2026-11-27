@@ -60,8 +60,11 @@ class TemporaryCopiesTest {
         assertEquals(listOf(independent, "scoreboard players operation result out = acc out"), optimize(save, independent, copy))
         assertEquals(listOf(save, clobber, copy), optimize(save, clobber, copy))
         assertEquals(listOf(load.replace("temp_2", "result")), optimize(load, consume))
-        assertEquals(listOf(load, consume.replace("result out", "result other")),
+        assertEquals(listOf(load.replace("temp_2 out", "result other")),
             optimize(load, consume.replace("result out", "result other")))
+        val observer = "scoreboard players get temp_2 out"
+        assertEquals(listOf(load, consume.replace("result out", "result other"), observer),
+            optimize(load, consume.replace("result out", "result other"), observer))
     }
 
     @Test fun forwardsPrivateCopiesIntoGuardedAndUnguardedProviders() {

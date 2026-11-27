@@ -150,6 +150,7 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
             if (declarationFunction is TemplateFactory)
                 throw Failure("Factory has no implicit 'this'; declare an ordinary parameter")
             preparation?.receiver(node) ?: values["this"]
+                ?: declarationFunction?.let { lookupVariable("this") }?.let { Bound(it.type, entityFacts = entityFacts(it)) }
                 ?: Bound(template?.getType()?.let { if (function.isEntityMember) MCFPPEntityRefType(it) else it }
                     ?: throw Failure("'this' requires a declaration owner"))
         }

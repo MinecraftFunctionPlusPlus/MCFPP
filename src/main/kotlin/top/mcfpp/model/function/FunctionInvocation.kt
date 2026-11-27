@@ -49,6 +49,8 @@ internal fun Function.invokeBoundArguments(
 ): Var<*> {
     val invocationErrors = Project.errorCount
     val caller = if (receiverless) null else incomingCaller
+    // Entity methods can mutate the selected entity while the caller's UUID binding stays by value.
+    val writableReceiver = (caller as? Var<*>)?.takeUnless { isEntityMember }
     if (isAbstract) {
         LogProcessor.error("Cannot call abstract receiver function '$identifier'")
         return UnknownVar("return").apply { type = returnType; isError = true }
@@ -72,8 +74,8 @@ internal fun Function.invokeBoundArguments(
         return UnknownVar("return").apply { type = returnType; isError = true }
     }
     if (this !is DataTemplateConstructor && !initializesReceiver) {
-        val writes = top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
-        val protected = listOfNotNull(caller as? Var<*>) +
+        val writes = top.mcfpp.analysis.EffectAnalysis.previewCall(this, writableReceiver)
+        val protected = listOfNotNull(writableReceiver) +
             top.mcfpp.analysis.StorageAccess.callGlobals() +
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
         if (!top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, writes, protected))
@@ -100,8 +102,8 @@ internal fun Function.invokeBoundArguments(
         compileBody(this)
     if (backendValid == false) return UnknownVar("return").apply { type = returnType; isError = true }
     val callEffect = LambdaCollections.frameLocalEffect(this, completed)
-        ?: top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
-    val protectedValues = listOfNotNull(caller as? Var<*>) +
+        ?: top.mcfpp.analysis.EffectAnalysis.previewCall(this, writableReceiver)
+    val protectedValues = listOfNotNull(writableReceiver) +
         top.mcfpp.analysis.StorageAccess.callGlobals() +
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
     if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues))

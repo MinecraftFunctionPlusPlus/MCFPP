@@ -851,16 +851,23 @@ class ContextCommandExecutor(
         return "${executor.name} $objective"
     }
 
+    private fun mergeEntityData(entity: ContextEntity, source: CompoundTag) {
+        val destination = storage.getOrPut("entity:${entity.name}") { mutableMapOf() }
+        for ((key, value) in source.value) {
+            val existing = destination[key]
+            if (existing is CompoundTag && value is CompoundTag) mergeNbt(existing, value)
+            else destination[key] = value.copy()
+        }
+        (source["Tags"] as? ListTag)?.let { tags ->
+            entity.tags = tags.value.filterIsInstance<StringTag>().mapTo(linkedSetOf()) { it.value }
+        }
+    }
+
     private fun data(command: String, context: ExecContext): CommandResult {
         Regex("^data merge entity (\\S+) (.*)$").matchEntire(command)?.let {
             val entity = select(it.groupValues[1], context).singleOrNull() ?: return CommandResult(success = false)
             val source = literalTag(it.groupValues[2]) as CompoundTag
-            val destination = storage.getOrPut("entity:${entity.name}") { mutableMapOf() }
-            for ((key, value) in source.value) {
-                val existing = destination[key]
-                if (existing is CompoundTag && value is CompoundTag) mergeNbt(existing, value)
-                else destination[key] = value.copy()
-            }
+            mergeEntityData(entity, source)
             return CommandResult(result = 1)
         }
         Regex("^data modify (storage|entity) (\\S+) ($NBT_PATH) set compute default (float|integer) (.*)$").matchEntire(command)?.let {
@@ -883,12 +890,7 @@ class ContextCommandExecutor(
         Regex("^data modify entity (\\S+) \\{\\} merge from storage (\\S+) ($NBT_PATH)$").matchEntire(command)?.let {
             val entity = select(it.groupValues[1], context).singleOrNull() ?: return CommandResult(success = false)
             val source = readNbt(it.groupValues[2], it.groupValues[3]) as CompoundTag
-            val destination = storage.getOrPut("entity:${entity.name}") { mutableMapOf() }
-            for ((key, value) in source.value) {
-                val existing = destination[key]
-                if (existing is CompoundTag && value is CompoundTag) mergeNbt(existing, value)
-                else destination[key] = value.copy()
-            }
+            mergeEntityData(entity, source)
             return CommandResult(result = 1)
         }
         Regex("^data modify entity (\\S+) ($NBT_PATH) set value (.*)$").matchEntire(command)?.let {
@@ -1026,10 +1028,15 @@ class ContextCommandExecutor(
             removeNbt(it.groupValues[1], it.groupValues[2])
             return CommandResult(result = 1)
         }
-        Regex("^data get storage (\\S+) ($NBT_PATH)(?: (\\S+))?$").matchEntire(command)?.let {
-            val scale = it.groupValues[3].ifEmpty { "1" }.toDouble()
+        Regex("^data get (storage|entity) (\\S+) ($NBT_PATH)(?: (\\S+))?$").matchEntire(command)?.let {
+            val (kind, target, path, rawScale) = it.destructured
+            val source = if (kind == "storage") target else {
+                val entity = select(target, context).singleOrNull() ?: return CommandResult(success = false)
+                "entity:${entity.name}"
+            }
+            val scale = rawScale.ifEmpty { "1" }.toDouble()
             val value = try {
-                readNbt(it.groupValues[1], it.groupValues[2])
+                readNbt(source, path)
             } catch (_: IllegalStateException) {
                 return CommandResult(result = 0, success = false)
             }

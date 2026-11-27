@@ -5,9 +5,11 @@ import top.mcfpp.backend.UUIDOrigin
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.nbt.MCString
-import top.mcfpp.core.lang.ref.*
 import top.mcfpp.lib.EntityFacts
+import top.mcfpp.lib.EntitySelector
+import top.mcfpp.lib.EntitySource
 import top.mcfpp.lib.EntityTarget
+import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
@@ -20,6 +22,16 @@ import top.mcfpp.type.*
 class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVar(identifier) {
     init { type = refType }
     private val refType get() = type as MCFPPEntityRefType
+    internal val isExecutorReceiver: Boolean get() =
+        storageBinding?.path?.let { it.source is EntitySource && it.toCommandPart().toString() == "entity @s UUID" } == true
+
+    internal fun isStableCallOperand(): Boolean {
+        if (isExecutorReceiver) return true
+        val binding = StorageAccess.ensure(this)
+        if (isStatic || binding.place != binding.data.root) return false
+        val address = binding.path.toCommandPart()
+        return !address.isMacro && address.toString().startsWith("storage mcfpp:system stack_frame[0].")
+    }
 
     override val entityFacts: EntityFacts get() = EntityFacts(1,
         EntityTemplates.kind(refType.templateType.template) == "minecraft:player",
@@ -31,8 +43,10 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
     }
 
     internal fun access(operation: (Command) -> Command): Command {
+        if (isExecutorReceiver) return operation(Command("@s"))
         val known = StorageAccess.constantEncoding(this) as? StringTag
         if (known != null) return operation(Command(known.value))
+        StorageAccess.materialize(this)
         return UUIDOrigin.access(StorageAccess.ensure(this).path, operation)
     }
 
@@ -40,21 +54,13 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
         val declaration = refType.templateType.template.scope.getVar(key)
         if (declaration?.isEntityMember != true) return if (declaration != null) null to true
             else EntityMembers.member(this, key, accessModifier)
-        val reference = ReferenceValues.create(MCFPPNBTRefType(declaration.type), ReferenceKind.NBT_ENTITY,
-            mapOf("path" to MCString(StringTag(EntityTemplates.fieldPath(declaration)))), this)
+        val accessor = EntityFieldAccessor(this, EntityTemplates.fieldPath(declaration))
         val field = declaration.type.buildUnConcrete(key)
         Property.copyFieldMetadata(declaration, field)
         field.parent = this
         StorageAccess.bindIncomingParameter(field)
-        val property = Property(key, object : AbstractAccessor() {
-            override fun getter(caller: CanSelectMember, field: Var<*>): Var<*> {
-                val result = declaration.type.buildUnConcrete(top.mcfpp.util.TempPool.getVarIdentify())
-                ReferenceAccess.readInto(reference, result, top.mcfpp.core.lang.bool.ScoreBool())
-                return result
-            }
-        }, if (declaration.isConst) null else AnonymousNativeMutator { _, input ->
-            ReferenceAccess.set(reference, input)
-            field
+        val property = Property(key, accessor, if (declaration.isConst) null else AnonymousNativeMutator { _, input ->
+            if (accessor.write(field.type, input)) field else UnknownVar(key).apply { isError = true }
         }).apply {
             declaredParentTemplate = declaration.declaredParentTemplate
             this.accessModifier = declaration.accessModifier
@@ -88,4 +94,14 @@ class EntityRefVar(refType: MCFPPEntityRefType, identifier: String) : SelectorVa
         StorageAccess.view(this, type, diagnose = false) else buildCastErrorVar(type)
     override fun clone(): EntityRefVar = EntityRefVar(refType, identifier).also { it.setAs(this) }
     override fun getTempVar(): SelectorVar = StorageAccess.capture(this) as EntityRefVar
+
+    companion object {
+        internal fun receiver(type: MCFPPEntityRefType, rebindable: Boolean): EntityRefVar = EntityRefVar(type, "this").apply {
+            val executor = NBTPath(EntitySource(SelectorVar(EntitySelector('s')))).memberIndex("UUID")
+            nbtPath = if (UUIDOrigin.enabled && !rebindable) executor else NBTPath.stack.intIndex(0).memberIndex("this")
+            StorageAccess.bindIncomingParameter(this)
+            if (UUIDOrigin.enabled && rebindable)
+                Function.addCommand(top.mcfpp.command.Commands.dataSetFrom(nbtPath, executor))
+        }
+    }
 }

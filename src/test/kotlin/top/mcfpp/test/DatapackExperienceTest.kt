@@ -18,6 +18,7 @@ import top.mcfpp.analysis.Instruction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.optimization.OptimizationPipeline
 import top.mcfpp.test.util.MCFPPStringTest
+import top.mcfpp.test.util.ContextCommandExecutor
 import top.mcfpp.test.util.ScoreCommandExecutor
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -49,6 +50,13 @@ class DatapackExperienceTest {
         val log = PrintWriter(output, true)
         assertEquals(0, ProjectCli.run(arrayOf("--offline", "build", "--optimization-level=2"), log, log, root), output.toString())
         val pack = root.resolve("build/entities")
+        val packFunctions = Files.walk(pack).use { paths ->
+            paths.filter { it.extension == "mcfunction" }.toList()
+        }
+        val commandCount = packFunctions.sumOf { function ->
+            function.readLines().count { it.isNotBlank() && !it.trimStart().startsWith('#') }
+        }
+        println("Example 06 O2: ${packFunctions.size} functions, $commandCount commands")
         val functions = pack.resolve("data/showcase.entities/function")
         fun commands(name: String): List<String> = functions.resolve("$name.mcfunction").readLines()
             .filter { it.isNotBlank() && !it.trimStart().startsWith('#') }
@@ -57,7 +65,8 @@ class DatapackExperienceTest {
         val defaults = commands("stone_marker_data_nbt")
         val constructor = commands("stone_marker/_init_stonemarker_0_nbt")
         val summons = spawn.filter { it.startsWith("execute summon ") }.map { it.substringAfter("run function showcase.entities:") }
-        for (name in listOf("main", "spawn_from_template", "stone_marker_data_nbt", "stone_marker/_init_stonemarker_0_nbt") + summons)
+        val reportName = "consume_and_report__entity_refu3c_stone_markeru3e__entity_refu3c_stone_markeru3e"
+        for (name in listOf("spawn_from_template", "stone_marker/consume", reportName) + summons)
             println("$name.mcfunction\n" + commands(name).joinToString("\n"))
 
         val frame = "storage mcfpp:system stack_frame"
@@ -65,16 +74,29 @@ class DatapackExperienceTest {
         assertEquals(listOf("data modify $frame prepend value {}", "function showcase.entities:spawn_from_template",
             "data remove $current"), main)
         assertTrue(spawn.none { "$current.template" in it || "set value [I;]" in it }, spawn.toString())
-        assertEquals(listOf("stone", "granite"), spawn.filter { "showcase_marker" in it }.map { payload ->
-            assertTrue("set value" in payload && """"count":20""" in payload, payload)
+        assertFalse(spawn.any { "showcase_marker" in it || "$current.temp_" in it }, spawn.toString())
+        val nominalTag = "mcfpp.entity.showcase.entities+3a+StoneMarker"
+        assertEquals(listOf("stone", "granite"), summons.map { helper ->
+            val payload = commands(helper).first()
+            assertTrue(payload.startsWith("data merge entity @s ") && """"count":20""" in payload, payload)
+            assertTrue(""""Tags":["showcase_marker","$nominalTag"]""" in payload, payload)
+            assertTrue(""""type":"showcase.entities:StoneMarker"""" in payload, payload)
             payload.substringAfter("minecraft:").substringBefore('"')
         })
         assertEquals(2, summons.size)
         val targets = listOf("first", "second")
         for ((helper, field) in summons.zip(targets)) {
-            assertTrue("data modify $current.$field set from entity @s UUID" in commands(helper))
+            assertEquals(listOf(commands(helper).first(), "data modify $current.$field set from entity @s UUID"),
+                commands(helper))
             assertTrue(spawn.none { "data modify $current.$field set from $current." in it }, spawn.toString())
         }
+        val firstSummon = ContextCommandExecutor(
+            listOf("data modify $frame prepend value {}", spawn.first { it.startsWith("execute summon ") }),
+            mapOf("showcase.entities:${summons.first()}" to commands(summons.first())),
+        )
+        assertEquals(setOf("showcase_marker", nominalTag), firstSummon.entities.single().tags)
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("showcase.entities:StoneMarker"),
+            firstSummon.readEntity(firstSummon.entities.single().name, "data.mcfpp.type"))
         assertEquals(listOf(
             """data modify $current.return set value {"Tags":["showcase_marker"],"block_state":"minecraft:stone"}""",
             "data modify $current.return merge from $current.incoming", "return 1",
@@ -83,7 +105,19 @@ class DatapackExperienceTest {
         val constructorSource = constructorCopy.substringAfter("set from ")
         assertTrue(constructor.any { it.startsWith("data modify $constructorSource merge from ") }, constructor.toString())
         assertEquals(5, constructor.size, constructor.toString())
-        val reportFunction = commands("consume_and_report__entity_refu3c_stone_markeru3e__entity_refu3c_stone_markeru3e")
+        val consume = commands("stone_marker/consume")
+        assertTrue(consume.any { "run data get entity @s data.mcfpp." in it }, consume.toString())
+        assertTrue(consume.any { it.startsWith("execute store result entity @s data.mcfpp.") }, consume.toString())
+        assertFalse(consume.any { "stack_frame" in it || "uuid_access" in it }, consume.toString())
+        val reportFunction = commands(reportName)
+        assertFalse(reportFunction.any { "stack_frame prepend" in it || "$current.this" in it ||
+            "set from $current.first" in it || ".target.operand" in it }, reportFunction.toString())
+        assertFalse(packFunctions.any { it.name.startsWith("reference_access_") })
+        val uuidHelpers = packFunctions.filter { it.name.startsWith("uuid_access_") }.flatMap { it.readLines() }
+        for (field in listOf("remaining", "untouched")) {
+            assertTrue(uuidHelpers.any { "data modify $current.$field set from entity @s" in it })
+            assertFalse(reportFunction.any { "data modify $current.$field set from $current.temp_" in it })
+        }
         for (field in listOf("remaining", "untouched"))
             assertTrue(reportFunction.count { "run data get $current.$field " in it } <= 1, reportFunction.toString())
 
@@ -94,11 +128,13 @@ class DatapackExperienceTest {
             "version" to "26.3", "packs" to listOf(pack.toString()),
             "steps" to listOf(mapOf("load" to true), mapOf("function" to "showcase.entities:main"),
                 mapOf("commands" to listOf("scoreboard objectives add example06 dummy",
-                    "execute store result score #visited example06 if entity @e[tag=showcase_marker,tag=showcase_visited]"))),
+                    "execute store result score #visited example06 if entity @e[tag=showcase_marker,tag=showcase_visited]",
+                    "execute store result score #typed example06 if entity @e[type=minecraft:block_display,tag=$nominalTag]"))),
             "assertions" to listOf(
                 mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.remaining", "equals" to 19)),
                 mapOf("storage" to mapOf("id" to "showcase:entities", "path" to "result.untouched", "equals" to 20)),
                 mapOf("score" to mapOf("target" to "#visited", "objective" to "example06", "equals" to 2)),
+                mapOf("score" to mapOf("target" to "#typed", "objective" to "example06", "equals" to 2)),
             ),
         )))
         val java = Path.of(System.getProperty("java.home"), "bin",

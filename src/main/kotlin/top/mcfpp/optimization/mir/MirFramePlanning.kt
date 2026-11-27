@@ -105,6 +105,7 @@ internal object MirFramePlanning {
         if (CompileSettings.foldIRConstants && config.enabled(PassIds.CONSTANTS)) {
             val analysis = program.analysis
             for (id in writable) program.replace(id, MirRecordFolding.fold(program.bodies.getValue(id), analysis))
+            if (config.enabled(PassIds.COPIES)) MirSummonResults.foldPayloads(program, writable, privateHelpers)
         }
         if (config.enabled(PassIds.DEAD)) {
             val fields = functions.asSequence().flatMap { it.requiredFramePaths() }

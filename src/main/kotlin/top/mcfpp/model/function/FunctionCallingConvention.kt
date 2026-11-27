@@ -21,6 +21,10 @@ import top.mcfpp.model.function.Function.Companion.currField
 import top.mcfpp.model.function.Function.Companion.addCommand
 import top.mcfpp.model.function.Function.Companion.addCommands
 import top.mcfpp.model.function.Function.Companion.addComment
+import top.mcfpp.optimization.mir.MirAnalysis
+import top.mcfpp.optimization.mir.MirCodec
+import top.mcfpp.optimization.mir.MirInstruction
+import top.mcfpp.optimization.mir.hasRequiredFrameStorage
 
 internal fun Function.invokeRuntime(normalArgs: List<Var<*>>, returnDestination: NBTPath? = null): Var<*> {
     if (optimizedScalar) return invokeScalar(normalArgs, returnDestination)
@@ -86,20 +90,27 @@ private fun Function.invokeScalar(arguments: List<Var<*>>, returnDestination: NB
 
 internal fun Function.invokeVariableMember(normalArgs: List<Var<*>>, caller: Var<*>): Var<*> {
     if (isEntityMember) {
-        val receiver = top.mcfpp.analysis.StorageAccess.capture(caller)
+        val entity = caller as top.mcfpp.core.lang.entity.EntityRefVar
+        val receiver = if (top.mcfpp.backend.UUIDOrigin.enabled && entity.isStableCallOperand()) entity
+            else StorageAccess.capture(entity) as top.mcfpp.core.lang.entity.EntityRefVar
+        StorageAccess.materialize(receiver)
         val arguments = captureArguments(normalArgs)
         fieldStore()
-        addCommand(Commands.stackIn())
-        top.mcfpp.analysis.StorageAccess.encodeTo(NBTPath.stack.intIndex(0).memberIndex("this"),
-            top.mcfpp.analysis.StorageAccess.callerValue(receiver))
-        argPass(arguments)
-        val target = top.mcfpp.analysis.StorageAccess.callerValue(receiver) as top.mcfpp.core.lang.entity.EntityRefVar
+        val framed = !canInvokeEntityWithoutFrame()
+        val target = if (framed) {
+            addCommand(Commands.stackIn())
+            val incoming = StorageAccess.callerValue(receiver) as top.mcfpp.core.lang.entity.EntityRefVar
+            if (!top.mcfpp.backend.UUIDOrigin.enabled)
+                StorageAccess.encodeTo(NBTPath.stack.intIndex(0).memberIndex("this"), incoming)
+            argPass(arguments)
+            incoming
+        } else receiver
         addCommands(target.access {
             if (it.toString() == "@s") Command("function $namespaceID")
             else Command("execute as").build(it).build("run function $namespaceID")
         }.buildMacroFunction())
         val returned = captureRuntimeReturn()
-        addCommand(Commands.stackOut())
+        if (framed) addCommand(Commands.stackOut())
         fieldRestore()
         return if (returnType == MCFPPPrivateType.Void) returned else top.mcfpp.analysis.StorageAccess.read(returned)
     }
@@ -121,6 +132,16 @@ internal fun Function.invokeVariableMember(normalArgs: List<Var<*>>, caller: Var
     //取出栈内的值
     fieldRestore()
     return if (returnType == MCFPPPrivateType.Void) returned else top.mcfpp.analysis.StorageAccess.read(returned)
+}
+
+private fun Function.canInvokeEntityWithoutFrame(): Boolean {
+    if (!top.mcfpp.backend.UUIDOrigin.enabled || !bodyCompiled || normalParams.isNotEmpty() ||
+        returnType != MCFPPPrivateType.Void || hasRequiredFrameStorage()) return false
+    val body = commands.map { MirCodec.parse(it.toString()) }
+    if (body.any { it.op is MirInstruction.Frame }) return false
+    // A missing callee is conservatively treated as a frame observer by MIR.
+    val id = namespaceID.toString()
+    return id in MirAnalysis(mapOf(id to body)).frameIndependentCalls()
 }
 
 internal fun Function.invokeTemplateMember(normalArgs: List<Var<*>>, data: DataTemplateObject, boundReceiver: DataTemplateObject?): Var<*> {

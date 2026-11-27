@@ -13,6 +13,23 @@ class ReferenceCodegenOptimizationTest {
     private val presence = "data storage example:refs missing"
     private val materialize = "execute store success score temp_1 mcfpp_boolean if $presence"
 
+    @Test fun templatePropertiesReadDirectlyFromTheEntityRefSlot() {
+        MCFPPStringTest.readFromString("""
+            import mcfpp.minecraft.entity:*
+            entity Marker: BlockDisplay { entity var count: int = 20 }
+            func report(target: EntityRef<Marker>) {
+                var count = target.count
+                /data modify storage fixture:result count set value ${'$'}{count}
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = FunctionInventory.all()
+        assertFalse(functions.any { it.identifier.startsWith("reference_access_") })
+        val access = functions.filter { it.identifier.startsWith("uuid_access_") }.joinToString("\n") { it.cmdStr }
+        assertTrue("Thrower set from storage mcfpp:system stack_frame[0].target" in access, access)
+        assertTrue("stack_frame[0].count set from entity @s" in access, access)
+    }
+
     @Test fun foldsStoredConditionsAcrossCommentsAndKeepsRemainingClauses() {
         val tests = listOf("if" to "1", "if" to "0", "unless" to "1")
         for ((kind, match) in tests) {

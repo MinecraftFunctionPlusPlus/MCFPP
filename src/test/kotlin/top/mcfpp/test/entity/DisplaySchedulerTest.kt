@@ -416,7 +416,8 @@ class DisplaySchedulerTest {
                 val names = output.relativize(file).map { it.toString() }
                 val data = names.indexOf("data")
                 if (data >= 0 && names.getOrNull(data + 2) == "function")
-                    functions["${names[data + 1]}:${names.drop(data + 3).joinToString("/").removeSuffix(".mcfunction")}"] = Files.readAllLines(file)
+                    functions["${names[data + 1]}:${names.drop(data + 3).joinToString("/").removeSuffix(".mcfunction")}"] =
+                        Files.readAllLines(file).filter { it.isNotBlank() && !it.trimStart().startsWith('#') }
             } }
             action(functions)
         } finally {

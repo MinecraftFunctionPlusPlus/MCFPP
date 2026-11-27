@@ -23,7 +23,7 @@ class EntityTemplateTest {
                 constructor(n: nbt): BlockDisplay(n)
             }
             func main() {
-                var template = Marker({nested: {keep: 1, replace: 2}})
+                var template = Marker({nested: {keep: 1, replace: 2}, Tags: ["caller"]})
                 var first = template.summon({nested: {replace: 3}})
                 var second = template.summon()
             }
@@ -33,6 +33,9 @@ class EntityTemplateTest {
         val displays = machine.entities.filter { it.type == "minecraft:block_display" }
         assertEquals(2, displays.size)
         for ((index, display) in displays.withIndex()) {
+            assertEquals(setOf("caller", "mcfpp.entity.fixture.entityliteral+3a+Marker"), display.tags)
+            assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("fixture.entityliteral:Marker"),
+                machine.readEntity(display.name, "data.mcfpp.type"))
             assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(1), machine.readEntity(display.name, "nested.keep"))
             assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(3 - index), machine.readEntity(display.name, "nested.replace"))
             assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(20),
@@ -94,6 +97,39 @@ class EntityTemplateTest {
         assertFalse(template.scope.getVar("initialCount")!!.isEntityMember)
     }
 
+    @Test fun entityReceiverEscapesByUuidAndSurvivesAnExecutorChange() {
+        MCFPPStringTest.readFromString("""
+            namespace fixture.receiver
+            import mcfpp.minecraft.entity:*
+            entity Marker: BlockDisplay {
+                entity var count: int = 20
+                entity func self(): EntityRef<Marker> { return this }
+                entity func decrement() { this.count -= 1 }
+                entity func fromOther() {
+                    @e.tag("other").forEach { ctx ->
+                        this.decrement()
+                        var observed = this.count
+                        /scoreboard players set #observed fixture ${'$'}{observed}
+                    }
+                }
+            }
+            func main() {
+                var first = Marker().summon()
+                var second = Marker().summon({Tags: ["other"]})
+                var exported = first.self()
+                exported.fromOther()
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val machine = execute("fixture.receiver:main")
+        val displays = machine.entities.filter { it.type == "minecraft:block_display" }
+        assertEquals(listOf(19, 20), displays.map {
+            (machine.readEntity(it.name, """data.mcfpp."fixture.receiver:Marker".count""") as top.mcfpp.nbt.tags.primitive.IntTag).value
+        })
+        assertEquals(19, machine.values["#observed fixture"])
+        assertTrue(machine.executed.any { it == "data modify storage mcfpp:system stack_frame[0].return set from entity @s UUID" })
+    }
+
     @Test fun ordinarySummonWrapperMergesCallerDataLast() {
         MCFPPStringTest.readFromString("""
             namespace fixture.entityoverride
@@ -114,7 +150,7 @@ class EntityTemplateTest {
                 ref.speak()
             }
             func main() {
-                spawn({foo: 4, nested: {replace: 5}})
+                spawn({foo: 4, nested: {replace: 5}, Tags: ["runtime_caller"]})
                 var child = InheritedStone().spawnCustom({foo: 6})
                 child.speak()
                 var empty = CustomStone().spawnCustom({})
@@ -134,6 +170,11 @@ class EntityTemplateTest {
         assertEquals(4, displays.size)
         val first = displays[0].name
         val second = displays[1].name
+        assertEquals(setOf("runtime_caller", "mcfpp.entity.fixture.entityoverride+3a+CustomStone",
+            "mcfpp.entity.fixture.entityoverride+3a+BaseStone"), displays[0].tags)
+        assertEquals(top.mcfpp.nbt.tags.primitive.StringTag("fixture.entityoverride:CustomStone"),
+            machine.readEntity(first, "data.mcfpp.type"))
+        assertTrue(machine.executed.any { it == "tag @s add mcfpp.entity.fixture.entityoverride+3a+CustomStone" })
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(4), machine.readEntity(first, "foo"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(2), machine.readEntity(first, "nested.keep"))
         assertEquals(top.mcfpp.nbt.tags.primitive.IntTag(5), machine.readEntity(first, "nested.replace"))
@@ -234,7 +275,11 @@ class EntityTemplateTest {
         assertFalse(main.any { it.startsWith("function ") && "/_init_stonedisplay_" in it }, main.joinToString("\n"))
         assertFalse(main.any { it.endsWith(" merge value {}") }, main.joinToString("\n"))
         val commands = functions.values.flatten()
-        val typeTags = commands.filter { it.startsWith("tag @s add mcfpp.entity.") }.map { it.removePrefix("tag @s add ") }
+        val typeTags = commands.flatMap { command ->
+            Regex("""mcfpp\.entity\.[A-Za-z0-9_.+\-]+""").findAll(command)
+                .filter { command.startsWith("tag @s add ") || command.startsWith("data merge entity @s ") }
+                .map { it.value }.toList()
+        }
         assertTrue(typeTags.isNotEmpty() && typeTags.all { it.matches(Regex("[A-Za-z0-9_.+\\-]+")) })
         assertTrue(typeTags.none { it.startsWith("mcfpp.entity.mcfpp.minecraft.entity+") })
         assertTrue(commands.any { command -> typeTags.any { "@s[tag=$it]" in command } })

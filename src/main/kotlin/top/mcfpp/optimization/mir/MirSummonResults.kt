@@ -1,9 +1,62 @@
 package top.mcfpp.optimization.mir
 
+import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.backend.appendNbtStrings
+import top.mcfpp.nbt.tags.CompoundTag
+
 /** Capture a summon helper's result in the caller's destination in the same frame. */
 internal object MirSummonResults {
     private val executorUuid = MirLocation.Nbt(MirLocation.NbtTarget.Entity("@s"),
         NbtPath(segments = listOf(NbtSegment.Field("UUID"))))
+
+    /** Linked constructor folding can make a runtime summon payload constant. */
+    fun foldPayloads(program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>) {
+        val analysis = program.analysis
+        for (id in writable) {
+            val output = mutableListOf<MirStatement>()
+            for (statement in program.bodies.getValue(id)) {
+                val helper = summonTarget(statement.op)?.takeIf {
+                    it != id && it in writable && it in privateHelpers && analysis.exactlyCalls(it, 1)
+                }
+                val at = output.previousExecutable()
+                val write = output.getOrNull(at)?.op as? MirInstruction.DataModify
+                val slot = write?.target?.frameSlot()
+                val field = slot?.rootField()?.takeIf(String::isTemporaryHolder)
+                val value = (write?.source as? DataSource.Value)?.snbt
+                if (helper == null || slot == null || field == null || write.mode != DataModifyMode.SET ||
+                    value == null || analysis.exactFrameFieldCounts[field] != 2 ||
+                    !foldPayload(program, helper, slot, value)) {
+                    output += statement
+                    continue
+                }
+                output += statement.withMetadataFrom(output.removeAt(at))
+            }
+            program.replace(id, output)
+        }
+    }
+
+    private fun foldPayload(program: LinkedMirProgram, helper: String, slot: MirLocation.FrameSlot, value: String): Boolean {
+        val body = program.bodies.getValue(helper)
+        val merge = MirCodec.parse("data modify entity @s {} merge from ${slot.render()}").op
+        val work = body.withIndex().filterNot { it.value.op is MirInstruction.Comment }
+        if (work.firstOrNull()?.value?.op != merge) return false
+        val literal = runCatching { NbtEncoding.parse(value) as? CompoundTag }.getOrNull() ?: return false
+        val prefix = "tag @s add "
+        val tags = work.drop(1).map { entry ->
+            entry.index to (entry.value.op as? MirInstruction.Opaque)?.text.orEmpty()
+        }.takeWhile { (_, command) -> command.startsWith(prefix + "mcfpp.entity.") }
+        val removed = if (literal.appendNbtStrings("Tags", tags.map { it.second.removePrefix(prefix) }))
+            tags.map { it.first }.toSet() else emptySet()
+        val direct = MirInstruction.Opaque("data merge entity @s ${NbtEncoding.snbt(literal)}")
+        program.replace(helper, body.mapIndexedNotNull { index, item ->
+            when {
+                index in removed -> null
+                index == work.first().index -> item.copy(op = direct)
+                else -> item
+            }
+        })
+        return true
+    }
 
     fun forward(program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>) {
         val analysis = program.analysis

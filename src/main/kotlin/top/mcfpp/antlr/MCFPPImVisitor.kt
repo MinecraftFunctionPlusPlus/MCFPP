@@ -354,34 +354,13 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
                 top.mcfpp.analysis.TemplateLiteralSupport.isListLiteral(it)
         } == true
         if (inferredMutableLiteral) type = type?.let(top.mcfpp.type.TypeCompositions::widen)
-        var init: Var<*>? = null
-        if (ctx.expression() != null) {
-            Function.addComment(ctx.text)
-            init = MCFPPExprVisitor(
-                if(type is MCFPPEnumType) type else null
-            ).visitExpression(ctx.expression(), if (ctx.type() != null || inferredMutableLiteral) type else null)
-            if (init.isError) {
-                if (Project.errorCount == declarationErrors)
-                    LogProcessor.error("Cannot resolve initializer for variable '${ctx.Identifier().text}': ${ctx.expression().text}")
-                return null
-            }
-        }
-        //类型推断
-        if(type == null && init == null){
+        if (type == null) {
             LogProcessor.error("Variable ${ctx.Identifier().text} must have a type or an initializer")
             return null to null
-        }else if(type == null){
-            type = init!!.type
         }
         if (ctx.type() == null && fieldModifier != "const")
             type = top.mcfpp.type.TypeCompositions.widen(type)
-        TypeUsage.ordinaryDiagnostic(type, init?.let(StorageAccess::snapshot))?.let {
-            LogProcessor.error(it)
-            return null
-        }
         val `var` = type.buildUnConcrete(ctx.Identifier().text, Function.currFunction)
-        if (fieldModifier == "const" && !top.mcfpp.analysis.ConstantBinding.requireValue(
-                ctx.Identifier().text, init?.let(StorageAccess::snapshot))) return null
         val debugBlock = debugBlocks.lastOrNull { it.active }
         if(isInTopStatement){
             `var`.nbtPath = NBTPath.getFileScopePath(`var`)
@@ -408,7 +387,24 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             `var`.nbtPath = StorageAccess.ensure(`var`).path.clone()
         }
         if (fieldModifier == "import") StorageAccess.bindIncomingParameter(`var`)
-        val stored = if (init != null) `var`.assignedBy(init) else `var`
+        val init = ctx.expression()?.let { expression ->
+            Function.addComment(ctx.text)
+            val visitor = MCFPPExprVisitor(type as? MCFPPEnumType)
+            if (!isInTopStatement && fieldModifier != "const" && !Project.config.debugInfo &&
+                Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COPIES))
+                visitor.entityFieldInitializer = expression to `var`
+            visitor.visitExpression(expression, if (ctx.type() != null || inferredMutableLiteral) type else null).also {
+                if (it.isError) {
+                    if (Project.errorCount == declarationErrors)
+                        LogProcessor.error("Cannot resolve initializer for variable '${ctx.Identifier().text}': ${expression.text}")
+                    return null
+                }
+            }
+        }
+        TypeUsage.ordinaryDiagnostic(type, init?.let(StorageAccess::snapshot))?.let { LogProcessor.error(it); return null }
+        if (fieldModifier == "const" && !top.mcfpp.analysis.ConstantBinding.requireValue(
+                ctx.Identifier().text, init?.let(StorageAccess::snapshot))) return null
+        val stored = if (init != null && init !== `var`) `var`.assignedBy(init) else `var`
         if (debugBlock == null) Function.currField.putVar(`var`.identifier, stored, true)
         else {
             val scope = Function.currField
@@ -460,9 +456,12 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             val type = address?.valueType ?: (displayProperty?.type as? top.mcfpp.type.MCFPPReferenceType)?.valueType
                 ?: top.mcfpp.core.lang.entity.DisplayProperties.writeType(left.type) ?: left.type
             val assignment = ctx.assignmentOperator().text
+            ((left as? PropertyVar)?.property?.accessor as? top.mcfpp.core.lang.entity.EntityFieldAccessor)?.freezeWriteTarget()
             val current = if (assignment == "=") null else {
                 val value = top.mcfpp.analysis.StorageAccess.read(if (left is PropertyVar) left.get() else left)
-                top.mcfpp.analysis.StorageAccess.capture(value)
+                val literal = if (value.isTemp) top.mcfpp.analysis.IntegralLiteralSyntax.parse(ctx.expression()) else null
+                StorageAccess.capture(value, keepIntScore =
+                    (literal as? top.mcfpp.analysis.IntegralLiteralSyntax.Result.Value)?.type == MCFPPBaseType.Int)
             }
             val right: Var<*> = MCFPPExprVisitor(
                 if(type is MCFPPEnumType) type else null

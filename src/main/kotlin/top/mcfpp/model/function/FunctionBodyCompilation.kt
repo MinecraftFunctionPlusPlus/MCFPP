@@ -3,6 +3,7 @@ package top.mcfpp.model.function
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPImVisitor
+import top.mcfpp.antlr.mcfppParser.StatementExpressionContext
 import top.mcfpp.antlr.mcfppParser.CurlBlockContext
 import top.mcfpp.command.*
 import top.mcfpp.core.lang.Var
@@ -21,9 +22,8 @@ import top.mcfpp.util.TempPool
 internal fun Function.prepareFunctionReceiver(target: Function, boundReceiver: DataTemplateObject?) {
     val template = owner as? DataTemplate ?: return
     if (isEntityMember) {
-        val receiver = top.mcfpp.type.MCFPPEntityRefType(template.getType()).buildUnConcrete("this")
-        receiver.nbtPath = NBTPath.stack.intIndex(0).memberIndex("this")
-        top.mcfpp.analysis.StorageAccess.bindIncomingParameter(receiver)
+        val changesReceiver = top.mcfpp.backend.UUIDOrigin.enabled && reassignsThis(target.bodyContext() ?: bodyContext())
+        val receiver = top.mcfpp.core.lang.entity.EntityRefVar.receiver(MCFPPEntityRefType(template.getType()), changesReceiver)
         target.scope.putVar("this", receiver, true)
         return
     }
@@ -53,6 +53,12 @@ internal fun Function.prepareFunctionReceiver(target: Function, boundReceiver: D
             target.scope.putVar("field", field, true)
         }
     }
+}
+
+private fun reassignsThis(node: org.antlr.v4.runtime.tree.ParseTree?): Boolean {
+    if (node == null) return false
+    if (node is StatementExpressionContext && node.varWithSelector()?.text == "this") return true
+    return (0 until node.childCount).any { reassignsThis(node.getChild(it)) }
 }
 
 internal fun Function.incomingReceiver(target: Function, template: DataTemplate,

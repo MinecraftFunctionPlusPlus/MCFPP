@@ -76,6 +76,7 @@ class MCFPPExprVisitor(
     private var preserveFieldLocations = false
     private var preserveOptionalOperand = false
     private var expectedResultType: MCFPPType? = null
+    internal var entityFieldInitializer: Pair<mcfppParser.ExpressionContext, Var<*>>? = null
 
     private fun integralLiteral(ctx: ParserRuleContext): Var<*>? =
         when (val parsed = top.mcfpp.analysis.IntegralLiteralSyntax.parse(ctx)) {
@@ -120,7 +121,6 @@ class MCFPPExprVisitor(
     /**
      * 计算一个复杂表达式
      * @param ctx the parse tree
-     * @return 表达式的结果
      */
     @Override
     override fun visitExpression(ctx: mcfppParser.ExpressionContext): Var<*> = withCompilationContext(ctx) {
@@ -533,23 +533,14 @@ class MCFPPExprVisitor(
      * @param ctx
      * @return
      */
-    @Override
     override fun visitRightVarExpression(ctx: mcfppParser.RightVarExpressionContext): Var<*> = withCompilationContext(ctx) {
         return visitVarWithSelector(ctx.varWithSelector())
     }
 
-    /**
-     * 从类中选择一个成员。返回的成员包含了它所在的对象的信息
-     *
-     * @param ctx
-     * @return
-     */
-    @Override
     override fun visitVarWithSelector(ctx: mcfppParser.VarWithSelectorContext): Var<*> = withCompilationContext(ctx) {
         resolveVarWithSelector(ctx, false)
     }
 
-    /** Resolve an assignment target without calling its final property getter. */
     private var assignmentTarget: mcfppParser.VarWithSuffixContext? = null
     private var writeTarget: mcfppParser.VarWithSelectorContext? = null
 
@@ -593,6 +584,9 @@ class MCFPPExprVisitor(
             if (type == null) return UnknownVar("unbound_type").apply { isError = true }
             currSelector = StaticMemberView(type)
         }
+        val destination = entityFieldInitializer?.takeIf { (syntax, _) ->
+            ctx.start.tokenIndex == syntax.start.tokenIndex && ctx.stop.tokenIndex == syntax.stop.tokenIndex
+        }?.second
         for ((index, selector) in ctx.selector().withIndex()){
             val expected = expectedFunction?.takeIf { it.first == ctx.start.tokenIndex }?.second
             val member = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }
@@ -601,10 +595,16 @@ class MCFPPExprVisitor(
                 if (top.mcfpp.analysis.lambda.LambdaMemberReference.hasMethod(receiver.type, member.Identifier().text))
                     return top.mcfpp.analysis.lambda.LambdaMemberReference.create(receiver, member.Identifier().text, expected, selector)
             }
-            preserveFieldLocations = preserveOptionalOperand || preserveFinalProperty
+            preserveFieldLocations = preserveOptionalOperand || preserveFinalProperty ||
+                destination != null && index == ctx.selector().lastIndex && member != null
             try { visitSelector(selector) } finally { preserveFieldLocations = previousLocations }
         }
-        if (!preserveFinalProperty && !preserveOptionalOperand && currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
+        if (!preserveFinalProperty && !preserveOptionalOperand && currSelector is PropertyVar) {
+            val property = currSelector as PropertyVar
+            val accessor = property.property.accessor as? top.mcfpp.core.lang.entity.EntityFieldAccessor
+            currSelector = if (destination != null && destination.type == property.type && accessor != null)
+                accessor.readInto(destination) else selectedMember(property)
+        }
         return currSelector!!
     }
 
