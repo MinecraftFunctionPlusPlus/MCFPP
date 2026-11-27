@@ -99,6 +99,28 @@ internal object IRVerifier {
         for (block in ir.blocks) {
             require(block.terminator.successors().all { it in blocks }) { "Missing optimized block" }
             require(block.instructions.flatMap { it.references() }.all { it in defined }) { "Missing optimized value" }
+            for ((index, instruction) in block.instructions.withIndex()) {
+                val provider = instruction as? NumberProvider ?: continue
+                val indices = hashSetOf<Int>()
+                fun verify(node: ProviderNode) {
+                    when (node) {
+                        is ProviderNode.Input -> indices.add(node.index)
+                        is ProviderNode.Operation -> node.operands.forEach(::verify)
+                        is ProviderNode.Literal -> Unit
+                    }
+                }
+                require(provider.expression.bounded &&
+                    provider.type in setOf(PrimitiveTypes.float, PrimitiveTypes.int)) { "Invalid number provider" }
+                verify(provider.expression)
+                require(indices == provider.inputs.indices.toSet() &&
+                    provider.inputs.all { it.type in setOf(PrimitiveTypes.float, PrimitiveTypes.int, PrimitiveTypes.bool) }) {
+                    "Invalid number provider inputs"
+                }
+                val result = ValueRef.Result(provider.type, provider.result)
+                val consumer = block.instructions.drop(index + 1).firstOrNull { it !is SourceMark }
+                require(if (consumer == null) (block.terminator as? Terminator.Return)?.value == result
+                    else (consumer as? Instruction.Write)?.value == result) { "Missing adjacent provider consumer" }
+            }
             for (call in block.instructions.filterIsInstance<Instruction.Call>()) {
                 if (call.scoreReferenceFactory) {
                     val string = top.mcfpp.type.MCFPPBaseType.String.typeId

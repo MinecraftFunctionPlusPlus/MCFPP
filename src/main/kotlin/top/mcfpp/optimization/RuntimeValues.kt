@@ -38,7 +38,7 @@ internal object RuntimeValues {
                     is Instruction.Elvis -> instruction.source.root in storage
                     is Instruction.Binary -> runtime(instruction.left) || runtime(instruction.right) ||
                         ((instruction.left.type !in scalars || instruction.right.type !in scalars) && result in ir.runtimeValues)
-                    is Instruction.Call, is Instruction.ReferenceRead -> true
+                    is Instruction.Call, is Instruction.ReferenceRead, is NumberProvider -> true
                     else -> result in ir.runtimeValues || instruction.references().any { values[it] != false }
                 }
                 when (instruction) {

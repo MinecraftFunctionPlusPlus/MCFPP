@@ -29,6 +29,7 @@ internal open class IRTransform {
         is Instruction.Write -> i.copy(place = place(i.place), value = ref(i.value), location = location(i.location), declaration = i.declaration?.let(::declaration))
         is Instruction.Binary -> i.copy(result = result(i.result), left = ref(i.left), right = ref(i.right))
         is Instruction.Promote -> i.copy(result = result(i.result), value = ref(i.value))
+        is NumberProvider -> i.copy(result = result(i.result), inputs = i.inputs.map(::ref))
         is Instruction.Convert -> i.copy(result = result(i.result), value = ref(i.value), place = i.place?.let(::place))
         is Instruction.EnumProjection -> i.copy(result = result(i.result), value = ref(i.value), place = place(i.place))
         is Instruction.StaticRead -> i.copy(result = result(i.result), place = place(i.place))
@@ -69,6 +70,7 @@ internal fun Instruction.resultId(): Int? = when (this) {
     is Instruction.Read -> result
     is Instruction.Binary -> result
     is Instruction.Promote -> result
+    is NumberProvider -> result
     is Instruction.Convert -> result
     is Instruction.EnumProjection -> result
     is Instruction.StaticRead -> result

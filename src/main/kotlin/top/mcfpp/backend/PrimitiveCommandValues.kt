@@ -46,6 +46,8 @@ internal abstract class PrimitiveCommandValues(
     protected val nbtResults = mutableMapOf<Int, NBTPath>()
     private val fusedFloats = ir.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Binary>()
         .filter { it.result in ir.fusedFloatResults }.associateBy { it.result }
+    private val conditionalFloats = ir.blocks.flatMap { it.instructions }.filterIsInstance<NumberProvider>()
+        .filter { it.type == float }.associateBy { it.result }
     protected val viewResults = mutableMapOf<Int, ValueRef.TypedView>()
     protected val constants = mutableMapOf<Pair<TypeId, CompilerValue>, Score>()
     protected val symbols = bindings.symbols.values.associateBy { it.id } + ir.declarations
@@ -81,13 +83,18 @@ internal abstract class PrimitiveCommandValues(
 
     protected val scoreDestinations: Map<Int, Score> = buildMap {
         if (optimizeCopies) for (block in ir.blocks) for ((index, instruction) in block.instructions.withIndex()) {
-            if (instruction !is Instruction.Binary || instruction.type !in setOf(int, bool) || resultUses[instruction.result] != 1) continue
+            val (result, type) = when (instruction) {
+                is Instruction.Binary -> instruction.result to instruction.type
+                is NumberProvider -> instruction.result to instruction.type
+                else -> continue
+            }
+            if (type !in setOf(int, bool) || resultUses[result] != 1) continue
             val next = nextExecutable(block, index)
-            if (next is Instruction.Write && next.value == ValueRef.Result(instruction.type, instruction.result) &&
-                top.mcfpp.optimization.RuntimeValues.scalarRoot(next.location, symbols)) put(instruction.result, place(next.place))
+            if (next is Instruction.Write && next.value == ValueRef.Result(type, result) &&
+                top.mcfpp.optimization.RuntimeValues.scalarRoot(next.location, symbols)) put(result, place(next.place))
             val exit = block.terminator
             if (next == null && function.optimizedScalar && exit is Terminator.Return &&
-                exit.value == ValueRef.Result(instruction.type, instruction.result)) put(instruction.result, returnScore(function))
+                exit.value == ValueRef.Result(type, result)) put(result, returnScore(function))
         }
     }
     protected val reusableParameterScores: Map<Int, Score> = if (optimizeCopies && !Project.config.debugInfo &&
@@ -169,6 +176,12 @@ internal abstract class PrimitiveCommandValues(
                 (scoreDestinations[next.result] != place(instruction.place) ||
                     next.left == reference && next.operation in setOf("+", "-", "*", "&&"))
             is Instruction.Write -> next.value == reference && top.mcfpp.optimization.RuntimeValues.scalarRoot(next.location, symbols)
+            is NumberProvider -> instruction.result in next.references()
+            is Instruction.Read -> {
+                val provider = ((position + 1)..block.instructions.lastIndex).asSequence().map { block.instructions[it] }
+                    .firstOrNull { it !is Instruction.Read && it !is SourceMark } as? NumberProvider
+                provider?.inputs?.contains(reference) == true
+            }
             is Instruction.ListMember -> next.argument == reference &&
                 (next.operation == ListOperation.APPEND || next.operation == ListOperation.PREPEND)
             null -> (block.terminator as? Terminator.Return)?.value == reference
@@ -298,6 +311,7 @@ internal abstract class PrimitiveCommandValues(
         }
     }
     protected fun floatProvider(value: ValueRef): String {
+        (value as? ValueRef.Result)?.let { conditionalFloats[it.instruction] }?.let { return providerExpression(it) }
         val fused = (value as? ValueRef.Result)?.let { fusedFloats[it.instruction] }
         if (fused != null) return FloatProviders.arithmeticProvider(
             floatProvider(fused.left), floatProvider(fused.right), fused.operation)
@@ -317,6 +331,22 @@ internal abstract class PrimitiveCommandValues(
         if (location == null)
             emit(Command("data modify").build(destination.toCommandPart()).build("set compute default float $provider"))
         else emit(MirInstruction.DataModify(location, DataModifyMode.SET, source = DataSource.Compute("float", provider)))
+    }
+    private fun providerExpression(instruction: NumberProvider): String {
+        val operands = instruction.inputs.map { value ->
+            if (value.type == float) floatProvider(value)
+            else constant(value)?.takeUnless { value is ValueRef.Result && value.instruction in backendRuntime }
+                ?.let { number(it).toString() } ?: score(value).let { FloatProviders.scoreProvider(it.name, it.objective) }
+        }
+        return FloatProviders.render(instruction.expression, operands::get)
+    }
+    protected fun numberProvider(instruction: NumberProvider) {
+        // Float consumers immediately encode the result to the destination NBT slot.
+        if (instruction.type == float) return
+        val destination = scoreDestinations[instruction.result] ?: temporary(int)
+        execute(ExecuteClause.StoreScore(StoreKind.RESULT, destination.mir),
+            MirInstruction.Compute(DataSource.Compute("integer", providerExpression(instruction))))
+        results[instruction.result] = destination
     }
     protected fun convert(instruction: Instruction.Convert) {
         val value = instruction.value
@@ -393,7 +423,7 @@ internal abstract class PrimitiveCommandValues(
     protected fun encode(destination: NBTPath, value: ValueRef) {
         val existing = (value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
         if (existing != null) { dataSetFrom(destination, existing); return }
-        if (value is ValueRef.Result && value.instruction in fusedFloats && runtime(value)) {
+        if (value is ValueRef.Result && (value.instruction in fusedFloats || value.instruction in conditionalFloats) && runtime(value)) {
             computeFloat(destination, floatProvider(value))
             return
         }

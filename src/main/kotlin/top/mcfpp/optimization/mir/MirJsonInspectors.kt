@@ -115,30 +115,44 @@ internal object MirJsonInspectors {
         if (node is Number) return true
         if (node !is Map<*, *>) return false
         fun provider(value: Any?) = isContextFreeProvider(value, depth + 1)
+        fun predicate(value: Any?) = isContextFreePredicate(value, depth + 1)
         fun fallback() = !node.containsKey("fallback") || provider(node["fallback"])
+        fun optional(field: String) = !node.containsKey(field) || provider(node[field])
         return when (typeName(node["type"])) {
+            "constant" -> node["value"] is Number
             "storage" -> storageReference(node) != null && fallback()
             "score" -> providerScore(node)?.isSelectorOrWildcard == false && fallback()
-            "add", "mul" -> when (val inputs = node["inputs"]) {
-                is List<*> -> inputs.all(::provider)
+            "add", "mul", "min", "max" -> when (val inputs = node["inputs"]) {
+                is List<*> -> inputs.isNotEmpty() && inputs.all(::provider)
                 else -> provider(inputs)
             }
-            "sub", "div", "mod" -> provider(node["left"]) && provider(node["right"])
-            "from_int", "from_float", "negate" -> provider(node["input"])
-            "conditional" -> isContextFreePredicate(node["condition"], depth + 1) &&
-                provider(node["on_true"]) && provider(node["on_false"])
+            "sub", "div", "mod", "floor_div", "floor_mod" -> provider(node["left"]) && provider(node["right"])
+            "from_int", "from_float", "negate", "abs", "sqrt", "sin", "cos",
+            "ceil", "floor", "round", "truncate" -> provider(node["input"])
+            "pow" -> provider(node["base"]) && provider(node["exponent"])
+            "conditional" -> predicate(node["condition"]) && provider(node["on_true"]) && optional("on_false")
+            "number_dispatcher" -> (node["cases"] as? List<*>)?.all {
+                it is Map<*, *> && predicate(it["condition"]) && provider(it["value"])
+            } == true && optional("default")
             else -> false
         }
     }
 
     internal fun isContextFreePredicate(node: Any?, depth: Int = 0): Boolean {
-        if (node !is Map<*, *> || typeName(node["type"]) !in setOf("int_value_check", "float_value_check")) return false
+        if (depth > 32 || node !is Map<*, *>) return false
         fun provider(value: Any?) = isContextFreeProvider(value, depth + 1)
-        if (!provider(node["value"])) return false
-        val test = node["test"]
-        return if (test is Map<*, *> && !test.containsKey("type"))
-            test.isNotEmpty() && test.keys.all { it == "min" || it == "max" } && test.values.all(::provider)
-        else provider(test)
+        fun predicate(value: Any?) = isContextFreePredicate(value, depth + 1)
+        return when (typeName(node["type"])) {
+            "inverted" -> predicate(node["term"])
+            "all_of", "any_of" -> (node["terms"] as? List<*>)?.all(::predicate) == true
+            "int_value_check", "float_value_check" -> {
+                val test = node["test"]
+                provider(node["value"]) && if (test is Map<*, *> && !test.containsKey("type"))
+                    test.keys.all { it == "min" || it == "max" } && test.values.all(::provider)
+                else provider(test)
+            }
+            else -> false
+        }
     }
 
     private fun typeName(type: Any?) = (type as? String)?.removePrefix("minecraft:")

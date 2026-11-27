@@ -1,5 +1,8 @@
 package top.mcfpp.test.entity
 
+import com.alibaba.fastjson2.JSONObject
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.*
@@ -16,6 +19,7 @@ import top.mcfpp.test.util.ContextCommandExecutor
 import top.mcfpp.test.util.ContextEntity
 import top.mcfpp.test.util.ContextPosition
 import top.mcfpp.test.util.ContextRotation
+import top.mcfpp.test.util.DatapackSandbox263
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.primitive.FloatTag
@@ -230,23 +234,44 @@ class DisplaySchedulerTest {
         for (id in 1..2) assertEquals(FloatTag(1f), machine.readEntity("display$id", "transformation.translation[1]"))
     }
 
-    @Test fun completeBounceSummonsTheDisplayUpdatesEachFrameAndStopsAtZero() {
+    @Test fun completeBounceSummonsTheDisplayUpdatesEachFrameAndStopsAtZero(@TempDir root: Path) {
         val source = Files.readString(Path.of("examples/display-animation/src/main.mcfpp"))
-        for (version in listOf("1.21.8", "26.3")) fixture(source, version) { functions ->
+        for (version in listOf("1.21.8", "26.3")) fixture(source, version, output = root.resolve(version)) { functions ->
+            val output = root.resolve(version)
             if (version == "26.3") assertTrue(functions.getValue("default:__scheduleru2ftick").none {
                 "mcfpp:system stack_frame" in it
             })
             val commands = mutableListOf("function default:load", "function default.test:main")
+            val displaySelector = if (version == "26.3") "@e[type=minecraft:item_display,limit=1]" else "0-0-0-0-1"
             repeat(51) { frame ->
                 commands += "function default:__tick"
-                commands += "data modify storage fixture:animation height_$frame set from entity 0-0-0-0-1 transformation.translation[1]"
+                commands += "data modify storage fixture:animation height_$frame set from entity $displaySelector transformation.translation[1]"
             }
             commands += "function default:__tick"
-            val machine = ContextCommandExecutor(commands, functions,
-                macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
-                commandBudget = 20_000 * 53)
-            val displays = machine.entities.filter { it.type == "minecraft:item_display" }
-            assertEquals(1, displays.size)
+            val heights = if (version == "26.3") {
+                assumeTrue(Files.isRegularFile(DatapackSandbox263.jar), "The bundled Datapack Sandbox is required for 26.3")
+                val pack = Files.walk(output).use { paths ->
+                    paths.filter { it.fileName.toString() == "pack.mcmeta" }.findFirst().orElseThrow().parent
+                }
+                val snapshot = DatapackSandbox263.snapshot(output, pack, commands,
+                    extra = arrayOf("--max-snapshot-bytes=16000000"))
+                val display = snapshot.getJSONArray("entities").filterIsInstance<JSONObject>()
+                    .single { it.getString("type") == "minecraft:item_display" }
+                assertEquals(0f, display.getJSONObject("nbt").getJSONObject("transformation").getJSONArray("translation").getFloatValue(1))
+                val storages = snapshot.getJSONObject("storage")
+                assertEquals(0, storages.getJSONObject("default:scheduler").getJSONArray("queued").size)
+                val samples = storages.getJSONObject("fixture:animation")
+                (0..50).map { assertNotNull(samples.getFloat("height_$it")) }
+            } else {
+                val machine = ContextCommandExecutor(commands, functions,
+                    macros = functions.filterValues { body -> body.any { it.startsWith('$') } }.mapValues { it.value.joinToString("\n") },
+                    commandBudget = 20_000 * 53)
+                val displays = machine.entities.filter { it.type == "minecraft:item_display" }
+                assertEquals(1, displays.size)
+                assertEquals(FloatTag(0f), machine.readEntity(displays.single().name, "transformation.translation[1]"))
+                assertEquals(0, (machine.readStorage("default:scheduler", "queued") as top.mcfpp.nbt.tags.collection.ListTag).size)
+                (0..50).map { (machine.readStorage("fixture:animation", "height_$it") as FloatTag).value }
+            }
             for (frame in 0..50) {
                 var t = frame / 50f
                 val n = 7.5625f
@@ -257,11 +282,8 @@ class DisplaySchedulerTest {
                     t < 2.5f / d -> { t -= 2.25f / d; n * t * t + 0.9375f }
                     else -> { t -= 2.625f / d; n * t * t + 0.984375f }
                 }
-                val actual = (machine.readStorage("fixture:animation", "height_$frame") as FloatTag).value
-                assertEquals((1f - bounced) * 4f, actual, 0.00001f, "frame $frame")
+                assertEquals((1f - bounced) * 4f, heights[frame], 0.00001f, "frame $frame")
             }
-            assertEquals(FloatTag(0f), machine.readEntity(displays.single().name, "transformation.translation[1]"))
-            assertEquals(0, (machine.readStorage("default:scheduler", "queued") as top.mcfpp.nbt.tags.collection.ListTag).size)
         }
     }
 
@@ -436,12 +458,13 @@ class DisplaySchedulerTest {
 
     private fun fixture(
         source: String, version: String, uuidOrigin: UuidOriginMode = UuidOriginMode.GLOBAL,
+        output: Path = Files.createTempDirectory("mcfpp-display-scheduler-"),
         action: (Map<String, List<String>>) -> Unit,
     ) {
         val previous = Project.config
         val ignored = CompileSettings.ignoreStdLib
         val debug = CompileSettings.isDebug
-        val output = Files.createTempDirectory("mcfpp-display-scheduler-")
+        Files.createDirectories(output)
         try {
             Project.config = ProjectConfig(behavior = CompilerBehaviorConfig(uuidOrigin))
             CompileSettings.ignoreStdLib = false

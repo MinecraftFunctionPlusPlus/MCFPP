@@ -449,6 +449,8 @@ object FlowAnalysis {
                     values[instruction.result] = ValueFacts(TypeKnowledge.Exact(instruction.type),
                         constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
                 }
+                is NumberProvider -> values[instruction.result] =
+                    ValueFacts(TypeKnowledge.Exact(instruction.type), ValueKnowledge.Unknown)
                 is Instruction.Convert -> {
                     val source = value(instruction.value)
                     val constant = (source.value as? ValueKnowledge.Constant)?.value?.takeIf { foldIntrinsics }?.let {

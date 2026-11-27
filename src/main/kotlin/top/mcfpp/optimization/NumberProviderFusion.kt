@@ -15,15 +15,19 @@ internal class NumberProviderFusion : FunctionPass {
     override val id = PassIds.PROVIDERS
 
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
-        if (!FloatProviders.enabled) return ir
+        if (!FloatProviders.enabled || !context.config.enabled(id)) return ir
+        val optimizeCopies = context.config.enabled(PassIds.COPIES) && !Project.config.debugInfo
+        val rewritten = if (optimizeCopies && ir.blocks.any { it.terminator is Terminator.Branch })
+            NumberProviderConditionals(ir).run() else ir
+        val current = if (rewritten !== ir && context.config.enabled(PassIds.CONTROL))
+            ControlFlowSimplification().run(rewritten, context) else rewritten
         val float = MCFPPBaseType.Float.typeId
         val arithmetic = setOf("+", "-", "*", "/", "%")
         val consumers = arithmetic + setOf("==", "!=", "<", "<=", ">", ">=")
-        val optimizeCopies = context.config.enabled(PassIds.COPIES) && !Project.config.debugInfo
         fun fixedFloat(location: Location): Boolean = location.frameOffset == 0 &&
-            location.place.path.isEmpty() && ir.declarations[location.place.root]?.declaredType == float
+            location.place.path.isEmpty() && current.declarations[location.place.root]?.declaredType == float
         // Count consuming instructions, including uses outside the current block.
-        val uses = ir.blocks.flatMap { block ->
+        val uses = current.blocks.flatMap { block ->
             block.instructions.flatMap { it.references() } + when (val exit = block.terminator) {
                 is Terminator.Return -> exit.value?.resultReferences().orEmpty()
                 is Terminator.Branch -> exit.condition.resultReferences()
@@ -32,7 +36,7 @@ internal class NumberProviderFusion : FunctionPass {
         }.groupingBy { it }.eachCount()
         val fused = linkedSetOf<Int>()
         val directReadUses = mutableMapOf<Int, Int>()
-        for (block in ir.blocks) {
+        for (block in current.blocks) {
             val available = mutableSetOf<Int>()
             val reads = mutableSetOf<Int>()
             fun fuse(value: ValueRef?) {
@@ -66,7 +70,7 @@ internal class NumberProviderFusion : FunctionPass {
             }
             if (optimizeCopies) fuse((block.terminator as? Terminator.Return)?.value)
         }
-        return ir.copy(fusedFloatResults = fused, borrowedFloatReads = directReadUses.filter { (result, count) ->
+        return current.copy(fusedFloatResults = fused, borrowedFloatReads = directReadUses.filter { (result, count) ->
             uses[result] == count
         }.keys)
     }

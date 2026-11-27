@@ -19,6 +19,7 @@ internal object ResultLiveness {
             is Instruction.CaptureKey -> references(instruction.value)
             is Instruction.Binary -> references(instruction.left) + references(instruction.right)
             is Instruction.Promote -> references(instruction.value)
+            is NumberProvider -> instruction.references()
             is Instruction.Convert -> references(instruction.value)
             is Instruction.EnumProjection -> references(instruction.value)
             is Instruction.StaticRead -> emptySet()

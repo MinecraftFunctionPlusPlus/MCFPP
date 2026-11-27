@@ -104,6 +104,8 @@ internal object IrTextDump {
                         is Instruction.Binary -> "%${instruction.result} = ${instruction.operation} ${value(instruction.left)}, ${value(instruction.right)}: ${type(instruction.type)}" +
                             if (instruction.result in ir.fusedFloatResults) " [fused provider input]" else ""
                         is Instruction.Promote -> "%${instruction.result} = promote ${value(instruction.value)} to ${type(instruction.type)}"
+                        is NumberProvider -> "%${instruction.result} = provider " +
+                            top.mcfpp.command.FloatProviders.render(instruction.expression) { value(instruction.inputs[it]) }
                         is Instruction.Convert -> "%${instruction.result} = convert ${value(instruction.value)} to ${type(instruction.type)}"
                         is Instruction.EnumProjection -> "%${instruction.result} = enum.${instruction.field.sourceName} ${value(instruction.value)}"
                         is Instruction.StaticRead -> "%${instruction.result} = read-static ${instruction.storage.source} ${instruction.storage.path}"

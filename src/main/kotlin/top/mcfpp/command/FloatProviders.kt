@@ -6,6 +6,7 @@ import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
+import top.mcfpp.analysis.ProviderNode
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.function.Function
@@ -81,6 +82,40 @@ object FloatProviders {
             else -> error("Unsupported float comparison: $operation")
         }
         return "{type:\"minecraft:float_value_check\",value:$left,test:$test}"
+    }
+
+    internal fun render(node: ProviderNode, input: (Int) -> String): String = when (node) {
+        is ProviderNode.Literal -> node.text
+        is ProviderNode.Input -> input(node.index)
+        is ProviderNode.Operation -> {
+            val args = node.operands.map { render(it, input) }
+            fun provider(type: String, fields: String) = "{type:\"minecraft:$type\",$fields}"
+            when (node.name) {
+                "+", "-", "*", "/", "%" -> arithmeticProvider(args[0], args[1], node.name)
+                "floor_div", "floor_mod" -> provider(node.name, "left:${args[0]},right:${args[1]}")
+                "from_int", "from_float", "negate" -> provider(node.name, "input:${args[0]}")
+                "inverted" -> provider("inverted", "term:${args[0]}")
+                "all_of", "any_of" -> provider(node.name, "terms:${args.joinToString(",", "[", "]")}")
+                "conditional" -> provider("conditional", "condition:${args[0]},on_true:${args[1]},on_false:${args[2]}")
+                "number_dispatcher" -> {
+                    val cases = args.dropLast(1).chunked(2).joinToString(",", "[", "]") { (condition, value) ->
+                        "{condition:$condition,value:$value}"
+                    }
+                    provider("number_dispatcher", "cases:$cases,default:${args.last()}")
+                }
+                else -> {
+                    val (kind, relation) = node.name.split(':', limit = 2)
+                    val (left, right) = args
+                    val test = when (relation) {
+                        "<=" -> "{max:$right}"
+                        ">=" -> "{min:$right}"
+                        "==" -> "{min:$right,max:${args[2]}}"
+                        else -> error("Unsupported provider comparison: $relation")
+                    }
+                    provider("${kind}_value_check", "value:$left,test:$test")
+                }
+            }
+        }
     }
 
     private fun provider(value: MCFloat): String {

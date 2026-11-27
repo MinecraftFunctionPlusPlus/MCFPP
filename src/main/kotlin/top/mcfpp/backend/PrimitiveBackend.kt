@@ -261,6 +261,7 @@ internal class PrimitiveBackend(
                     val source = score(instruction.value)
                     floatFromInt(instruction.result, source)
                 }
+                is NumberProvider -> numberProvider(instruction)
                 is Instruction.Convert -> convert(instruction)
                 is Instruction.EnumProjection -> enumProjection(instruction)
                 is Instruction.StaticRead -> readStatic(instruction)
