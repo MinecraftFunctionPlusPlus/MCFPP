@@ -173,7 +173,13 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         }
         for (size in parts.size - 1 downTo 1) {
             var parent = root[key.substring(0, parts[size - 1].end)] ?: continue
-            for (part in parts.drop(size).dropLast(1)) parent = element(parent, part)
+            for (part in parts.drop(size).dropLast(1)) {
+                val compound = parent as? CompoundTag
+                val name = part.name
+                parent = if (compound != null && name != null)
+                    compound[name] ?: CompoundTag().also { compound.put(name, it) }
+                else element(parent, part)
+            }
             val last = parts.last()
             if (last.name != null) (parent as CompoundTag).put(last.name, value)
             else if (last.predicate != null) (parent as ListTag).value.indices.filter { matches(parent[it], last.predicate) }.forEach { parent[it] = value.copy() }
@@ -237,6 +243,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             }
             "minecraft:length" -> kotlin.math.sqrt(value.getJSONArray("inputs").map(::provider).fold(0f) { sum, x -> sum + x*x })
             "minecraft:conditional" -> if (providerCondition(value.getJSONObject("condition"))) input("on_true") else value["on_false"]?.let(::provider) ?: 0f
+            "minecraft:number_dispatcher" -> dispatchedValue(value)?.let(::provider) ?: 0f
             else -> error("Unsupported float provider: $value")
         }
     }
@@ -257,6 +264,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             "minecraft:sub" -> Math.subtractExact(input("left"), input("right"))
             "minecraft:conditional" -> if (providerCondition(p.getJSONObject("condition"))) input("on_true")
                 else p["on_false"]?.let(::integerProvider) ?: 0
+            "minecraft:number_dispatcher" -> dispatchedValue(p)?.let(::integerProvider) ?: 0
             "minecraft:from_float" -> {
                 val f = provider(p["input"]!!)
                 if (!f.isFinite() || f.toDouble() < Int.MIN_VALUE || f.toDouble() >= 2147483648.0) throw ArithmeticException("float outside int range")
@@ -283,6 +291,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             else -> error("Unsupported integer provider: $p")
         }
     }
+
+    private fun dispatchedValue(provider: JSONObject): Any? = provider.getJSONArray("cases").asSequence()
+        .map { it as JSONObject }
+        .firstOrNull { providerCondition(it.getJSONObject("condition")) }
+        ?.get("value") ?: provider["default"]
 
     private fun providerCondition(p: JSONObject): Boolean = when (p.getString("type")) {
         "minecraft:all_of" -> p.getJSONArray("terms").all { providerCondition(it as JSONObject) }
@@ -312,8 +325,8 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         val storedDestination = Regex("store result score (\\S+ \\S+)")
         val functionCondition = Regex("execute (if|unless) function (\\S+) (?:run (.*)|((?:if|unless) (?:score|function) .*))")
         val asIdentity = Regex("execute as (\\S+) run (.*)")
-        val guardStore = Regex("execute store result storage mcfpp:system ir_branch_stack\\[0].condition byte 1 run scoreboard players get (\\S+ \\S+)")
-        val guardTest = Regex("execute (if|unless) data storage mcfpp:system ir_branch_stack\\[0]\\{condition:1b} run (.*)")
+        val guardStore = Regex("execute store result storage mcfpp:system ir_branch_stack\\[0]\\.guard\\.condition byte 1 run scoreboard players get (\\S+ \\S+)")
+        val guardTest = Regex("execute (if|unless) data storage mcfpp:system ir_branch_stack\\[0]\\.guard\\{condition:1b} run (.*)")
         val save = Regex("execute store result storage (\\S+) ($nbtPath) (int|byte|short|long|double) 1 run scoreboard players get (\\S+ \\S+)")
         val saveSuccess = Regex("execute store success storage (\\S+) ($nbtPath) byte 1 run (.*)")
         val saveOperation = Regex("execute store result storage (\\S+) ($nbtPath) int 1 run (scoreboard players operation (\\S+ \\S+) = \\S+ \\S+)")
@@ -464,7 +477,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 return@command false
             }
             if (command == "data modify storage mcfpp:system ir_branch_stack set value []") { branchGuards.clear(); branchStackInitialized = true; return@command false }
-            if (command == "data modify storage mcfpp:system ir_branch_stack prepend value {condition:0b}") { branchGuards.add(0, 0); return@command false }
+            if (command == "data modify storage mcfpp:system ir_branch_stack prepend value {guard:{condition:0b}}") { branchGuards.add(0, 0); return@command false }
             if (command == "data remove storage mcfpp:system ir_branch_stack[0]") { branchGuards.removeAt(0); return@command false }
             guardStore.matchEntire(command)?.let { branchGuards[0] = values.getValue(scoreKey(it.groupValues[1])); return@command false }
             guardTest.matchEntire(command)?.let {

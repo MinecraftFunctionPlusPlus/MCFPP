@@ -27,6 +27,8 @@ import top.mcfpp.optimization.successors
 import top.mcfpp.type.*
 import top.mcfpp.util.TempPool
 
+private val legacyBranchGuardPath = checkNotNull(NbtPathParser.parse("ir_branch_stack[0].guard{condition:1b}"))
+
 /**
  * 将已绑定的 Typed IR 降低为 Minecraft 命令。语义诊断和优化在创建本对象之前完成。
  * 布局准备先发布地址适配器，实际命令生成仍由原有 pendingBackend 边界触发。
@@ -412,11 +414,11 @@ internal class PrimitiveBackend(
             fun guardedBranch(condition: Score, whenTrue: Int, whenFalse: Int) {
                 // Each recursive branch owns a guard so loops cannot change the caller's choice.
                 val top = NBTPath(StorageSource(SYSTEM_STORAGE)).memberIndex("ir_branch_stack").intIndex(0)
-                emit(MirInstruction.DataModify(branchStack, DataModifyMode.PREPEND, source = DataSource.Value("{condition:0b}")))
-                storeScore(top.memberIndex("condition"), condition, "byte")
-                val guard = "data storage $SYSTEM_STORAGE ir_branch_stack[0]{condition:1b}"
-                emit(MirInstruction.Opaque("execute if $guard run function ${destinations.getValue(whenTrue).namespaceID}"))
-                emit(MirInstruction.Opaque("execute unless $guard run function ${destinations.getValue(whenFalse).namespaceID}"))
+                emit(MirInstruction.DataModify(branchStack, DataModifyMode.PREPEND, source = DataSource.Value("{guard:{condition:0b}}")))
+                storeScore(top.memberIndex("guard").memberIndex("condition"), condition, "byte")
+                val guard = ExecuteClause.IfData(false, system, legacyBranchGuardPath)
+                execute(guard, MirInstruction.Call(destinations.getValue(whenTrue).namespaceID.toString()))
+                execute(guard.copy(negated = true), MirInstruction.Call(destinations.getValue(whenFalse).namespaceID.toString()))
                 dataRemove(top)
             }
             when (val terminator = block.terminator) {

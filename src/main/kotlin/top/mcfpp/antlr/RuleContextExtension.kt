@@ -11,3 +11,10 @@ object RuleContextExtension {
         return list
     }
 }
+
+internal fun mcfppParser.VarWithSuffixContext.isFinalMemberOf(expression: mcfppParser.ExpressionContext): Boolean {
+    val selector = parent?.parent as? mcfppParser.SelectorContext ?: return false
+    val chain = selector.parent as? mcfppParser.VarWithSelectorContext ?: return false
+    return identifierSuffix().isEmpty() && chain.selector().lastOrNull() === selector &&
+        chain.sourceInterval == expression.sourceInterval
+}

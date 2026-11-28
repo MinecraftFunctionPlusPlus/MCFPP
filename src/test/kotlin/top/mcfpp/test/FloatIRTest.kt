@@ -93,7 +93,11 @@ class FloatIRTest {
         val polynomial = functions.getValue("polynomial").single()
         assertFalse(polynomial.commands.analyzeAll().any { ".\$ir set value {}" in it })
         assertTrue(commands.any { ".value set compute default float" in it && ".value\"}" in it })
-        assertEquals(2, commands.count { ".return set compute default float" in it })
+        val returnWrites = commands.filter { ".return set compute default float" in it }
+        assertEquals(1, returnWrites.size, commands.joinToString("\n"))
+        val returnWrite = returnWrites.single()
+        assertTrue("type:\"minecraft:conditional\"" in returnWrite &&
+            "on_true:" in returnWrite && "on_false:" in returnWrite, returnWrite)
         val machine = execute(main)
         assertEquals(FloatTag(0.8125f), machine.readNbt("fixture:float_contract", "lower"))
         assertEquals(FloatTag(3.5f), machine.readNbt("fixture:float_contract", "upper"))

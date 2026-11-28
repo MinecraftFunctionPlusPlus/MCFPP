@@ -173,7 +173,7 @@ class DataTemplateLiteralTest {
                 }
             }
             val machine = ContextCommandExecutor(
-                listOf("function default.test:main"),
+                listOf("function default:load", "function default.test:main"),
                 functions,
                 entities = listOf(
                     ContextEntity("display1", "minecraft:item_display", position = ContextPosition(0.0, 0.0, 0.0),
