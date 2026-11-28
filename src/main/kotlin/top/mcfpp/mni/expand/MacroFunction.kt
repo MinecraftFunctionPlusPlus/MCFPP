@@ -21,7 +21,8 @@ internal data class PreparedMacroParameter(
     val name: String,
     val mode: ParamMode,
     val type: PreparedMacroType,
-    val source: SourceSpan
+    val source: SourceSpan,
+    val resourceKind: String? = null
 )
 
 internal class PreparedInlineSignature(

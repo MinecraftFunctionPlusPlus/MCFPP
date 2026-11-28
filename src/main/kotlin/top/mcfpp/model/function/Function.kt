@@ -388,7 +388,7 @@ open class Function : Member, FieldContainer, WithDocument {
         resolveFunctionReturnType(context)
 
     protected open fun parseParam(param: mcfppParser.ParameterContext): Pair<FunctionParam, Var<*>> =
-        buildParam(param.Identifier().text, parseDeclaredType(param.type()), param.value(), isReadOnly = false)
+        buildParam(param.Identifier().text, parseDeclaredType(param.type()), param.value(), isReadOnly = false).also { it.first.bindResourceKind(param) }
 
     protected open fun parseParam(param: mcfppParser.ReadOnlyParameterContext): Pair<FunctionParam, Var<*>> {
         if (param.OUT() != null || param.IN() != null)

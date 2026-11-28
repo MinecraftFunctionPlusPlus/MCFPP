@@ -357,6 +357,8 @@ internal class CompilerSourceBindings private constructor(
         ?: throw IllegalArgumentException("Captured data is outside this compiler bridge")
     fun function(key: FunctionKey): Function = helperFunctions[key]?.function ?: functions[reboundFunctions[key] ?: key]
         ?: throw IllegalArgumentException("Function identity is outside this compiler bridge. Helper '$key' is not bound")
+    fun resourceKind(key: FunctionKey, index: Int): String? =
+        functions[reboundFunctions[key] ?: key]?.normalParams?.getOrNull(index)?.resourceKind
     fun readonly(key: FunctionKey): List<TypedConstant> {
         if (key in helperFunctions) return emptyList()
         val current = reboundFunctions[key] ?: key

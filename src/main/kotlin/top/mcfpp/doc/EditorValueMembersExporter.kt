@@ -68,13 +68,16 @@ object EditorValueMembersExporter {
                 }
             } + EditorBuiltinCatalogs.members(sources) +
                 EditorMacroMembers.members(kotlinRoot.resolveSibling("mcfpp"), output.resolveSibling("stdlib-sources"), sources)
-            val implementations = PreparedNativeDirectory.current()?.linkedMethods().orEmpty().mapNotNull { method ->
+            val linkedMethods = PreparedNativeDirectory.current()?.linkedMethods().orEmpty()
+            val implementations = linkedMethods.mapNotNull { method ->
                 sources.find(method)?.let { source ->
                     mapOf("binding" to binding(method), "source" to sourceLocation(source, method.name.length))
                 }
             }
+            val declarations = EditorNativeDeclarations.locations(
+                kotlinRoot.resolveSibling("mcfpp"), output.resolveSibling("stdlib-sources"), linkedMethods)
             mapOf("formatVersion" to 2, "members" to entries, "receiverAliases" to entityAliases,
-                "implementations" to implementations)
+                "implementations" to implementations, "declarations" to declarations)
         }
         Files.createDirectories(output.parent)
         Files.write(output, JSON.toJSONBytes(catalogue, JSONWriter.Feature.PrettyFormat))

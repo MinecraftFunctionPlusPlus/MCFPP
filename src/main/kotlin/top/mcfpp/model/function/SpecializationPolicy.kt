@@ -220,6 +220,7 @@ object SpecializationPolicy {
         for (i in function.normalParams.indices) {
             val original = function.normalParams[i]
             val param = FunctionParam(signature.normalTypes[i], original.identifier, compiled, original.hasDefault)
+            param.resourceKind = original.resourceKind
             param.defaultValue = original.defaultValue
             param.defaultTypes = original.defaultTypes
             param.defaultContext = original.defaultContext

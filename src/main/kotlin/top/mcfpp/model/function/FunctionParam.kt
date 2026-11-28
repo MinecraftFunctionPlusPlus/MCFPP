@@ -44,6 +44,8 @@ class FunctionParam(
 
     var typeName: String = type.toString()
 
+    var resourceKind: String? = null
+
     var defaultValue: top.mcfpp.analysis.CompilerValue? = null
     var defaultTypes: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap()
     var defaultVar: Var<*>?

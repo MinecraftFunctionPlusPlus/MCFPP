@@ -21,6 +21,7 @@ object FunctionCodec {
                 declaration.tags.forEach { add(it.namespace); add(it.name) }
                 declaration.native?.let { add(it.ownerClass); add(it.method); addAll(it.jvmParameters); add(it.jvmResult) }
             }
+            if (declaration is ValueDeclaration) declaration.resourceKind?.let(::add)
         }
         model.environments.forEach { environment ->
             add(environment.namespace)
@@ -82,7 +83,7 @@ object FunctionCodec {
         writer.tagged(value.tag) {
             when (value) {
                 is FunctionDeclaration -> writeFunctionPayload(this, value, strings)
-                is ValueDeclaration -> writeValuePayload(this, value)
+                is ValueDeclaration -> writeValuePayload(this, value, strings)
                 else -> throw IllegalArgumentException("Register the codec for declaration kind ${value.tag}")
             }
         }
@@ -93,7 +94,7 @@ object FunctionCodec {
         return reader.tagged { tag -> checked(this) {
             val declaration = when (tag) {
                 2 -> readFunctionPayload(this, common, strings)
-                5 -> readValuePayload(this, common)
+                5 -> readValuePayload(this, common, strings)
                 else -> fail("Unknown function/value declaration kind $tag", LibraryFormatCode.UNSUPPORTED)
             }
             validateShape(declaration)
@@ -120,17 +121,19 @@ object FunctionCodec {
                 if (LibraryReadVersion.current >= 2) list { DeclarationId(u32()) } else emptyList())
         } }
 
-    fun writeValuePayload(writer: LibraryBinaryWriter, value: ValueDeclaration) = with(writer) {
+    fun writeValuePayload(writer: LibraryBinaryWriter, value: ValueDeclaration, strings: LibraryStrings) = with(writer) {
         u8(value.role.wireValue); u8(value.storage.wireValue); optional(value.type) { u32(it.value) }
         optional(value.declaredType) { u32(it.value) }; optional(value.defaultBody) { u32(it.value) }
         optional(value.frozen) { u32(it.value) }; u8(value.variance.wireValue); optional(value.parameterIndex) { u32(it) }
+        optional(value.resourceKind) { u32(strings.reference(it)) }
     }
 
-    fun readValuePayload(reader: LibraryBinaryReader, common: DeclCommon): ValueDeclaration = checked(reader) { with(reader) {
+    fun readValuePayload(reader: LibraryBinaryReader, common: DeclCommon, strings: LibraryStrings): ValueDeclaration = checked(reader) { with(reader) {
         ValueDeclaration(common, enumValue(u8(), ValueRole.entries, { it.wireValue }, this, "value role"),
             enumValue(u8(), ValueStorage.entries, { it.wireValue }, this, "storage"), optional { TypeRef(u32()) },
             optional { NodeRef(u32()) }, optional { BodyId(u32()) }, optional { ConstantRef(u32()) },
-            enumValue(u8(), Variance.entries, { it.wireValue }, this, "variance"), optional { u32() })
+            enumValue(u8(), Variance.entries, { it.wireValue }, this, "variance"), optional { u32() },
+            if (LibraryReadVersion.current >= 6) optional { strings.value(u32()) } else null)
     } }
 
     fun writeNative(writer: LibraryBinaryWriter, value: NativeBinding, strings: LibraryStrings) = with(writer) {

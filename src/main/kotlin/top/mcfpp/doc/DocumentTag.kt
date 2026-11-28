@@ -1,13 +1,14 @@
 package top.mcfpp.doc
 
 import java.io.Serializable
+import top.mcfpp.syntax.DocumentationCommentSyntax
 
 abstract class DocumentTag : Serializable {
     abstract val tag: String
     abstract val content: String
 
     companion object{
-        val knownTags = setOf("since", "deprecated", "see", "version", "author", "base", "param", "return", "throws", "context", "receiver", "property", "constructor", "sample")
+        val knownTags = DocumentationCommentSyntax.TAG_NAMES.toSet()
         fun parse(input: String): DocumentTag {
             val pieces = input.removePrefix("@").split(Regex("[ \\t]+"), limit = 2)
             val part = listOf(pieces[0], pieces.getOrElse(1) { "" })

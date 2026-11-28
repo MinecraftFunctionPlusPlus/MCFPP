@@ -91,6 +91,11 @@ class LibraryNativeTest {
             error("Metadata linkage must never execute the member macro")
 
         @JvmStatic
+        @MNIMacro(identifier = "resourceMacro", normalParams = ["string"])
+        @Suppress("UNUSED_PARAMETER")
+        fun resourceMacro(context: MacroContext, id: Value<*>): Block = error("Metadata linkage must never execute the macro")
+
+        @JvmStatic
         @top.mcfpp.annotations.MNIFunction(normalParams = ["int"], returnType = "int")
         fun identity(value: top.mcfpp.core.lang.MCInt, result: top.mcfpp.util.ValueWrapper<top.mcfpp.core.lang.MCInt>) {
             result.set(value)
@@ -194,6 +199,8 @@ class LibraryNativeTest {
                 namespace $namespace
                 func list<E>.memberFold<E, A>(initial: A, callback: (A, E) -> A): A = ${LibraryNativeTest::class.java.name}.memberFold
                 func identity(value: int): int = ${LibraryNativeTest::class.java.name}.identity
+                func resourceFunction(@Resource("recipe") id: string) {}
+                func resourceMacro(@Resource("recipe") id: string) = ${LibraryNativeTest::class.java.name}.resourceMacro
                 func main() {}
             """.trimIndent(), targetPath = root.toString(), version = "26.3")
             assertEquals(0, Project.errorCount)
@@ -213,6 +220,9 @@ class LibraryNativeTest {
                 preparedNamespaceTypeNames = mapOf(namespace to names), report = {}, callbacks = native.callbacks)
             val catalog = PreparedMacroCatalog(snapshot, native)
             assertTrue(catalog.diagnostics.isEmpty(), catalog.diagnostics.toString())
+            assertEquals("recipe", imported.scope.functions.getValue("resourceFunction").single().normalParams.single().resourceKind)
+            val macro = catalog.namespaces.getValue(namespace).find("resourceMacro").single()
+            assertEquals("recipe", macro.prepared.parameters.single().resourceKind)
             val restored = catalog.namespaces.getValue(namespace).find("memberFold").single()
             assertNotNull(restored.receiverType)
             assertEquals(setOf("E", "A"), restored.genericTypes.keys)

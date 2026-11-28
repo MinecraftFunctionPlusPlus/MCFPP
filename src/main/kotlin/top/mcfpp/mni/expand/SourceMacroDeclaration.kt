@@ -73,7 +73,8 @@ internal object SourceMacroDeclaration {
                 val info = if (receiver == null) MacroFunctionInfo.from(method)
                     else MacroFunctionInfo.fromMember(method, receiverText.orEmpty(), genericParameters)
                 requireNotNull(info).declaredAs(declaration.identifier, declaration.normalParams.map { it.identifier },
-                    declaration.document.toSource(), top.mcfpp.io.MCFPPFile.currFile?.path, syntax.start.line)
+                    declaration.document.toSource(), top.mcfpp.io.MCFPPFile.currFile?.path, syntax.start.line,
+                    resourceKinds = declaration.normalParams.map { it.resourceKind })
             } catch (failure: MacroSignatureException) {
                 failures.add(failure.message.orEmpty())
                 null

@@ -7,7 +7,9 @@ sealed interface MacroType {
     data class Source(val type: TypeRef) : MacroType
     data class Callback(val parameters: List<MacroParameter>, val result: MacroType) : MacroType
 }
-data class MacroParameter(val name: String, val mode: MacroParameterMode, val type: MacroType)
+data class MacroParameter(val name: String, val mode: MacroParameterMode, val type: MacroType, val resourceKind: String? = null) {
+    init { require(resourceKind == null || (type is MacroType.Source && resourceKind.isNotBlank())) }
+}
 data class MacroTypeParameter(val name: String, val type: TypeRef)
 data class MacroBinding(
     val native: NativeBinding,

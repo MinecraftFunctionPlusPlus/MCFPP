@@ -25,7 +25,8 @@ enum class ProjectionVariance { INVARIANT, IN, OUT }
 
 data class ProjectionParameter(
     val declaration: DeclarationId, val name: String, val type: TypeSyntax?, val defaultBody: BodyId? = null,
-    val variance: ProjectionVariance = ProjectionVariance.INVARIANT
+    val variance: ProjectionVariance = ProjectionVariance.INVARIANT,
+    val resourceKind: String? = null
 )
 data class ProjectionAnnotation(val name: String, val arguments: List<Expression>)
 data class ProjectionAnonymousData(val parents: List<TypeSyntax>, val body: TemplateBody)

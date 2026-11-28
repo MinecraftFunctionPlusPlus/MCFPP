@@ -1,6 +1,7 @@
 package top.mcfpp.doc
 
 import java.io.Serializable
+import top.mcfpp.syntax.DocumentationCommentSyntax
 
 /** Markdown and block tags from an MCFPP documentation comment. */
 class Document @JvmOverloads constructor(
@@ -43,18 +44,12 @@ class Document @JvmOverloads constructor(
         private fun parseContents(input: String, stripPrefix: Boolean): Document {
             val lines = input.replace("\r\n", "\n").replace('\r', '\n').split('\n')
             val prefixed = stripPrefix && lines.filter { it.isNotBlank() }.all { it.trimStart().startsWith("///") }
-            val normalized = lines.map { line ->
-                if (prefixed && line.trimStart().startsWith("///"))
-                    line.trimStart().substring(3).removePrefix(" ") else line
-            }
             val body = arrayListOf<String>()
             val tags = arrayListOf<DocumentTag>()
             val problems = arrayListOf<DocumentProblem>()
             var tagName: String? = null
             var tagLine = 0
             val content = arrayListOf<String>()
-            var fence: Char? = null
-            var fenceSize = 0
             fun finishTag() {
                 val name = tagName ?: return
                 val value = content.joinToString("\n").trimEnd('\n')
@@ -67,21 +62,14 @@ class Document @JvmOverloads constructor(
                 tagName = null
                 content.clear()
             }
-            for ((index, line) in normalized.withIndex()) {
-                val trimmed = line.trimStart()
-                val marker = trimmed.firstOrNull()
-                val count = if (marker == '`' || marker == '~') trimmed.takeWhile { it == marker }.length else 0
-                val tag = if (fence == null && line == trimmed) Regex("^@([A-Za-z][A-Za-z0-9_-]*)(?:[ \\t]+(.*))?$").matchEntire(line) else null
+            for ((index, line) in DocumentationCommentSyntax.lines(input, prefixed).withIndex()) {
+                val tag = line.tag()
                 if (tag != null) {
                     finishTag()
-                    tagName = tag.groupValues[1]
+                    tagName = tag
                     tagLine = index + 1
-                    content += tag.groupValues[2]
-                } else if (tagName != null) content += line else body += line
-                if (count >= 3) {
-                    if (fence == null) { fence = marker; fenceSize = count }
-                    else if (marker == fence && count >= fenceSize && trimmed.drop(count).isBlank()) fence = null
-                }
+                    content += line.tagContent()
+                } else if (tagName != null) content += line.text() else body += line.text()
             }
             finishTag()
             return Document(body.joinToString("\n").trimEnd('\n'), tags, problems)

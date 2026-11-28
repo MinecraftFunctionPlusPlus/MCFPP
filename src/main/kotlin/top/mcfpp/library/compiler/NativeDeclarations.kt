@@ -46,14 +46,14 @@ object NativeDeclarations {
         fun type(value: PreparedMacroType): MacroType = when (value) {
             is PreparedMacroType.Source -> MacroType.Source(bindings.types.type(bindings.sourceType(namespace, value.expression)))
             is PreparedMacroType.Callback -> MacroType.Callback(value.signature.parameters.map {
-                MacroParameter(it.name, mode(it.mode), type(it.type))
+                MacroParameter(it.name, mode(it.mode), type(it.type), it.resourceKind)
             }, type(value.signature.returnType))
         }
         val genericParameters = prepared.genericParameters.map { name ->
             MacroTypeParameter(name, bindings.types.type(bindings.sourceType(namespace, name)))
         }
         return MacroDeclaration(common, MacroBinding(native, prepared.identifier, prepared.parameters.map {
-            MacroParameter(it.name, mode(it.mode), type(it.type))
+            MacroParameter(it.name, mode(it.mode), type(it.type), it.resourceKind)
         }, type(prepared.returnType), receiverType, genericParameters))
     }
 
@@ -88,11 +88,11 @@ object NativeDeclarations {
                 PreparedMacroType.Source(alias, source)
             }
             is MacroType.Callback -> PreparedMacroType.Callback(PreparedInlineSignature(value.parameters.map {
-                PreparedMacroParameter(it.name, mode(it.mode), type(it.type), source)
+                PreparedMacroParameter(it.name, mode(it.mode), type(it.type), source, it.resourceKind)
             }, type(value.result), source), source)
         }
         val prepared = PreparedMacroSignature(value.sourceName, method, value.parameters.map {
-            PreparedMacroParameter(it.name, mode(it.mode), type(it.type), source)
+            PreparedMacroParameter(it.name, mode(it.mode), type(it.type), source, it.resourceKind)
         }, type(value.result), source, preparedReceiver, value.genericParameters.map { it.name })
         val failures = mutableListOf<String>()
         val registry = MacroRegistry(namespace, (void as ImmutableTypeRef<*>).key.universe, object : MacroTypeResolver {

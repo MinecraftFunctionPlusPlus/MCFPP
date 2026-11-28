@@ -203,6 +203,7 @@ internal object LambdaLowering {
                 cache += captured
             }
             if (callable != null) return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) {
+                fixedTarget?.let { top.mcfpp.analysis.ResourceArguments.check(it, args, nodes) }
                 invoke(callable, args, destination = null, fixedTarget = fixedTarget)
             }
             val selected = ParameterMatcher.selectDeclaredTypes(declarations,
@@ -212,6 +213,7 @@ internal object LambdaLowering {
                 is ParameterMatcher.TypeSelection.Ambiguous -> return fail(ParameterMatcher.ambiguity(name, selected.functions))
                 else -> return fail("Cannot resolve function '$name' for supplied argument types")
             }
+            top.mcfpp.analysis.ResourceArguments.check(target, args, nodes)
             Function.currFunction.recordCall(target)
             return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) { when (target) {
                 is Generic<*> -> target.invoke(readonly, args, null)

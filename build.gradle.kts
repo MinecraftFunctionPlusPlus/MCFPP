@@ -336,7 +336,7 @@ val stdlibIndexJar by tasks.registering(Jar::class) {
 val editorMetadataJar by tasks.registering(Jar::class) {
     archiveClassifier.set("editor-metadata")
     from(exportEditorValueMembers.map { editorMetadataDir.get() })
-    from("src/main/resources") { include("testing/assertions.mcfpp") }
+    from("src/main/resources") { include("testing/assertions.mcfpp", "minecraft-registries/*.tsv") }
 }
 
 val stdlibSourcesJar by tasks.registering(Jar::class) {
@@ -397,8 +397,10 @@ val releaseSources by tasks.registering(Zip::class) {
                 "README.md", "README_CN.md", "LICENSE", "INSTALL.md", "RELEASE-NOTES.md", "docs/**", "examples/**",
                 "mcfpp.json", "mcfpp.toml", "mcfpp-packages.json", ".gitignore", ".editorconfig", "build-support/**",
                 "mcfpp-syntax/**", "mcfpp-library-model/**")
-            exclude("**/build/**", "**/.gradle/**", "**/.kotlin/**", "**/.mcfpp/**")
+            exclude("**/build/**", "**/.gradle/**", "**/.idea/**", "**/.kotlin/**", "**/.mcfpp/**",
+                "examples/**/mcfpp.lock")
         }
+        from("examples/unit-testing/mcfpp.lock") { into("examples/unit-testing") }
     }
 }
 

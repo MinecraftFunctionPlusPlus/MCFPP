@@ -113,7 +113,8 @@ object StdlibApiDocs {
         val signature = "func $name$angle($arguments): $result"
         val id = DocumentationExport.symbolId(packageId, namespace, owner, name, "native", parameters, readonly, null)
         val symbol = DocumentationSymbol(id, packageId, namespace, name, "native", owner, signature,
-            function.accessModifier.name.lowercase(), "", emptyList(), parameters, readonly, result, null, null)
+            function.accessModifier.name.lowercase(), function.document.markdown, function.document.exportTags(),
+            parameters, readonly, result, null, null)
         return Entry(symbol, "${function.javaMethod.declaringClass.name}#${function.javaMethod.name}", null)
     }
 

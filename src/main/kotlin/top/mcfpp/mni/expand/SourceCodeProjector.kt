@@ -31,6 +31,7 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
     private val arena get() = session.arena
     private val types get() = environment.types
     private val defaults = SourceDefaultBinder()
+    private val resourceArguments = SourceResourceArguments(environment)
 
     private data class Frame(
         val lexical: BindingEnvironment,
@@ -558,6 +559,7 @@ internal class SourceCodeProjector(val environment: SourceProjectionEnvironment)
                     CallArgument.inline(callback(argument.callback, parameter, scope, statements))
                 }
             }
+            if (explicit != null) resourceArguments.check(target, i, proof?.constant, argument.source)
             target.normalSymbols.getOrNull(i)?.let { formal ->
                 declared = declared.copy(
                     available = declared.available + formal.symbol,

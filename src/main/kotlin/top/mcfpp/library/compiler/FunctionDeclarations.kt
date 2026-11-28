@@ -123,7 +123,8 @@ object FunctionDeclarations {
                 val common = DeclCommon(null, null, parameter.identifier, id, environment, DeclarationAccess.PRIVATE, 0)
                 parameters[parameterId] = ValueDeclaration(common,
                     if (context) ValueRole.CONTEXT_PARAMETER else if (readonly) ValueRole.READONLY_PARAMETER else ValueRole.NORMAL_PARAMETER,
-                    ValueStorage.PARAMETER, type, declaredNode, defaultBody, frozen, parameterIndex = index.toLong())
+                    ValueStorage.PARAMETER, type, declaredNode, defaultBody, frozen, parameterIndex = index.toLong(),
+                    resourceKind = parameter.resourceKind)
                 bindings.publishParameter(parameterId, parameter, readonly, index)
             }
             readonly.forEachIndexed { index, parameter ->
@@ -235,6 +236,7 @@ object FunctionDeclarations {
             require(record.role == if (context) ValueRole.CONTEXT_PARAMETER else if (readonly) ValueRole.READONLY_PARAMETER else ValueRole.NORMAL_PARAMETER)
             val parameter = FunctionParam(bindings.type(requireNotNull(record.type)), record.common.name, function,
                 record.defaultBody != null || record.frozen != null, readonly)
+            parameter.resourceKind = record.resourceKind
             record.frozen?.let { constant -> bindings.constant(constant).let { value ->
                 parameter.defaultValue = value.value; parameter.defaultTypes = value.types.toMap()
             } }

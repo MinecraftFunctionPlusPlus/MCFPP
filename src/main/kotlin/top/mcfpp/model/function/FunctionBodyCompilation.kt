@@ -150,6 +150,7 @@ internal fun Function.emitParentConstructorStage(
     setReceiver(body, shared)
     body.normalParams = ArrayList(declaration?.normalParams.orEmpty().map { original ->
         FunctionParam(original.type, original.identifier, body, original.hasDefault).apply {
+            resourceKind = original.resourceKind
             defaultValue = original.defaultValue
             defaultTypes = original.defaultTypes
             defaultContext = original.defaultContext

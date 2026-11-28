@@ -7,12 +7,17 @@ object NativeCodec : DeclarationPayloadHandler {
     override val kinds: Set<Int> = setOf(11, 12, 13)
     override fun collectStrings(declaration: LibraryDeclaration): Set<String> = buildSet {
         fun macro(type: MacroType) {
-            if (type is MacroType.Callback) { type.parameters.forEach { add(it.name); macro(it.type) }; macro(type.result) }
+            if (type is MacroType.Callback) {
+                type.parameters.forEach { add(it.name); it.resourceKind?.let(::add); macro(it.type) }
+                macro(type.result)
+            }
         }
         when (declaration) {
             is MacroDeclaration -> declaration.binding.let { binding ->
                 add(binding.native.ownerClass); add(binding.native.method); addAll(binding.native.jvmParameters); add(binding.native.jvmResult)
-                add(binding.sourceName); binding.parameters.forEach { add(it.name); macro(it.type) }; macro(binding.result)
+                add(binding.sourceName)
+                binding.parameters.forEach { add(it.name); it.resourceKind?.let(::add); macro(it.type) }
+                macro(binding.result)
                 binding.genericParameters.forEach { add(it.name) }
             }
             is ReferenceHelperDeclaration -> declaration.recipe.let { recipe ->
@@ -116,9 +121,11 @@ object NativeCodec : DeclarationPayloadHandler {
     } }
     private fun writeParameter(writer: LibraryBinaryWriter, value: MacroParameter, strings: LibraryStrings) = with(writer) {
         u32(strings.reference(value.name)); u8(value.mode.wireValue); writeType(this, value.type, strings)
+        optional(value.resourceKind) { u32(strings.reference(it)) }
     }
     private fun readParameter(reader: LibraryBinaryReader, strings: LibraryStrings): MacroParameter = with(reader) {
-        MacroParameter(strings.value(u32()), enumValue(u8(), MacroParameterMode.entries, { it.wireValue }, this), readType(this, strings))
+        MacroParameter(strings.value(u32()), enumValue(u8(), MacroParameterMode.entries, { it.wireValue }, this),
+            readType(this, strings), if (LibraryReadVersion.current >= 6) optional { strings.value(u32()) } else null)
     }
 
     override fun validate(declaration: LibraryDeclaration, id: DeclarationId, context: LibraryModelValidation) {

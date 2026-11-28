@@ -266,7 +266,7 @@ internal fun ImportedUnit.restoreTemplateDeclaration(declaration: DeclarationId)
         val value = model.declarations.declaration(id) as ValueDeclaration
         return ProjectionParameter(id, value.common.name, declaredType(value.declaredType, value.type), value.defaultBody ?: frozenBodies[id], when (value.variance) {
             Variance.IN -> ProjectionVariance.IN; Variance.OUT -> ProjectionVariance.OUT; Variance.INVARIANT -> ProjectionVariance.INVARIANT
-        })
+        }, value.resourceKind)
     }
     fun accessor(value: LibraryAccessor): ProjectionAccessor? = when (value) {
         LibraryAccessor.Absent -> null; LibraryAccessor.Simple -> ProjectionAccessor.Simple

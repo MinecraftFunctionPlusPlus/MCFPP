@@ -594,7 +594,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
                 }
                 part.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false))
+                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
                 }
                 function.returnType = part.functionReturnType()?.type()?.let { declared(it, function) } ?: MCFPPPrivateType.Void
                 view.scope.addFunction(function, true)
@@ -602,7 +602,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
             member.templateConstructorDeclaration()?.let { site ->
                 val function = DataTemplateConstructor(view, site.curlBlock()).apply { declarationFile = source; accessModifier = access; scope.parent.add(source.field); sourceDeclarationContext = site }
                 site.normalParams()?.parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false))
+                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
                 }
                 view.constructors.add(function)
             }
@@ -617,7 +617,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     override fun normalParams() = site.normalParams()
                 }, null)
                 site.normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false))
+                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
                 }
                 view.scope.addFunction(function, true)
             }
@@ -634,7 +634,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
                 }
                 site.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false))
+                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
                 }
                 if (function.normalParams.size > 1) fail("An operator has more than one explicit operand")
                 function.returnType = site.functionReturnType()?.type()?.let { declared(it, function) } ?: MCFPPPrivateType.Void
@@ -692,7 +692,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     val formal = FunctionParam(type, parameter.Identifier().text, function, parameter.value() != null).apply {
                         defaultContext = parameter.value()
                     }
-                    function.normalParams.add(formal)
+                    function.normalParams.add(formal.bindResourceKind(parameter))
                     function.scope.putVar(formal.identifier, formal.buildVar())
                 }
                 function.returnType = operation.functionReturnType()?.type()?.let {

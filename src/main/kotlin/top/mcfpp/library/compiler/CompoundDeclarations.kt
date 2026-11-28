@@ -301,7 +301,8 @@ object CompoundDeclarations {
                 val frozen = parameter.defaultValue?.takeIf { parameter.hasDefault }?.let { bindings.constant(it, parameter.defaultTypes) }
                 require(!parameter.hasDefault || body != null || frozen != null)
                 records[parameterId] = ValueDeclaration(DeclCommon(null, null, parameter.identifier, id, environment, DeclarationAccess.PRIVATE, 0),
-                    ValueRole.NORMAL_PARAMETER, ValueStorage.PARAMETER, bindings.type(parameter.type, id, declared), declared, body, frozen, parameterIndex = index.toLong())
+                    ValueRole.NORMAL_PARAMETER, ValueStorage.PARAMETER, bindings.type(parameter.type, id, declared), declared, body, frozen,
+                    parameterIndex = index.toLong(), resourceKind = parameter.resourceKind)
                 bindings.publishParameter(parameterId, parameter, false, index)
                 parameterId
             }
@@ -449,6 +450,7 @@ object CompoundDeclarations {
                     val parameter = bindings.declaration(parameterId) as ValueDeclaration
                     val restored = FunctionParam(bindings.type(requireNotNull(parameter.type)), parameter.common.name, constructor,
                         parameter.defaultBody != null || parameter.frozen != null).apply {
+                        resourceKind = parameter.resourceKind
                         parameter.frozen?.let { bindings.constant(it).let { value -> defaultValue = value.value; defaultTypes = value.types } }
                         defaultContext = parameter.defaultBody?.let(bindings::defaultValue)
                     }

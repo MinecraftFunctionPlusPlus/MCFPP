@@ -220,6 +220,12 @@ object LogProcessor {
     internal fun recordProjectError() { captures.lastOrNull()?.recordError(); Project.errorCount++ }
     internal fun recordProjectWarning() { captures.lastOrNull()?.recordWarning(); Project.warningCount++ }
 
+    internal fun warnAt(source: top.mcfpp.mni.api.SourceSpan, message: String) {
+        DiagnosticCapture.emit(LogLevel.WARN, "$source: $message", null, false,
+            DiagnosticSource(source.file, source.startLine, source.startColumn - 1))
+        recordProjectWarning()
+    }
+
     @PublishedApi internal fun emitDiagnostic(severity: LogLevel, message: String, thrown: Throwable? = null, attach: Boolean = true) {
         val ctx = Project.ctx.firstOrNull()
         val source = if (ctx == null) null else DiagnosticSource(MCFPPFile.currFile?.absolutePath, ctx.start?.line, ctx.start?.charPositionInLine)

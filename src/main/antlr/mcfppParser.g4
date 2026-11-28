@@ -391,7 +391,7 @@ parameterList
     ;
 
 parameter
-    :   Identifier NL* COLON NL* type (NL* ASSIGNMENT NL* value)?
+    :   (annotation NL*)* Identifier NL* COLON NL* type (NL* ASSIGNMENT NL* value)?
     ;
 
 //能作为语句的表达式

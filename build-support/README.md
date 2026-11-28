@@ -16,3 +16,14 @@ The packer verifies every encoded ZIP stream, every output entry, all original s
 Dependency-root configuration follows the public `sourceSetsClassesDirs` property in [Shadow 9.2.2](https://github.com/GradleUp/shadow/blob/9.2.2/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/ShadowJar.kt). Raw standard ZIP output uses [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/apidocs/org/apache/commons/compress/archivers/zip/ZipArchiveOutputStream.html). Compression uses [JZopfli](https://github.com/LucCappellaro/jzopfli) and [XZ for Java](https://tukaani.org/xz/java.html); versions are pinned in the build script.
 
 Multi-release selection uses the [JDK 25 JarFile API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/jar/JarFile.html#versionedStream()). The selected entry bytes are copied without transforming bytecode.
+
+## Minecraft resource catalogs
+
+Each file in `src/main/resources/minecraft-registries` lists IDs from the Mojang server build identified in its header. To refresh one, select the version from [Mojang's version manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) and download its `downloads.server` JAR. Run the commands below from a temporary directory with the Java version required by that Minecraft release and Python 3.11 or newer.
+
+```sh
+java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --all --output generated
+python <repo>/build-support/generate_minecraft_registry_catalog.py <version> server.jar generated <repo>/src/main/resources/minecraft-registries
+```
+
+The script reads registry entries and pack kinds from the generated reports, then adds IDs from the generated and bundled data pack files. The catalog covers the default vanilla data pack. Enabled optional packs and client assets can add other IDs.

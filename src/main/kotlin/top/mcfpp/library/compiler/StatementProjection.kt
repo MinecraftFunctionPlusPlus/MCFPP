@@ -410,6 +410,16 @@ class StatementProjection(
                     if (index != 0) token(this, L.COMMA, ",")
                     if (parameter.variance != ProjectionVariance.INVARIANT) unsupported("Normal parameters cannot carry variance")
                     child(this, declared(context(P.ParameterContext(null, -1), value) {
+                        parameter.resourceKind?.let { kind ->
+                            child(this, context(P.AnnotationContext(null, -1), value) {
+                                token(this, L.AT, "@"); id = token(this, L.Identifier, "Resource")
+                                child(this, context(P.AnnotationArgsContext(null, -1), value) {
+                                    token(this, L.LPAREN, "(")
+                                    child(this, context(P.ValueContext(null, -1), value) { token(this, L.LineString, expressions.quote(kind)) })
+                                    token(this, L.RPAREN, ")")
+                                })
+                            }); space()
+                        }
                         token(this, L.Identifier, parameter.name); token(this, L.COLON, ":")
                         child(this, expressions.type(parameter.type ?: unsupported("A normal parameter requires its declared type")))
                         parameter.defaultBody?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.value(bodyExpression(it))) }

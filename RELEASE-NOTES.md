@@ -1,6 +1,15 @@
-# MCFPP 0.1.0
+# MCFPP Preview 26m11a
 
-2026-11-04 · 首个可分发测试版本 / First experimental test release
+2026-11-28 · 预览版 / Preview release · CLI 0.1.0
+
+## 本版更新 / Highlights
+
+- 支持 Minecraft Java 26.3，改进整数运算、实体引用和调度的命令生成。
+- 使用 MIR 分析和优化函数调用、数据包链接及运行时初始化。
+- 更新 Kotlin MNI 宏、标准库文本 API、资源参数校验和 `.mclib` 元数据。
+- 支持源码测试、DAP 调试及供 IDEA 读取的渲染预览元数据。
+
+This preview adds Minecraft Java 26.3 support and improves integer, entity and scheduler code generation. It updates MIR optimization, Kotlin MNI macros, the text API, resource validation and library metadata, and provides source testing, DAP debugging and render preview metadata.
 
 ## 提供的功能 / Included
 
@@ -22,7 +31,7 @@ Follow [INSTALL.md](INSTALL.md) to set up JDK 25 and PATH.
 | `mcfpp-0.1.0.zip` / `mcfpp-0.1.0.tar.xz` | 完整 CLI，含启动脚本、运行时和安装说明 / Complete CLI distribution |
 | `MCFPP-0.1.0.jar` | 可用 `java -jar` 启动的完整运行时 / Standalone runtime |
 | `MCFPP-0.1.0-sources.jar` | JVM API 配套源码 / JVM API sources |
-| `mcfpp-0.1.0-source.tar.xz` | 当前版本的完整项目源码快照，含未提交的新源码 / Frozen project sources, including new files |
+| `mcfpp-0.1.0-source.tar.xz` | 发行时的完整项目源码快照 / Frozen project sources |
 | `SHA256SUMS` / `release-manifest.json` | 版本、源码快照和制品 SHA-256 对应关系 / Version and artifact hashes |
 
 源码快照在构建发行物时从实际工作区生成，包含构建脚本、Gradle wrapper、编译器源码、资源、测试、文档和示例。按 `docs/cli.md` 的源码构建步骤准备 Mcfpm SDK 后，运行 `./gradlew release` 重新打包；本地安装使用 `./gradlew installShadowDist`。
@@ -35,13 +44,12 @@ The source snapshot captures the actual workspace used for the release. Prepare 
 
 ## 测试范围与已知限制 / Scope and limitations
 
-- 已验证环境为 Windows、JDK 25；MNI 使用 Gradle 9.2.1 和 Kotlin 2.4.10。最终包的定向验证记录随源码仓库的发行验收文档提供。
+- CLI 需要 JDK 25；MNI 工程使用 Gradle 9.2.1 和 Kotlin 2.4.10。
 - 本版为实验性版本，语言、MNI API 和库格式仍可能变化。项目 `version` 表示 Minecraft 目标版本，与编译器版本独立。
-- 按本版范围未运行全量回归、真实 Minecraft 验收及性能测试；DSB 执行结果不代表真实游戏验收。
 - 首次联网准备 MNI 工具链需要可访问相应下载源；离线模式要求已有完整缓存。
 - 启动时可能显示 ANTLR 版本和 JVM 弃用提示，已验证流程可继续完成。
 
-This experimental release may change language, MNI and library interfaces. Targeted validation covers Windows and JDK 25; full regression, real Minecraft execution, performance and other operating systems are outside this release's validation. MNI needs network access on first use and complete caches for offline use. Startup may display ANTLR or JVM deprecation messages.
+This experimental release may change language, MNI and library interfaces. MNI needs network access on first use and complete caches for offline use. Startup may display ANTLR or JVM deprecation messages.
 
 ## 问题反馈 / Reporting issues
 

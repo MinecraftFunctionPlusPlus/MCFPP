@@ -302,6 +302,7 @@ object Project {
         } finally {
             top.mcfpp.io.FunctionInventory.clearCallGraph()
             top.mcfpp.io.PackEntrypoints.reset()
+            CompilationSession.currentState.resourceIndex.resetPacks()
             ctx.clear(); trees.clear(); tokens.clear(); files.clear()
             constants.clear(); macroFunction.clear()
             templateDeclarations.reset()
@@ -352,6 +353,7 @@ object Project {
      */
     fun init() {
         CompilationSession.currentState.mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
+        CompilationSession.currentState.resourceIndex.resetPacks()
         top.mcfpp.io.FunctionInventory.clearCallGraph()
         closeLibraryImports()
         top.mcfpp.io.PackEntrypoints.reset()
@@ -431,6 +433,7 @@ object Project {
         invalidateExpansionSessions()
         TemplateProcessorRunner.reset()
         top.mcfpp.io.PackEntrypoints.reset()
+        CompilationSession.currentState.resourceIndex.resetPacks()
         config = configuration
         macroExpansionBudgetSlot = configuration.newExpansionBudget()
         currNamespace = configuration.rootNamespace

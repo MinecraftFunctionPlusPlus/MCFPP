@@ -92,6 +92,7 @@ object PrimitiveCompiler {
             generatePrimitiveBody(entry, module)
             entry.function.bodyCompiled = true
         }
+        prepared.flatMap { it.lowering.resourceArguments }.distinct().forEach(ResourceArgument::report)
         // Context encoders can request ancestor preservation while the surrounding
         // region is gathering its captures. Emit the scoped body before it closes.
         if (top.mcfpp.core.lang.context.ContextBorrowing.currentContext != null) {

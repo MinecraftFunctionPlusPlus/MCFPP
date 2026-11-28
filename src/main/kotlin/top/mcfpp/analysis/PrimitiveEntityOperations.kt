@@ -219,6 +219,7 @@ internal fun PrimitiveLowering.scopedCall(
     if (target.normalParams.map { it.type } != argumentTypes ||
         values.filterNotNull().any { PrimitiveTypes.closedCommandOperand(types[it.type]) && it !is ValueRef.Constant })
         unsupported(Fallback.NATIVE_FUNCTION, site)
+    recordResourceArguments(target, values, ordinary)
     return emitCall(site, target, values.filterNotNull(), target.returnType,
         Effect.Unknown, borrowedArguments = borrowed.mapIndexedNotNull { index, operand ->
             operand?.let { index to it.slot }

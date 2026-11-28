@@ -992,7 +992,6 @@ class MCFPPExprVisitor(
             if (contextName == null) normalArgs.add(captured) else explicitContexts[contextName] = captured
             exprVisitor.processVarCache.add(captured)
         }
-        //Try to get function
         val func = if (staticFactory != null) {
             val selection = staticFactory.resolveFactory(normalArgs)
             (selection as? ParameterMatcher.TypeSelection.Selected)?.function ?: UnknownFunction("new")
@@ -1022,13 +1021,13 @@ class MCFPPExprVisitor(
                 memberCandidates.firstOrNull()?.identifier ?: p.second, readOnlyArgs, normalArgs, currSelector?.type) ?: UnknownFunction(p.second)
             else MCFPPFuncGetter.getFunction(currSelector!!,p.second, readOnlyArgs, normalArgs)
         }
-        //Function invoke
         if (func !is UnknownFunction) {
             if (func is top.mcfpp.model.function.TemplateFactory && Function.currFunction.accessTo(func.template) < func.accessModifier) {
                 LogProcessor.error("Cannot access factory '${func.template.identifier}.new'")
                 StorageAccess.restore(spills)
                 return UnknownVar("factory").apply { isError = true }
             }
+            top.mcfpp.analysis.ResourceArguments.check(func, normalArgs, ctx.arguments())
             top.mcfpp.mni.ReferenceData.sourceFactory(func, readOnlyArgs, normalArgs)?.let {
                 StorageAccess.restore(spills)
                 return it
@@ -1040,7 +1039,6 @@ class MCFPPExprVisitor(
             return if (returnVar.isError || returnVar.type == top.mcfpp.type.MCFPPPrivateType.Void) returnVar
                 else top.mcfpp.analysis.StorageAccess.capture(returnVar)
         }
-        //可能是模板的构造函数
         if(declaration != null) {
             fun failedTemplate(message: String? = null): UnknownVar {
                 if (message != null) LogProcessor.error(message)
@@ -1065,6 +1063,7 @@ class MCFPPExprVisitor(
                     else "No factory '${ctx.namespaceID().text}.new(${FunctionParam.getArgTypeNames(normalArgs)})'")
                 if (Function.currFunction.accessTo(template) < selection.function.accessModifier)
                     return failedTemplate("Cannot access factory '${template.identifier}.new'")
+                top.mcfpp.analysis.ResourceArguments.check(selection.function, normalArgs, ctx.arguments())
                 val result = selection.function.invoke(normalArgs, null)
                 Function.currFunction.recordCall(selection.function)
                 StorageAccess.restore(spills)
@@ -1091,6 +1090,7 @@ class MCFPPExprVisitor(
                 top.mcfpp.analysis.StorageAccess.initializeTemplateReceiver(receiver)
                 receiver
             }
+            top.mcfpp.analysis.ResourceArguments.check(selection.function, normalArgs, ctx.arguments())
             selection.function.invoke(normalArgs, init)
             top.mcfpp.analysis.StorageAccess.restore(spills)
             //可能会对init进行替换

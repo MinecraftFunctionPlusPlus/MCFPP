@@ -197,6 +197,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         effect
     } else null
     if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
+    if (!provisional) recordResourceArguments(target, args, rawArgs)
     directEntityFactory(target)?.let { return directEntity(target, it, args, context) }
     if (conversion(target)) {
         val value = args.single()

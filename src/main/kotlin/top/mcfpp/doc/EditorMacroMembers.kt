@@ -69,10 +69,13 @@ internal object EditorMacroMembers {
         }
     }
 
-    private fun parameter(value: PreparedMacroParameter): Map<String, Any> = mapOf(
-        "name" to value.name, "type" to spelling(value.type), "mode" to value.mode.name,
-        "callbackParameters" to ((value.type as? PreparedMacroType.Callback)?.signature?.parameters?.map(::parameter).orEmpty())
-    )
+    private fun parameter(value: PreparedMacroParameter): Map<String, Any> = buildMap {
+        put("name", value.name)
+        put("type", spelling(value.type))
+        put("mode", value.mode.name)
+        put("callbackParameters", (value.type as? PreparedMacroType.Callback)?.signature?.parameters?.map(::parameter).orEmpty())
+        value.resourceKind?.let { put("resourceKind", it) }
+    }
 
     private fun spelling(type: PreparedMacroType): String = when (type) {
         is PreparedMacroType.Source -> type.expression

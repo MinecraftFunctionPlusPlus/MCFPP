@@ -183,7 +183,7 @@ class LibraryCompoundTest {
                 writer.tagged(record.tag) {
                     when (record) {
                         is FunctionDeclaration -> FunctionCodec.writeFunctionPayload(this, record, strings)
-                        is ValueDeclaration -> FunctionCodec.writeValuePayload(this, record)
+                        is ValueDeclaration -> FunctionCodec.writeValuePayload(this, record, strings)
                         else -> CompoundCodec.writePayload(this, record, strings)
                     }
                 }
@@ -191,7 +191,7 @@ class LibraryCompoundTest {
                 val common = FunctionCodec.readCommon(reader, strings)
                 reader.tagged { tag -> when (tag) {
                     2 -> FunctionCodec.readFunctionPayload(this, common, strings)
-                    5 -> FunctionCodec.readValuePayload(this, common)
+                    5 -> FunctionCodec.readValuePayload(this, common, strings)
                     else -> CompoundCodec.readPayload(this, tag, common, strings)
                 } }.also { reader.requireEnd() }
             }

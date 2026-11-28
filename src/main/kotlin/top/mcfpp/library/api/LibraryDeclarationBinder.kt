@@ -344,7 +344,8 @@ internal fun ImportedUnit.finishBodies() {
                         record.binding.genericParameters.map { it.name })
                 requireNotNull(descriptor).declaredAs(record.binding.sourceName, record.binding.parameters.map { it.name },
                     model.debug?.documents?.firstOrNull { it.declaration.value == index + 1L }?.text.orEmpty(),
-                    receiverType = receiver, genericParameters = record.binding.genericParameters.map { it.name })
+                    receiverType = receiver, genericParameters = record.binding.genericParameters.map { it.name },
+                    resourceKinds = record.binding.parameters.map { it.resourceKind })
             }
             is ReferenceHelperDeclaration -> NativeDeclarations.restoreReference(record, types)
             else -> null

@@ -66,9 +66,13 @@ enum class Variance(val wireValue: Int) { INVARIANT(1), IN(2), OUT(3) }
 data class ValueDeclaration(
     override val common: DeclCommon, val role: ValueRole, val storage: ValueStorage,
     val type: TypeRef?, val declaredType: NodeRef?, val defaultBody: BodyId?, val frozen: ConstantRef?,
-    val variance: Variance = Variance.INVARIANT, val parameterIndex: Long? = null
+    val variance: Variance = Variance.INVARIANT, val parameterIndex: Long? = null,
+    val resourceKind: String? = null
 ) : LibraryDeclaration {
-    init { require(parameterIndex == null || parameterIndex in 0..0xffff_ffffL) }
+    init {
+        require(parameterIndex == null || parameterIndex in 0..0xffff_ffffL)
+        require(resourceKind == null || (role == ValueRole.NORMAL_PARAMETER && resourceKind.isNotBlank()))
+    }
     override val tag: Int get() = 5
 }
 

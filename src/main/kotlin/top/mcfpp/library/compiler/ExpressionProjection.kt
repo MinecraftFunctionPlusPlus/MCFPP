@@ -690,7 +690,7 @@ class ExpressionProjection(
         })
     }
 
-    private fun quote(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    internal fun quote(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     private fun unsupported(message: String): Nothing = throw SyntaxProjectionException("LIB_BODY_UNSUPPORTED", message)
     private fun unsupportedType(message: String): Nothing = throw SyntaxProjectionException("LIB_TYPE_UNSUPPORTED", message)
 

@@ -15,6 +15,14 @@
 声明使用 `var name: Type`，参数和字段也用冒号；`const`、`external` 声明不加 `var`，导入变量仍用 `import var`。readonly `<T>` 等价于 `<T: type>`，值参数使用 `<N: int>`；普通参数必须使用 `name: Type` 声明显式名称。
 `if`、`else if`、`while`、`do ... while` 的条件括号可省略，条件须为 `bool`。语句用换行或分号分隔，块内最后一条语句无需分号；同一行语句间和 SNBT 数组内的分号保留。
 
+## 枚举与原生 NBT
+
+在 `enum Mode { idle, active=1b }` 中，`Mode.idle` 绑定字符串 `"idle"`，`Mode.active` 绑定字节 `1b`。已知目标类型时可以省略类型名，例如 `var mode: Mode = active`。成员有三个只读属性，`Mode.active.value` 是从零开始的声明序号 `1`，`Mode.active.identifier` 是字符串 `"active"`，`Mode.active.data` 是声明的 NBT 字节 `1b`。同一枚举的值支持 `==` 和 `!=`。
+
+同一枚举内的成员名和绑定值都必须唯一。数值按 NBT 实际表示的精确数值比较，因此 `1b`、`1L` 和 `1.0d` 会冲突。复合标签比较全部键值，列表按位置比较元素。写入 `NBTRef<Mode>` 时只保存成员绑定的原始标签。通过 `tryRead` 读到整数 `1` 会得到 `Mode.active`，再写出时仍为 `1b`。缺失或未知的标签会跳过成功回调。
+
+旧版编译器曾将省略绑定的成员写为 `0`。导入含重复绑定的旧库时需要从源码重新编译。世界中已有的 `0` 缺少区分原成员的信息，迁移时需要结合使用位置确定成员。
+
 ## object、any 与 DataObject
 
 object 是统一静态超类型。int、float、bool、string、NBT 映射类型、集合、模板、any 及非 type 编译器载荷均可向上解释为 object；TypeValue 不能借 object/any 绕过普通值位置限制。

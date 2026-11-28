@@ -31,6 +31,7 @@ internal class CompilerState {
     var currentTemplate: DataTemplate? = null
     val functions by lazy(LazyThreadSafetyMode.NONE) { Function.State() }
     val entrypoints = linkedMapOf<String, Function>()
+    val resourceIndex = CompilerResourceIndex.State()
     val referenceHelpers = ReferenceAccessHelpers.State()
     val declarationProcessors = TemplateProcessorRunner.State()
     val expansionEpoch = ExpansionEpoch()

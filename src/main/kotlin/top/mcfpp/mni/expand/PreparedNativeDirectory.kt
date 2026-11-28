@@ -172,7 +172,8 @@ class PreparedNativeDirectory private constructor(
             val method = nativeMethod(unit, binding.native)
             val descriptor = requireNotNull(top.mcfpp.io.info.MacroFunctionInfo.fromMember(method,
                 macroReceiverSpelling(receiver), binding.genericParameters.map { it.name }))
-                .declaredAs(binding.sourceName, binding.parameters.map { it.name })
+                .declaredAs(binding.sourceName, binding.parameters.map { it.name },
+                    resourceKinds = binding.parameters.map { it.resourceKind })
             unit.declarations.environment(macro.common.environment).namespace to descriptor
         }.groupBy({ it.first }, { it.second })
     }

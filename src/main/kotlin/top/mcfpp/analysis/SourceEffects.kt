@@ -5,12 +5,16 @@ import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.model.property.*
+import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPType
 
 /** Read declaration syntax without executing a provider or binding the actual receiver. */
 internal object SourceEffects {
     private data class Receiver(val type: MCFPPType, val place: Place?, val unknownPlace: Boolean = false)
+    private val builtInConversions = setOf(MCFPPBaseType.JsonText, MCFPPBaseType.String,
+        MCFPPBaseType.Int, MCFPPBaseType.Float, MCFPPBaseType.Bool)
 
     fun preview(function: Function, receiver: Var<*>?): Effect = Analyzer().function(function,
         receiver?.let { Receiver(it.type, StorageAccess.ensure(it).place) })
@@ -147,6 +151,11 @@ internal object SourceEffects {
                 val parenthesized = variable?.bucketExpression()?.expression()
                 var base = when {
                     primary.THIS() != null || primary.SUPER() != null -> receiver
+                    primary.value()?.multiLineStringLiteral()?.multiLineStringContent()
+                        ?.any { it.multiLineStringExpression() != null } == true -> {
+                        visit(primary)
+                        Receiver(MCFPPBaseType.JsonText, null)
+                    }
                     primary.type() != null -> {
                         val declared = try { function.parseDeclaredType(primary.type()) } catch (_: DeclarationBinding.Failure) { null }
                         val template = (declared as? top.mcfpp.type.MCFPPDataTemplateType)?.template
@@ -236,8 +245,17 @@ internal object SourceEffects {
                     is Parser.FunctionCallContext -> { invocation(node, null); Unit }
                     is Parser.MultiLineStringExpressionContext -> {
                         visit(node.expression())
-                        // The conversion can dispatch to a method that writes outside the function.
-                        observe(Effect.Unknown)
+                        val type = try {
+                            DeclarationBinding(function, locals).expression(node.expression()).type
+                        } catch (_: DeclarationBinding.Failure) { null }
+                        val conversion = type?.takeIf { it in builtInConversions }?.let {
+                            val candidates = it.instanceData.scope.getFunctionCandidates("toText")
+                            ParameterMatcher.selectDeclaredTypes(candidates, "toText", emptyList(), emptyList(), receiver = it)
+                        } as? ParameterMatcher.TypeSelection.Selected
+                        val method = conversion?.function
+                        if (type == null || method !is NativeFunction || method.returnType != MCFPPBaseType.JsonText)
+                            observe(Effect.Unknown)
+                        else observe(function(method, Receiver(type, null, unknownPlace = true)))
                     }
                     is Parser.OrgCommandContext -> observe(EffectAnalysis.rawCommandEffect(node.start.inputStream.getText(
                         org.antlr.v4.runtime.misc.Interval(node.start.startIndex, node.stop.stopIndex)).removePrefix("/")))

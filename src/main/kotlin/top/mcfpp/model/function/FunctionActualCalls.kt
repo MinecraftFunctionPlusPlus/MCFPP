@@ -157,6 +157,7 @@ internal fun Function.bindCallSiteBody(
     }
     body.normalParams = ArrayList(normalParams.map { original ->
         FunctionParam(original.type, original.identifier, body, original.hasDefault).apply {
+            resourceKind = original.resourceKind
             defaultValue = original.defaultValue
             defaultTypes = original.defaultTypes
             defaultContext = original.defaultContext

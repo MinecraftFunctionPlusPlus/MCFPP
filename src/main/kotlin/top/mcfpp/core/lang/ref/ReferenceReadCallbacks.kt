@@ -9,6 +9,7 @@ import top.mcfpp.analysis.*
 import top.mcfpp.analysis.lambda.*
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
+import top.mcfpp.command.Command
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.context.ContextAccessException
@@ -132,16 +133,23 @@ internal object ReferenceReadCallbacks {
         val observed = StorageAccess.visibleValues(creator.scope)
         val directStorage = if (type !is MCFPPEnumType && !top.mcfpp.core.lang.entity.DisplayProperties.recognizes(receiver))
             ReferenceValues.fixedStorageMembers(receiver)?.takeIf { it.first != "mcfpp:system" } else null
-        if (directStorage != null) {
+        val fixedScore = ReferenceValues.fixedScore(receiver)
+        val presenceOnly = fixedScore != null && ignoresReadValue(target)
+        if (directStorage != null || presenceOnly) {
             ReferenceAccess.requireReadable(receiver)
             ReferenceAccess.flushAliased(observed, ReferenceValues.descriptor(receiver))
-            var sourcePath = top.mcfpp.lib.NBTPath(top.mcfpp.lib.StorageSource(directStorage.first))
-            directStorage.second.forEach { sourcePath = sourcePath.memberIndex(StorageAccess.quotedKey(it)) }
-            val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply {
+            val sourcePath = directStorage?.let { (storage, fields) ->
+                fields.fold(top.mcfpp.lib.NBTPath(top.mcfpp.lib.StorageSource(storage))) { path, field ->
+                    path.memberIndex(StorageAccess.quotedKey(field))
+                }
+            }
+            val value = if (sourcePath == null) {
+                StorageAccess.literal(MCFPPBaseType.Int, CompilerValue.Integral(0))
+            } else type.buildUnConcrete(TempPool.getVarIdentify()).apply {
                 isTemp = true
                 nbtPath = sourcePath.clone()
+                StorageAccess.publishNbt(this)
             }
-            StorageAccess.publishNbt(value)
             val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
                 actualCallBody = true
                 isDerivedImplementation = true
@@ -151,12 +159,15 @@ internal object ReferenceReadCallbacks {
             }
             GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
             entry.runInFunction { invoke(value) }
-            val sourcePart = sourcePath.toCommandPart()
+            val condition = if (sourcePath != null) Command("if data").build(sourcePath.toCommandPart())
+                else requireNotNull(fixedScore).let {
+                    Command("if score ${it.player} ${it.objective} matches ${Int.MIN_VALUE}..${Int.MAX_VALUE}")
+                }
             val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
             if (discardResult) {
-                Function.addCommand(top.mcfpp.command.Command("execute if data").build(sourcePart).build("run function ${entry.namespaceID}"))
+                Function.addCommand(Command("execute").build(condition).build("run function ${entry.namespaceID}"))
             } else {
-                Function.addCommand(top.mcfpp.command.Command("execute store success score ${success.name} ${success.boolObject} if data").build(sourcePart))
+                Function.addCommand(Command("execute store success score ${success.name} ${success.boolObject}").build(condition))
                 Function.addCommand("execute if score ${success.name} ${success.boolObject} matches 1 run function ${entry.namespaceID}")
                 StorageAccess.publishBoolean(success, StorageLayout.Scoreboard(success.name, success.boolObject.toString()))
             }
@@ -168,7 +179,6 @@ internal object ReferenceReadCallbacks {
         }
         val value = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
         val success = ScoreBool(TempPool.getVarIdentify()).apply { isTemp = true }
-        val fixedScore = ReferenceValues.fixedScore(receiver)
         ReferenceAccess.readInto(receiver, value, success)
         val entry = Function(TempPool.getFunctionIdentify("reference_read_entry"), creator.namespace, null).apply {
             actualCallBody = true
@@ -192,6 +202,23 @@ internal object ReferenceReadCallbacks {
         entry.parent.add(creator)
         StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(target))
         return success
+    }
+
+    /** Only a typed callback that cannot inspect a physical caller slot may receive a dummy value. */
+    private fun ignoresReadValue(target: Function): Boolean {
+        val ir = target.typedIR ?: return false
+        val parameter = ir.parameters.firstOrNull() ?: return false
+        return ir.blocks.none { block ->
+            block.terminator is Terminator.ScoreBranch || block.instructions.any {
+                when (it) {
+                    is Instruction.Read -> it.place.root == parameter
+                    is Instruction.RawCommand -> it.effect == Effect.Unknown
+                    is Instruction.Call, is Instruction.ReferenceRead, is Instruction.ReferenceWrite,
+                    is ContextRegion, is BorrowedContextCall -> true
+                    else -> false
+                }
+            }
+        }
     }
 
     private fun fail(message: String): Var<*> {

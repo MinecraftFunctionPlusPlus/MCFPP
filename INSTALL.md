@@ -51,9 +51,9 @@ cd hello
 mcfpp build
 ```
 
-在 `mcfpp.toml` 中设置目标 Minecraft `version`，默认是 `1.21.8`。将生成的 `build/hello` 目录整体复制到世界的 `datapacks` 目录；进入对应版本的世界后执行 `/reload`，再执行 `/function hello:main`。这是使用说明，本版未进行真实 Minecraft 验收。
+在 `mcfpp.toml` 中设置目标 Minecraft `version`，默认是 `26.3`。将生成的 `build/hello` 目录整体复制到世界的 `datapacks` 目录；进入对应版本的世界后执行 `/reload`，再执行 `/function hello:main`。这是使用说明，本版未进行真实 Minecraft 验收。
 
-Set the target Minecraft `version` in `mcfpp.toml` (default `1.21.8`). Copy the generated `build/hello` directory into your world's `datapacks` directory, then run `/reload` and `/function hello:main` in the matching Minecraft version. Actual Minecraft execution was not part of this release's validation.
+Set the target Minecraft `version` in `mcfpp.toml` (default `26.3`). Copy the generated `build/hello` directory into your world's `datapacks` directory, then run `/reload` and `/function hello:main` in the matching Minecraft version. Actual Minecraft execution was not part of this release's validation.
 
 Kotlin MNI 工程 / Kotlin MNI project:
 

@@ -1,6 +1,7 @@
 package top.mcfpp.model.compound
 
 import top.mcfpp.Project
+import top.mcfpp.annotations.EditorMemberDocumentation
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.annotations.MNIOperator
 import top.mcfpp.core.lang.Var
@@ -409,6 +410,9 @@ open class CompoundData :
         }
         val nf = NativeFunction(mniRegister.identifier.ifEmpty { method.name }, javaMethod = method)
         nf.owner = this
+        method.getAnnotation(EditorMemberDocumentation::class.java)?.let {
+            nf.document = Document.parseText(it.text)
+        }
         //解析MNIMethod注解成员
         mniRegister.genericType.map {
             nf.scope.putType(it, MCFPPGenericParamType(it, arrayListOf()))

@@ -34,9 +34,21 @@ public final class PackResources {
      * @return the normalized key, or null when the identifier is invalid
      */
     public static Key key(String kind, String value) {
-        if (value.startsWith("#")) { kind = "tag/" + kind; value = value.substring(1); }
+        kind = resourceKind(kind);
+        if (value.startsWith("#")) {
+            if (!kind.startsWith("tag/")) kind = "tag/" + kind;
+            value = value.substring(1);
+        }
         if (!value.contains(":")) value = "minecraft:" + value;
         return validId(value) ? new Key(kind, value) : null;
+    }
+    /** Canonicalizes a resource kind used in a parameter annotation, registry report, or pack path. */
+    public static String resourceKind(String kind) {
+        if (kind.startsWith("minecraft:")) kind = kind.substring("minecraft:".length());
+        if (kind.startsWith("tag/") || kind.startsWith("tags/")) {
+            return "tag/" + singular(kind.substring(kind.indexOf('/') + 1));
+        }
+        return singular(kind);
     }
     /** Converts a known plural data folder to its resource kind. Other folder names retain their spelling. */
     public static String singular(String folder) {
@@ -44,6 +56,9 @@ public final class PackResources {
             case "functions" -> "function"; case "advancements" -> "advancement";
             case "predicates" -> "predicate"; case "recipes" -> "recipe";
             case "loot_tables" -> "loot_table"; case "item_modifiers" -> "item_modifier";
+            case "structures" -> "structure"; case "blocks" -> "block"; case "items" -> "item";
+            case "entity_types" -> "entity_type"; case "fluids" -> "fluid";
+            case "game_events" -> "game_event"; case "effect" -> "mob_effect";
             default -> folder;
         };
     }
@@ -56,21 +71,42 @@ public final class PackResources {
      */
     public static Key definition(Path root, Path file, boolean assets) {
         if (root == null || !file.startsWith(root)) return null;
-        String[] parts = root.relativize(file).toString().replace('\\', '/').split("/", 3);
+        return definition(root.relativize(file).toString(), assets);
+    }
+
+    /** Identifies a resource from a relative path beneath data or assets, including archived resources. */
+    public static Key definition(String relative, boolean assets) {
+        String[] parts = relative.replace('\\', '/').split("/", 3);
         if (parts.length < 3) return null;
-        String kind = singular(parts[1]), name = parts[2];
+        String kind = parts[1], name = parts[2];
         if (assets) {
             kind = switch (parts[1]) {
                 case "models" -> "model"; case "items" -> "item_model"; case "textures" -> "texture";
                 case "sounds" -> "sound"; case "font" -> "font"; case "blockstates" -> "blockstate";
                 default -> "assets/" + parts[1];
             };
-        } else if (kind.equals("tags")) {
-            int slash = name.indexOf('/');
-            if (slash < 0) return null;
-            kind = "tag/" + singular(name.substring(0, slash)); name = name.substring(slash + 1);
+        } else {
+            if (kind.equals("tags")) {
+                int slash = name.indexOf('/');
+                if (slash < 0) return null;
+                kind = "tag/" + name.substring(0, slash);
+                name = name.substring(slash + 1);
+            }
+            if (kind.equals("worldgen") || kind.equals("tag/worldgen")) {
+                int slash = name.indexOf('/');
+                if (slash < 0) return null;
+                kind += "/" + name.substring(0, slash);
+                name = name.substring(slash + 1);
+            }
+            kind = resourceKind(kind);
         }
-        String extension = kind.equals("function") ? ".mcfunction" : kind.equals("texture") ? ".png" : kind.equals("sound") ? ".ogg" : ".json";
+        String extension = switch (kind) {
+            case "function" -> ".mcfunction";
+            case "structure" -> ".nbt";
+            case "texture" -> ".png";
+            case "sound" -> ".ogg";
+            default -> ".json";
+        };
         if (!name.endsWith(extension)) return null;
         return key(kind, parts[0] + ":" + name.substring(0, name.length() - extension.length()));
     }

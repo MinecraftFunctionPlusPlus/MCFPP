@@ -191,7 +191,7 @@ class LibraryModelCodec(handlers: List<DeclarationPayloadHandler> = emptyList())
             tagged(value.tag) { when (value) {
                 is NamespaceDeclaration -> list(value.members) { u32(it.value) }
                 is FunctionDeclaration -> FunctionCodec.writeFunctionPayload(this, value, strings)
-                is ValueDeclaration -> FunctionCodec.writeValuePayload(this, value)
+                is ValueDeclaration -> FunctionCodec.writeValuePayload(this, value, strings)
                 else -> handler(value.tag).writePayload(this, value, strings)
             } }
         } }
@@ -202,7 +202,7 @@ class LibraryModelCodec(handlers: List<DeclarationPayloadHandler> = emptyList())
         tagged { tag -> when (tag) {
             1 -> NamespaceDeclaration(common, list { DeclarationId(u32()) })
             2 -> FunctionCodec.readFunctionPayload(this, common, strings)
-            5 -> FunctionCodec.readValuePayload(this, common)
+            5 -> FunctionCodec.readValuePayload(this, common, strings)
             else -> handler(tag).readPayload(this, tag, common, strings).also {
                 require(it.tag == tag && it.common == common) { "Handler changed D tag/common" }
             }

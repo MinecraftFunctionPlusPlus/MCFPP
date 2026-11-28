@@ -1,7 +1,26 @@
-/// 原始 JSON 文本的值构造器。样式方法返回新文本，源文本不变。
+/// 构造 Minecraft 文本组件。文本可以携带样式、交互、翻译键和游戏数据查询。
+///
+/// `Text.of` 保存调用时的值。`Text.score`、`Text.selector` 和 `Text.nbtStorage` 保存查询信息，
+/// Minecraft 在显示时读取结果。`Text.translatable` 和 `Text.keybind` 按接收玩家的设置显示。
+///
+/// 用 `left + right` 或 `left.append(right)` 拼接，保留各段已有样式。链式样式方法返回新值。
+/// `color`、`font`、`insertion`、`bold`、`italic`、`underlined`、`strikethrough` 和 `obfuscated`
+/// 也可作为属性写入当前变量。属性读取首个根组件的显式设置，缺省时颜色为 `white`，
+/// 字体为 `minecraft:default`，插入文字为空串，布尔样式为 `false`。
+///
+/// `print(value)` 向所有玩家发送文本。直接显示运行时构造的结构化文本要求 Minecraft 1.21.5 或更新版本。
+///
+/// ```mcfpp
+/// var label = Text.of("领取奖励").color("gold").bold()
+///     .hover(Text.of("点击后填写命令")).suggestCommand("/trigger reward")
+/// print(label)
+/// ```
 @From("top.mcfpp.mni.TextData")
 object data Text {
-    /// 用分隔文本连接各项，空列表返回空文本。
+    /// 按列表顺序拼接各项，只在相邻两项之间插入分隔文本。各项和分隔符保留自己的样式与交互。
+    /// @param parts 要连接的文本列表。
+    /// @param separator 插入相邻项之间的文本。
+    /// @return 拼接后的文本。空列表返回 `Text.empty()`。
     func join(parts: list<text>, separator: text): text {
         var output = Text.empty();
         var first = true;
@@ -12,5 +31,8 @@ object data Text {
         }
         return output;
     }
+    /// 按列表顺序直接拼接各项，保留每一项的样式与交互。
+    /// @param parts 要连接的文本列表。
+    /// @return 拼接后的文本。空列表返回 `Text.empty()`。
     func join(parts: list<text>): text { return Text.join(parts, Text.empty()); }
 }

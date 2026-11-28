@@ -70,17 +70,23 @@ class MacroFunctionInfo @JvmOverloads constructor(
             "Method has no MNIMacro declaration"
         }
         return PreparedMacroSignature(identifier.ifEmpty { methodName }, method,
-            implementation.parameters.zip(parameters).map { (prepared, declared) -> prepared.copy(name = declared.name) },
+            implementation.parameters.zip(parameters).map { (prepared, declared) ->
+                prepared.copy(name = declared.name, resourceKind = declared.resourceKind)
+            },
             implementation.returnType, implementation.source, implementation.receiverType, implementation.genericParameters)
     }
 
     internal fun declaredAs(name: String, parameterNames: List<String>, documentation: String = this.documentation,
                             sourceFile: String? = this.sourceFile, sourceLine: Int = this.sourceLine,
                             receiverType: String? = this.receiverType,
-                            genericParameters: List<String> = this.genericParameters): MacroFunctionInfo {
+                            genericParameters: List<String> = this.genericParameters,
+                            resourceKinds: List<String?> = parameters.map { it.resourceKind }): MacroFunctionInfo {
         require(parameterNames.size == parameters.size)
+        require(resourceKinds.size == parameters.size)
         return MacroFunctionInfo(providerClass, methodName, parameterClasses, returnClass, name,
-            parameters.zip(parameterNames).map { (parameter, identifier) -> parameter.copy(name = identifier) }, sourceReturnType,
+            parameters.mapIndexed { index, parameter ->
+                parameter.copy(name = parameterNames[index], resourceKind = resourceKinds[index])
+            }, sourceReturnType,
             documentation, sourceFile, sourceLine, receiverType, genericParameters)
     }
 
@@ -150,7 +156,9 @@ class MacroFunctionInfo @JvmOverloads constructor(
     }
 }
 
-data class MacroParameterInfo(val name: String, val type: String, val mode: ParamMode) : Serializable
+data class MacroParameterInfo @JvmOverloads constructor(
+    val name: String, val type: String, val mode: ParamMode, val resourceKind: String? = null
+) : Serializable
 
 internal enum class MacroLoadingCode { INVALID_PROVIDER, INVALID_MACRO, DUPLICATE, ORDINARY_CONFLICT }
 

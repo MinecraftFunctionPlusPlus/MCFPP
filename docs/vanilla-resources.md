@@ -39,6 +39,25 @@ JSON 语法和已识别的本工程资源引用在发布输出前检查。发生
 
 当前识别函数调用、函数标签、进度父级和奖励函数、execute predicate、loot 表、物品组件 `minecraft:item_model`、模型父级和贴图、物品定义及 blockstate 的模型、bitmap/reference 字体、sounds.json 的声音和事件引用。其他原版文件按原样打包；不会把任意描述字符串误认为资源引用。
 
+## 在字符串形参上声明资源类型
+
+```mcfpp
+func effect(@Resource("effect") id: string) {
+    // 使用状态效果 ID
+}
+
+func example() {
+    effect("minecraft:speed")
+    effect("minecraft:not_an_effect")
+}
+```
+
+`@Resource` 可以标记普通 `string` 形参。注解接受一个资源类型字符串，例如 `effect`、`dimension`、`loot_table` 或 `function`。省略命名空间时使用 `minecraft`。`#` 前缀引用同类型的标签，例如 `@Resource("block")` 形参可接受 `"#minecraft:logs"`。
+
+编译器检查显式传入且可以在编译期确定的实参，并在找不到对应资源时发出警告。运行时才能确定的字符串仍可传入。IDEA 和 LSP 在字符串字面量中按类型补全，对有对应文件或声明的资源提供定义跳转。
+
+编译器可查找工程资源、随工程打包的库资源以及目标版本的原版注册项。随编译器提供的原版目录覆盖 1.21.8、26.1、26.2 和 26.3。目标版本或资源类型缺少原版目录时，编译器跳过对格式有效的 `minecraft` ID 的缺失检查。
+
 ## IDEA
 
 插件 0.6.0 导入 data 和 assets 为资源目录，MCFPP 面板提供 Data Pack / Resource Pack 输出入口。原版命令与 JSON 中已识别的资源字段支持按类型补全、Ctrl+B 跳转、本工程缺失和重复 ID 提示，以及文件重命名时更新引用。回调跳转直接进入 MCFPP 声明，重命名声明时更新 `[entrypoints]` 目标并保留公开 ID。资源包附带模型、物品定义、blockstate、字体和声音的基础 JSON schema；完整版本字段规则由游戏决定。

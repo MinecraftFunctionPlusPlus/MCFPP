@@ -224,6 +224,7 @@ internal class FunctionStateSavepoint private constructor(
                         val default = value.hasDefault
                         val readonly = value.isReadOnly
                         val typeName = value.typeName
+                        val resourceKind = value.resourceKind
                         val defaultValue = value.defaultValue
                         val defaultTypes = value.defaultTypes
                         check(
@@ -244,6 +245,7 @@ internal class FunctionStateSavepoint private constructor(
                         restores += {
                             value.type = type
                             value.identifier = name
+                            value.resourceKind = resourceKind
                             value.hasDefault = default
                             value.isReadOnly = readonly
                             value.typeName = typeName

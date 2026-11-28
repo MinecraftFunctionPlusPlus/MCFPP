@@ -321,6 +321,7 @@ class NativeFunction : Function, Native {
         for(np in normalParams){
             val type = replace(np.type)
             val p = FunctionParam(type, np.identifier, n, np.hasDefault, np.isReadOnly)
+            p.resourceKind = np.resourceKind
             p.defaultValue = np.defaultValue
             p.defaultTypes = np.defaultTypes
             p.defaultContext = np.defaultContext

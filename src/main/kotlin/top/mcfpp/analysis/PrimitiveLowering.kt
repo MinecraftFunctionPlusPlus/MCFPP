@@ -129,6 +129,7 @@ internal class PrimitiveLowering(
     val provenResults = mutableMapOf<Int, TypeId>()
     val views = mutableSetOf<Int>()
     val warnings = mutableListOf<String>()
+    val resourceArguments = linkedSetOf<ResourceArgument>()
     val macroConstants = mutableMapOf<SymbolId, CompilerValue>()
     val expandedMacros = linkedSetOf<top.mcfpp.mni.expand.CachedMacroPlan.Expanded>()
     val valueSites = mutableMapOf<Int, Pair<Int, Int>>()

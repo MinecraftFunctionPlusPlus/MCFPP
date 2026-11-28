@@ -111,6 +111,12 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
         rejectProcessors()
     }
 
+    override fun visitParameter(ctx: mcfppParser.ParameterContext) {
+        // Signature binding handles parameter annotations.
+        visit(ctx.type())
+        ctx.value()?.let(::visit)
+    }
+
     /** Generic bodies defer legacy annotation evaluation until materialization. Validate only
      * source placement here: every body annotation is on a member, never a named template. */
     private fun scanDeferredProcessorPlacements(body: mcfppParser.TemplateBodyContext) {
