@@ -1,6 +1,7 @@
 package top.mcfpp
 
 import top.mcfpp.command.CommentLevel
+import top.mcfpp.api.resources.VanillaPacks
 import top.mcfpp.util.MCUUID
 import top.mcfpp.mni.expand.ExpansionBudget
 import java.nio.file.Path
@@ -172,6 +173,7 @@ open class ProjectConfig(
     var renderInfo: Boolean = false,
     var runInfo: Boolean = false,
     var behavior: CompilerBehaviorConfig = CompilerBehaviorConfig(),
+    val packs: List<VanillaPacks.Dependency> = emptyList(),
 ) {
     companion object {
         const val DEFAULT_VERSION = "26.3"

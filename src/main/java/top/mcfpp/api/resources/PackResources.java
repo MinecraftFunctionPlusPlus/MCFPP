@@ -275,6 +275,31 @@ public final class PackResources {
         return refs;
     }
     private record Token(String value, int start, int end) {}
+    static Object metadataJson(String text) {
+        return metadataValue(new Parser(text, true).parse());
+    }
+
+    private static Object metadataValue(Node node) {
+        if (node.fields != null) {
+            var values = new LinkedHashMap<String, Object>();
+            node.fields.forEach((name, value) -> values.put(name, metadataValue(value)));
+            return values;
+        }
+        if (node.items != null) return node.items.stream().map(PackResources::metadataValue).toList();
+        if (node.token != null) return node.value;
+        return switch (node.value) {
+            case "null" -> null;
+            case "true" -> true;
+            case "false" -> false;
+            default -> {
+                if (!JSON_NUMBER.matcher(node.value).matches()) throw new IllegalArgumentException("Invalid JSON value");
+                yield new java.math.BigDecimal(node.value);
+            }
+        };
+    }
+
+    private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+
     private static final class Node {
         static final Node EMPTY = new Node();
         Token token; String value = ""; Map<String, Node> fields; Map<String, Token> keys; List<Node> items;
@@ -282,8 +307,9 @@ public final class PackResources {
     }
     /** Small span-preserving JSON reader; no dependency on a particular IDE or compiler JSON library. */
     private static final class Parser {
-        final String text; int at; int depth;
-        Parser(String text) { this.text = text; }
+        final String text; final boolean strict; int at; int depth;
+        Parser(String text) { this(text, false); }
+        Parser(String text, boolean strict) { this.text = text; this.strict = strict; }
         void ws() { while (at < text.length() && Character.isWhitespace(text.charAt(at))) at++; }
         Node parse() { Node node = read(); ws(); if (at != text.length()) throw new IllegalArgumentException(); return node; }
         Node read() {
@@ -293,6 +319,7 @@ public final class PackResources {
                 at++; node.fields = new LinkedHashMap<>(); node.keys = new LinkedHashMap<>(); ws();
                 if (peek() != '}') do {
                     ws(); Token key = string(); ws(); expect(':'); Node child = read();
+                    if (strict && node.fields.containsKey(key.value)) throw new IllegalArgumentException("Duplicate JSON key: " + key.value);
                     node.fields.put(key.value, child); node.keys.put(key.value, key); ws();
                     if (peek() != ',') break; at++;
                 } while (true);
@@ -318,7 +345,13 @@ public final class PackResources {
                     c = peek(); at++;
                     if (c == 'u') { if (at + 4 > text.length()) throw new IllegalArgumentException();
                         c = (char) Integer.parseInt(text.substring(at, at + 4), 16); at += 4;
-                    } else c = switch (c) { case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t'; default -> c; };
+                    } else c = switch (c) {
+                        case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t'; case 'b' -> '\b'; case 'f' -> '\f';
+                        case '"', '\\', '/' -> c;
+                        default -> { if (strict) throw new IllegalArgumentException("Invalid JSON escape"); yield c; }
+                    };
+                } else if (strict && c < 32) {
+                    throw new IllegalArgumentException("Invalid control character in JSON string");
                 }
                 value.append(c);
             }

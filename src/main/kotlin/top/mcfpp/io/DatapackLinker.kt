@@ -90,13 +90,16 @@ internal object DatapackLinker {
             PackEntrypoints.mirResources(lowering)
         resources.putAll(mergeResources(resources, raw))
         raw.keys.forEach { roots[it] = "project resource or exported entrypoint" }
-        val program = LinkedMirProgram.fromResources(resources)
+        val packs = VanillaPackInputs.current
+        val dependencies = packs.data(lowering, checkConflicts = false)
+        dependencies.keys.forEach { roots.putIfAbsent(it, "bundled datapack") }
+        val program = LinkedMirProgram.fromResources(packs.link(resources, dependencies, raw.keys, emptySet(), checkConflicts = false))
         val plan = program.resolve(roots)
         return plan.retained.keys.mapNotNull { program.resource(it) as? Resource.FunctionBody }
             .joinToString("\n", transform = Resource.FunctionBody::render)
     }
 
-    fun link(data: Path, emitted: Map<String, Resource>) {
+    fun link(data: Path, emitted: Map<String, Resource>): List<String> {
         val config = Project.config
         val lowering = CompilationSession.currentState.mirLowering
         val libraries = libraryResources().mapValues { (path, bytes) -> lowering.resource(path, bytes) }
@@ -104,14 +107,19 @@ internal object DatapackLinker {
         val entrypoints = PackEntrypoints.mirResources(lowering)
         val overrides = user.keys + config.resourceOverrides
         val generated = PackAssembly.mergeData(emitted, libraries, user, entrypoints)
-        val program = LinkedMirProgram.fromResources(mergeResources(libraries, generated))
+        val baseline = mergeResources(libraries, generated)
+        val packs = VanillaPackInputs.current
+        val dependencies = packs.data(lowering, checkConflicts = true)
+        val overlayPaths = dependencies.filterKeys { it !in baseline }
+        val program = LinkedMirProgram.fromResources(packs.link(baseline, dependencies, user.keys, entrypoints.keys, checkConflicts = true))
         val functions = FunctionInventory.all()
         val helpers = functions.filter { it.isInternalHelper() }.mapTo(hashSetOf()) { it.namespaceID.toString() }
         val internalHelpers = ReferenceAccessHelpers.helperFunctionPaths() + helpers.map(LinkedMirProgram::functionPath)
         val roots = generated.keys.filter { path ->
             path in overrides || path in entrypoints || "/tags/" in path ||
                 (path.substringBefore('/') in GlobalScope.localNamespaces && (config.debugInfo || path !in internalHelpers))
-        }.associateWith { if (it in user) "project resource" else "project function or event tag" }
+        }.associateWith { if (it in user) "project resource" else "project function or event tag" } +
+            dependencies.keys.associateWith { "bundled datapack" }
         val initial = program.resolve(roots)
         program.retain(initial.retained.keys)
         if (!config.debugInfo) {
@@ -120,13 +128,15 @@ internal object DatapackLinker {
             val local = functions.filter { it.namespace in GlobalScope.localNamespaces }.mapTo(hashSetOf()) { it.namespaceID.toString() }
             val privateHelpers = helpers.intersect(writable) - roots.keys.mapNotNull(LinkedMirProgram::functionId).toSet()
             program.optimize(writable, local, functions, Project.projectLoadOrNull?.namespaceID?.toString(),
-                config.optimization, privateHelpers)
+                config.optimization, privateHelpers, overlayPaths.keys.mapNotNullTo(hashSetOf(), LinkedMirProgram::functionId),
+                entrypoints.keys.mapNotNullTo(hashSetOf(), LinkedMirProgram::functionId))
         }
         val plan = if (config.debugInfo) initial else program.resolve(roots)
         val byPath = functions.associateBy { LinkedMirProgram.functionPath(it.namespaceID.toString()) }
         plan.retained.keys.forEach { path ->
-            val output = data.resolve(path).normalize()
-            require(output.startsWith(data.normalize())) { "Invalid datapack resource path: $path" }
+            val root = overlayPaths[path]?.input?.dependency?.overlay()?.let { data.parent.resolve(it).resolve("data") } ?: data
+            val output = root.resolve(path).normalize()
+            require(output.startsWith(root.normalize())) { "Invalid datapack resource path: $path" }
             Files.createDirectories(output.parent)
             val resource = program.resource(path)!!
             val contents = if (!config.debugInfo && config.commentLevel <= top.mcfpp.command.CommentLevel.INFO &&
@@ -136,5 +146,7 @@ internal object DatapackLinker {
             Files.write(output, contents)
         }
         IrTextDump.link(plan.copy(omitted = initial.omitted + (initial.retained.keys - plan.retained.keys)))
+        val used = overlayPaths.values.mapTo(hashSetOf()) { it.input }
+        return packs.bundledData.filter { it in used }.map { it.dependency.overlay() }
     }
 }

@@ -201,6 +201,8 @@ internal class LinkedMirProgram private constructor(
         load: String?,
         config: OptimizationConfig,
         privateHelpers: Set<String> = emptySet(),
+        externalFunctions: Set<String> = emptySet(),
+        exportedEntrypoints: Set<String> = emptySet(),
     ) {
         if (load in writable && config.enabled(PassIds.COPIES)) MirScoreLiteralPooling.run(this, writable, load!!)
         val local = writable.intersect(localFunctions)
@@ -225,7 +227,7 @@ internal class LinkedMirProgram private constructor(
             MirCopyPropagationStorage.forwardListScores(this, writable)
         val privateScores = if (copies) OptimizationPipeline.privateLocalScores(functions) else emptySet()
         if (copies) {
-            MirScoreReadStores.combine(this)
+            MirScoreReadStores.combine(this, externalFunctions)
             val inlineHelpers = privateHelpers.takeIf { config.enabled(PassIds.INLINE, 2) }.orEmpty()
             for (id in writable) MirScoreReadStores.foldPresence(this, id, inlineHelpers)
             cleanScores(writable, privateScores)
@@ -252,7 +254,7 @@ internal class LinkedMirProgram private constructor(
             val returns = MirUnusedReturns(this)
             returns.strip(writable, preserveSuccess = writable - privateWritable)
             if (config.enabled(PassIds.INLINE, 2))
-                MirReferenceCalls.inlineStraightLineCalls(this, writable, privateWritable, returns)
+                MirReferenceCalls.inlineStraightLineCalls(this, writable - exportedEntrypoints, privateWritable, returns)
         }
         pruneUnusedHelpers(privateWritable)
         if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS)) {

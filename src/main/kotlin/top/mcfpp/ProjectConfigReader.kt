@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONReader
 import com.alibaba.fastjson2.annotation.JSONField
 import com.alibaba.fastjson2.filter.ExtraProcessor
 import com.alibaba.fastjson2.reader.ObjectReader
+import top.mcfpp.api.resources.VanillaPacks
 import top.mcfpp.command.CommentLevel
 import top.mcfpp.util.LogProcessor
 import java.io.File
@@ -49,7 +50,7 @@ internal class ProjectFileConfig {
     var behavior: CompilerBehaviorConfig = defaults.behavior
     var args: Array<String> = emptyArray()
 
-    fun toProjectConfig(file: File): ProjectConfig {
+    fun toProjectConfig(file: File, packs: Any? = null): ProjectConfig {
         val resolvedRoot = file.parentFile.toPath().resolve(root ?: Path.of("")).normalize()
         val projectName = name ?: file.parentFile.name
         require(projectName.isNotBlank() && projectName.lowercase() !in setOf(".", "..", ".mcfpp", "imports") &&
@@ -82,6 +83,7 @@ internal class ProjectFileConfig {
             library = library,
             optimization = optimization,
             behavior = behavior,
+            packs = VanillaPacks.dependencies(packs, resolvedRoot),
         )
     }
 }
@@ -112,7 +114,7 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
         val values = top.mcfpp.project.ProjectDefinition.readToml(file.toPath()).filterKeys {
             it !in setOf("schema", "mni", "toolchain", "mcfpm")
         }
-        JSONReader.of(com.alibaba.fastjson2.JSON.toJSONString(values)).use { reader ->
+        JSONReader.of(com.alibaba.fastjson2.JSON.toJSONString(values - "packs")).use { reader ->
             require(reader.isObject) { "Project configuration must be an object" }
             // 未知字段处理
             reader.context.extraProcessor = diagnostics
@@ -124,7 +126,7 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
         if (input.macroExpansion == null) diagnostics.errors += "macroExpansion: expected an object"
 
         // 将解析后的配置转换为ProjectConfig对象
-        config = input.toProjectConfig(file)
+        config = input.toProjectConfig(file, values["packs"])
     } catch (failure: Exception) {
         readFailure = failure
     }

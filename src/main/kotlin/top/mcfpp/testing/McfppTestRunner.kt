@@ -129,10 +129,14 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         require(cases.all { it.disabled != null } || jar != null && Files.isRegularFile(jar)) {
             "Set --dsb-jar <datapack-sandbox-cli.jar> or DSB_JAR. See https://dbs.afox.moe/workflows/installation.html"
         }
-        val pack = compiled.resolve(name)
+        val version = project.values["version"] as? String ?: ProjectConfig.DEFAULT_VERSION
         event("testSuiteStarted", "name" to "MCFPP")
-        val results = try { cases.mapIndexed { index, test -> execute(test, index, project, work, pack, jar, java) } }
-            finally { event("testSuiteFinished", "name" to "MCFPP") }
+        val results = try {
+            top.mcfpp.api.resources.VanillaPacks.flatCopy(compiled.resolve(name),
+                top.mcfpp.api.resources.VanillaPacks.Kind.DATAPACK, version).use { pack ->
+                cases.mapIndexed { index, test -> execute(test, index, project, work, pack.path(), jar, java) }
+            }
+        } finally { event("testSuiteFinished", "name" to "MCFPP") }
         atomicWrite(work.resolve("results.json"), JSON.toJSONBytes(mapOf("schema" to 1, "tests" to results), JSONWriter.Feature.PrettyFormat))
         writeXml(work.resolve("TEST-mcfpp.xml"), results)
         val failed = results.count { it["status"] == "failed" }

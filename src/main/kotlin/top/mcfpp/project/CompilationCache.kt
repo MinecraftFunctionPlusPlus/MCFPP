@@ -24,7 +24,9 @@ internal class CompilationCache private constructor(
             root.resolve(project.values["sourcePath"] as? String ?: "src/main/mcfpp"), project.root.resolve("src/test/mcfpp"),
             root.resolve(project.values["dataPath"] as? String ?: "src/main/resources/data"),
             root.resolve(project.values["assetsPath"] as? String ?: "src/main/resources/assets"))
-        return digest(inputs, "mcfpp-compilation-v1\n$compiler\n$options")
+        val packs = project.packs.map { it.path() }
+        if (packs.any { project.output.startsWith(it) }) return null
+        return digest(inputs + packs, "mcfpp-compilation-v2\n$compiler\n$options")
     }
 
     fun matches(input: String?, outputs: List<Path>): Boolean = input != null && runCatching {

@@ -3,7 +3,9 @@ package top.mcfpp.compiler
 import top.mcfpp.Project
 import top.mcfpp.api.resources.PackResources
 import top.mcfpp.api.resources.VanillaResources
+import top.mcfpp.api.resources.VanillaPacks
 import top.mcfpp.io.DatapackLinker
+import top.mcfpp.io.VanillaPackInputs
 import top.mcfpp.model.Native
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.util.Module
@@ -36,7 +38,8 @@ internal object CompilerResourceIndex {
     }
 
     internal class State {
-        private data class PackInputs(val data: Path?, val assets: Path?, val libraries: List<LibraryInputs>)
+        private data class PackInputs(val data: Path?, val assets: Path?, val libraries: List<LibraryInputs>, val dependencies: VanillaPackInputs)
+        private data class DependencyInputs(val dependencies: List<VanillaPacks.Dependency>, val version: String)
 
         private data class LibraryInputs(
             val id: String,
@@ -60,6 +63,7 @@ internal object CompilerResourceIndex {
         }
 
         private var pack: Pair<PackInputs, Set<PackResources.Key>>? = null
+        private var dependencies: Pair<DependencyInputs, VanillaPackInputs>? = null
         private var vanilla: Pair<String, VanillaResources>? = null
 
         fun vanilla(): VanillaResources {
@@ -72,7 +76,7 @@ internal object CompilerResourceIndex {
         fun packResources(): Set<PackResources.Key> {
             val config = Project.config
             val libraries = if (config.copyImport) Project.modules.map(::LibraryInputs) else emptyList()
-            val inputs = PackInputs(config.dataPath, config.assetsPath, libraries)
+            val inputs = PackInputs(config.dataPath, config.assetsPath, libraries, packInputs())
             val existing = pack
             if (existing?.first == inputs) return existing.second
 
@@ -80,6 +84,7 @@ internal object CompilerResourceIndex {
                 addPackFiles(inputs.data, assets = false)
                 addPackFiles(inputs.assets, assets = true)
                 DatapackLinker.libraryResources().keys.mapNotNullTo(this) { PackResources.definition(it, false) }
+                addAll(inputs.dependencies.definitions)
             }
             pack = inputs to resources
             return resources
@@ -96,6 +101,13 @@ internal object CompilerResourceIndex {
             } }
         }
 
-        fun resetPacks() { pack = null }
+        fun packInputs(): VanillaPackInputs {
+            val config = Project.config
+            val inputs = DependencyInputs(config.packs, config.version)
+            return dependencies?.takeIf { it.first == inputs }?.second
+                ?: VanillaPackInputs(inputs.dependencies, inputs.version).also { dependencies = inputs to it }
+        }
+
+        fun resetPacks() { pack = null; dependencies = null }
     }
 }

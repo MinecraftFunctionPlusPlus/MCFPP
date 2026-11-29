@@ -101,8 +101,9 @@ internal object MirScoreReadStores {
         else -> false
     }
 
-    fun combine(program: LinkedMirProgram) {
+    fun combine(program: LinkedMirProgram, excluded: Set<String> = emptySet()) {
         for ((id, body) in program.bodies) {
+            if (id in excluded) continue
             program.replace(id, body.map { statement ->
                 val combined = combine(statement.op)
                 if (combined === statement.op) statement else statement.copy(op = combined)

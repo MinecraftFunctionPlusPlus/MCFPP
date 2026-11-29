@@ -34,6 +34,7 @@ internal fun Project.loadProjectInputs(
         "Library inputs are already open; call Project.init() or Project.closeCompilation() before reading another project"
     }
     compileStage = CompileStage.READ_LIB
+    if (config.packs.isNotEmpty()) top.mcfpp.io.VanillaPackInputs.current
     //生成默认命名空间
     GlobalScope.localNamespaces[config.rootNamespace] = Namespace(config.rootNamespace)
 

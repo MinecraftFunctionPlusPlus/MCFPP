@@ -33,6 +33,7 @@ object IdeProjectModel {
             "datapackPath" to project.output.resolve(project.values["name"] as? String ?: project.root.fileName.toString()).toString(),
             "resourcepackPath" to project.output.resolve((project.values["name"] as? String ?: project.root.fileName.toString()) + "-resources").toString(),
             "entrypoints" to (project.values["entrypoints"] ?: emptyMap<String, String>()),
+            "packs" to project.packs.map { it.model() },
             "mniEnabled" to project.mniEnabled, "mni" to mni, "libraries" to libraries,
             "plugins" to (request["plugins"] as? List<*>).orEmpty().map { entry ->
                 (entry as Map<*, *>).filterKeys { it in setOf("coordinate", "version", "path") }.mapValues { (_, v) -> v.toString() }

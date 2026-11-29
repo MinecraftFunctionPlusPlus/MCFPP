@@ -1,6 +1,5 @@
 package top.mcfpp.io
 
-import com.alibaba.fastjson2.JSON
 import top.mcfpp.Project
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.Native
@@ -15,7 +14,6 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.StringHelper.toSnakeCase
-import top.mcfpp.util.Utils
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.optimization.mir.LinkedMirProgram
 import top.mcfpp.optimization.mir.LinkedMirProgram.Resource
@@ -60,18 +58,19 @@ object DatapackCreator {
         val stage = Files.createTempDirectory(output, ".mcfpp-packs-")
         try {
             generateDatapack(stage.toString())
-            val assets = Project.config.assetsPath
-            val resources = PackAssembly.read(assets)
+            val resources = PackAssembly.read(Project.config.assetsPath)
             val resourcePack = stage.resolve(Project.config.name + "-resources")
-            if (resources.isNotEmpty()) {
+            val overlays = VanillaPackInputs.current.writeAssets(resourcePack, resources)
+            if (resources.isNotEmpty() || overlays.isNotEmpty()) {
                 Files.createDirectories(resourcePack)
-                Files.writeString(resourcePack.resolve("pack.mcmeta"), PackAssembly.resourceMetadata(Project.config.version, Project.config.description))
+                Files.writeString(resourcePack.resolve("pack.mcmeta"),
+                    PackAssembly.resourceMetadata(Project.config.version, Project.config.description, overlays))
                 resources.forEach { (relative, bytes) ->
                     val file = resourcePack.resolve("assets").resolve(relative)
                     Files.createDirectories(file.parent); Files.write(file, bytes)
                 }
             }
-            PackAssembly.validate(stage.resolve(Project.config.name).resolve("data"), assets)
+            PackAssembly.validate(stage.resolve(Project.config.name), resourcePack)
             PackAssembly.publish(output, stage, listOf(Project.config.name, Project.config.name + "-resources"))
             top.mcfpp.debug.DebugMetadata.write(output)
             top.mcfpp.debug.RenderMetadata.write(output)
@@ -83,7 +82,6 @@ object DatapackCreator {
         val data = Paths.get(path, Project.config.name, "data")
         val lowering = CompilationSession.currentState.mirLowering
         Files.createDirectories(data)
-        Files.writeString(data.parent.resolve("pack.mcmeta"), packMcMetaJson(Project.config.version, Project.config.description))
         val generated = GeneratedFunctions(data, lowering).collect(Paths.get(path))
         for ((name, command) in Project.macroFunction)
             generated[LinkedMirProgram.functionPath("mcfpp:dynamic/$name")] = lowering.macro(command)
@@ -91,7 +89,8 @@ object DatapackCreator {
             val path = "${tag.namespace}/tags/function/${tag.identifier}.json"
             generated[path] = lowering.json(renderTag(tag, generated))
         }
-        DatapackLinker.link(data, generated)
+        val overlays = DatapackLinker.link(data, generated)
+        Files.writeString(data.parent.resolve("pack.mcmeta"), packMcMetaJson(Project.config.version, Project.config.description, overlays))
     }
 
     private fun renderTag(tag: FunctionTag, resources: Map<String, Resource>): String {
@@ -250,17 +249,6 @@ object DatapackCreator {
      * @property pack
      * @constructor Create empty Datapack mc meta
      */
-    internal fun packMcMetaJson(version: String, description: String): String {
-        val pack = linkedMapOf<String, Any>("description" to description)
-        val capability = top.mcfpp.command.TargetCapabilities.forVersion(version)
-            ?: throw IllegalArgumentException("Unsupported version: $version")
-        val format = capability.packFormat
-        if (format == null) {
-            pack["pack_format"] = Utils.getVersion(version)
-        } else {
-            pack["min_format"] = format
-            pack["max_format"] = format
-        }
-        return JSON.toJSONString(mapOf("pack" to pack))
-    }
+    internal fun packMcMetaJson(version: String, description: String, overlays: List<String> = emptyList()): String =
+        PackAssembly.metadata(version, description, false, overlays)
 }

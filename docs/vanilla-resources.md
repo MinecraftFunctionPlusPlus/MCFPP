@@ -10,7 +10,41 @@ build/<name>/                        数据包
 build/<name>-resources/              资源包
 ```
 
-通过 `sourcePath`、`dataPath`、`assetsPath`、`targetPath` 可以指定目录。没有 assets 文件时不生成资源包；移除全部 assets 后，下次成功构建会移除旧资源包。两个包独立生成 `pack.mcmeta`，例如 1.21.8 的数据包格式为 81、资源包格式为 64。26.3 分别为 121.0 和 97.1。
+通过 `sourcePath`、`dataPath`、`assetsPath`、`targetPath` 可以指定目录。有工程 assets 或需要打包的依赖 assets 时会生成资源包。移除全部 assets 后，下次成功构建会移除旧资源包。两个包独立生成 `pack.mcmeta`，例如 1.21.8 的数据包格式为 81、资源包格式为 64。26.3 分别为 121.0 和 97.1。
+
+## 引用已有的原版包
+
+在 `mcfpp.toml` 中添加依赖。可以使用目录或 ZIP，包根目录需要包含 `pack.mcmeta`。
+
+```toml
+[[packs]]
+id = "effects"
+kind = "datapack"
+path = "packs/effects"
+
+[[packs]]
+id = "models"
+kind = "resourcepack"
+path = "packs/models.zip"
+
+[[packs]]
+id = "world"
+kind = "datapack"
+path = "packs/world.zip"
+bundle = false
+```
+
+每个 `id` 都要唯一，使用小写字母、数字、下划线或连字符，并以字母或数字开头。相对路径以项目的 `root` 为准。MCFPP 根据目标 Minecraft 版本选择输入包的有效资源，包括该版本生效的 Overlay。以下代码调用依赖中 `data/effects/function/spark.mcfunction` 定义的函数。
+
+```mcfpp
+func showEffect() {
+    /function effects:spark
+}
+```
+
+依赖默认随产物交付。Minecraft 1.20.2 及以上会通过主包 `pack.mcmeta` 加载 `mcfpp_dep_<id>/data/` 或 `mcfpp_dep_<id>/assets/`。设置 `bundle = false` 时仍可检查和导航资源 ID，运行时在游戏环境中单独安装原包。使用 `filter.block` 或 `features.enabled` 的包通过此方式保留整包元数据的效果。
+
+打包依赖的同路径普通文件发生冲突时，构建报告冲突来源。项目 data 文件可用 `resourceOverrides` 显式覆盖。数据标签按依赖声明顺序合并，`replace` 会清掉前序依赖的条目。主包标签条目在依赖条目前执行。IDEA 与 LSP 可在各自已有的资源补全和跳转入口识别这些依赖，ZIP 定义在工程的 `.mcfpp/pack-sources/` 缓存中打开。
 
 ## 暴露原版可调用的入口
 

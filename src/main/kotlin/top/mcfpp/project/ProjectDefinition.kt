@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON
 import org.tomlj.Toml
 import org.tomlj.TomlArray
 import org.tomlj.TomlTable
+import top.mcfpp.api.resources.VanillaPacks
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -14,6 +15,8 @@ data class ProjectDefinition(val file: Path, val values: Map<String, Any?>, val 
     val generated: Path get() = root.resolve(".mcfpp")
     val mni: Map<String, Any?> get() = table(values["mni"], "mni")
     val mniEnabled: Boolean get() = mni["enabled"] as? Boolean ?: false
+    val packs: List<VanillaPacks.Dependency> = VanillaPacks.dependencies(
+        values["packs"], root.resolve(values["root"] as? String ?: "").normalize())
     val output: Path get() = root.resolve(values["root"] as? String ?: "").resolve(values["targetPath"] as? String ?: "build").normalize()
 
     init {
@@ -134,6 +137,7 @@ internal fun toml(values: Map<String, Any?>): String = buildString {
         is String -> quote(value)
         is Boolean, is Number -> value.toString()
         is List<*> -> value.joinToString(", ", "[", "]") { scalar(it) }
+        is Map<*, *> -> value.entries.joinToString(", ", "{ ", " }") { (key, entry) -> "${quote(key.toString())} = ${scalar(entry)}" }
         else -> error("Cannot encode TOML value: $value")
     }
     fun section(map: Map<String, Any?>, path: List<String>) {

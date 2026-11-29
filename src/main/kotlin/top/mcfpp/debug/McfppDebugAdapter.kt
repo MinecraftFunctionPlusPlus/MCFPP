@@ -11,6 +11,7 @@ import org.eclipse.lsp4j.jsonrpc.messages.ResponseError
 import top.mcfpp.project.ProjectDefinition
 import java.nio.file.Files
 import java.nio.file.Path
+import top.mcfpp.api.resources.VanillaPacks
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -22,6 +23,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
     @Volatile private var closed = false
     @Volatile private var buildProcess: Process? = null
     private var sandbox: SandboxDebugClient? = null
+    private var packCopy: VanillaPacks.FlatCopy? = null
     private var metadata = JSONObject()
     private var functions = JSONObject()
     private var snapshot = JSONObject()
@@ -124,7 +126,10 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
                     append("data remove storage mcfpp:system stack_frame[0]\n")
                 }
             }
-            box().request("createSandbox", mapOf("version" to metadata.getString("version"), "packs" to listOf(metadata.getString("pack")),
+            val version = metadata.getString("version")
+            val pack = VanillaPacks.flatCopy(Path.of(metadata.getString("pack")), VanillaPacks.Kind.DATAPACK, version)
+            packCopy = pack
+            box().request("createSandbox", mapOf("version" to version, "packs" to listOf(pack.path().toString()),
                 "defaultPlayerName" to if (test) "MCFPPTest" else "MCFPPDebug", "unsupported" to "error",
                 "functionSources" to listOf(mapOf("id" to "mcfpp_debug:entry", "text" to wrapper))))
             if (test) box().request("applyWorldFixture", mapOf("world" to mapOf("players" to listOf(
@@ -136,6 +141,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
         } catch (failure: Exception) {
             output("Unable to launch MCFPP debugger: ${failure.message}\n", "stderr")
             sandbox?.close()
+            runCatching { packCopy?.close() }.exceptionOrNull()?.let(failure::addSuppressed)
             finish(1)
             throw failure
         }
@@ -420,6 +426,6 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
         closed = true
         buildProcess?.destroyForcibly()
         sandbox?.close()
-        owner.shutdownNow()
+        try { packCopy?.close() } finally { owner.shutdownNow() }
     }
 }
