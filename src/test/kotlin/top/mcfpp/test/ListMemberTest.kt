@@ -39,8 +39,8 @@ class ListMemberTest {
         assertSame(NBTList.data, known.type.instanceData)
         assertSame(known.type.instanceData, runtime.type.instanceData)
         for (name in listOf("size", "isEmpty", "toText")) {
-            val member = assertIs<top.mcfpp.model.function.NativeFunction>(known.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
-            val runtimeMember = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+            val member = assertIs<top.mcfpp.model.function.NativeFunction>(known.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
+            val runtimeMember = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
             assertTrue(top.mcfpp.model.function.ParameterMatcher.sameSignature(member, runtimeMember))
             assertEquals(member.returnType.typeId, runtimeMember.returnType.typeId)
             assertEquals(member.javaMethod, runtimeMember.javaMethod)

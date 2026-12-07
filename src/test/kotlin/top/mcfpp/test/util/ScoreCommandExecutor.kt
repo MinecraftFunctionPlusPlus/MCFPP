@@ -144,6 +144,20 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         val (root, key) = address(source, path)
         return getNbt(root, key, "$source $path")
     }
+
+    private fun testNbtPath(source: String, path: String): Boolean = try {
+        val predicate = path.indexOf('{')
+        when {
+            predicate < 0 -> { readNbt(source, path); true }
+            predicate == 0 -> matchStoragePattern(path) { readNbt(source, it) }
+            else -> matches(readNbt(source, path.substring(0, predicate)),
+                Tag.toNBT(path.substring(predicate)) as CompoundTag)
+        }
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: IndexOutOfBoundsException) {
+        false
+    }
     private fun insertionList(source: String, path: String): ListTag {
         val existing = try { readNbt(source, path) } catch (_: IllegalStateException) { null }
         return (existing ?: ListTag().also { writeNbt(source, path, it) }) as ListTag
@@ -353,7 +367,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
         val compareNbt = Regex("execute store success score (\\S+ \\S+) run data modify storage (\\S+) ($nbtPath) set from storage (\\S+) ($nbtPath)")
         val compareNbtValue = Regex("execute store success score (\\S+ \\S+) run data modify storage (\\S+) ($nbtPath) set value (.*)", RegexOption.DOT_MATCHES_ALL)
         val removeNbt = Regex("data remove storage (\\S+) ($nbtPath)")
-        val testNbt = Regex("execute store success score (\\S+ \\S+) (?:run execute )?if data storage (\\S+) ($nbtPath)")
+        val testNbt = Regex("execute store success score (\\S+ \\S+) (?:run execute )?(if|unless) data storage (\\S+) ($nbtPath)")
         val conditionalNbt = Regex("execute (if|unless) data storage (\\S+) ($nbtPath) (?:run (.*)|((?:if|unless) (?:score|data|function) .*))")
         val macroCall = Regex("function (\\S+) with storage (\\S+) ($nbtPath)")
         var steps = 0
@@ -493,7 +507,7 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 returnedValue = command.removePrefix("return ").toInt()
                 return@command true
             }
-            macroCall.matchEntire(command)?.let { call ->
+            macroCall.matchEntire(command.removePrefix("return run "))?.let { call ->
                 val arguments = readNbt(call.groupValues[2], call.groupValues[3]) as CompoundTag
                 val replacements = arguments.value.mapValues { (_, value) ->
                     when (value) {
@@ -509,7 +523,11 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                         replacements.getValue(parameter.groupValues[1])
                     }
                 }
-                run(body)
+                val result = run(body)
+                if (command.startsWith("return run ")) {
+                    returnedValue = result
+                    return@command true
+                }
                 return@command false
             }
             if (command.startsWith("return run function ")) {
@@ -684,25 +702,14 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
                 return@command false
             }
             conditionalNbt.matchEntire(command)?.let {
-                val path = it.groupValues[3]
-                val predicateAt = path.indexOf('{')
-                val actualPath = if (predicateAt < 0) path else path.substring(0, predicateAt)
-                val present = try {
-                    val storage = it.groupValues[2]
-                    if (predicateAt == 0) matchStoragePattern(path) { leaf -> readNbt(storage, leaf) }
-                    else {
-                        val value = readNbt(storage, actualPath)
-                        predicateAt < 0 || matches(value, Tag.toNBT(path.substring(predicateAt)) as CompoundTag)
-                    }
-                } catch (_: IllegalStateException) { false } catch (_: IndexOutOfBoundsException) { false }
+                val present = testNbtPath(it.groupValues[2], it.groupValues[3])
                 if (present == (it.groupValues[1] == "if")) return@command execute(
                     if (it.groupValues[5].isNotEmpty()) "execute ${it.groupValues[5]}" else it.groupValues[4])
                 return@command false
             }
             testNbt.matchEntire(command)?.let {
-                val exists = try { readNbt(it.groupValues[2], it.groupValues[3]); true }
-                    catch (_: IllegalStateException) { false } catch (_: IndexOutOfBoundsException) { false }
-                values[scoreKey(it.groupValues[1])] = if (exists) 1 else 0
+                val matches = testNbtPath(it.groupValues[3], it.groupValues[4])
+                values[scoreKey(it.groupValues[1])] = if (matches == (it.groupValues[2] == "if")) 1 else 0
                 return@command false
             }
             storedScoreConditions.matchEntire(command)?.let {
@@ -777,8 +784,14 @@ class ScoreCommandExecutor(commands: List<String>, functions: Map<String, List<S
             }
             if (command.startsWith("say ")) { messages.add(command.removePrefix("say ")); return@command false }
             if (command.startsWith("tellraw @a ")) {
-                messages.add(literalCommandText(command.removePrefix("tellraw @a ")) { source, path ->
-                    (readNbt(source, path) as StringTag).value
+                messages.add(literalCommandText(command.removePrefix("tellraw @a ")) { source, path, plain ->
+                    val tag = readNbt(source, path)
+                    val value = tag.value
+                    when {
+                        value is String -> value
+                        plain && value is Number -> value.toString()
+                        else -> Tag.toSNBT(tag)
+                    }
                 })
                 return@command false
             }

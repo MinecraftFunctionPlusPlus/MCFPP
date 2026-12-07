@@ -243,7 +243,7 @@ class MniCodeValidationTest {
         val returnRegion = f.arena.freshRegion()
         val bodyScope = f.child()
         val signature = FunctionSignature.of(emptyList(), f.int)
-        fun callback(body: Block, captures: Set<SymbolId> = setOf(captured.location.root)): ImmutableInlineFn<Any> = f.arena.inline(f.meta, signature, CallbackId(1, "body"), InlineTarget.Body(emptyList(), body, captures, returnRegion))
+        fun callback(body: Block, captures: Map<SymbolId, Ref<*>> = mapOf(captured.location.root to captured)): ImmutableInlineFn<Any> = f.arena.inline(f.meta, signature, CallbackId(1, "body"), InlineTarget.Body(emptyList(), body, returnRegion, captures))
         val good = callback(f.block(StmtNode.CallbackReturn(returnRegion, captured.load()), scope = bodyScope))
         val environment = f.environment(listOf(captured))
         assertIs<PrevalidatedCode>(f.validate(f.inline(good), environment))
@@ -266,7 +266,7 @@ class MniCodeValidationTest {
                 StmtNode.CallbackReturn(returnRegion, f.integer()),
                 scope = bodyScope
             ),
-            setOf(captured.location.root, flag.location.root)
+            mapOf(captured.location.root to captured, flag.location.root to flag)
         )
         assertIs<PrevalidatedCode>(f.validate(f.inline(earlyReturn), f.environment(listOf(captured, flag))))
         f.rejects(f.block(StmtNode.CallbackReturn(returnRegion, f.integer())), "outside a callback")
@@ -274,9 +274,9 @@ class MniCodeValidationTest {
         f.rejects(f.inline(callback(f.block(scope = bodyScope))), "normal exit without return", environment)
         f.rejects(f.inline(callback(f.block(StmtNode.CallbackReturn(f.arena.freshRegion(), f.integer()), scope = bodyScope))), "crosses a callback", environment)
         f.rejects(f.inline(callback(f.block(StmtNode.CallbackReturn(returnRegion, f.boolean()), scope = bodyScope))), "not assignable", environment)
-        f.rejects(f.inline(callback(f.block(StmtNode.CallbackReturn(returnRegion, captured.load()), scope = bodyScope), emptySet())), "no dominating declaration", environment)
+        f.rejects(f.inline(callback(f.block(StmtNode.CallbackReturn(returnRegion, captured.load()), scope = bodyScope), emptyMap())), "no dominating declaration", environment)
         val loop = f.arena.freshRegion()
-        val escaped = callback(f.block(StmtNode.Break(loop), scope = bodyScope), emptySet())
+        val escaped = callback(f.block(StmtNode.Break(loop), scope = bodyScope), emptyMap())
         val loopScope = f.child()
         f.rejects(f.block(StmtNode.While(f.boolean(), f.block(StmtNode.Eval(f.inline(escaped)), scope = loopScope), loop)), "current callback loop", environment)
     }
@@ -296,8 +296,8 @@ class MniCodeValidationTest {
         f.rejects(writableField.load(), "widens a read-only", f.environment(listOf(base)))
         val foreign = ImmutableFieldRef(FieldKey(TypeKey(1, 31), 1), "value", f.int, false, f.site)
         f.rejects(ImmutableExpr(f.meta, f.int, ExprNode.Field(base.load(), foreign)), "does not belong", f.environment(listOf(base)))
-        val first = f.arena.freshExecutionContext()
-        val second = f.arena.freshExecutionContext()
+        val first = f.arena.rootContext(f.arena.rootScope).id
+        val second = f.arena.rootContext(f.arena.rootScope).id
         val bound = f.ref(f.int, context = first)
         val movedRead = ImmutableExpr(f.metadata(context = second), f.int, ExprNode.Read(bound.location))
         f.rejects(movedRead, "cannot be rebound", f.environment(listOf(bound)))
@@ -377,8 +377,7 @@ class MniCodeValidationTest {
             val used = f.ref(f.int)
             val unusedFirst = f.ref(f.int)
             val unusedSecond = f.ref(f.int)
-            val captures = if (reverse) linkedSetOf(unusedSecond.location.root, used.location.root, unusedFirst.location.root)
-            else linkedSetOf(used.location.root, unusedFirst.location.root, unusedSecond.location.root)
+            val captures = (if (reverse) listOf(unusedSecond, used, unusedFirst) else listOf(used, unusedFirst, unusedSecond)).associateBy { it.location.root }
             val scope = f.child()
             val region = f.arena.freshRegion()
             val body = f.block(StmtNode.CallbackReturn(region, used.load()), scope = scope)
@@ -386,7 +385,7 @@ class MniCodeValidationTest {
                 f.meta,
                 FunctionSignature.of(emptyList(), f.int),
                 CallbackId(1, "body"),
-                InlineTarget.Body(emptyList(), body, captures, region)
+                InlineTarget.Body(emptyList(), body, region, captures)
             )
             return f.block(StmtNode.Eval(f.inline(callback)), StmtNode.Assign(unusedFirst, unusedSecond.load()))
         }

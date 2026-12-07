@@ -125,7 +125,8 @@ object NativeDeclarations {
             ReferenceTargetShape.PlayerName -> LibraryReferenceTarget.PlayerName
             ReferenceTargetShape.UUIDText -> LibraryReferenceTarget.UUIDText
             ReferenceTargetShape.UUIDValue -> LibraryReferenceTarget.UUIDValue
-            ReferenceTargetShape.BoundExecutor -> unsupported("A bound executor/context helper is owned by its invocation")
+            ReferenceTargetShape.BoundExecutor, ReferenceTargetShape.BoundPosition ->
+                unsupported("A bound context helper is owned by its invocation")
             is ReferenceTargetShape.Selector -> LibraryReferenceTarget.Selector(selector(shape.kind), shape.filters.map {
                 ReferenceFilter(it.name, it.reverse, bindings.types.identity(it.type))
             })

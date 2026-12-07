@@ -5,7 +5,7 @@ import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
-import top.mcfpp.antlr.VersionPreprocessor
+import top.mcfpp.language.VersionPreprocessor
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.MCInt
@@ -15,6 +15,7 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.util.Utils
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -25,6 +26,22 @@ import kotlin.test.assertFailsWith
 
 class VersionPreprocessorTest {
     @Test
+    fun entitySchemaSelectsTheVanillaFallDistanceKeyAndType() {
+        val source = Files.readString(Path.of("src/main/mcfpp/minecraft/entity/EntityData.mcfpp"))
+        val before = VersionPreprocessor.process(source, "1.21.4")
+        val after = VersionPreprocessor.process(source, "1.21.5")
+        assertContainsField(before, "FallDistance: float", "fall_distance: double")
+        assertContainsField(after, "fall_distance: double", "FallDistance: float")
+        parse(source, "1.21.4")
+        parse(source, "1.21.5")
+    }
+
+    private fun assertContainsField(source: String, selected: String, excluded: String) {
+        assertTrue("var $selected" in source)
+        assertFalse("var $excluded" in source)
+    }
+
+    @Test
     fun escapedQuotesDoNotHideFollowingDirectives() {
         val source = """
             #if MC >= 26.3
@@ -34,7 +51,12 @@ class VersionPreprocessorTest {
         """.trimIndent()
         parse(source, "26.3")
         parse(source, "1.21.8")
-        assertTrue(VersionPreprocessor.process(source, "26.3").contains("func after"))
+        val filtered = VersionPreprocessor.process(source, "26.3")
+        assertTrue(filtered.contains("func after"))
+        val editor = VersionPreprocessor.preprocess(source, "26.3")
+        assertEquals(filtered, editor.text())
+        assertEquals(listOf(0, source.indexOf("#endif")), editor.directives().map { it.start() })
+        assertEquals(source.indexOf("#endif"), VersionPreprocessor.directivePrefixStart(source, source.indexOf("#endif") + 3))
     }
 
     private fun parse(source: String, version: String) {

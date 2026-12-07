@@ -61,9 +61,11 @@ class MniTemplateProcessorLoadingTest {
         }
     }
 
-    class Legacy : DataTemplateAnnotation("Legacy", "fixture.requests") {
+    class Legacy private constructor(restoring: Boolean) : DataTemplateAnnotation("Legacy", "fixture.requests") {
+        constructor() : this(false)
+        override fun stateShell() = Legacy(true)
         init {
-            legacyConstructions++
+            if (!restoring) legacyConstructions++
         }
         override fun forDataTemplate(data: DataTemplate) {
             legacyApplications++

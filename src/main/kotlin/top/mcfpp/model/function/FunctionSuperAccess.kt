@@ -1,6 +1,7 @@
 package top.mcfpp.model.function
 
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.command.*
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.obj.DataTemplateObject
@@ -21,8 +22,9 @@ internal fun Function.findSuperCandidates(owner: DataTemplate, name: String): Li
 
 internal fun Function.selectSuperFunction(owner: DataTemplate, name: String,
                          readonly: List<top.mcfpp.analysis.DeclarationBinding.Bound>,
-                         normal: List<MCFPPType>): Function {
-    return when (val selected = ParameterMatcher.selectDeclaredTypes(superCandidates(owner, name), name, readonly, normal)) {
+                         normal: List<MCFPPType>, constants: List<CompilerValue?>): Function {
+    return when (val selected = ParameterMatcher.selectDeclaredTypes(superCandidates(owner, name), name, readonly, normal,
+        normalConstants = constants)) {
         is ParameterMatcher.TypeSelection.Ambiguous -> throw SuperFailure(
             "Ambiguous super member '$name': ${ParameterMatcher.ambiguity(name, selected.functions)}")
         ParameterMatcher.TypeSelection.Missing -> throw SuperFailure(

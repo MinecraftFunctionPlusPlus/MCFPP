@@ -6,11 +6,16 @@ import top.mcfpp.Project
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.annotations.EditorMemberDocumentation
 import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
+import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.mni.expand.PreparedNativeDirectory
+import top.mcfpp.mni.minecraft.GameRuleData
 import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.MCFPPEntityRefType
 import top.mcfpp.type.MCFPPEntityType
 import top.mcfpp.type.MCFPPFunctionType
@@ -23,7 +28,7 @@ import java.nio.file.Path
 import java.lang.reflect.Method
 
 /**
- * Exports builtin value-member @MNIFunction signatures as a lightweight JSON resource
+ * Exports registered builtin native members as a lightweight JSON resource
  * so editor tooling (LSP / IDE plugins) can inspect them without loading compiler runtime classes.
  */
 object EditorValueMembersExporter {
@@ -36,19 +41,29 @@ object EditorValueMembersExporter {
         val catalogue = CompilationSession.runIsolated {
             Project.init()
             Project.prepareLibraryKernel()
+            EditorAnnotations.writeBuiltins(output.resolveSibling("annotations.json"), kotlinRoot)
             Project.indexType()
             val element = MCFPPGenericParamType("E", arrayListOf(MCFPPBaseType.Any))
             val builtins = MCFPPType.builtinTypesById().values.associateBy { it.simpleName }
             val mapValue = MCFPPGenericParamType("V", arrayListOf(MCFPPBaseType.Any))
             val generics = MCFPPType.builtinGenericTypes(element) + ("map" to top.mcfpp.type.MCFPPMapType(mapValue))
+            val ruleOwner = GameRuleData.OWNER
+            val ruleTemplate = GlobalScope.getCanonicalTemplate("mcfpp.minecraft", "GameRule") as GenericDataTemplate
+            val ruleParameter = ruleTemplate.readOnlyParams.single().identifier
+            val rule = requireNotNull(ruleTemplate.compile(listOf(
+                MCFPPTypeVar(MCFPPGenericParamType(ruleParameter, arrayListOf(MCFPPBaseType.Any)))
+            )))
+            Project.completePreparedTemplateDeclarations { listOf(rule) }
+            val ruleType = rule.getType()
             val entityAliases = builtins.filterValues { it is MCFPPEntityType && it !== MCFPPEntityType.NormalSelector }
                 .mapValues { MCFPPEntityType.NormalSelector.simpleName } + ("selector" to MCFPPEntityType.NormalSelector.simpleName)
-            val entries = (builtins + generics).filterKeys { it !in entityAliases }.flatMap { (owner, type) ->
+            val entries = (builtins + generics + (ruleOwner to ruleType)).filterKeys { it !in entityAliases }.flatMap { (owner, type) ->
                 // EntityRef inherits members from the actual entity template, resolved at its use site.
                 if (type is MCFPPEntityRefType) emptyList() else {
                     val data = type.instanceData
                     val receiverParameters = when (owner) {
                         "map" -> listOf("V")
+                        ruleOwner -> listOf(ruleParameter)
                         in generics -> listOf("E")
                         else -> emptyList()
                     }
@@ -66,7 +81,7 @@ object EditorValueMembersExporter {
                             .map { native(owner, receiverParameters, it, sources) }
                     }
                 }
-            } + EditorBuiltinCatalogs.members(sources) +
+            } + EditorInjectedMembers.members(kotlinRoot.resolveSibling("mcfpp"), sources, setOf(ruleOwner)) + EditorBuiltinCatalogs.members(sources) +
                 EditorMacroMembers.members(kotlinRoot.resolveSibling("mcfpp"), output.resolveSibling("stdlib-sources"), sources)
             val linkedMethods = PreparedNativeDirectory.current()?.linkedMethods().orEmpty()
             val implementations = linkedMethods.mapNotNull { method ->
@@ -89,14 +104,18 @@ object EditorValueMembersExporter {
         val annotation = method.getAnnotation(MNIFunction::class.java)
         val documentation = method.getAnnotation(EditorMemberDocumentation::class.java)
         val source = sources.find(method)
-        fun typeName(type: MCFPPType): String {
+        val receiverTypeNames = if (owner == "map") mapOf("E" to "V") else emptyMap()
+        fun sourceType(type: MCFPPType): String {
+            if (type is MCFPPGenericParamType) return receiverTypeNames[type.identifier] ?: type.identifier
+            if (type is MCFPPFunctionType) return type.formatSignature(::sourceType)
+            if (type is MCFPPDataTemplateType && type.javaClass == MCFPPDataTemplateType::class.java) {
+                return type.template.namespaceID
+            }
             val constructor = (type.typeId as? TypeId.Applied)?.constructor as? TypeId.Builtin
-            return if (constructor != null && type is MCFPPTypeWithGeneric && type !is MCFPPFunctionType) {
-                type.generic.joinToString(", ", constructor.key + "<", ">", transform = ::typeName)
+            return if (constructor != null && type is MCFPPTypeWithGeneric) {
+                type.generic.joinToString(", ", constructor.key + "<", ">", transform = ::sourceType)
             } else type.typeName
         }
-        val receiverTypeNames = if (owner == "map") mapOf("E" to "V") else emptyMap()
-        fun sourceType(type: MCFPPType) = typeIdentifier.replace(typeName(type)) { receiverTypeNames[it.value] ?: it.value }
         return linkedMapOf<String, Any>(
             "caller" to owner,
             "name" to function.identifier,
@@ -112,8 +131,10 @@ object EditorValueMembersExporter {
             },
             "documentation" to (documentation?.text ?: source?.documentation).orEmpty(),
             "requiresConstantReceiver" to (documentation?.requiresConstantReceiver == true),
+            "compoundNbtOperands" to method.isAnnotationPresent(top.mcfpp.annotations.CompoundNbtOperands::class.java),
             "jvmBinding" to binding(method),
         ).apply {
+            if (top.mcfpp.mni.ReferenceData.isReader(method)) put("inlineCallback", true)
             if (source != null) put("implementation", sourceLocation(source, method.name.length))
         }
     }
@@ -124,5 +145,4 @@ object EditorValueMembersExporter {
     internal fun sourceLocation(source: EditorKotlinSources.Location, length: Int) =
         mapOf("path" to source.path, "line" to source.line, "column" to source.column, "length" to length)
 
-    private val typeIdentifier = Regex("""\b[A-Za-z_]\w*\b""")
 }

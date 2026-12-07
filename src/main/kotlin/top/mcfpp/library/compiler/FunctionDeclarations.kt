@@ -92,8 +92,8 @@ object FunctionDeclarations {
         val readonlySyntax = source?.parameters?.readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty()
         val normalSyntax = source?.parameters?.normalParams()?.parameterList()?.parameter().orEmpty()
         if (source != null) {
-            require(readonlySyntax.map { it.Identifier().text } == readonly.map { it.identifier }) { "Source readonly signature does not match the prepared function" }
-            require(normalSyntax.map { it.Identifier().text } == function.normalParams.map { it.identifier }) { "Source normal signature does not match the prepared function" }
+            require(readonlySyntax.map { it.Identifier().canonicalName } == readonly.map { it.identifier }) { "Source readonly signature does not match the prepared function" }
+            require(normalSyntax.map { it.Identifier().canonicalName } == function.normalParams.map { it.identifier }) { "Source normal signature does not match the prepared function" }
             require(readonlySyntax.none { it.IN() != null || it.OUT() != null }) { "Function parameter variance is not supported" }
         }
         val readonlyIds = readonly.mapIndexed { index, parameter -> bindings.reserveParameter(id, parameter, true, index) }
@@ -142,6 +142,14 @@ object FunctionDeclarations {
             if (function.returnType is UnresolvedType && resultSyntax == null)
                 unsupported("A dependent result requires its structured declared type")
             val result = bindings.type(function.returnType, id, resultSyntax)
+            val predicate = function.typePredicate?.let { value ->
+                val target = when (val header = source?.parameters?.parent) {
+                    is Parser.FunctionDeclarationPartContext -> header.typePredicate()?.type()
+                    is Parser.ExtensionFunctionDeclarationContext -> header.typePredicate()?.type()
+                    else -> null
+                }?.let { bindings.storeNode(id, statements.type(it)) }
+                TypePredicateDeclaration(value.parameter, bindings.type(value.target, id, target))
+            }
             val receiver = bindings.receiver(function)?.let { bindings.type(it, id, null) }
             val body = if (execution == FunctionExecutionKind.NATIVE) null else {
                 val root = bindings.preparedBody(function) ?: function.ast?.let(statements::block)
@@ -166,7 +174,7 @@ object FunctionDeclarations {
                 bindings.declarationOwner(function), environment, access(function.accessModifier), flags,
                 function.annotations.map { bindings.annotation(id, it) })
             CapturedFunction(id, FunctionDeclaration(common, execution, receiver, readonlyIds, normalIds, result, body, native,
-                function.tags.map { TagKey(it.namespace, it.identifier) }, bindings.runtime(function), contextIds), parameters.toMap())
+                function.tags.map { TagKey(it.namespace, it.identifier) }, bindings.runtime(function), contextIds, predicate), parameters.toMap())
         }
     }
 
@@ -264,6 +272,10 @@ object FunctionDeclarations {
         declaration.contexts.forEachIndexed { index, reference -> function.declaredContextParameters.add(restoreParameter(reference, false, index, context = true)) }
         function.returnType = if (function is TemplateFactory) function.template.getType()
             else declaration.result?.let(bindings::type) ?: MCFPPPrivateType.Void
+        function.typePredicate = declaration.typePredicate?.let {
+            require(function.returnType == MCFPPBaseType.Bool && it.parameter in function.normalParams.indices)
+            FunctionTypePredicate(it.parameter, bindings.type(it.target))
+        }
         declaration.tags.forEach { function.addTag(FunctionTag(it.namespace, it.name)) }
         function.annotations.addAll(common.annotations.map(bindings::annotation))
         require(function.isStatic == (common.flags and DeclarationFlags.STATIC != 0L)) { "Static flag does not match the restored declaration owner" }
@@ -303,7 +315,7 @@ object FunctionDeclarations {
             val alias = if (site.AS() != null) identifiers[index++].text else null
             val from = if (site.FROM() != null) identifiers[index].text else null
             val target = site.importType()
-            ImportRecord(target.namespacePath().text, target.Identifier()?.text ?: target.MAP()?.text,
+            ImportRecord(target.namespacePath().text, target.Identifier()?.canonicalName ?: target.MAP()?.text,
                 alias, from, packages(site).toList())
         }, owner)
 

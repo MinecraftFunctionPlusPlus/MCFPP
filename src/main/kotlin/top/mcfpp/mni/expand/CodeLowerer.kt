@@ -297,7 +297,7 @@ internal class CodeLowerer {
             val function = node.function as ImmutableFunctionRef<*>
             val kind = when (function.kind) {
                 FunctionKind.ORDINARY -> PlanCallKind.ORDINARY
-                FunctionKind.NATIVE -> PlanCallKind.LEGACY_NATIVE
+                FunctionKind.NATIVE -> PlanCallKind.NATIVE
                 FunctionKind.HELPER -> PlanCallKind.HELPER
                 FunctionKind.MACRO -> fail(expr, "A macro target cannot enter the backend call plan")
             }

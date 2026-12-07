@@ -83,7 +83,7 @@ required.patch <= current.patch
 | `0.2.0` | `1.0` | 不兼容 | major 不同 |
 | `0.2.0` | `0.2.` / `abc` | 不兼容 | 非法输入 |
 
-从 `1.0` 起，同一 major 内较新的当前 minor 兼容较旧的要求；`isCompatibleWith` 已实现该分支，但在 `0.x` 阶段不会触发。
+Compatibility is determined by the current major, minor and patch rule above.
 
 ### 3.1 实验期的含义
 
@@ -172,20 +172,9 @@ fun importToMNI(): Array<String> {
 - `MINOR`：`0.x` 期允许破坏；稳定后表示向后兼容的新增；
 - `MAJOR`：稳定后的破坏性变更。
 
-## 6. 与旧 `@MNIFunction` 的关系
+## 6. Native and macro APIs
 
-`ApiVersion` **只覆盖新 MNI 公共 API**：
-
-- `top.mcfpp.mni.api` 的代码模型、builder、上下文、声明与资源；
-- `top.mcfpp.annotations.@MNIMacro`；
-- `ApiVersion` 自身。
-
-旧 `@MNIFunction` ABI、`NativeCallContext`、`ValueWrapper` 和 `Var` 包装属于历史兼容层，不受 `ApiVersion` 版本号驱动。保留它们是本阶段边界：
-
-- 旧 provider 继续按旧签名校验和加载；
-- 新宏不复用旧 `NativeFunction` 的 eager 实参调用；
-- 生成代码可以调用旧 MNI，但只在 lowering 阶段执行；
-- 未来若要删除/迁移旧 ABI，需要单独的弃用周期，不能仅靠提升 `ApiVersion`。
+ApiVersion describes the macro API. Native functions registered through @MNIFunction use the NativeCallContext ABI, whose JVM signature is validated during registration. Macro projection may prepare native calls, which execute during lowering.
 
 ## 7. 当前状态
 

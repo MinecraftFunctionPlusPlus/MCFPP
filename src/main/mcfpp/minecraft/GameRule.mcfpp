@@ -1,6 +1,5 @@
-import mcfpp.minecraft.std:CommandResult
-
 /// 游戏规则句柄。使用 GameRules 中与编译目标匹配的 bool 或 int 只读属性。
+@From("top.mcfpp.mni.minecraft.GameRuleData")
 data GameRule<T> {
     var id: string { get }
     /// 保存游戏规则 ID。T 选择该规则使用的值类型，通常为 bool 或 int。

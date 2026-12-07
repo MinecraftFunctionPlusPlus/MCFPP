@@ -156,8 +156,7 @@ internal sealed interface InlineTarget {
      * [captureReferences] is the actual capability behind each free capture root. It preserves the
      * caller's type, path, execution context, read-only flag and captured address, so later copy,
      * import and insertion never have to synthesize a writable root from a guessed leaf type.
-     * Legacy descriptors may omit it only while [captures] is empty; a real free capture must carry
-     * its capability through every session boundary.
+     * Each free capture carries its capability through every session boundary.
      *
      * When [deferred] is present, [block]/[returnRegion] are an opaque placeholder only: the body
      * has not been bound and the placeholder carries no target statements. Insertion must rebind
@@ -169,20 +168,17 @@ internal sealed interface InlineTarget {
     class Body(
         parameters: List<SymbolId>,
         val block: Block,
-        captures: Set<SymbolId>,
         val returnRegion: RegionId,
         captureReferences: Map<SymbolId, Ref<*>> = emptyMap(),
         val deferred: DeferredCallbackBody? = null,
         deferredCaptures: Map<SymbolId, Ref<*>> = emptyMap()
     ) : InlineTarget {
         val parameters: List<SymbolId> = immutableList(parameters)
-        val captures: Set<SymbolId> = immutableSet(captures)
         val captureReferences: Map<SymbolId, Ref<*>> = immutableMap(captureReferences)
+        val captures: Set<SymbolId> get() = captureReferences.keys
         val deferredCaptures: Map<SymbolId, Ref<*>> = immutableMap(deferredCaptures)
         init {
-            require(this.captureReferences.keys.all { it in this.captures }) {
-                "Inline capture metadata must describe a declared capture root"
-            }
+
             require(this.deferredCaptures.isEmpty() || this.deferred != null) {
                 "Inline deferred captures require a deferred source body"
             }

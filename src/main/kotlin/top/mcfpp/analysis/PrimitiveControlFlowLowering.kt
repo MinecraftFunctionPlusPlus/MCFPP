@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.analysis.PrimitiveTypes.any
@@ -7,7 +8,10 @@ import top.mcfpp.analysis.PrimitiveTypes.bool
 import top.mcfpp.analysis.PrimitiveTypes.erased
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.analysis.PrimitiveTypes.types
+import top.mcfpp.antlr.lowerNarrowedChoices
+import top.mcfpp.antlr.withLoopNarrowing
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.antlr.singleExpression
 import top.mcfpp.type.*
 
 private fun PrimitiveLowering.scoped(block: Parser.BlockContext, bindings: Map<String, Symbol> = emptyMap()) {
@@ -29,20 +33,11 @@ private fun PrimitiveLowering.scoped(block: Parser.BlockContext, bindings: Map<S
 }
 
 private fun PrimitiveLowering.condition(context: Parser.ExpressionContext): ValueRef =
-    boundValue(expression(context)).also { if (it.type != bool && !(exploratory && it.type == any)) invalid("Condition must be bool") }
+    runtimeOperand(boundValue(expression(context))).also { if (it.type != bool && !(exploratory && it.type == any)) invalid("Condition must be bool") }
 
 private fun PrimitiveLowering.condition(context: Parser.ConditionExpressionContext): ValueRef =
-    boundValue(context.primary()?.let(::expression) ?: expression(context.commonBinaryOperatorExpression()))
+    runtimeOperand(boundValue(expression(context.commonBinaryOperatorExpression())))
         .also { if (it.type != bool && !(exploratory && it.type == any)) invalid("Condition must be bool") }
-
-internal inline fun <reified T : ParserRuleContext> PrimitiveLowering.singleExpression(context: ParserRuleContext): T? {
-    var node = context
-    while (node !is T) {
-        node = (if (node is Parser.BucketExpressionContext) node.expression()
-            else node.children?.singleOrNull() as? ParserRuleContext) ?: return null
-    }
-    return node
-}
 
 private fun PrimitiveLowering.presenceBranch(predicate: ParserRuleContext, whenTrue: Int, whenFalse: Int): Terminator.PresenceBranch? {
     var equality = singleExpression<Parser.EqualityExpressionContext>(predicate) ?: return null
@@ -58,60 +53,23 @@ private fun PrimitiveLowering.presenceBranch(predicate: ParserRuleContext, whenT
         else -> return null
     }
     val target = singleExpression<Parser.VarWithSelectorContext>(operand) ?: return null
-    val (base, field) = optionalMember(target) ?: return null
-    read(base)
-    val place = place(base).field(field.name)
+    val field = fieldPath(target, optional = true) ?: return null
+    val place = readFieldParents(field).place
     val present = if (operation == "!=") whenTrue else whenFalse
     val absent = if (operation == "!=") whenFalse else whenTrue
-    return Terminator.PresenceBranch(place, register(field.type).typeId, present, absent)
-}
-
-internal fun PrimitiveLowering.optionalMember(target: Parser.VarWithSelectorContext, writing: Boolean = false): Pair<Symbol, ObjectFieldContract>? {
-    val selector = target.selector().singleOrNull() ?: return null
-    if (selector.SAFE_DOT() != null || selector.EXCL().isNotEmpty()) return null
-    val selected = selector.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return null
-    val property = target.jvmAccessExpression().propertyOperator()
-    if (property.propertyOperatorExpression().isNotEmpty()) return null
-    val primary = property.primary()
-    val base = if (primary.THIS() != null) receiver else
-        primary.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() && it.Identifier().text in visible }
-            ?.let { lookup(it.Identifier().text, it) }
-    base ?: return null
-    val type = types[base.declaredType] as? MCFPPDataTemplateType ?: return null
-    val field = TypeCompositions.objectShape(type)?.fieldsByName?.get(selected.Identifier().text)
-        ?.takeIf { it.optional && if (writing) it.writable && it.kind == ObjectMemberKind.VAR else it.readable }
-        ?: return null
-    if (type !is MCFPPObjectType) storedTemplateField(type, field.name, selected, writing, allowOptional = true)
-    return base to field
+    return Terminator.PresenceBranch(place, register(field.field.type).typeId, present, absent)
 }
 
 internal fun PrimitiveLowering.conditional(context: Parser.IfStatementContext) {
-    val merge = newBlock()
-    val before = LinkedHashMap(knowledge)
-    val branches = mutableListOf<Map<SymbolId, TypeKnowledge>>()
     val choices = listOf(context.conditionExpression() to context.block()) +
         context.elseIfStatement().map { it.conditionExpression() to it.block() }
-    for ((predicate, body) in choices) {
-        knowledge = LinkedHashMap(before)
-        val whenTrue = newBlock()
-        val whenFalse = newBlock()
+    lowerNarrowedChoices(choices, context.elseStatement()?.block(), { scoped(it) }) { predicate, whenTrue, whenFalse ->
         terminate(presenceBranch(predicate, whenTrue.id, whenFalse.id)
             ?: Terminator.Branch(condition(predicate), whenTrue.id, whenFalse.id))
-        current = whenTrue
-        scoped(body)
-        if (current.terminator !is Terminator.Return) branches.add(LinkedHashMap(knowledge))
-        jump(merge)
-        current = whenFalse
     }
-    knowledge = LinkedHashMap(before)
-    context.elseStatement()?.let { scoped(it.block()) }
-    if (current.terminator !is Terminator.Return) branches.add(LinkedHashMap(knowledge))
-    jump(merge)
-    current = merge
-    knowledge = LinkedHashMap(before.mapValues { (id, original) -> branches.map { it[id] ?: original }.reduceOrNull(TypeKnowledge::join) ?: original })
 }
 
-internal fun PrimitiveLowering.loop(context: Parser.WhileStatementContext) {
+internal fun PrimitiveLowering.loop(context: Parser.WhileStatementContext) = withLoopNarrowing(context) {
     val header = newBlock()
     val body = newBlock()
     val exit = newBlock()
@@ -127,7 +85,7 @@ internal fun PrimitiveLowering.loop(context: Parser.WhileStatementContext) {
     current = exit
 }
 
-internal fun PrimitiveLowering.loop(context: Parser.DoWhileStatementContext) {
+internal fun PrimitiveLowering.loop(context: Parser.DoWhileStatementContext) = withLoopNarrowing(context) {
     val body = newBlock()
     val test = newBlock()
     val exit = newBlock()
@@ -146,7 +104,7 @@ internal fun PrimitiveLowering.loop(context: Parser.DoWhileStatementContext) {
 internal fun PrimitiveLowering.range(node: ParserRuleContext): Parser.RangeContext? = if (node is Parser.RangeContext) node else
     node.children.orEmpty().filterIsInstance<ParserRuleContext>().singleOrNull()?.let(::range)
 
-internal fun PrimitiveLowering.loop(context: Parser.ForeachStatementContext) {
+internal fun PrimitiveLowering.loop(context: Parser.ForeachStatementContext) = withLoopNarrowing(context) {
     val range = range(context.expression())
     fun bound(node: Parser.Range1Context?): ValueRef {
         if (node == null) invalid("Both sides of the iterated range must exist")
@@ -164,7 +122,7 @@ internal fun PrimitiveLowering.loop(context: Parser.ForeachStatementContext) {
         val collection = types[source.type]
         if (collection is MCFPPListType || collection is MCFPPImmutableListType) {
             listIteration(context, source, (collection as MCFPPTypeWithGeneric).generic.single())
-            return
+            return@withLoopNarrowing
         }
         if (source.type != MCFPPBaseType.Range.typeId && !(exploratory && source.type == any)) {
             unsupported(Fallback.UNSUPPORTED_TYPE, context)
@@ -182,7 +140,7 @@ internal fun PrimitiveLowering.loop(context: Parser.ForeachStatementContext) {
     val end = known(last)
     if (start != null && end != null && start > end) invalid("Left range bound must not exceed the right bound")
 
-    val loopVariable = context.Identifier().text
+    val loopVariable = context.Identifier().canonicalName
     fun local(kind: String, label: String, token: Int): Symbol {
         val key = "\$for_${context.start.tokenIndex}_$kind"
         // Each synthetic declaration has a stable source token in every binding pass.
@@ -221,7 +179,7 @@ private fun PrimitiveLowering.listIteration(context: Parser.ForeachStatementCont
     if (!runtime(source) || element == MCFPPPrivateType.Wildcard || element.typeId in erased)
         unsupported(Fallback.UNSUPPORTED_TYPE, context)
     val elementType = register(element).typeId
-    val name = context.Identifier().text
+    val name = context.Identifier().canonicalName
     val iteratorName = "\$foreach_${context.start.tokenIndex}_source"
     val iterator = Symbol(declarationIds.getOrPut(-context.start.tokenIndex - 1, SymbolId::fresh),
         iteratorName, source.type, mutable = true, compilerTemporary = true).also { symbols[iteratorName] = it }
@@ -248,8 +206,8 @@ private fun PrimitiveLowering.listIteration(context: Parser.ForeachStatementCont
     try { scoped(context.block(), mapOf(name to item)) } finally { loops.removeLast() }
     jump(advance)
     current = advance
-    instructions += Instruction.ListMember(ListOperation.REMOVE_AT, container, source.type,
-        index = ValueRef.Constant(int, CompilerValue.Integral(0)), knownIndex = 0, declaration = iterator)
+    instructions += Instruction.ListMember(ListAction.RemoveAt(ListIndex(ValueRef.Constant(int, CompilerValue.Integral(0)), 0)),
+        container, source.type, iterator)
     jump(header)
     current = exit
 }
@@ -257,10 +215,7 @@ private fun PrimitiveLowering.listIteration(context: Parser.ForeachStatementCont
 internal fun PrimitiveLowering.returnValue(syntax: Parser.ExpressionContext?) {
     val target = function.returnType
     val value = syntax?.let { node ->
-        val previous = expectedLiteral
-        if (target is MCFPPDataTemplateType)
-            expectedLiteral = literalToken(node)?.let { it to target }
-        val value = try { boundValue(expression(node)) } finally { expectedLiteral = previous }
+        val value = boundValue(contextualExpression(node, target))
         checkOrdinary(value)
         promote(value, target.typeId)
     }

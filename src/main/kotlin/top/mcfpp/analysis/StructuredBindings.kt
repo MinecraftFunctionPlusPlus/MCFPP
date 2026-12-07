@@ -4,6 +4,7 @@ import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.core.lang.Var
 import top.mcfpp.library.compiler.LibraryBuiltinTypes
 import top.mcfpp.library.compiler.ProjectionBindings
+import top.mcfpp.library.compiler.compilerLiteralValue
 import top.mcfpp.library.syntax.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.StructuredBodyContexts
@@ -249,16 +250,20 @@ internal object StructuredBindings {
         val origin = StructuredBodyContexts.origin(site) ?: return null
         val syntax = origin.node as? TypeSyntax ?: return null
         val provider = requireNotNull(provider(site))
+        val session = provider as? StructuredSessionBindings
+        fun bound(reference: TypeRef): MCFPPType? =
+            frame?.let { session?.boundType(reference, StructuredBindings.frame(it)) }
+                ?: (provider.type(reference) as? MCFPPType) ?: provider.builtinKey(reference)?.let(LibraryBuiltinTypes::restore)
         fun resolve(node: TypeSyntax): MCFPPType {
-            frame?.let { (provider as? StructuredSessionBindings)?.dependentType(node, StructuredBindings.frame(it)) }?.let { return it }
+            frame?.let { session?.dependentType(node, StructuredBindings.frame(it)) }?.let { return it }
             val localName = (node as? TypeSyntax.Name)?.use as? NameUse.Local
             localName?.let { localType?.invoke(it.target) }?.let { return it }
             val resolved = when (node) { is TypeSyntax.Name -> node.resolved; is TypeSyntax.Apply -> node.resolved; else -> null }
-            resolved?.let { reference ->
-                (frame?.let { (provider as? StructuredSessionBindings)?.boundType(reference, StructuredBindings.frame(it)) }
-                    ?: (provider.type(reference) as? MCFPPType) ?: provider.builtinKey(reference)?.let(LibraryBuiltinTypes::restore))?.let { return it }
-            }
+            resolved?.let(::bound)?.let { return it }
             return when (node) {
+                is TypeSyntax.Literal -> MCFPPLiteralType(bound(node.primitive)
+                    ?: throw DeclarationBinding.Failure("LIB_TYPE_UNSUPPORTED: Literal base type ${node.primitive} is unbound"),
+                    provider.constant(node.constant).compilerLiteralValue())
                 is TypeSyntax.Name -> {
                     val binding = provider.name(node.use, NameRole.TYPE).binding
                     when (binding) {
@@ -280,7 +285,7 @@ internal object StructuredBindings {
                 }
                 is TypeSyntax.Vector -> {
                     if (node.dimensions > Int.MAX_VALUE) throw DeclarationBinding.Failure("Unsupported vector dimension")
-                    MCFPPVectorType(node.dimensions.toInt())
+                    MCFPPVectorType(node.dimensions.toInt(), node.floating)
                 }
                 is TypeSyntax.Union -> MCFPPUnionType(*node.alternatives.map(::resolve).toTypedArray())
                 is TypeSyntax.Function -> MCFPPFunctionType(node.parameters.map(::resolve), resolve(node.result), when (node.execution) {

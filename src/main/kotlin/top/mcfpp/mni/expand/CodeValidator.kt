@@ -2,6 +2,9 @@ package top.mcfpp.mni.expand
 
 import top.mcfpp.mni.api.*
 import java.util.IdentityHashMap
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentHashMapOf
+import kotlinx.collections.immutable.toPersistentMap
 
 /** No compiler state is changed by either validation phase. */
 internal class CodeValidator {
@@ -34,23 +37,28 @@ internal class CodeValidator {
         private data class State(
             val scope: ScopeId,
             val context: ExecutionContextId?,
-            val bindings: MutableList<Binding>,
+            var bindings: PersistentMap<SymbolId, List<Binding>>,
             val yields: List<ValidationRegion> = emptyList(),
             val callback: ValidationRegion? = null,
             val loops: List<RegionId> = emptyList(),
-            val addresses: MutableMap<AddressId, Address> = linkedMapOf()
+            var addresses: PersistentMap<AddressId, Address> = persistentHashMapOf()
         ) {
-            fun child(scope: ScopeId) = copy(scope = scope, bindings = bindings.toMutableList(), addresses = addresses.toMutableMap())
+            fun child(scope: ScopeId) = copy(scope = scope)
+            fun bind(binding: Binding) {
+                val root = binding.location.root
+                bindings = bindings.putting(root, bindings[root].orEmpty() + binding)
+            }
         }
-        private val types = linkedMapOf<TypeKey, ImmutableTypeRef<*>>()
         private val declarations = linkedMapOf<SymbolId, ImmutableStmt>()
         private val addressDeclarations = linkedMapOf<AddressId, ImmutableStmt>()
-        private var graph: FrozenTypeGraph? = null
         private val regions = linkedMapOf<RegionId, Any>()
         private val activeCallbacks = hashSetOf<CallbackId>()
         private val comparedSignatures = IdentityHashMap<InlineSignature<*>, MutableSet<InlineSignature<*>>>()
         private val visiting = java.util.Collections.newSetFromMap(IdentityHashMap<Code, Boolean>())
         private val contexts = ContextValidator(env.arena)
+        private val typeChecks = CodeTypeValidator(::fail)
+        private val literals = CodeLiteralValidator(typeChecks::type, ::fail)
+        private val fields = IdentityHashMap<ImmutableTypeRef<*>, Map<FieldKey, ImmutableFieldRef<*>>>()
 
         private fun fail(code: Code, message: String): Nothing = throw CodeModelException((code as OwnedCode).metadata.origin.callSite, message)
 
@@ -63,12 +71,12 @@ internal class CodeValidator {
                 fail(code, error.message ?: "Code arena is unavailable")
             }
             val bindings = arrayListOf<Binding>()
-            env.types.forEach { type(it, code) }
+            env.types.forEach { typeChecks.type(it, code) }
             env.externalBindings.forEach { ref ->
                 val owner = (ref as OwnedCode).metadata
                 if (owner.sessionId != env.arena.sessionId || !env.arena.containsScope(owner.scopeId)) fail(code, "External binding belongs to another session or scope")
                 if (ref is ImmutableMinecraftScoreRef) {
-                    if (type(ref.type(), ref).kind != TypeKind.INT) fail(ref, "Score requires actual int type")
+                    if (typeChecks.type(ref.type(), ref).kind != TypeKind.INT) fail(ref, "Score requires actual int type")
                     contexts.score(ref.target, ref, owner.scopeId, owner.executionContextId)
                     return@forEach
                 }
@@ -77,18 +85,18 @@ internal class CodeValidator {
                 if (location.root.session != env.arena.sessionId) fail(code, "External location belongs to another session")
                 if (location.executionContextId != null && owner.executionContextId != location.executionContextId)
                     fail(code, "Reference lost its bound execution context")
-                type(ref.type(), code)
+                typeChecks.type(ref.type(), code)
                 bindings += Binding(location, ref.type(), owner.scopeId)
             }
             val result = env.resultRegion
             if (result != null) {
                 bindRegion(result.id, result, code)
-                type(result.type, code)
+                typeChecks.type(result.type, code)
             }
             val state = State(
                 meta.scopeId,
                 meta.executionContextId,
-                bindings,
+                bindings.groupBy { it.location.root }.toPersistentMap(),
                 yields = if (result != null && !result.callback) listOf(result) else emptyList(),
                 callback = result?.takeIf { it.callback }
             )
@@ -99,7 +107,7 @@ internal class CodeValidator {
             }
             val flow = when (code) {
                 is Expr<*> -> {
-                    nonVoid(code.type(), code)
+                    typeChecks.nonVoid(code.type(), code)
                     expression(code, state)
                 }
                 is Block -> block(code, state, nested = false)
@@ -107,39 +115,10 @@ internal class CodeValidator {
                 else -> fail(code, "An input handle cannot escape as generated code")
             }
             if (result != null) {
-                if (flow.normal && type(result.type, code).kind != TypeKind.VOID) fail(code, "Every normal exit must produce a result")
+                if (flow.normal && typeChecks.type(result.type, code).kind != TypeKind.VOID) fail(code, "Every normal exit must produce a result")
                 val expected = Exit(if (result.callback) ExitKind.RETURN else ExitKind.YIELD, result.id)
                 if (flow.exits.any { it != expected }) fail(code, "Control exit escapes its result region")
             } else if (flow.exits.isNotEmpty()) fail(code, "Control exit escapes generated code")
-        }
-
-        private fun type(ref: TypeRef<*>, code: Code): ImmutableTypeRef<*> {
-            val descriptor = ref as ImmutableTypeRef<*>
-            val owner = descriptor.graph
-            if (owner != null) {
-                if (!owner.owns(descriptor)) fail(code, "Type is not a canonical frozen handle")
-                if (graph != null && graph !== owner) fail(code, "Type belongs to another frozen domain")
-                if (types.values.any { it.graph == null }) fail(code, "Type belongs to another frozen domain")
-                graph = owner
-            } else if (graph != null) fail(code, "Type belongs to another frozen domain")
-            val previous = types.putIfAbsent(descriptor.key, descriptor)
-            if (previous != null && previous.kind != descriptor.kind) fail(code, "Conflicting descriptors for one actual type")
-            return previous ?: descriptor
-        }
-
-        private fun nonVoid(ref: TypeRef<*>, code: Code) {
-            if (type(ref, code).kind == TypeKind.VOID) fail(code, "A value cannot have void type")
-        }
-
-        private fun same(expected: TypeRef<*>, actual: TypeRef<*>, code: Code) {
-            type(expected, code)
-            type(actual, code)
-            if (!expected.sameType(actual)) fail(code, "Actual type mismatch: expected ${expected.name()}, got ${actual.name()}")
-        }
-
-        private fun assignable(expected: TypeRef<*>, actual: TypeRef<*>, code: Code) {
-            type(actual, code)
-            if (!type(expected, code).isAssignableFrom(actual)) fail(code, "Actual type is not assignable to ${expected.name()}")
         }
 
         private fun metadata(code: Code, state: State, nested: Boolean = false) {
@@ -177,12 +156,13 @@ internal class CodeValidator {
 
         private fun field(receiver: TypeRef<*>, field: FieldRef<*>, code: Code): FieldRef<*> {
             val key = (field as ImmutableFieldRef<*>).key
-            val canonical = type(receiver, code).fields().filterIsInstance<ImmutableFieldRef<*>>().firstOrNull { it.key == key }
+            val type = typeChecks.type(receiver, code)
+            val canonical = fields.getOrPut(type) { type.fields().filterIsInstance<ImmutableFieldRef<*>>().associateBy { it.key } }[key]
                 ?: fail(code, "Field does not belong to the actual receiver type")
             if ((receiver as ImmutableTypeRef<*>).graph != null && canonical !== field)
                 fail(code, "Field is not the canonical frozen descriptor")
             if (env.fieldCapabilities?.contains(key) == false) fail(code, "Field capability is not authorized")
-            same(canonical.type(), field.type(), code)
+            typeChecks.same(canonical.type(), field.type(), code)
             if (canonical.writable() != field.writable()) fail(code, "Field capability does not match its descriptor")
             return canonical
         }
@@ -206,9 +186,8 @@ internal class CodeValidator {
                 if (address.root != location.root) fail(code, "Captured address provenance does not match its original root")
                 address
             }
-            val binding = if (captured == null) state.bindings.filter { candidate ->
+            val binding = if (captured == null) state.bindings[location.root].orEmpty().filter { candidate ->
                 candidate.location.capturedBase == null &&
-                    candidate.location.root == location.root &&
                     candidate.location.executionContextId == location.executionContextId &&
                     location.steps.take(candidate.location.steps.size) == candidate.location.steps &&
                     (!externalDeclaration || candidate.location.steps.size < location.steps.size) &&
@@ -226,7 +205,7 @@ internal class CodeValidator {
                         writable = writable && member.writable()
                     }
                     is LocationStep.Index, is LocationStep.CapturedIndex -> {
-                        val receiver = type(resolved, code)
+                        val receiver = typeChecks.type(resolved, code)
                         val schema = receiver.graph?.index(receiver.key) ?: fail(code, "Indexed location is not supported by its actual type schema")
                         resolved = requireNotNull(receiver.graph).type(schema.element)
                         writable = writable && schema.writable
@@ -241,15 +220,15 @@ internal class CodeValidator {
                     else -> null
                 }
                 if (symbol != null) {
-                    val captured = state.bindings.firstOrNull { it.location.root == symbol && it.location.steps.isEmpty() && env.arena.isVisible(it.scope, state.scope) }
+                    val captured = state.bindings[symbol].orEmpty().firstOrNull { it.location.steps.isEmpty() && env.arena.isVisible(it.scope, state.scope) }
                         ?: fail(code, "Captured location component has no dominating binding")
                     if (!contexts.sameExecutor(captured.location.executionContextId, state.context, state.scope))
                         fail(code, "Captured location component belongs to another execution context")
                     val expectedKind = if (step is LocationStep.CapturedIndex) TypeKind.INT else TypeKind.STRING
-                    if (type(captured.type, code).kind != expectedKind) fail(code, "Captured location component has the wrong actual type")
+                    if (typeChecks.type(captured.type, code).kind != expectedKind) fail(code, "Captured location component has the wrong actual type")
                 }
             }
-            same(resolved, expected, code)
+            typeChecks.same(resolved, expected, code)
             if (location.writable && !writable) fail(code, "Reference widens a read-only capability")
             if (write && (!writable || !location.writable)) fail(code, "Reference is read-only")
             return Position(resolved, writable && location.writable)
@@ -257,9 +236,9 @@ internal class CodeValidator {
 
         private fun reference(ref: Ref<*>, state: State, write: Boolean = false) {
             metadata(ref, state)
-            nonVoid(ref.type(), ref)
+            typeChecks.nonVoid(ref.type(), ref)
             if (ref is ImmutableMinecraftScoreRef) {
-                if (type(ref.type(), ref).kind != TypeKind.INT) fail(ref, "Score requires actual int type")
+                if (typeChecks.type(ref.type(), ref).kind != TypeKind.INT) fail(ref, "Score requires actual int type")
                 contexts.score(ref.target, ref, state.scope, state.context)
                 return
             }
@@ -271,143 +250,54 @@ internal class CodeValidator {
 
         private fun boolean(expr: Expr<*>, state: State): Flow {
             val flow = expression(expr, state)
-            if (type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Condition requires actual bool type")
+            if (typeChecks.type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Condition requires actual bool type")
             return flow
-        }
-
-        private fun constantBoolean(expr: Expr<*>): Boolean? = when (val node = (expr as ImmutableExpr<*>).node) {
-            is ExprNode.Literal -> (node.value as? ConstantValue.Bool)?.value
-            is ExprNode.ExprBlock -> {
-                val values = arrayListOf<Boolean?>()
-                fun collect(block: Block) {
-                    block.statements().forEach { stmt ->
-                        when (val exit = (stmt as ImmutableStmt).node) {
-                            is StmtNode.Yield -> if (exit.region == node.region) values += constantBoolean(exit.value)
-                            is StmtNode.If -> {
-                                collect(exit.thenBlock)
-                                exit.elseBlock?.let(::collect)
-                            }
-                            is StmtNode.While -> collect(exit.body)
-                            is StmtNode.ForEachList -> collect(exit.body)
-                            is StmtNode.ScopeBlock -> collect(exit.block)
-                            is StmtNode.ExecuteAs -> collect(exit.body)
-                            is StmtNode.At -> collect(exit.body)
-                            is StmtNode.Rotated -> collect(exit.body)
-                            is StmtNode.LocalDecl, is StmtNode.Assign, is StmtNode.Eval,
-                            is StmtNode.CallbackReturn, is StmtNode.Break, is StmtNode.Continue, is StmtNode.CaptureAddress -> Unit
-                        }
-                    }
-                }
-                collect(node.block)
-                values.firstOrNull()?.takeIf { candidate -> values.all { it == candidate } }
-            }
-            else -> null
-        }
-
-        private fun literal(value: ConstantValue, result: TypeRef<*>, code: Code) {
-            val descriptor = type(result, code)
-            val owner = descriptor.graph
-            if (owner != null) {
-                when (
-                    val schema = owner.constantSchema(descriptor.key)
-                        ?: fail(code, "This literal payload has no supported actual type schema")
-                ) {
-                    is ConstantSchema.Sequence -> {
-                        val sequence = value as? ConstantValue.Sequence ?: fail(code, "Literal payload does not match its sequence schema")
-                        sequence.elements.forEach { literal(it, owner.type(schema.element), code) }
-                    }
-                    is ConstantSchema.Record -> {
-                        val record = value as? ConstantValue.Record ?: fail(code, "Literal payload does not match its record schema")
-                        if (record.fields.keys != schema.fields.keys) fail(code, "Literal record fields do not match its actual type schema")
-                        schema.fields.forEach { (name, key) -> literal(record.fields.getValue(name), owner.type(key), code) }
-                    }
-                    is ConstantSchema.Scalar -> {
-                        val matches = when (schema.shape) {
-                            ConstantShape.INT32 -> value is ConstantValue.Integral && value.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
-                            ConstantShape.BOOL -> value is ConstantValue.Bool
-                            ConstantShape.FLOAT32 -> value is ConstantValue.FloatBits
-                            ConstantShape.FLOAT64 -> value is ConstantValue.DoubleBits
-                            ConstantShape.STRING -> value is ConstantValue.Text
-                            ConstantShape.NULL -> value === ConstantValue.NullValue
-                            ConstantShape.TYPE ->
-                                value is ConstantValue.TypeValue &&
-                                    run {
-                                        type(value.type, code)
-                                        true
-                                    }
-                            ConstantShape.NBT ->
-                                value is ConstantValue.Nbt &&
-                                    run {
-                                        try {
-                                            top.mcfpp.nbt.tags.Tag.toNBT(value.snbt)
-                                            true
-                                        } catch (_: Exception) {
-                                            fail(code, "Literal NBT payload is malformed")
-                                        }
-                                    }
-                        }
-                        if (!matches) fail(code, "Literal payload does not match its actual type schema")
-                    }
-                }
-                return
-            }
-            val expected = when (value) {
-                is ConstantValue.Integral -> {
-                    if (value.value !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) fail(code, "Integer literal is outside int range")
-                    TypeKind.INT
-                }
-                is ConstantValue.Bool -> TypeKind.BOOL
-                is ConstantValue.FloatBits, is ConstantValue.DoubleBits -> TypeKind.FLOAT
-                is ConstantValue.Text -> TypeKind.STRING
-                else -> fail(code, "This literal payload has no supported actual type schema")
-            }
-            if (type(result, code).kind != expected) fail(code, "Literal payload does not match its actual type")
         }
 
         private fun expression(expr: Expr<*>, state: State): Flow = guard(expr) {
             metadata(expr, state)
-            type(expr.type(), expr)
+            typeChecks.type(expr.type(), expr)
             when (val node = (expr as ImmutableExpr<*>).node) {
                 is ExprNode.Literal -> {
-                    literal(node.value, expr.type(), expr)
+                    literals.validate(node.value, expr.type(), expr)
                     Flow()
                 }
                 is ExprNode.Read -> {
-                    nonVoid(expr.type(), expr)
+                    typeChecks.nonVoid(expr.type(), expr)
                     position(node.location, expr.type(), state, expr)
                     Flow()
                 }
                 is ExprNode.ScoreRead -> {
-                    if (type(expr.type(), expr).kind != TypeKind.INT) fail(expr, "Score read requires actual int type")
+                    if (typeChecks.type(expr.type(), expr).kind != TypeKind.INT) fail(expr, "Score read requires actual int type")
                     contexts.score(node.target, expr, state.scope, state.context)
                     Flow()
                 }
                 is ExprNode.BlockMatches -> {
-                    if (type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Block test requires actual bool type")
+                    if (typeChecks.type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Block test requires actual bool type")
                     contexts.block(node.block, state.scope, state.context)
                     Flow()
                 }
                 is ExprNode.Unary -> {
                     val flow = expression(node.operand, state)
-                    val kind = type(node.operand.type(), expr).kind
+                    val kind = typeChecks.type(node.operand.type(), expr).kind
                     if (node.operator == UnaryOperator.NOT) {
-                        if (kind != TypeKind.BOOL || type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Logical negation requires actual bool type")
+                        if (kind != TypeKind.BOOL || typeChecks.type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Logical negation requires actual bool type")
                     } else {
                         if (kind !in setOf(TypeKind.INT, TypeKind.FLOAT)) fail(expr, "Numeric negation requires a numeric actual type")
-                        same(node.operand.type(), expr.type(), expr)
+                        typeChecks.same(node.operand.type(), expr.type(), expr)
                     }
                     flow
                 }
                 is ExprNode.Binary -> {
                     val leftFlow = expression(node.left, state)
                     val rightFlow = expression(node.right, state)
-                    same(node.left.type(), node.right.type(), expr)
-                    val kind = type(node.left.type(), expr).kind
+                    typeChecks.same(node.left.type(), node.right.type(), expr)
+                    val kind = typeChecks.type(node.left.type(), expr).kind
                     val arithmetic = node.operator in setOf(BinaryOperator.ADD, BinaryOperator.SUBTRACT, BinaryOperator.MULTIPLY, BinaryOperator.DIVIDE, BinaryOperator.MODULO)
                     val logical = node.operator in setOf(BinaryOperator.AND, BinaryOperator.OR)
                     val equality = node.operator in setOf(BinaryOperator.EQ, BinaryOperator.NE)
                     val flow = if (logical) {
-                        val left = constantBoolean(node.left)
+                        val left = knownCodeBoolean(node.left)
                         val evaluatesRight = if (node.operator == BinaryOperator.AND) left else left?.not()
                         leftFlow.then(
                             when (evaluatesRight) {
@@ -424,15 +314,15 @@ internal class CodeValidator {
                         else -> setOf(TypeKind.INT, TypeKind.FLOAT)
                     }
                     if (kind !in allowed) fail(expr, "Operator does not support this actual type")
-                    if (arithmetic) same(node.left.type(), expr.type(), expr)
-                    else if (type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Comparison or logical result requires actual bool type")
+                    if (arithmetic) typeChecks.same(node.left.type(), expr.type(), expr)
+                    else if (typeChecks.type(expr.type(), expr).kind != TypeKind.BOOL) fail(expr, "Comparison or logical result requires actual bool type")
                     flow
                 }
                 is ExprNode.Convert -> {
                     val flow = expression(node.value, state)
-                    same(node.target, expr.type(), expr)
-                    val from = type(node.value.type(), expr)
-                    val to = type(node.target, expr)
+                    typeChecks.same(node.target, expr.type(), expr)
+                    val from = typeChecks.type(node.value.type(), expr)
+                    val to = typeChecks.type(node.target, expr)
                     val compatible = if (to.graph != null) to.graph.permits(from.key, to.key, node.kind) else
                         node.target.isAssignableFrom(node.value.type()) ||
                             (node.kind == ConversionKind.EXPLICIT && from.kind in setOf(TypeKind.INT, TypeKind.FLOAT) && to.kind in setOf(TypeKind.INT, TypeKind.FLOAT))
@@ -441,16 +331,16 @@ internal class CodeValidator {
                 }
                 is ExprNode.Field -> {
                     val flow = expression(node.receiver, state)
-                    same(field(node.receiver.type(), node.field, expr).type(), expr.type(), expr)
+                    typeChecks.same(field(node.receiver.type(), node.field, expr).type(), expr.type(), expr)
                     flow
                 }
                 is ExprNode.Index -> {
                     val receiver = expression(node.receiver, state)
                     val index = expression(node.index, state)
-                    if (type(node.index.type(), expr).kind != TypeKind.INT) fail(expr, "Index requires actual int type")
-                    val descriptor = type(node.receiver.type(), expr)
+                    if (typeChecks.type(node.index.type(), expr).kind != TypeKind.INT) fail(expr, "Index requires actual int type")
+                    val descriptor = typeChecks.type(node.receiver.type(), expr)
                     val schema = descriptor.graph?.index(descriptor.key) ?: fail(expr, "Index is not supported by its actual type schema")
-                    same(requireNotNull(descriptor.graph).type(schema.element), expr.type(), expr)
+                    typeChecks.same(requireNotNull(descriptor.graph).type(schema.element), expr.type(), expr)
                     receiver.then(index)
                 }
                 is ExprNode.Call -> call(
@@ -467,8 +357,8 @@ internal class CodeValidator {
                     call(node.function, node.arguments.map { it.payload }, expr, state, macro = true, receiver = node.receiver)
                 }
                 is ExprNode.ExprBlock -> {
-                    nonVoid(node.resultType, expr)
-                    same(node.resultType, expr.type(), expr)
+                    typeChecks.nonVoid(node.resultType, expr)
+                    typeChecks.same(node.resultType, expr.type(), expr)
                     bindRegion(node.region, node, expr)
                     val target = ValidationRegion(node.region, node.resultType)
                     val flow = block(node.block, state.copy(yields = state.yields + target))
@@ -479,7 +369,7 @@ internal class CodeValidator {
                 is ExprNode.InlineCall -> {
                     if (phase == ValidationPhase.FINAL) fail(expr, "InlineCall remains after recursive expansion")
                     callback(node.callback, state)
-                    same(node.callback.signature().returnType(), expr.type(), expr)
+                    typeChecks.same(node.callback.signature().returnType(), expr.type(), expr)
                     arguments(node.callback.signature().parameters(), node.arguments.map { it.payload }, state, expr)
                 }
             }
@@ -490,7 +380,7 @@ internal class CodeValidator {
                 java.util.Collections.newSetFromMap(IdentityHashMap<InlineSignature<*>, Boolean>())
             }
             if (!compared.add(actual)) return
-            same(expected.returnType(), actual.returnType(), code)
+            typeChecks.same(expected.returnType(), actual.returnType(), code)
             parameters(expected.parameters(), actual.parameters(), code)
         }
 
@@ -498,7 +388,7 @@ internal class CodeValidator {
             if (expected.size != actual.size) fail(code, "Inline signature parameter count differs")
             expected.zip(actual).forEach { (left, right) ->
                 if (left.mode() != right.mode()) fail(code, "Inline signature parameter mode differs")
-                same(left.type(), right.type(), code)
+                typeChecks.same(left.type(), right.type(), code)
                 if (left.mode() == ParamMode.INLINE) {
                     val required = left.inlineSignature() ?: fail(code, "INLINE parameter has no nested signature descriptor")
                     val provided = right.inlineSignature() ?: fail(code, "INLINE parameter has no nested signature descriptor")
@@ -512,23 +402,23 @@ internal class CodeValidator {
             var flow = Flow()
             parameters.zip(supplied).forEach { (parameter, payload) ->
                 if (parameter.mode() != payload.mode) fail(code, "Argument mode differs from the actual signature")
-                type(parameter.type(), code)
+                typeChecks.type(parameter.type(), code)
                 flow = flow.then(
                     when (payload) {
                         is ArgumentPayload.Value -> {
-                            nonVoid(payload.expression.type(), code)
-                            assignable(parameter.type(), payload.expression.type(), code)
+                            typeChecks.nonVoid(payload.expression.type(), code)
+                            typeChecks.assignable(parameter.type(), payload.expression.type(), code)
                             expression(payload.expression, state)
                         }
                         is ArgumentPayload.Reference -> {
                             reference(payload.reference, state, write = true)
-                            same(parameter.type(), payload.reference.type(), code)
+                            typeChecks.same(parameter.type(), payload.reference.type(), code)
                             Flow()
                         }
                         is ArgumentPayload.Constant -> {
-                            assignable(parameter.type(), payload.constant.type(), code)
+                            typeChecks.assignable(parameter.type(), payload.constant.type(), code)
                             metadata(payload.constant, state)
-                            literal(payload.constant.value(), payload.constant.type(), payload.constant)
+                            literals.validate(payload.constant.value(), payload.constant.type(), payload.constant)
                             expression(payload.constant.expr(), state)
                         }
                         is ArgumentPayload.Inline -> {
@@ -578,9 +468,9 @@ internal class CodeValidator {
             readonly.zip(readonlyArguments).forEach { (parameter, argument) ->
                 try {
                     if (parameter.mode() !in setOf(ParamMode.VALUE, ParamMode.CONST)) fail(code, "Readonly parameter requires a closed value mode")
-                    nonVoid(parameter.type(), code)
-                    same(parameter.type(), argument.type, code)
-                    literal(argument.value, argument.type, code)
+                    typeChecks.nonVoid(parameter.type(), code)
+                    typeChecks.same(parameter.type(), argument.type, code)
+                    literals.validate(argument.value, argument.type, code)
                 } catch (error: CodeModelException) {
                     throw CodeModelException(argument.source, error.message ?: "Invalid readonly argument")
                 }
@@ -591,7 +481,7 @@ internal class CodeValidator {
                 FunctionKind.MACRO -> ParamMode.entries.toSet()
             }
             if (bound.parameters().any { it.mode() !in allowed }) fail(code, "Target kind does not support these parameter modes")
-            same(bound.returnType(), code.type(), code)
+            typeChecks.same(bound.returnType(), code.type(), code)
             return arguments(bound.parameters(), supplied, state, code)
         }
 
@@ -627,11 +517,8 @@ internal class CodeValidator {
                                 fail(callback, "A callback parameter cannot also be a capture")
                             if (target.parameters.any { it.session != env.arena.sessionId })
                                 fail(callback, "Deferred callback parameter belongs to another session")
-                            if (target.captureReferences.keys != target.captures)
-                                fail(callback, "Deferred inline capture capability is missing or incomplete")
-                            val bindings = state.bindings.filter { it.location.root in target.captures }.toMutableList()
                             target.captures.forEach { symbol ->
-                                if (bindings.none { it.location.root == symbol && env.arena.isVisible(it.scope, state.scope) })
+                                if (state.bindings[symbol].orEmpty().none { env.arena.isVisible(it.scope, state.scope) })
                                     fail(callback, "Callback captures an unavailable symbol")
                             }
                             target.deferredCaptures.values.forEach { reference(it, state) }
@@ -642,14 +529,16 @@ internal class CodeValidator {
                             fail(callback, "Callback parameter identities do not match its signature")
                         if (target.parameters.any { it in target.captures }) fail(callback, "A callback parameter cannot also be a capture")
                         val bodyScope = (target.block as OwnedCode).metadata.scopeId
-                        val bindings = state.bindings.filter { it.location.root in target.captures }.toMutableList()
+                        val bindings = persistentHashMapOf<SymbolId, List<Binding>>().builder()
                         target.captures.forEach { symbol ->
-                            if (bindings.none { it.location.root == symbol && env.arena.isVisible(it.scope, state.scope) }) fail(callback, "Callback captures an unavailable symbol")
+                            val candidates = state.bindings[symbol].orEmpty()
+                            if (candidates.none { env.arena.isVisible(it.scope, state.scope) }) fail(callback, "Callback captures an unavailable symbol")
+                            bindings[symbol] = candidates
                         }
                         callback.signature().parameters().zip(target.parameters).forEach { (parameter, symbol) ->
                             if (symbol.session != env.arena.sessionId) fail(callback, "Callback parameter belongs to another session")
-                            nonVoid(parameter.type(), callback)
-                            bindings += Binding(NodeLocation(symbol, executionContextId = state.context, writable = parameter.mode() != ParamMode.CONST), parameter.type(), bodyScope)
+                            typeChecks.nonVoid(parameter.type(), callback)
+                            bindings[symbol] = listOf(Binding(NodeLocation(symbol, executionContextId = state.context, writable = parameter.mode() != ParamMode.CONST), parameter.type(), bodyScope))
                         }
                         bindRegion(target.returnRegion, target, callback)
                         val returnTarget = ValidationRegion(target.returnRegion, callback.signature().returnType(), callback = true)
@@ -657,14 +546,14 @@ internal class CodeValidator {
                             target.block,
                             state.copy(
                                 scope = descriptor.metadata.scopeId,
-                                bindings = bindings,
+                                bindings = bindings.build(),
                                 yields = emptyList(),
                                 callback = returnTarget,
                                 loops = emptyList(),
-                                addresses = state.addresses.filterValues { it.root in target.captures }.toMutableMap()
+                                addresses = state.addresses.filterValues { it.root in target.captures }.toPersistentMap()
                             )
                         )
-                        if (flow.normal && type(returnTarget.type, callback).kind != TypeKind.VOID) fail(callback, "Non-void callback has a normal exit without return")
+                        if (flow.normal && typeChecks.type(returnTarget.type, callback).kind != TypeKind.VOID) fail(callback, "Non-void callback has a normal exit without return")
                         if (flow.exits.any { it != Exit(ExitKind.RETURN, target.returnRegion) }) fail(callback, "Control exit crosses a callback boundary")
                     }
                 }
@@ -705,9 +594,9 @@ internal class CodeValidator {
                     if (node.address in state.addresses) fail(stmt, "Duplicate captured address declaration")
                     val previous = addressDeclarations.putIfAbsent(node.address, stmt)
                     if (previous != null && previous !== stmt) fail(stmt, "Duplicate captured address declaration")
-                    nonVoid(node.type, stmt)
+                    typeChecks.nonVoid(node.type, stmt)
                     val resolved = position(node.location, node.type, state, stmt)
-                    state.addresses[node.address] = Address(resolved.type, resolved.writable, node.location.root, state.scope, node.location.executionContextId)
+                    state.addresses = state.addresses.putting(node.address, Address(resolved.type, resolved.writable, node.location.root, state.scope, node.location.executionContextId))
                     Flow()
                 }
                 is StmtNode.LocalDecl -> {
@@ -715,19 +604,19 @@ internal class CodeValidator {
                     metadata(local, state)
                     if (local.metadata.scopeId != state.scope) fail(stmt, "Local declaration is outside its owning block")
                     if (local.location.capturedBase != null) fail(stmt, "Captured base addresses are not supported by validation")
-                    if (state.bindings.any { it.location.root == local.symbol }) fail(stmt, "Duplicate local declaration")
+                    if (local.symbol in state.bindings) fail(stmt, "Duplicate local declaration")
                     val previous = declarations.putIfAbsent(local.symbol, stmt)
                     if (previous != null && previous !== stmt) fail(stmt, "Local identity is reused by another declaration")
-                    nonVoid(local.type(), stmt)
-                    assignable(local.type(), node.initialValue.type(), stmt)
+                    typeChecks.nonVoid(local.type(), stmt)
+                    typeChecks.assignable(local.type(), node.initialValue.type(), stmt)
                     val flow = expression(node.initialValue, state)
-                    state.bindings += Binding(local.location, local.type(), state.scope)
+                    state.bind(Binding(local.location, local.type(), state.scope))
                     flow
                 }
                 is StmtNode.Assign -> {
                     reference(node.destination, state, write = true)
-                    nonVoid(node.expression.type(), stmt)
-                    assignable(node.destination.type(), node.expression.type(), stmt)
+                    typeChecks.nonVoid(node.expression.type(), stmt)
+                    typeChecks.assignable(node.destination.type(), node.expression.type(), stmt)
                     expression(node.expression, state)
                 }
                 is StmtNode.Eval -> expression(node.expression, state)
@@ -736,7 +625,7 @@ internal class CodeValidator {
                     val yes = block(node.thenBlock, state)
                     val no = node.elseBlock?.let { block(it, state) } ?: Flow()
                     condition.then(
-                        when (constantBoolean(node.condition)) {
+                        when (knownCodeBoolean(node.condition)) {
                             true -> yes
                             false -> no
                             null -> yes.or(no)
@@ -749,9 +638,10 @@ internal class CodeValidator {
                     val body = block(node.body, state.copy(loops = state.loops + node.region))
                     val breakExit = Exit(ExitKind.BREAK, node.region)
                     val continueExit = Exit(ExitKind.CONTINUE, node.region)
-                    val runs = constantBoolean(node.condition) != false
+                    val constant = knownCodeBoolean(node.condition)
+                    val runs = constant != false
                     Flow(
-                        condition.normal && (constantBoolean(node.condition) != true || breakExit in body.exits),
+                        condition.normal && (constant != true || breakExit in body.exits),
                         condition.exits + if (runs) body.exits - breakExit - continueExit else emptySet()
                     )
                 }
@@ -763,17 +653,17 @@ internal class CodeValidator {
                 is StmtNode.Yield -> {
                     val target = state.yields.lastOrNull() ?: fail(stmt, "Yield is outside an expression result region")
                     if (target.id != node.region) fail(stmt, "Yield crosses an expression region boundary")
-                    nonVoid(node.value.type(), stmt)
-                    assignable(target.type, node.value.type(), stmt)
+                    typeChecks.nonVoid(node.value.type(), stmt)
+                    typeChecks.assignable(target.type, node.value.type(), stmt)
                     expression(node.value, state).then(Flow(false, setOf(Exit(ExitKind.YIELD, node.region))))
                 }
                 is StmtNode.CallbackReturn -> {
                     val target = state.callback ?: fail(stmt, "Callback return is outside a callback region")
                     if (target.id != node.region) fail(stmt, "Return crosses a callback boundary")
-                    val void = type(target.type, stmt).kind == TypeKind.VOID
+                    val void = typeChecks.type(target.type, stmt).kind == TypeKind.VOID
                     if (void != (node.value == null)) fail(stmt, "Callback return value does not match the actual result type")
                     val value = node.value?.let {
-                        assignable(target.type, it.type(), stmt)
+                        typeChecks.assignable(target.type, it.type(), stmt)
                         expression(it, state)
                     } ?: Flow()
                     value.then(Flow(false, setOf(Exit(ExitKind.RETURN, node.region))))

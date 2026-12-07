@@ -1,14 +1,19 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.StorageBinding
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.Member
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.MCFPPFunctionType
 import top.mcfpp.type.MCFPPType
+import java.security.MessageDigest
+import java.util.HexFormat
 
 /** One import's private callable directory. Values keep only this revocable session capability. */
 class FunctionTargetResolver(resolve: (String) -> Function?) : AutoCloseable {
@@ -28,33 +33,12 @@ class FunctionValue(identifier: String, signature: MCFPPFunctionType) : Var<Func
     override var type: MCFPPType = signature
 
     constructor(identifier: String, signature: MCFPPFunctionType, target: Function) : this(identifier, signature) {
-        StorageAccess.initializeLiteral(this, CompilerValue.Record(mapOf(
-            "target" to CompilerValue.Text(target.namespaceID.toString()),
-            "environment" to CompilerValue.Record(emptyMap())
-        )))
+        StorageAccess.initializeLiteral(this, payload(target.namespaceID.toString()))
     }
 
-    internal fun initializeEnvironment(captures: List<LambdaCapture>, types: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap()) {
-        val binding = StorageAccess.ensure(this).field("environment")
-        for (capture in captures.filter { it.isCreationTimeValue }) {
-            val source = capture.owned ?: capture.snapshot?.let {
-                StorageAccess.restore(capture.declaredType, it, top.mcfpp.util.TempPool.getVarIdentify(), types)
-            } ?: run {
-                top.mcfpp.util.LogProcessor.error("Cannot create capture '${capture.name}': no owned representation for '${capture.declaredType.typeName}'")
-                isError = true
-                return
-            }
-            if (top.mcfpp.analysis.lambda.EntityCaptures.dynamic(source)) {
-                top.mcfpp.analysis.lambda.EntityCaptures.encode(source, binding.field("capture_${capture.symbol.value}"))
-                continue
-            }
-            // Compiler-only immutable values are compiled into the isolated body. Only
-            // existing runtime representations enter the owned runtime environment.
-            if (!StorageAccess.hasRuntimeRepresentation(source)) continue
-            val destination = binding.field("capture_${capture.symbol.value}")
-            val value = StorageAccess.adapter(capture.declaredType, capture.name, destination)
-            StorageAccess.write(value, source)
-        }
+    internal fun initializeEnvironment(captures: List<LambdaCapture>, types: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap(),
+                                       synchronous: Boolean = false) {
+        if (!writeEnvironment(StorageAccess.ensure(this).field("environment"), captures, types, synchronous)) isError = true
     }
 
     internal fun environment(): Var<*> = StorageAccess.adapter(top.mcfpp.type.MCFPPNBTType.NBT,
@@ -77,12 +61,14 @@ class FunctionValue(identifier: String, signature: MCFPPFunctionType) : Var<Func
             if (target !in catalog) return emptyList()
             setOf(target)
         } else catalog
-        val functions = (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
-            .flatMap { it.scope.functions.values.flatten() }
-            .flatMap { listOf(it) + it.compiledFunctions.values }
-            .associateBy { it.namespaceID.toString() }
         val binding = storageBinding
         val sessions = binding?.let { it.data.callableBindings[it.place] }.orEmpty()
+        val functions by lazy {
+            (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values)
+                .flatMap { it.scope.functions.values.flatten() }
+                .flatMap { listOf(it) + it.compiledFunctions.values }
+                .associateBy { it.namespaceID.toString() }
+        }
         return selected.sorted().map { id ->
             val owners = sessions[id].orEmpty()
             if (owners.isEmpty()) functions[id] ?: return emptyList()
@@ -99,12 +85,46 @@ class FunctionValue(identifier: String, signature: MCFPPFunctionType) : Var<Func
 
     internal fun candidates(): Set<String> = storageBinding?.let { it.data.callableTargets[it.place] }.orEmpty()
 
+    internal companion object {
+        fun writeEnvironment(binding: StorageBinding, captures: List<LambdaCapture>,
+                             types: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap(),
+                             synchronous: Boolean = false): Boolean {
+            for (capture in captures) {
+                if (!capture.isCreationTimeValue) continue
+                val source = capture.owned ?: capture.snapshot?.let {
+                    StorageAccess.restore(capture.declaredType, it, top.mcfpp.util.TempPool.getVarIdentify(), types)
+                } ?: run {
+                    top.mcfpp.util.LogProcessor.error("Cannot create capture '${capture.name}': no owned representation for '${capture.declaredType.typeName}'")
+                    return false
+                }
+                val destination = binding.field("capture_${capture.symbol.value}")
+                if (top.mcfpp.analysis.lambda.EntityCaptures.dynamic(source)) {
+                    top.mcfpp.analysis.lambda.EntityCaptures.encode(source, destination)
+                } else if (StorageAccess.hasRuntimeRepresentation(source)) {
+                    val value = StorageAccess.adapter(capture.declaredType, capture.name, destination)
+                    if (top.mcfpp.analysis.StorageWrites.write(value, source, scopedEnvironmentMember = synchronous).isError)
+                        return false
+                }
+            }
+            return true
+        }
+
+        fun entryKey(target: String): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(target.toByteArray(Charsets.UTF_8)), 0, 12)
+
+        fun payload(target: String): CompilerValue.Record = CompilerValue.Record(mapOf(
+            "target" to CompilerValue.Text(target),
+            "entryKey" to CompilerValue.Text(entryKey(target)),
+            "environment" to CompilerValue.Record(emptyMap()),
+        ))
+    }
+
     override fun doAssignedBy(b: Var<*>): FunctionValue { StorageAccess.write(this, b); return this }
     override fun getTempVar(): FunctionValue = StorageAccess.capture(this) as? FunctionValue ?: clone().apply { isError = true }
     override fun storeToStack() {}
     override fun getFromStack() {}
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> = null to false
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> = null withAccess false
     override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
-                                   accessModifier: Member.AccessModifier): Pair<Function, Boolean> = UnknownFunction(key) to false
+                                   accessModifier: Member.AccessModifier): MemberLookup<Function> = MemberLookup.Missing
     override fun toNBTVar(): NBTBasedData = NBTBasedData(identifier).also { it.setAs(this) }
 }

@@ -55,12 +55,25 @@ internal class LibraryCapture(selection: OwnedLibrarySelection) : CompoundCaptur
         captureState.captureMemberCandidates(receiver, name, site)
     override fun builtinType(key: String, site: ParserRuleContext): TypeRef = captureState.captureBuiltinType(key, site)
     override fun resolvedType(site: ParserRuleContext): TypeRef? = captureState.captureResolvedType(site)
+    override fun namedLiteralType(site: Parser.TypeBodyContext): TypeSyntax.Literal? {
+        val type = captureState.resolveSourceType(site) as? MCFPPLiteralType ?: return null
+        if (type.primitive !is MCFPPEnumType) return null
+        val primitive = captureState.typeIdentity(type.primitive.typeId)
+        captureState.actualTypes[primitive] = type.primitive
+        return TypeSyntax.Literal(scope(site), primitive, constant(type.value, emptyMap()))
+    }
+    override fun readonlyTypeArgument(site: Parser.TypeBodyContext, argument: Parser.ExpressionContext, index: Int): Parser.TypeContext? =
+        captureState.readonlyLiteralArgument(captureState.current, site, argument, index)
     override fun type(value: MCFPPType, owner: DeclarationId, declaredSyntax: NodeRef?): TypeRef =
         captureState.captureType(value, owner, declaredSyntax)
     override fun internConstant(value: ConstantValue, site: ParserRuleContext): ConstantRef =
         captureState.captureInternConstant(value, site)
     override fun constant(original: CompilerValue, types: Map<TypeId, MCFPPType>): ConstantRef =
         captureState.captureConstant(original, types)
+    override fun callableConstant(target: Function, type: TypeRef): ConstantRef {
+        val code = captureState.intern(ConstantValue.FunctionValue(reference(target), emptyList(), type))
+        return captureState.intern(ConstantValue.Typed(type, code))
+    }
     override fun storeNode(owner: DeclarationId, node: TypeSyntax): NodeRef = captureState.captureStoreNode(owner, node)
     override fun storeBody(body: SyntaxBodySource): BodyId = captureState.captureStoreBody(body)
     override fun storeExpressionNode(owner: DeclarationId, node: Expression): NodeRef =

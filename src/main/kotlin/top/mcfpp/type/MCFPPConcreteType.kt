@@ -54,7 +54,7 @@ open class MCFPPConcreteType(parentType: ArrayList<MCFPPType> = arrayListOf()): 
 
         override fun build(identifier: String, value: Any?): Var<*> {
             top.mcfpp.util.LogProcessor.error("Java host values have no compiler value representation")
-            return top.mcfpp.core.lang.UnknownVar(identifier).apply { type = this@JavaVar; isError = true }
+            return top.mcfpp.core.lang.UnknownVar(identifier, this@JavaVar)
         }
  }
 

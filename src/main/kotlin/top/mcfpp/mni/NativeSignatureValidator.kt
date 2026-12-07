@@ -1,10 +1,7 @@
 package top.mcfpp.mni
 
-import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
@@ -16,7 +13,7 @@ object NativeSignatureValidator {
         .filterNot { it.isBridge || it.isSynthetic }
         .sortedBy { it.toGenericString() }
 
-    /** Checks public static visibility, JVM void result, and context or wrapper parameters. Reports signature errors and returns false on failure. */
+    /** Checks public static visibility, JVM void result and the native context parameter. Reports signature errors and returns false on failure. */
     fun validate(function: NativeFunction): Boolean {
         val method = function.javaMethod
         val location = "Method ${method.name} in class ${method.declaringClass.name}"
@@ -27,18 +24,8 @@ object NativeSignatureValidator {
         if (!Modifier.isPublic(method.modifiers) || !Modifier.isStatic(method.modifiers))
             return reject("must be public static")
         if (method.returnType != Void.TYPE) return reject("must return JVM void")
-        if (method.parameterTypes.contentEquals(arrayOf(NativeCallContext::class.java))) return true
-
-        val valueCount = function.readOnlyParams.size + function.normalParams.size +
-            if (function.caller != MCFPPPrivateType.Void) 1 else 0
-        val hasResult = function.returnType != MCFPPPrivateType.Void
-        val expectedCount = valueCount + if (hasResult) 1 else 0
-        if (method.parameterCount != expectedCount)
-            return reject("has wrong parameter count: expected $expectedCount, found ${method.parameterCount}")
-        if (method.parameterTypes.take(valueCount).any { !Var::class.java.isAssignableFrom(it) })
-            return reject("must use Var wrappers for read-only parameters, normal parameters and caller")
-        if (hasResult && method.parameterTypes.last() != ValueWrapper::class.java)
-            return reject("must use ValueWrapper for its result")
+        if (!method.parameterTypes.contentEquals(arrayOf(NativeCallContext::class.java)))
+            return reject("must use NativeCallContext")
         return true
     }
 

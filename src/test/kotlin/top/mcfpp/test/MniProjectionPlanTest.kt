@@ -152,7 +152,7 @@ class MniProjectionPlanTest {
             val call = operations(plan).filterIsInstance<PlanOperation.Call>().last()
             assertEquals(listOf(ParamMode.VALUE, ParamMode.CONST), call.function.readonlyParameters.map { it.mode })
             assertEquals(listOf(f.generated, f.generated), call.readonlyArguments.map { it.source })
-            assertEquals(if (kind == FunctionKind.NATIVE) PlanCallKind.LEGACY_NATIVE else PlanCallKind.ORDINARY, call.function.kind)
+            assertEquals(if (kind == FunctionKind.NATIVE) PlanCallKind.NATIVE else PlanCallKind.ORDINARY, call.function.kind)
             assertDetached(plan)
         }
     }

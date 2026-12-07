@@ -510,8 +510,11 @@ class MniProjectStateJournalTest {
 
         @Suppress("UNCHECKED_CAST")
         val arguments = listOf(host) as List<TypeId>
-        val tainted = TypeId.Applied(TypeId.Builtin("test"), arguments)
+        assertFailsWith<IllegalArgumentException> { TypeId.Applied(TypeId.Builtin("test"), arguments) }
+        assertEquals(0, calls)
+        val tainted = TypeId.Applied(TypeId.Builtin("test"), emptyList())
         Project.journalState().invalidHeaders.add(tainted)
+        TypeId.Applied::class.java.getDeclaredField("arguments").apply { isAccessible = true }.set(tainted, arguments)
         calls = 0
         assertFailsWith<IllegalStateException> { before.captureCurrent() }
         assertEquals(0, calls)

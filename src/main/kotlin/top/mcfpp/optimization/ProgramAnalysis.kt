@@ -30,10 +30,10 @@ class ProgramAnalysis(val functions: Map<SymbolId, TypedIR>) {
             val instructions = ir.blocks.flatMap { it.instructions }
             val raw = instructions.filterIsInstance<Instruction.RawCommand>()
             val opaque = instructions.any { it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead ||
-                it.isContextBoundary() }
+                it is ScoreUpdate || it.isContextBoundary() }
             FunctionEffects(instructions.filterIsInstance<Instruction.Read>().map { it.place }.toSet(),
                 instructions.filterIsInstance<Instruction.Write>().map { it.place }.toSet(),
-                raw.isNotEmpty() || opaque,
+                raw.isNotEmpty() || opaque || instructions.any { it is Instruction.ScoreValue },
                 opaque || raw.any { it.effect == Effect.Unknown } || calls[id].orEmpty().any { it !in functions },
                 id in cycles)
         }.toMutableMap()

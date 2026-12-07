@@ -106,6 +106,20 @@ this pass does not create registry resource files. Shared results stay materiali
 Reads retain their snapshots, and writes, calls and opaque commands bound fusion.
 The IR dump marks selected definitions as `[fused provider input]`.
 
+The branch pass builds a `conditional` or `number_dispatcher` from the condition
+and each reachable result. A scalar standard-library math call can contribute a
+node when its resolved native implementation exposes a provider expression.
+Standalone calls and fusion share those expressions. Constant argument errors
+still reach native validation. Integer calls require bounds that prove the
+provider can evaluate without overflow or an invalid argument. When inlining is
+enabled, the same analysis can build a provider expression for a source function
+whose body uses only supported scalar operations, local state, and calls.
+If both return paths evaluate the same scalar source function inside strict
+arithmetic, fusion can select its arguments with lazy providers and evaluate the
+function body once. Later providers read the stored values. The planner compares
+the cost of expanding the shared expression graph with the cost of storing
+intermediate values, so a wide dispatcher with independent cases can still fuse.
+
 Fusion keeps the expression's binary tree and float rounding order. It follows
 native nested-provider behavior for exceptional values: non-finite intermediate
 results propagate through the provider tree until the enclosing evaluation.

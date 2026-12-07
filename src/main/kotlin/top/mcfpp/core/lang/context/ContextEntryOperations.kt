@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
@@ -9,6 +10,7 @@ import top.mcfpp.core.lang.Pos3Var
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.entity.EntityTargetAccess
 import top.mcfpp.core.lang.context.ContextCallbacks.Operation
+import top.mcfpp.lib.EntityFacts
 
 /** One source of truth for the source-language entry's component writes and command prefix. */
 internal object ContextEntryOperations {
@@ -81,7 +83,7 @@ internal object ContextEntryOperations {
                 modern("summon")
                 val resource = resource(first(), "EntityType")
                 if (resource.id in setOf("minecraft:player", "minecraft:fishing_bobber")) throw ContextAccessException("Cannot summon '${resource.id}'")
-                spatial(ContextChange(executor = true), prefix("summon", resource.command))
+                spatial(ContextChange(executor = true, executorFacts = summonedFacts(resource.id)), prefix("summon", resource.command))
             }
             Operation.RELATION -> error("Relations use their bound origin")
         }
@@ -91,6 +93,11 @@ internal object ContextEntryOperations {
         if (TargetCapabilities.forVersion(Project.config.version)?.executeRelations.isNullOrEmpty())
             throw ContextAccessException("Target '${Project.config.version}' does not support execute $operation")
     }
+
+    internal fun summonedFacts(id: String?): EntityFacts = EntityFacts(1, false, id?.let(::setOf))
+
+    internal fun knownResourceId(value: CompilerValue?): String? =
+        (payload((payload(value) as? CompilerValue.Record)?.fields?.get("id")) as? CompilerValue.Text)?.value
 
     internal fun payload(value: CompilerValue?): CompilerValue? = if (value is CompilerValue.Typed) payload(value.payload) else value
     private fun fields(value: Var<*>): Map<String, CompilerValue> =
@@ -105,11 +112,11 @@ internal object ContextEntryOperations {
     private fun resource(value: Var<*>, expected: String): ResourceOperand {
         if (value.type.simpleName.substringAfterLast(':') != expected) throw ContextAccessException("Expected $expected, found '${value.type}'")
         val snapshot = payload(StorageAccess.snapshot(value)) as? CompilerValue.Record
-        val member = value.getMemberVar("id", top.mcfpp.model.Member.AccessModifier.PUBLIC).first
+        val member = value.getMemberVar("id", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate
         val idValue = snapshot?.fields?.get("id") ?: member?.let { StorageAccess.snapshot(it) }
         val id = (payload(idValue) as? CompilerValue.Text)?.value
         if (id != null) {
-            if (!id.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+"))) throw ContextAccessException("Invalid resource id '$id'")
+            if (!MinecraftNames.isQualifiedResource(id)) throw ContextAccessException("Invalid resource id '$id'")
             return ResourceOperand(Command(id), id)
         }
         if (member == null || !value.type.hasRuntimeRepresentation) throw ContextAccessException("$expected requires a resource id")

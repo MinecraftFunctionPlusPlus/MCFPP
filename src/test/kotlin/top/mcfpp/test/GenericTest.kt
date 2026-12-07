@@ -14,6 +14,40 @@ import kotlin.test.assertNotNull
 
 class GenericTest {
 
+    @Test fun expectedResultsCompleteMissingTypeArguments() {
+        MCFPPStringTest.readFromString("""
+            func source<T>(): T { return 7; }
+            func identity<T>(input: T): T { return input; }
+            func seeded<T, number: int = 13>(): T { return number; }
+            func empty<T>(): list<T> { var items: list<T> = []; return items; }
+            func consume(value: int): int { return value; }
+            func relay(): int { return source(); }
+            func main() {
+                external first: int = source();
+                external second: int = 0;
+                second = source();
+                external third = consume(source());
+                external fourth = relay();
+                external fifth: int = identity(5);
+                external sixth = source<int>();
+                external seventh: int = seeded();
+                var nested: list<int> = empty();
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        assertEquals(1, functions.getValue("source").single().compiledFunctions.size)
+        assertEquals(1, functions.getValue("empty").single().compiledFunctions.size)
+        assertNotNull(functions.getValue("relay").single().typedIR)
+        val main = functions.getValue("main").single()
+        assertNotNull(main.typedIR)
+        val machine = executePublishedFunctions(main)
+        for (name in listOf("first", "second", "third", "fourth", "sixth"))
+            assertEquals(7, machine.read(main.scope.getVar(name) as MCInt), name)
+        assertEquals(5, machine.read(main.scope.getVar("fifth") as MCInt))
+        assertEquals(13, machine.read(main.scope.getVar("seventh") as MCInt))
+    }
+
     @Test fun typedCallsShareSpecializationsForTheSameReadonlyValue() {
         MCFPPStringTest.readFromString("""
             func add<step: int>(input: int): int { return input + step; }

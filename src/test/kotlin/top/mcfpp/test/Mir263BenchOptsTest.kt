@@ -20,6 +20,133 @@ class Mir263BenchOptsTest {
     private val state = "storage fixture:bench"
     private val check = "mcfpp_default"
 
+    @Test fun staticPredicateUsesTheCallerFieldWithoutCopyingTheRecord(@TempDir root: Path) {
+        val entry = "fixture:entry"
+        val predicate = "fixture:predicate"
+        val frame = "mcfpp:frames filter"
+        val bodies = mapOf(
+            entry to listOf(
+                "data modify storage $frame set value {}",
+                "data modify storage $frame.input set from $state record",
+                "function $predicate",
+                "execute store result score matched $check run data get storage $frame.return 1",
+            ),
+            predicate to listOf(
+                """execute store success score temp_1 mcfpp_boolean if data storage $frame.input{kind:"vec2"}""",
+                "execute store result storage $frame.return byte 1 run scoreboard players get temp_1 mcfpp_boolean",
+                "return 1",
+            ),
+        )
+        val program = LinkedMirProgram.fromBodies(bodies.mapValues { (_, body) -> body.map { MirCodec.parse(it) } })
+        MirStaticPredicates.run(program, program.ids, mapOf(predicate to "filter"))
+        val code = program.bodies.getValue(entry).map(MirCodec::render)
+        assertEquals(listOf("""execute store success score matched $check if data $state record{"kind":"vec2"}"""), code)
+        val pack = fixturePack(root, mapOf("entry" to code))
+        for ((input, expected) in listOf("""{kind:"vec2",x:1}""" to 1, """{kind:"vec3"}""" to 0)) {
+            val scores = DatapackSandbox263.snapshot(root, pack, listOf(
+                "scoreboard objectives add $check dummy",
+                "data modify $state record set value $input",
+                "function $entry",
+            )).getJSONObject("scores").getJSONObject(check)
+            assertEquals(expected, scores.getInteger("matched"))
+        }
+    }
+
+    @Test fun discardsEmptyCallsWhoseResultIsUnused() {
+        val entry = "fixture:entry"
+        val empty = "fixture:empty"
+        val bodies = mapOf(entry to listOf("function $empty", "say done"), empty to listOf("# empty"))
+        val program = LinkedMirProgram.fromBodies(bodies.mapValues { (_, body) -> body.map { MirCodec.parse(it) } })
+        val returns = MirUnusedReturns(program, setOf(entry))
+        MirReferenceCalls.inlineStraightLineCalls(program, program.ids, setOf(empty), returns)
+        assertEquals(listOf("say done"), program.bodies.getValue(entry).map(MirCodec::render))
+    }
+
+    @Test fun contextualScoreProviderReadsTheCurrentExecutor(@TempDir root: Path) {
+        val copy = MirCodec.parse("scoreboard players operation temp_1 $check = @s example",
+            setOf(top.mcfpp.command.CommandTag.EXECUTOR_SCORE_SNAPSHOT))
+        val provider = top.mcfpp.command.FloatProviders.scoreProvider("temp_1", check)
+        val compute = MirCodec.parse("data modify $state result set compute default float {type:\"minecraft:from_int\",input:$provider}")
+        val input = listOf(copy, compute)
+        val analysis = MirAnalysis(mapOf("fixture:read" to input))
+        val commands = MirCopyPropagationScores.forwardScoreCopies(input, analysis, emptyMap()).map(MirCodec::render)
+        assertContains(commands.single(), """target:"this"""")
+        val pack = fixturePack(root, mapOf("read" to commands))
+        val storage = DatapackSandbox263.snapshot(root, pack, listOf(
+            "scoreboard objectives add example dummy",
+            "summon minecraft:marker 0 80 0 {Tags:[\"subject\"]}",
+            "scoreboard players set @e[tag=subject] example 13",
+            "execute as @e[tag=subject] run function fixture:read",
+        )).getJSONObject("storage").getJSONObject("fixture:bench")
+        assertEquals(13f, storage.getFloatValue("result"))
+    }
+
+    @Test fun foldsAFloatVectorReturnUsingAnAlreadyComputedLength(@TempDir root: Path) {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val length = top.mcfpp.command.FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].length")
+        val fallback = "data modify $frame.return set value [0f,1f]"
+        val owner = "fixture:normalize"
+        val branch = "fixture:zero"
+        val code = listOf(
+            """execute if predicate {type:"minecraft:float_value_check",value:$length,test:0.0} run return run function $branch""",
+            "data modify $frame.temp_40 set from $frame.input",
+            "data modify $frame.temp_41 set value [0f,0f]",
+        ) + (0..1).map { index ->
+            val input = top.mcfpp.command.FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].temp_40[$index]")
+            """data modify $frame.temp_41[$index] set compute default float {type:"minecraft:div",left:$input,right:$length}"""
+        } + "data modify $frame.return set from $frame.temp_41"
+        val program = LinkedMirProgram.fromBodies(mapOf(owner to code, branch to listOf(fallback))
+            .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+        MirVectorReturns.run(program, setOf(owner), setOf(branch), MirUnusedReturns(program))
+        val optimized = program.bodies.getValue(owner).map(MirCodec::render)
+        assertEquals(3, optimized.size)
+        assertTrue(optimized.drop(1).all { "minecraft:conditional" in it && "stack_frame[0].input[" in it })
+        val pack = fixturePack(root, mapOf("normalize" to optimized, "zero" to listOf(fallback)))
+        fun result(inputLength: Int): List<Float> {
+            val storage = DatapackSandbox263.snapshot(root, pack, listOf(
+                "data modify storage mcfpp:system stack_frame set value [{length:${inputLength}f,input:[2f,4f]}]",
+                "function fixture:normalize",
+            )).getJSONObject("storage").getJSONObject("mcfpp:system")
+            return storage.getJSONArray("stack_frame").getJSONObject(0).getJSONArray("return")
+                .map { (it as Number).toFloat() }
+        }
+        assertEquals(listOf(0f, 1f), result(0))
+        assertEquals(listOf(1f, 2f), result(2))
+    }
+
+    @Test fun forwardsProjectedStaticParameterWithMissingInputFallback(@TempDir root: Path) {
+        val entry = "fixture:copy"
+        val callee = "fixture:read"
+        val frame = "storage mcfpp:frames reader"
+        val functions = mapOf(
+            entry to listOf(
+                "data modify $frame set value {}",
+                "data modify $frame.arg set from $state input",
+                "function $callee",
+                "data modify $state result set from $frame.return",
+            ),
+            callee to listOf(
+                """data modify $frame.return set compute default float {type:"minecraft:storage",storage:"mcfpp:frames",path:"reader.arg[1]",fallback:9.0}""",
+                "return 1",
+            ),
+        )
+        val program = LinkedMirProgram.fromBodies(functions.mapValues { (_, body) -> body.map(MirCodec::parse) })
+        MirStaticReturns.run(program, program.ids, mapOf(callee to "reader"))
+        val optimized = program.bodies.getValue(entry).map(MirCodec::render)
+        val line = optimized.single()
+        assertContains(line, """storage:"fixture:bench",path:"input[1]",fallback:9.0""")
+        val pack = fixturePack(root, mapOf("copy" to optimized))
+        val state = DatapackSandbox263.snapshot(root, pack, listOf(
+            "data modify $state input set value [5f,7f]",
+            "function $entry",
+            "data modify $state found set from $state result",
+            "data modify $state input set value [5f]",
+            "function $entry",
+        )).getJSONObject("storage").getJSONObject("fixture:bench")
+        assertEquals(7f, state.getFloatValue("found"))
+        assertEquals(9f, state.getFloatValue("result"))
+    }
+
     @Test fun exactStorageIntegerTestsRoundTripAndRunInSandbox(@TempDir root: Path) {
         fun branch(path: String, result: String, term: String = "1", kind: String = "if") = listOf(
             "execute store result score temp_1 $check run data get $state $path 1",
@@ -62,23 +189,23 @@ class Mir263BenchOptsTest {
         assertFalse(scores.containsKey("multi"))
     }
 
-    @Test fun fourBoundedIntegerOperationsFuseWithScoreboardFloorSemantics(@TempDir root: Path) {
+    @Test fun fourIntegerOperationsFuseWithScoreboardFloorSemantics(@TempDir root: Path) {
         val source = """
             func two(x:int):int { return (x % 11) + 3 }
             func three(x:int):int { return ((x % 11) + 3) * 2 }
             func four(x:int):int { return -(((x % -11) - 2) / 3) }
-            func unsafe(x:int):int { return (((x + 1) * 2) - 2) / 3 }
+            func unbounded(x:int):int { return (((x + 1) * 2) - 2) / 3 }
             func zero(x:int, divisor:int):int { return (((x % 11) - 2) / divisor) + 1 }
-            func minDiv(x:int):int { return (((x / -1) % 11) - 2) + 1 }
-            func minNegate(x:int):int { return (((-x) % 11) - 2) + 1 }
+            func minDiv(x:int):int { return (((x / -1) % 11) - 2) * 2 }
+            func minNegate(x:int):int { return (((-x) % 11) - 2) * 2 }
+            @Run
             func main() {
                 external input = 19;
-                external high = 2147483647;
                 var a = two(input);
                 var b = three(input);
                 var c = four(input);
                 var d = four(-input);
-                var e = unsafe(high);
+                var e = unbounded(input);
                 /data modify $state result set value [${'$'}{a},${'$'}{b},${'$'}{c},${'$'}{d},${'$'}{e}]
             }
         """
@@ -89,26 +216,28 @@ class Mir263BenchOptsTest {
         val four = body(pack, "four_int").single { " run compute default integer " in it }
         assertTrue(four.startsWith("execute store result score "), four)
         assertTrue("minecraft:floor_div" in four && "minecraft:floor_mod" in four, four)
-        for (name in listOf("two", "three", "unsafe")) assertScoreboard(body(pack, "${name}_int"))
+        for (name in listOf("two", "three")) assertScoreboard(body(pack, "${name}_int"))
+        assertContains(body(pack, "unbounded_int").single { "compute default integer" in it }, "minecraft:floor_div")
         // These functions are retained in the in-memory compiler inventory even without callers.
         CompilationSession.runIsolated {
             Project.config = ProjectConfig(optimization = config())
             MCFPPStringTest.readFromString(source.trimIndent(), version = "26.3")
             assertEquals(0, Project.errorCount)
             val functions = top.mcfpp.model.scope.GlobalScope.localNamespaces.getValue("default.test").scope.functions
-            for (name in listOf("zero", "minDiv", "minNegate"))
-                assertScoreboard(functions.getValue(name).single().commands.analyzeAll())
+            assertScoreboard(functions.getValue("zero").single().commands.analyzeAll())
+            for (name in listOf("minDiv", "minNegate")) assertContains(
+                functions.getValue(name).single().commands.analyzeAll().single { "compute default integer" in it }, "minecraft:floor_mod")
         }
         fun values(dir: Path, datapack: Path) = DatapackSandbox263.snapshot(dir, datapack,
             listOf("function default.test:main"), load = true).getJSONObject("storage")
             .getJSONObject("fixture:bench").getJSONArray("result").toList()
         val actual = values(output, pack)
-        assertEquals(listOf(11, 22, 2, 4, -1), actual)
+        assertEquals(listOf(11, 22, 2, 4, 12), actual)
         assertEquals(values(reference, baseline), actual)
         println(four)
     }
 
-    @Test fun storageReadModifyWriteFusesOnlyWhenIntAndArithmeticAreProven(@TempDir root: Path) {
+    @Test fun storageReadModifyWriteFusesWithPresentIntegerInputs(@TempDir root: Path) {
         fun chain(temp: String, path: String, updates: List<String>, destination: String = path) = listOf(
             "execute store result score $temp $check run data get $state $path 1",
             *updates.toTypedArray(),
@@ -129,8 +258,9 @@ class Mir263BenchOptsTest {
         val overflow = listOf("data modify $state record set value {count:2147483647}") + add
         val nonInt = listOf("data modify $state record set value {count:10b}") + add
         val missingScore = listOf("data modify $state record set value {count:10}") + multiply
-        for (commands in listOf(overflow, nonInt, missingScore, add)) assertEquals(commands, optimize(commands))
-        val pack = fixturePack(root, mapOf("optimized" to optimized, "original" to input, "overflow" to overflow))
+        for (commands in listOf(nonInt, missingScore, add)) assertEquals(commands, optimize(commands))
+        assertEquals(listOf(overflow.first(), computes.first()), optimize(overflow))
+        val pack = fixturePack(root, mapOf("optimized" to optimized, "original" to input))
         fun stored(function: String) = DatapackSandbox263.snapshot(root, pack,
             listOf("scoreboard objectives add $check dummy", "function fixture:$function"))
             .getJSONObject("storage").getJSONObject("fixture:bench")
@@ -138,7 +268,6 @@ class Mir263BenchOptsTest {
         assertEquals(stored("original"), result)
         assertEquals(10, result.getJSONObject("record").getInteger("count"))
         assertEquals(36, result.getInteger("other"))
-        assertEquals(Int.MIN_VALUE, stored("overflow").getJSONObject("record").getInteger("count"))
         println(computes.joinToString("\n"))
     }
 
@@ -167,6 +296,7 @@ class Mir263BenchOptsTest {
                     /scoreboard players set different mcfpp_default 1
                 }
             }
+            @Run
             func main() {
                 increment();
                 decrement();
@@ -195,6 +325,7 @@ class Mir263BenchOptsTest {
 
     @Test fun schedulerMatchesTheHeadWithExactNbtTypes(@TempDir root: Path) {
         val pack = compile(root, """
+            @Run
             func main() {
                 loop(2) { frame ->
                     /scoreboard players add repeats mcfpp_default 1

@@ -1,0 +1,80 @@
+import mcfpp.lang:*
+import mcfpp.minecraft:*
+import mcfpp.minecraft.entity:*
+import mcfpp.minecraft.resource:Storage
+
+const guards = entityPool<Zombie, GuardState>("example.guard_ai:guards")
+const clock = scoreRef("#clock", "guard_ai")
+const savedHandle = Storage("example.guard_ai:state").dat().path<PoolHandle>("guard")
+const guardId = UUID("00000000-0000-0000-0000-000000000071")
+const guard = entityByUUID<Zombie>(guardId)
+
+data Combat {
+    var nextThink: int = 0
+    var decisions: int = 0
+    var mode: string = "patrol"
+}
+
+data GuardState {
+    var combat: Combat = Combat()
+}
+
+func setup() {
+    /scoreboard objectives add guard_ai dummy
+    if (!clock.tryRead {}) { clock.set(0) }
+    guards.init({ id: "minecraft:overworld" }, 0 300 0)
+}
+
+func admit() {
+    if (!guard.exists()) {
+        /summon minecraft:zombie ~ ~ ~ {UUID:[I;0,0,0,113],PersistenceRequired:1b,NoAI:1b}
+    }
+    var registration = guards.add(guard, { combat: { nextThink: 0, decisions: 0, mode: "patrol" } })
+    savedHandle.set(registration.handle ?: return)
+}
+
+func wake() {
+    savedHandle.tryRead { handle ->
+        guards.withEntry(handle) { entry ->
+            entry.state.combat.nextThink = 0
+            entry.state.combat.mode = "alert"
+        }
+    }
+}
+
+func inspectGuard() {
+    savedHandle.tryRead { handle ->
+        guards.withEntry(handle) { entry ->
+            print(entry.state.combat.decisions)
+            print(entry.state.combat.mode)
+        }
+    }
+}
+
+func dismiss() {
+    savedHandle.tryRead { handle ->
+        if (guards.remove(handle)) {
+            print("dismissed")
+        }
+    }
+}
+
+func tickGuards() {
+    clock += 1
+    guards.forEach { entry ->
+        const guardClock = scoreRef("#clock", "guard_ai")
+        if (entry.state.combat.nextThink <= guardClock) {
+            var visited = entry.withTarget { target ->
+                target.addTag("guard_ai.thought")
+            }
+            if (visited) {
+                entry.state.combat.decisions += 1
+                if (entry.state.combat.mode == "alert") {
+                    entry.state.combat.nextThink = guardClock + 2
+                } else {
+                    entry.state.combat.nextThink = guardClock + 10
+                }
+            }
+        }
+    }
+}

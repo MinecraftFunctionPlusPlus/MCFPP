@@ -7,3 +7,8 @@ func nbtStorageRef<T>(storage: string, path: string): NBTRef<T> = top.mcfpp.mni.
 func nbtEntityRef<T>(target: entity, path: string): NBTRef<T> = top.mcfpp.mni.ReferenceData.nbtEntityRef
 /// 创建方块实体的 NBT 地址。dimension 和 x、y、z 指定位置，path 指定 NBT 路径，T 指定值类型。
 func nbtBlockRef<T>(dimension: string, x: int, y: int, z: int, path: string): NBTRef<T> = top.mcfpp.mni.ReferenceData.nbtBlockRef
+
+/// 捕获维度和绝对方块坐标。通过 dat 选择该位置上的 NBT。
+func blockAt(dimension: string, x: int, y: int, z: int): BlockRef = top.mcfpp.mni.BlockReferenceData.atCoordinates
+/// 使用绝对 pos3。坐标按轴向下取整。
+func blockAt(dimension: string, position: pos3): BlockRef = top.mcfpp.mni.BlockReferenceData.atPosition

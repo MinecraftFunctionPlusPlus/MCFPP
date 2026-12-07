@@ -2,7 +2,7 @@
 /// 监守者的实体数据。继承的字段由各父数据类型提供。
 data WardenData: EntityData, CreatureData, AIMobData {
     /// 愤怒值。
-    @Name("Anger") var anger: Anger
+    var Anger: Anger
     data Anger {
         /// 可提供的交易。
         var offers: list<Offer>

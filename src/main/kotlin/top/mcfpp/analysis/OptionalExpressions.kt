@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.command.Command
@@ -8,6 +10,7 @@ import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.core.lang.bool.PresenceBool
 import top.mcfpp.core.lang.nbt.NBTBasedData
+import top.mcfpp.core.lang.pool.PoolStateAccessor
 import top.mcfpp.lib.IntPath
 import top.mcfpp.lib.MemberPath
 import top.mcfpp.lib.StorageSource
@@ -15,7 +18,7 @@ import top.mcfpp.model.Member
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NoStackFunction
-import top.mcfpp.model.function.UnknownFunction
+import top.mcfpp.model.MemberLookup
 import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.scope.FunctionScope
 import top.mcfpp.model.scope.GlobalScope
@@ -36,9 +39,9 @@ internal class OptionalExpression(
     override fun clone() = this
     override fun getTempVar(): Var<*> = OptionalExpressions.require(this)
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier) =
-        OptionalExpressions.rejected(type) to false
+        OptionalExpressions.rejected(type) withAccess false
     override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
-                                  accessModifier: Member.AccessModifier) = UnknownFunction(key) to false
+                                  accessModifier: Member.AccessModifier): MemberLookup<Function> = MemberLookup.Missing
     override fun toNBTVar() = NBTBasedData(identifier).apply { isError = true }
 }
 
@@ -71,7 +74,7 @@ internal object ExpressionReturns {
 internal object OptionalExpressions {
     fun rejected(type: MCFPPType): Var<*> {
         LogProcessor.error("Expression may be absent; use ?:, !!, a safe call or an existence check before using its value")
-        return UnknownVar("optional_expression").apply { this.type = type; isError = true }
+        return UnknownVar("optional_expression", type)
     }
 
     fun resultType(left: MCFPPType, right: MCFPPType): MCFPPType {
@@ -163,6 +166,7 @@ internal object OptionalExpressions {
 
     /** Dispatch a field without loading it. A method's ordinary result is always present. */
     fun inspect(value: Var<*>, yes: (Var<*>) -> Unit, no: () -> Unit) {
+        computedPoolValue(value)?.let { inspect(it, yes, no); return }
         if (value is OptionalExpression) {
             value.emit({ inspect(it, yes, no) }, no)
         } else if (value is PropertyVar && MemberDescriptor.of(value.field, value.property).optional) {
@@ -176,6 +180,9 @@ internal object OptionalExpressions {
     }
 
     fun read(value: Var<*>): Var<*> = if (value is PropertyVar) value.get() else value
+
+    private fun computedPoolValue(value: Var<*>): Var<*>? =
+        ((value as? PropertyVar)?.property?.accessor as? PoolStateAccessor)?.read()
 
     fun temporary(type: MCFPPType): Var<*> = type.buildUnConcrete(TempPool.getVarIdentify()).also {
         it.bindDeclaration(forceRuntime = true)
@@ -225,6 +232,7 @@ internal object OptionalExpressions {
     }
 
     fun unchecked(value: Var<*>): Var<*> {
+        ((value as? PropertyVar)?.property?.accessor as? PoolStateAccessor)?.let { return it.assumePresent() }
         if (value is OptionalExpression) {
             val result = temporary(value.type)
             value.emit({ StorageAccess.write(result, unchecked(it)) }, {})

@@ -3,6 +3,11 @@ package top.mcfpp.test
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
+import org.antlr.v4.runtime.CharStreams
+import org.antlr.v4.runtime.CommonTokenStream
+import top.mcfpp.syntax.DeclaredTypeSyntax.substituteReadonlyArguments
+import top.mcfpp.antlr.mcfppLexer
+import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.io.DatapackCreator
@@ -23,6 +28,19 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class GenericDeclarationContractTest {
+    @Test fun readonlySubstitutionRespectsNameRolesAndDoesNotRewriteInsertedArguments() {
+        fun substitute(source: String, vararg bindings: Pair<String, String>): String {
+            val parser = mcfppParser(CommonTokenStream(mcfppLexer(CharStreams.fromString(source))))
+            val syntax = parser.type()
+            assertEquals(0, parser.numberOfSyntaxErrors)
+            return substituteReadonlyArguments(syntax, bindings.toMap())
+        }
+        assertEquals("Pair<(B),(A)>", substitute("Pair<A,B>", "A" to "B", "B" to "A"))
+        assertEquals("""Box<"T",item.T,("$1")>""",
+            substitute("""Box<"T",item.T,T>""", "T" to "\"\$1\""))
+        assertEquals("{甲:list<(int)>,other:ns:甲}", substitute("{甲:list<甲>,other:ns:甲}", "甲" to "int"))
+    }
+
     @Test fun declarationVariancePersistsAndChecksNestedMemberPositions() = isolated { output ->
         compile("""
             namespace fixture.variance

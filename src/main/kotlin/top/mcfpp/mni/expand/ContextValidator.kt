@@ -30,11 +30,11 @@ internal class ContextValidator(private val arena: CodeArena) {
         }
     }
 
-    /** Legacy opaque IDs retain their old equality rule; registered frames compare executors. */
+    /** Compare the executor components of two visible frames. */
     fun sameExecutor(bound: ExecutionContextId?, current: ExecutionContextId?, scope: ScopeId): Boolean {
         if (bound == null) return true
         if (current == null) return false
-        if (bound == current) return !arena.hasContextFrame(bound, SourceSpan.unknown()) || visibleFrame(bound, scope) != null
+        if (bound == current) return visibleFrame(bound, scope) != null
         val first = visibleFrame(bound, scope) ?: return false
         val second = visibleFrame(current, scope) ?: return false
         return first.executor == second.executor
@@ -43,11 +43,9 @@ internal class ContextValidator(private val arena: CodeArena) {
     fun metadata(code: Code, scope: ScopeId) {
         val meta = (code as OwnedCode).metadata
         meta.executionContextId?.let { id ->
-            if (arena.hasContextFrame(id, code.source())) {
-                frame(id, meta.scopeId, code)
-                // Nested blocks are checked from their parent before entering their own scope.
-                if (arena.isVisible(meta.scopeId, scope)) frame(id, scope, code)
-            }
+            frame(id, meta.scopeId, code)
+            // Nested blocks are checked from their parent before entering their own scope.
+            if (arena.isVisible(meta.scopeId, scope)) frame(id, scope, code)
         }
     }
 

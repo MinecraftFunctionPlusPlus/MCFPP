@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.*
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.mni.api.*
@@ -276,7 +277,7 @@ internal class SnapshotSourceBodyBinder : SourceBodyBinder {
                 if (declaration.fieldModifier()?.let { it.CONST() == null } == true)
                     fail(source, "This source local modifier has no structured callback representation")
                 val constant = declaration.fieldModifier()?.CONST() != null
-                val name = declaration.Identifier().text
+                val name = declaration.Identifier().canonicalName
                 if (name in scopes.last()) fail(source, "Duplicate source local '$name'")
                 val initial = declaration.expression()?.let(::expression)
                 val type = declaration.type()?.let {
@@ -429,12 +430,12 @@ internal class SnapshotSourceBodyBinder : SourceBodyBinder {
                     fail(source, "Structured callback display range differs from its prepared snapshot")
                 return when (root) {
                     is P.InlineLambdaContext -> {
-                        val names = root.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().text }.orEmpty().ifEmpty {
+                        val names = root.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().canonicalName }.orEmpty().ifEmpty {
                             if (syntax.signature.parameters().size == 1) listOf("it") else emptyList()
                         }
                         if (names != syntax.parameterNames) fail(source, "Callback formal names differ from structured lambda")
                         val body = root.lambdaBody()
-                        CallbackBody(body.statement(), body.lambdaTailExpression()?.expression(), body)
+                        CallbackBody(top.mcfpp.syntax.LambdaBodySyntax.statements(body), top.mcfpp.syntax.LambdaBodySyntax.tail(body), body)
                     }
                     is P.CurlBlockContext -> CallbackBody(root.statement(), null, root)
                     else -> fail(source, "LIB_BODY_UNSUPPORTED: Unknown structured callback root")
@@ -445,12 +446,12 @@ internal class SnapshotSourceBodyBinder : SourceBodyBinder {
             if (target == null && syntax.frozenSyntax != null) {
                 val lambda = try { syntax.frozenSyntax.restore(text, source.startOffset, source.endOffset) }
                 catch (failure: IllegalArgumentException) { fail(source, failure.message ?: "Invalid frozen callback syntax") }
-                val names = lambda.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().text }.orEmpty().ifEmpty {
+                val names = lambda.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().canonicalName }.orEmpty().ifEmpty {
                     if (syntax.signature.parameters().size == 1) listOf("it") else emptyList()
                 }
                 if (names != syntax.parameterNames) fail(source, "Callback formal names differ from the frozen syntax")
                 val body = lambda.lambdaBody()
-                return CallbackBody(body.statement(), body.lambdaTailExpression()?.expression(), body)
+                return CallbackBody(top.mcfpp.syntax.LambdaBodySyntax.statements(body), top.mcfpp.syntax.LambdaBodySyntax.tail(body), body)
             }
             return parse(text, source) { parser ->
                 if (target == null) {
@@ -459,13 +460,13 @@ internal class SnapshotSourceBodyBinder : SourceBodyBinder {
                         return@parse CallbackBody(emptyList(), null, block)
                     }
                     val lambda = parser.inlineLambda()
-                    val names = lambda.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().text }.orEmpty().ifEmpty {
+                    val names = lambda.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().canonicalName }.orEmpty().ifEmpty {
                         if (syntax.signature.parameters().size == 1) listOf("it") else emptyList()
                     }
                     if (names != syntax.parameterNames)
                         fail(source, "Callback formal names differ from the original lambda syntax")
                     val body = lambda.lambdaBody()
-                    CallbackBody(body.statement(), body.lambdaTailExpression()?.expression(), body)
+                    CallbackBody(top.mcfpp.syntax.LambdaBodySyntax.statements(body), top.mcfpp.syntax.LambdaBodySyntax.tail(body), body)
                 } else {
                     val block = parser.curlBlock()
                     CallbackBody(block.statement(), null, block)

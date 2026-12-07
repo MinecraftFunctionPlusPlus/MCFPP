@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
@@ -64,7 +67,7 @@ class MCFloat : MCNumber<Float> {
     override fun getFromStack() { StorageAccess.invalidateReads(listOf(this)); if (!FloatProviders.enabled) registers() }
     override fun explicitCast(type: MCFPPType) = StorageAccess.view(this, type)
     override fun canExplicitCast(type: MCFPPType) = true
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> = null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> = null withAccess true
 
     private fun registers(): List<StorageLayout.Scoreboard>? {
         requireLegacyBackend()

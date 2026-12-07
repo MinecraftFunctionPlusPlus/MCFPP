@@ -26,11 +26,18 @@ object StandardStringOperations {
             LogProcessor.error("Runtime contact requires a function-macro target")
             return@withAdapters
         }
+        context.publishResult(concatenate(receiver, args[0]))
+    }
+
+    internal fun concatenate(left: Var<*>, right: Var<*>): MCString {
+        val knownLeft = text(left)
+        val knownRight = text(right)
+        if (knownLeft != null && knownRight != null) return string(knownLeft + knownRight)
         val root = scratch()
         val addresses = root.toCommandPart().analyze()
         emit(Commands.dataSetValue(root, top.mcfpp.nbt.tags.CompoundTag()))
         val leftPath = root.memberIndex("inputLeft"); val rightPath = root.memberIndex("inputRight")
-        StorageAccess.encodeTo(leftPath, receiver); StorageAccess.encodeTo(rightPath, args[0])
+        StorageAccess.encodeTo(leftPath, left); StorageAccess.encodeTo(rightPath, right)
         val result = MCString().apply { nbtPath = root.memberIndex("result") }
         val owner = Function.currFunction
         fun raw(command: String) {
@@ -45,7 +52,8 @@ object StandardStringOperations {
             { _ -> val value = MCInt(); "${value.name} ${value.sbObject}" }, ::raw)
         runtime.add({ raw("data modify $it set from ${leftPath.toCommandPart().analyze()}") },
             { raw("data modify $it set from ${rightPath.toCommandPart().analyze()}") }, result.nbtPath.toCommandPart().analyze())
-        StorageAccess.publishNbt(result); context.publishResult(result)
+        StorageAccess.publishNbt(result)
+        return result
     }
     private fun payload(value: CompilerValue?): CompilerValue? = if (value is CompilerValue.Typed) payload(value.payload) else value
     private fun text(value: Var<*>) = (payload(StorageAccess.snapshot(value)) as? CompilerValue.Text)?.value
@@ -99,15 +107,7 @@ object StandardStringOperations {
         StorageAccess.publishNbt(result); context.publishResult(result)
     }
     fun equal(context: NativeCallContext, negate: Boolean) = context.withAdapters { receiver, args ->
-        val left = text(receiver); val right = text(args[0])
-        if (left != null && right != null) { context.publishResult(ScoreBool((left == right) != negate)); return@withAdapters }
-        val path = scratch(); StorageAccess.encodeTo(path, receiver)
-        val other = scratch(); StorageAccess.encodeTo(other, args[0])
-        val changed = ScoreBool()
-        emit(Command("execute store success score ${changed.name} ${changed.boolObject} run data modify")
-            .build(path.toCommandPart()).build("set from").build(other.toCommandPart()))
-        StorageAccess.publishBoolean(changed, StorageLayout.Scoreboard(changed.name, changed.boolObject.toString()))
-        context.publishResult(if (negate) changed else StorageAccess.binary(changed, ScoreBool(false), "=="))
+        context.publishResult(StorageComparisons.compareNbt(receiver, args[0], negate))
     }
     fun constant(context: NativeCallContext, operation: String) = context.withAdapters { receiver, args ->
         val source = text(receiver)

@@ -1,5 +1,10 @@
 package top.mcfpp.core.lang.obj
 
+import top.mcfpp.model.function.compoundNbtMembers
+
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.PropertyVar
@@ -7,7 +12,6 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.Property
 import top.mcfpp.model.scope.CompoundDataScope
 import top.mcfpp.model.scope.GlobalScope
@@ -51,10 +55,10 @@ open class DataTemplateObject : Var<DataTemplateObject> {
     override fun getTempVar() = StorageAccess.capture(this)
     override fun storeToStack() { StorageAccess.materialize(this) }
     override fun getFromStack() { StorageAccess.invalidateReads(listOf(this)) }
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        val declaration = templateType.scope.getVar(key) ?: return null to true
-        if (declaration.isEntityMember) return null to true
-        val property = templateType.scope.getProperty(key)?.clone() ?: return null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
+        val declaration = templateType.scope.getVar(key) ?: return null withAccess true
+        if (declaration.isEntityMember) return null withAccess true
+        val property = templateType.scope.getProperty(key)?.clone() ?: return null withAccess true
         val binding = StorageAccess.ensure(this)
         val location = StorageAccess.inFrame(binding, stackIndex).field(key)
         StorageAccess.registerMember(declaration, location)
@@ -64,7 +68,7 @@ open class DataTemplateObject : Var<DataTemplateObject> {
         return PropertyVar(property, field, this).also {
             Property.copyFieldMetadata(declaration, it)
             it.parent = this
-        } to (accessModifier >= property.accessModifier)
+        } withAccess (accessModifier >= property.accessModifier)
     }
     /** A declaration initializer alone may initialize the shared const slot for its owner. */
     internal fun initializeDeclaredField(owner: DataTemplate, key: String, value: Var<*>): Var<*>? {
@@ -92,21 +96,19 @@ open class DataTemplateObject : Var<DataTemplateObject> {
     }
 
     fun <T : Var<*>> getMemberVarWithT(key: String, clazz: Class<T>): T? {
-        val member = getMemberVar(key, Member.AccessModifier.PUBLIC).first
+        val member = getMemberVar(key, Member.AccessModifier.PUBLIC).candidate
         val value = if (member is PropertyVar) member.get() else member
         return value?.takeIf { clazz.isInstance(it) }?.let { clazz.cast(it) }
     }
-    override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, accessModifier: Member.AccessModifier): Pair<Function, Boolean> {
-        val member = top.mcfpp.model.function.ParameterMatcher.select(
-            templateType.scope.getFunctionCandidates(key, Function.currFunction).filterNot { it.isEntityMember }, key, readOnlyArgs, normalArgs, type
-        ) ?: if (key == "summon" && templateType.isEntityTemplate)
-            // Old source remains valid while the public default is summon(nbt).
-            top.mcfpp.core.lang.entity.EntityTemplates.summonFunction(templateType, normalArgs)
-        else UnknownFunction(key)
-        return member to (member is UnknownFunction || accessModifier >= member.accessModifier)
+    override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, accessModifier: Member.AccessModifier): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.selectMember(
+            templateType.scope.getFunctionCandidates(key, Function.currFunction).filterNot { it.isEntityMember } +
+                (type as? top.mcfpp.type.MCFPPDataTemplateType)?.compoundNbtMembers(key).orEmpty(),
+            key, readOnlyArgs, normalArgs, type, accessModifier
+        )
     }
     override fun replaceMemberVar(v: Var<*>) {
-        val member = getMemberVar(v.identifier, Member.AccessModifier.PUBLIC).first
+        val member = getMemberVar(v.identifier, Member.AccessModifier.PUBLIC).candidate
         if (member is PropertyVar) member.set(v)
     }
     override fun toCommandPart(): Command {

@@ -1,6 +1,7 @@
 package top.mcfpp.test
 
 import top.mcfpp.command.CommandTag
+import top.mcfpp.command.Command
 import top.mcfpp.optimization.CommandCostModel
 import top.mcfpp.optimization.mir.*
 import kotlin.test.Test
@@ -9,10 +10,44 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MirCodecAndNbtPathTest {
     private fun path(text: String) = assertNotNull(NbtPathParser.parse(text), text)
+
+    @Test
+    fun structuredCommandsRetainTheirInstructionUntilEdited() {
+        val operation = MirInstruction.ScoreGet(MirLocation.Score("#a", "points"))
+        val command = Command(operation)
+        val lowering = LinkedMirProgram.Lowering()
+        assertSame(operation, lowering.lower(command).op)
+        command.sources = listOf("read points")
+        command.tagged(CommandTag.MACRO_ARGUMENT_CAPTURE)
+        val original = lowering.lower(command)
+        assertSame(operation, original.op)
+        assertEquals(command.sources, original.sources)
+        assertEquals(setOf(CommandTag.MACRO_ARGUMENT_CAPTURE), original.tags)
+        val restore = command.checkpointCommandState()
+        command.prepend("execute if score #a points matches 1 run")
+        assertIs<MirInstruction.Execute>(lowering.lower(command).op)
+        restore()
+        assertSame(original, lowering.lower(command))
+        assertEquals("scoreboard players get #a points", command.analyze())
+    }
+
+    @Test
+    fun prependingPartsPreservesOrderAndReplacementPoints() {
+        val command = Command("say").build("original", "body")
+        val prefix = Command("execute").build("@s", "executor")
+        command.prepend(prefix)
+        assertEquals("execute @s say original", command.toString())
+        assertEquals(2, command.replace("executor" to "@a", "body" to "changed"))
+        assertEquals("execute @a say changed", command.toString())
+        command.removeLast()
+        assertEquals(0, command.replace("body" to "missing"))
+        assertEquals("@s", prefix.get("executor"))
+    }
 
     @Test
     fun parsesAndQuotesFieldNames() {

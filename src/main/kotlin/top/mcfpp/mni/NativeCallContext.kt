@@ -7,6 +7,7 @@ import top.mcfpp.analysis.ValueRef
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.core.lang.bool.ScoreBool
+import top.mcfpp.core.lang.entity.EntityPropertyView
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
@@ -23,7 +24,8 @@ class NativeCallContext internal constructor(
     receiver: Var<*>?,
     arguments: List<Var<*>>,
     val declaredReturnType: MCFPPType = MCFPPPrivateType.Void,
-    contextArguments: Map<String, Var<*>> = emptyMap()
+    contextArguments: Map<String, Var<*>> = emptyMap(),
+    internal val discardResult: Boolean = false,
 ) {
     private val receiverAdapter = receiver?.let(::normalize)
     private val argumentAdapters = arguments.map(::normalize)
@@ -34,8 +36,15 @@ class NativeCallContext internal constructor(
     internal fun withContextArguments(action: (Map<String, Var<*>>) -> Unit) {
         function.runInFunction { action(contextAdapters) }
     }
-    private val binding = receiverAdapter?.let(StorageAccess::ensure)
+    private val binding = receiverAdapter?.let { StorageAccess.ensure((it as? EntityPropertyView)?.target ?: it) }
     private var publishedResult: Var<*>? = null
+    internal var omittedResult: Boolean = false
+        private set
+
+    internal fun omitResult() {
+        check(discardResult)
+        omittedResult = true
+    }
 
     /** Bound argument values in JVM call order. */
     val arguments: List<ValueRef> = argumentAdapters.map(::reference)
@@ -46,7 +55,7 @@ class NativeCallContext internal constructor(
 
     /** Instance receiving the call, or null for a global or static call. */
     val receiver: ValueRef?
-        get() = receiverAdapter?.let(::reference)
+        get() = receiverAdapter?.let { reference((it as? EntityPropertyView)?.target ?: it) }
 
     /** Storage location of the instance receiving the call, when an instance exists. */
     val receiverPlace: Place?
@@ -58,6 +67,12 @@ class NativeCallContext internal constructor(
 
     /** Returns the compile-time value at zero-based [index], or null when the argument value requires runtime evaluation. */
     fun argumentSnapshot(index: Int): CompilerValue? = StorageAccess.snapshot(argumentAdapters[index])
+
+    /** Bound read-only and normal arguments, in declaration order. Normal arguments own their captured values. */
+    fun argument(index: Int): Var<*> = argumentAdapters[index]
+
+    /** The bound receiver of a member native function. */
+    fun receiverValue(): Var<*> = requireNotNull(receiverAdapter) { "Native call has no receiver" }
 
     private fun reference(value: Var<*>): ValueRef = StorageAccess.ensure(value).let {
         it.view ?: ValueRef.Read(value.type.typeId, it.place)
@@ -71,7 +86,7 @@ class NativeCallContext internal constructor(
         return adapter
     }
 
-    /** The legacy domain implementation uses adapters only inside the explicit caller context. */
+    /** Compiler providers use adapters inside the explicit caller context. */
     internal fun withAdapters(action: (Var<*>, List<Var<*>>) -> Unit) {
         function.runInFunction {
             val receiver = receiverAdapter
@@ -87,7 +102,8 @@ class NativeCallContext internal constructor(
         function.runInFunction { action(argumentAdapters) }
     }
 
-    internal fun publishResult(value: Var<*>) {
+    /** Publish the MCFPP result of this native call. */
+    fun publishResult(value: Var<*>) {
         top.mcfpp.core.lang.context.ContextBorrowing.escapeDiagnostic(value, "a native function return")?.let {
             LogProcessor.error(it)
             return
@@ -102,6 +118,22 @@ class NativeCallContext internal constructor(
         val reference = reference(adapter)
         result = StorageAccess.snapshot(adapter)?.let { ValueRef.Constant(adapter.type.typeId, it) } ?: reference
         publishedResult = adapter
+    }
+
+    /** An accessor can expose a borrowed reference within the receiver's existing scope. */
+    internal fun publishReferenceProperty(value: top.mcfpp.core.lang.ref.ReferenceVar) {
+        top.mcfpp.core.lang.ref.ReferenceValues.provenance(value)
+            .forEach(top.mcfpp.core.lang.context.ContextBorrowing::requireUsable)
+        require(value.type == declaredReturnType)
+        result = reference(value)
+        publishedResult = value
+    }
+
+    /** Views stay attached to the entity selected by the property chain. */
+    internal fun publishPropertyView(value: EntityPropertyView) {
+        require(value.type == declaredReturnType)
+        result = reference(value.target)
+        publishedResult = value
     }
 
     internal fun resultAdapter(): Var<*>? = publishedResult

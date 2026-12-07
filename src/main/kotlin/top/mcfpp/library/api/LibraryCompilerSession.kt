@@ -21,6 +21,8 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.zip.ZipFile
 
+private val versionedClassDirectory = Regex("^META-INF/versions/[0-9]+/")
+
 /**
  * Holds the compiler for one project compilation requested through [LibraryCompilerApi].
  * Create a session with [openSession], then execute it with [compileSession].
@@ -41,28 +43,40 @@ class LibraryCompilerSession private constructor(
     private var closed = false
     private var started = false
     private var pluginLoader: URLClassLoader? = null
-    private var savedSettings: CompilerHostSettings? = null
     private var documentationOptions: top.mcfpp.doc.DocumentationOptions? = null
+    private var annotationCatalogOnly = false
 
     @Synchronized
-    private fun execute(): Map<String, Any> {
+    internal fun document(options: top.mcfpp.doc.DocumentationOptions): CompilerResult {
+        check(!used && !closed) { "A compiler session can execute only once" }
+        documentationOptions = options
+        return execute()
+    }
+
+    @Synchronized
+    internal fun execute(): CompilerResult {
         check(!closed && !used) { "A compiler session can compile only once" }
         used = true
         started = true
-        return try {
-            executeOnce(requireNotNull(request))
-        } finally {
-            close()
+        val state = top.mcfpp.compiler.CompilerState()
+        state.diagnostics.logger = LogProcessor.logger
+        Project.stageProcessor.forEachIndexed { index, callbacks -> state.project.stageProcessor[index].addAll(callbacks) }
+        return top.mcfpp.compiler.CompilationSession.withState(state) {
+            try {
+                executeOnce(requireNotNull(request))
+            } finally {
+                close()
+            }
         }
     }
 
-    private fun executeOnce(input: CompilerRequest): Map<String, Any> {
-        savedSettings = CompilerHostSettings()
+    private fun executeOnce(input: CompilerRequest): CompilerResult {
         val capture = LogProcessor.beginDiagnosticCapture()
         try {
-        val failures = arrayListOf<Map<String, Any>>()
-        val outputs = arrayListOf<Map<String, Any>>()
+        val failures = arrayListOf<CompilerDiagnostic>()
+        val outputs = arrayListOf<CompilerOutput>()
         var documentation: top.mcfpp.doc.DocumentationModel? = null
+        var editorAnnotations: List<top.mcfpp.doc.EditorAnnotations.Entry>? = null
         var loadedLibraries = 0
         var loadedModules = 0
         try {
@@ -83,22 +97,20 @@ class LibraryCompilerSession private constructor(
                 Project.init()
                 Project.errorCount += startupErrors
                 Project.warningCount += startupWarnings
-                val bindings = plugins(input)
-                Project.classLoader = pluginLoader ?: input.hostClassLoader
-                Project.libraryNativeBindings = bindings.native
-                Project.librarySourceProviders = bindings.owners
+                bindProjectPlugins(input)
                 if (Project.errorCount == 0 && Project.checkConfig()) {
                     Project.readProject(input.libraries)
                     loadedLibraries = Project.loadedLibraryCount
                     loadedModules = Project.modules.size
                     val docOptions = documentationOptions
-                    if (docOptions == null) CompilationPipeline.compileSources()
+                    if (annotationCatalogOnly) editorAnnotations = top.mcfpp.doc.EditorAnnotations.projectEntries()
+                    else if (docOptions == null) CompilationPipeline.compileSources()
                     else {
                         CompilationPipeline.prepareDeclarations()
                         if (Project.errorCount == 0) Project.completeTemplateDeclarations()
                         if (Project.errorCount == 0) documentation = top.mcfpp.doc.DocumentationExport.captureCurrentProject(docOptions)
                     }
-                    if (Project.errorCount == 0 && docOptions == null) {
+                    if (Project.errorCount == 0 && docOptions == null && !annotationCatalogOnly) {
                         val target = requireNotNull(config.targetPath).toAbsolutePath().normalize()
                         if (!config.noMcLib) {
                             Project.genIndex()
@@ -106,7 +118,7 @@ class LibraryCompilerSession private constructor(
                                 require(Files.isRegularFile(target.resolve("bin.mclib")) && Files.isRegularFile(target.resolve("module.json"))) {
                                     "Library export did not produce bin.mclib and module.json at $target"
                                 }
-                                outputs += output("compiler.mcfpp.library", target)
+                                outputs += CompilerOutput("compiler.mcfpp.library", target)
                             }
                         }
                         Project.ctx.clear()
@@ -114,11 +126,11 @@ class LibraryCompilerSession private constructor(
                             Project.compileStage = Project.CompileStage.GEN_DATAPACK
                             DatapackCreator.createDatapack(target.toString())
                             Project.stageProcessor[Project.CompileStage.GEN_DATAPACK.ordinal].forEach { it() }
-                            if (Project.errorCount == 0) outputs += output("minecraft.datapack", target.resolve(config.name))
+                            if (Project.errorCount == 0) outputs += CompilerOutput("minecraft.datapack", target.resolve(config.name))
                         }
                         if (Project.errorCount == 0) {
-                            input.resourcePacks.forEach { outputs += output("minecraft.resourcepack", it.path) }
-                            input.datapacks.forEach { outputs += output("minecraft.datapack", it.path) }
+                            input.resourcePacks.forEach { outputs += CompilerOutput("minecraft.resourcepack", it.path) }
+                            input.datapacks.forEach { outputs += CompilerOutput("minecraft.datapack", it.path) }
                         }
                         if (CompileSettings.printAll) GlobalScope.printAll()
                     }
@@ -132,19 +144,12 @@ class LibraryCompilerSession private constructor(
             failures += diagnostic(failure)
         }
         val publication = capture.seal()
-        val diagnostics = publication.diagnostics.filter { it.level != LogLevel.DEBUG }.map { event ->
-            val result = linkedMapOf<String, Any>("code" to "MCFPP_COMPILER", "severity" to when (event.level) {
-                LogLevel.ERROR -> "error"
-                LogLevel.WARN -> "warning"
-                else -> "info"
-            }, "message" to event.message)
-            event.source?.file?.let { result["entry"] = it }
-            Collections.unmodifiableMap(result)
-        }.toMutableList()
+        val diagnostics = publication.diagnostics.filter { it.level != LogLevel.DEBUG }
+            .mapTo(arrayListOf(), CompilerDiagnostic::captured)
         diagnostics += failures
         var errors = Project.errorCount
         try {
-            publication.publishLogs()
+            if (!annotationCatalogOnly) publication.publishLogs()
         } finally {
             try {
                 close()
@@ -153,31 +158,35 @@ class LibraryCompilerSession private constructor(
                 diagnostics += diagnostic(failure)
             }
         }
-        if (errors > 0 && diagnostics.none { it["severity"] == "error" }) {
-            diagnostics += Collections.unmodifiableMap(mapOf("code" to "MCFPP_COMPILER", "severity" to "error", "message" to "Compilation failed with $errors compiler error(s)"))
+        if (errors > 0 && diagnostics.none { it.isError }) {
+            diagnostics += CompilerDiagnostic("MCFPP_COMPILER", DiagnosticSeverity.ERROR, "Compilation failed with $errors compiler error(s)")
         }
-        return Collections.unmodifiableMap(mapOf(
-            "success" to (errors == 0 && diagnostics.none { it["severity"] == "error" }),
-            "loadedLibraries" to loadedLibraries, "loadedModules" to loadedModules,
-            "compilerErrors" to errors,
-            "diagnostics" to Collections.unmodifiableList(diagnostics),
-            "outputs" to Collections.unmodifiableList(outputs),
-        ) + (documentation?.let { mapOf("documentation" to it) } ?: emptyMap()))
+        return CompilerResult(errors, loadedLibraries, loadedModules, diagnostics.toList(), outputs.toList(), documentation, editorAnnotations)
         } finally {
             capture.close()
         }
+    }
+
+    private fun bindProjectPlugins(input: CompilerRequest) {
+        val bindings = plugins(input)
+        Project.classLoader = pluginLoader ?: input.hostClassLoader
+        Project.libraryNativeBindings = bindings.native
+        Project.librarySourceProviders = bindings.owners
+    }
+
+    internal fun prepareKernelLibraries() {
+        val input = requireNotNull(request)
+        bindProjectPlugins(input)
+        Project.prepareLibraryKernel(input.libraries)
     }
 
     private fun plugins(input: CompilerRequest): PluginBindings {
         (input.plugins + input.resourcePacks + input.datapacks).forEach(::verifyArtifact)
         val owners = linkedMapOf<String, PackageKey>()
         input.plugins.forEach { artifact -> ZipFile(artifact.path.toFile()).use { zip ->
-            require(zip.entries().asSequence().none { entry ->
-                val name = entry.name.removePrefix("/")
-                (name.startsWith("top/mcfpp/") || Regex("META-INF/versions/[0-9]+/top/mcfpp/.*").matches(name)) && name.endsWith(".class")
-            }) { "Plugin bundles compiler/API classes: ${artifact.path}" }
             zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".class") }.forEach classEntry@ { entry ->
-                val logical = entry.name.replace(Regex("^META-INF/versions/[0-9]+/"), "")
+                val logical = entry.name.removePrefix("/").replaceFirst(versionedClassDirectory, "")
+                require(!logical.startsWith("top/mcfpp/")) { "Plugin bundles compiler/API classes: ${artifact.path}" }
                 if (logical == "module-info.class") return@classEntry
                 val name = logical.removeSuffix(".class").replace('/', '.')
                 val previous = owners.put(name, artifact.identity)
@@ -230,35 +239,23 @@ class LibraryCompilerSession private constructor(
         try {
             if (started) runCatching { Project.closeCompilation() }.exceptionOrNull()?.let(failures::add)
             pluginLoader?.let { runCatching { it.close() }.exceptionOrNull()?.let(failures::add) }
-            savedSettings?.restore()
         } finally {
-            pluginLoader = null; savedSettings = null; request = null; options = null
-            release(this)
+            pluginLoader = null; request = null; options = null
         }
         if (failures.isNotEmpty()) throw IllegalStateException("Unable to close compiler session", failures.first()).also {
             failures.drop(1).forEach(it::addSuppressed)
         }
     }
 
-    private fun diagnostic(failure: Throwable): Map<String, Any> {
+    private fun diagnostic(failure: Throwable): CompilerDiagnostic {
         val chain = generateSequence(failure) { it.cause }.toList()
         val format = chain.filterIsInstance<LibraryFormatException>().firstOrNull()
         val imported = chain.filterIsInstance<LibraryImportException>().firstOrNull()
         val source = chain.filterIsInstance<LibBinReader.SourceException>().firstOrNull()?.payload
-        val result = linkedMapOf<String, Any>("code" to (format?.code ?: imported?.code ?: "MCFPP_COMPILATION_FAILED"),
-            "severity" to "error", "message" to (failure.message ?: failure.javaClass.name))
-        source?.identity?.let {
-            result["coordinate"] = it.library.coordinate; result["version"] = it.library.version; result["classifier"] = it.classifier
-        }
-        if (format != null) {
-            result["entry"] = "bin.mclib"; result["byteOffset"] = format.byteOffset
-            format.sectionId?.let { result["section"] = it }
-            format.recordIndex?.let { result["record"] = it }
-        }
-        return Collections.unmodifiableMap(result)
+        return CompilerDiagnostic(format?.code ?: imported?.code ?: "MCFPP_COMPILATION_FAILED", DiagnosticSeverity.ERROR,
+            failure.message ?: failure.javaClass.name, if (format != null) "bin.mclib" else null,
+            source?.identity, format?.byteOffset, format?.sectionId, format?.recordIndex)
     }
-
-    private fun output(kind: String, path: Path): Map<String, Any> = Collections.unmodifiableMap(mapOf("kind" to kind, "path" to path))
 
     private data class Artifact(val identity: PackageKey, val classifier: String, val path: Path, val sha256: ByteArray)
     private data class PluginBindings(val native: ManagedNativeBindings, val owners: Map<String, PackageKey>)
@@ -266,43 +263,36 @@ class LibraryCompilerSession private constructor(
         val resourcePacks: List<Artifact>, val datapacks: List<Artifact>, val hostClassLoader: ClassLoader)
 
     companion object {
-        private var active: AutoCloseable? = null
-
-        /** Copies and validates [request], then reserves the compiler for one compilation. */
+        /** Copies and validates [request] for one compilation. */
         @JvmStatic
         fun openSession(request: Map<String, Any>): AutoCloseable = openWithOptions(request, null)
 
+        /** The prepared compiler closes these plugin inputs with its library baseline. */
+        internal fun kernelInputs(request: Map<String, Any>): LibraryCompilerSession =
+            LibraryCompilerSession(parse(snapshotMap(request, "request")), null)
+
         /** Opens a session with CLI [options] applied to the configuration in [request]. */
-        @Synchronized
-        fun openWithOptions(request: Map<String, Any>, options: CompilerOptions?): AutoCloseable {
-            check(active == null) { "The MCFPP compiler is busy with another session" }
-            return LibraryCompilerSession(parse(snapshotMap(request, "request")), options).also(::reserve)
-        }
+        fun openWithOptions(request: Map<String, Any>, options: CompilerOptions?): LibraryCompilerSession =
+            LibraryCompilerSession(parse(snapshotMap(request, "request")), options)
 
         /** Compiles an unused session from [openSession] and closes it. Returns the result map described by [LibraryCompilerApi.compile]. */
         @JvmStatic
         fun compileSession(session: AutoCloseable): Map<String, Any> {
             require(session is LibraryCompilerSession) { "Session was not created by LibraryCompilerApi.openSession" }
-            return session.execute()
+            return session.execute().toMap()
         }
 
         /** Collects a detached documentation snapshot after declaration preparation, then closes the session. */
         @JvmStatic
         fun documentSession(session: AutoCloseable, options: top.mcfpp.doc.DocumentationOptions): Map<String, Any> {
             require(session is LibraryCompilerSession) { "Session was not created by LibraryCompilerApi.openSession" }
-            check(!session.used && !session.closed) { "A compiler session can execute only once" }
-            session.documentationOptions = options
-            return session.execute()
+            return session.document(options).toMap()
         }
 
-        @Synchronized
-        internal fun release(session: AutoCloseable) { if (active === session) active = null }
-
-        /** Project is process-global. A prepared kernel owns the same lease as a one-shot host. */
-        @Synchronized
-        internal fun reserve(session: AutoCloseable) {
-            check(active == null) { "The MCFPP compiler is busy with another session" }
-            active = session
+        internal fun annotationCatalog(session: AutoCloseable): List<*>? {
+            require(session is LibraryCompilerSession && !session.used && !session.closed)
+            session.annotationCatalogOnly = true
+            return session.execute().annotations
         }
 
         private fun parse(input: Map<String, Any>): CompilerRequest {

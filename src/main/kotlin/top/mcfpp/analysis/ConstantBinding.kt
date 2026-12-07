@@ -5,12 +5,33 @@ import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPLiteralType
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPNBTType
+import top.mcfpp.type.MCFPPEnumType
+import top.mcfpp.type.TypeCompositions
 import top.mcfpp.util.LogProcessor
 
 /** Language-level constant rules are independent of optional backend folding. */
 internal object ConstantBinding {
     fun semanticSnapshot(value: Var<*>): CompilerValue? {
         return StorageAccess.snapshot(value)
+    }
+
+    fun literalSnapshot(value: Var<*>): CompilerValue? =
+        if (hasLiteralIdentity(value)) StorageAccess.snapshot(value) else null
+
+    fun hasLiteralIdentity(value: Var<*>): Boolean {
+        val binding = value.storageBinding
+        val declaration = value.symbol ?: binding?.data?.declarations?.get(binding.place)
+            ?: binding?.data?.declarations?.get(binding.data.root)
+        return value.isConst || declaration?.let { !it.mutable && !it.foldedRuntimeValue } == true
+    }
+
+    fun preserveLiteralIdentity(result: Var<*>, source: Var<*>): Var<*> {
+        if (result === source || hasLiteralIdentity(source)) return result
+        val declaration = result.symbol?.takeIf { it.isLiteral && !it.foldedRuntimeValue } ?: return result
+        val folded = declaration.copy(foldedRuntimeValue = true)
+        result.symbol = folded
+        result.storageBinding?.let { it.data.declarations[it.place] = folded }
+        return result
     }
     fun requireValue(name: String, value: CompilerValue?): Boolean {
         if (value != null) return true
@@ -41,12 +62,11 @@ internal object ConstantBinding {
     }
 
     fun literalType(type: MCFPPType, value: CompilerValue): MCFPPLiteralType? {
-        val primitive = (type as? MCFPPLiteralType)?.primitive ?: type
+        if (type is MCFPPLiteralType) return type.takeIf { it.matches(value) }
+        val primitive = type
         if (primitive !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float, MCFPPBaseType.Bool, MCFPPBaseType.String,
-                MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long, MCFPPNBTType.Double)) return null
-        var payload = value
-        while (payload is CompilerValue.Typed) payload = payload.payload
-        return MCFPPLiteralType(primitive, payload)
+                MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long, MCFPPNBTType.Double) && primitive !is MCFPPEnumType) return null
+        return TypeCompositions.literalOrNull(primitive, value)
     }
 
     fun protected(declaration: Symbol, place: Place, facts: FlowFacts): Boolean =

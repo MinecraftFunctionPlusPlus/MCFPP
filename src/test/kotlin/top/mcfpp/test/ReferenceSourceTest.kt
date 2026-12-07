@@ -4,8 +4,11 @@ import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.LibraryPublicationConfig
+import top.mcfpp.analysis.Instruction
+import top.mcfpp.analysis.ScoreUpdate
 import top.mcfpp.command.Commands
 import top.mcfpp.io.DatapackCreator
+import top.mcfpp.io.FunctionInventory
 import top.mcfpp.io.LibBinWriter
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
@@ -13,6 +16,7 @@ import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.nbt.tags.primitive.ShortTag
+import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.test.util.*
 import top.mcfpp.util.LogProcessor
 import java.nio.file.Files
@@ -22,6 +26,160 @@ import kotlin.test.Test
 
 /** Actual standard-library declarations -> source compiler -> exported Minecraft commands. */
 class ReferenceSourceTest {
+    @Test fun runtimeStorageRecordSupportsTypedAndRawViews() = fixture("""
+        data OldLayout { var value: int }
+        data NewLayout { var value: string }
+        func select(id: string): Storage { return Storage(id); }
+        func main() {
+            var target = select("test:runtime_storage")
+            var old = target.dat<OldLayout>()
+            old.value.set(7)
+            var raw = target.dat<nbt>()
+            raw.view<NewLayout>().value.set("updated")
+        }
+    """.trimIndent()) { main, functions ->
+        assertNotNull(main.typedIR)
+        assertEquals(StringTag("updated"), execute(main, functions).readStorage("test:runtime_storage", "value"))
+    }
+
+    @Test fun datSharesStorageAndBlockAddressesAcrossContextChanges() = fixture("""
+        data Counter { var count: int }
+        context(frame: PosContext)
+        func ground(): void { frame.block.dat<Counter>().count.set(21); }
+        func main() {
+            var storage = Storage("test:dat")
+            var view: NBTView<Counter> = storage.dat()
+            view.count.set(7)
+            var absolute: BlockRef = blockAt("minecraft:overworld", -0.2 64 0)
+            absolute.dat<Counter>().count.copyFrom(view.count)
+            withPosCtx(-0.2 64 0) { outer ->
+                const selected = outer.pos.offset(0.3, 0, 0).block.dat<Counter>().count
+                ground()
+                withPosCtx(80 64 0) { inner ->
+                    selected.set(9)
+                    outer.block.dat<Counter>().count.tryRead { seen ->
+                        storage.dat().path<int>("observed").set(seen)
+                        /execute if block ~ ~ ~ minecraft:chest run say callback-position
+                    }
+                }
+            }
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        assertEquals(IntTag(21), machine.readBlock("minecraft:overworld", -1, 64, 0, "count"))
+        assertEquals(IntTag(9), machine.readBlock("minecraft:overworld", 0, 64, 0, "count"))
+        assertEquals(IntTag(21), machine.readStorage("test:dat", "observed"))
+        assertEquals(80.0, machine.blockTests.single().position.x)
+        assertTrue(machine.entities.none { "mcfpp_context_anchor" in it.tags })
+    }
+
+    @Test fun mergedBlockAddressesCopyAcrossDimensionsAtBothOptimizationLevels() {
+        val source = """
+            data Counter { var count: int }
+            func relay(location: BlockRef): BlockRef { return location; }
+            func main() {
+                var absolute = relay(blockAt("minecraft:overworld", 0, 64, 0))
+                var counter: NBTView<Counter> = absolute.dat()
+                counter.count.set(3)
+                withPosCtx(0 64 0) { outer ->
+                    var atZero = outer.block.dat<Counter>().count
+                    var atOne = outer.pos.offset(1, 0, 0).block.dat<Counter>().count
+                    atOne.set(7)
+                    var selected = atZero
+                    external chooseSecond = true
+                    if (chooseSecond) { selected = atOne; }
+                    const nether: Dimension = { id: "minecraft:the_nether" }
+                    withDimensionCtx(nether) { inner ->
+                        var destination = inner.block.dat<Counter>().count
+                        destination.copyFrom(selected)
+                        selected.tryRead { value ->
+                            /execute if block ~ ~ ~ minecraft:chest run say result
+                        }
+                        destination.copyFrom(outer.block.dat().path<int>("missing"))
+                    }
+                }
+            }
+        """.trimIndent()
+        for (level in listOf(0, 2)) fixture(source, optimizationLevel = level) { main, functions ->
+            val machine = execute(main, functions)
+            assertEquals(IntTag(3), machine.readBlock("minecraft:overworld", 0, 64, 0, "count"))
+            assertEquals(IntTag(7), machine.readBlock("minecraft:overworld", 1, 64, 0, "count"))
+            assertEquals(IntTag(7), machine.readBlock("minecraft:the_nether", 0, 64, 0, "count"))
+            assertEquals("minecraft:the_nether", machine.blockTests.single().dimension)
+            assertTrue(machine.entities.none { "mcfpp_context_anchor" in it.tags })
+        }
+    }
+
+    @Test fun nestedContextKeepsTheAncestorAddressPayloadAndCapability() = fixture("""
+        func main() {
+            /data modify storage test:projection fragment set value "Air"
+            nbtStorageRef<string>("test:projection", "fragment").tryRead { value ->
+                entityByName("Alice").withEntityCtx { outer ->
+                    var root = outer.executor.dat()
+                    var path = value
+                    var address = root.path<short>(path)
+                    var alias = address
+                    path = "Fire"
+                    entityByName("Bob").withEntityCtx { inner ->
+                        alias.set(17s)
+                        inner.executor.dat().Air = 8s
+                    }
+                }
+            }
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        assertEquals(ShortTag(17), machine.readEntity("Alice", "Air"))
+        assertEquals(ShortTag(8), machine.readEntity("Bob", "Air"))
+    }
+
+    @Test fun storedViewsAndRuntimeProjectionsKeepTheirCapturedAddress() = fixture("""
+        data ProjectionData {
+            var values: list<int>
+            var `a.b`: int
+            var `set`: int
+        }
+
+        func project(view: NBTView<ProjectionData>, index: int): NBTRef<int> {
+            return view.values[index]
+        }
+
+        func main() {
+            /data modify storage test:projection state set value {values:[1,2,3],"a.b":4,entries:[{id:1,value:0},{id:2,value:0}]}
+            /data modify storage test:projection other set value {values:[8,9,10],"a.b":11}
+            /data modify storage test:projection fragment set value "values[2]"
+            var address = nbtStorageRef<ProjectionData>("test:projection", "state")
+            var view = address.view<ProjectionData>()
+            var index = 1
+            var saved = project(view, index)
+            index = 0
+            address = nbtStorageRef<ProjectionData>("test:projection", "other")
+            view.`a.b` = 12
+            var block = nbtBlockRef<ProjectionData>("minecraft:overworld", 0, 64, 0, "nested")
+            block.`set`.set(13)
+            block.view<ProjectionData>().`set`.tryRead { value ->
+                nbtStorageRef<int>("test:projection", "blockResult").set(value)
+            }
+            saved.set(20)
+            view.path<int>("entries[{id:2}].value").set(40)
+            nbtStorageRef<string>("test:projection", "fragment").tryRead { value ->
+                var fragment = value
+                var selected = view.path<int>(fragment)
+                fragment = "values[0]"
+                selected.set(30)
+            }
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        val state = assertIs<CompoundTag>(machine.readStorage("test:projection", "state"))
+        assertEquals(IntTag(13), machine.readStorage("test:projection", "blockResult"))
+        assertEquals(IntTag(12), state["a.b"])
+        assertEquals(listOf(IntTag(1), IntTag(20), IntTag(30)), assertIs<ListTag>(state["values"]).toList())
+        assertEquals(top.mcfpp.nbt.tags.Tag.toNBT("[{id:1,value:0},{id:2,value:40}]"), state["entries"])
+        val other = assertIs<CompoundTag>(machine.readStorage("test:projection", "other"))
+        assertEquals(IntTag(11), other["a.b"])
+    }
+
     @Test fun enumReferencesDecodeNativeTagsAndWriteDeclaredRepresentations() = fixture("""
         enum Wire { named, one=1b, pair={v:[2b,3b]}, large=9007199254740993L }
         func readWire(){
@@ -112,8 +270,8 @@ class ReferenceSourceTest {
                 }
             }
             var target = entityByName("Alice")
-            var air: NBTRef<short> = target.dat.air
-            target.dat.air = 4s
+            var air: NBTRef<short> = target.dat().Air
+            target.dat().Air = 4s
             air.tryRead { value ->
                 nbtStorageRef<short>("test:data", "observedAir").set(value)
                 /say address-assignment
@@ -153,10 +311,10 @@ class ReferenceSourceTest {
             var score: ScoreRef = target.score[nextObjective()]
             score.set(13)
             var index = nextIndex()
-            var first: NBTRef<short> = target.dat.passengers[index].air
+            var first: NBTRef<short> = target.dat().Passengers[index].Air
             index = 1
             first.set(8s)
-            target.dat.fields["a.b\"c\\d"].set(9)
+            target.dat().Fields["a.b\"c\\d"].set(9)
             target.withEntityCtx { origin ->
                 const saved: ScoreRef = origin.executor.score["points"]
                 entityByName("Bob").withEntityCtx { nested ->
@@ -220,9 +378,17 @@ class ReferenceSourceTest {
     """.trimIndent()) { main, functions ->
         val commands = functions.values.flatten()
         val fixedRead = functions.values.single { body -> body.any { it.endsWith("run scoreboard players get #fixed hp") } }
-        assertTrue(fixedRead.none { "\"environment\"" in it || ".environment.capture_" in it })
-        assertTrue(fixedRead.any { "store result score" in it && it.endsWith("run scoreboard players get #fixed hp") })
-        assertTrue(fixedRead.none { "run data remove storage" in it })
+        val readIndex = fixedRead.indexOfFirst { it.endsWith("run scoreboard players get #fixed hp") }
+        val guard = fixedRead[readIndex + 1]
+        assertTrue(" run function " in guard, guard)
+        val entry = functions.getValue(guard.substringAfter(" run function "))
+        val callback = entry.flatMap { command ->
+            if (command.startsWith("function ")) functions.getValue(command.substringAfter("function ")) else emptyList()
+        }
+        val fixedRegion = fixedRead.subList(readIndex, readIndex + 2) + entry + callback
+        assertTrue(fixedRegion.none { "\"environment\"" in it || ".environment.capture_" in it })
+        assertTrue("store result score" in fixedRead[readIndex])
+        assertTrue(fixedRegion.none { "run data remove storage" in it })
         assertTrue(commands.any { "store result storage" in it && it.endsWith("run scoreboard players get #observed hp") })
         assertTrue(commands.any { it.startsWith("scoreboard players operation #fixed hp = ") })
         assertTrue(commands.any { "scoreboard players get \$(" in it && it.endsWith(" hp") })
@@ -237,6 +403,130 @@ class ReferenceSourceTest {
         assertEquals(41, machine.score("#copy", "hp"))
     }
 
+    @Test fun scoreOperationsBindNativeOverloadsAndUpdateWithoutReadingBack() = fixture("""
+        func reassignReceiver(): int {
+            receiver = scoreRef("#after", "hp")
+            return 3;
+        }
+
+        func main() {
+            const points = scoreRef("#points", "hp")
+            const other = scoreRef("#other", "other")
+            const copy = scoreRef("#copy", "hp")
+            points.set(8)
+            other.set(3)
+            points.increase()
+            points.decrease()
+            points.increase(2)
+            points.decrease(-3)
+            points.decrease(4)
+            points.add(5)
+            points.subtract(2)
+            points.multiply(3)
+            points.divide(4)
+            points.modulo(4)
+            points.min(2)
+            points.max(4)
+            points.add(other)
+            points.subtract(other)
+            points.multiply(other)
+            points.divide(other)
+            points.modulo(other)
+            points.min(other)
+            points.max(other)
+            copy.set(points)
+            other.set(13)
+            points.swap(other)
+            points.divide(0)
+            const first = scoreRef("#first", "hp")
+            const second = scoreRef("#second", "hp")
+            first.set(19)
+            second.set(4)
+            var addresses: list<ScoreRef> = [first, second]
+            external index = 0
+            var chosen = addresses[index]
+            chosen.swap(addresses[1])
+            chosen.increase()
+            /scoreboard players set #before hp 0
+            /scoreboard players set #after hp 0
+            receiver = scoreRef("#before", "hp")
+            receiver.add(reassignReceiver())
+        }
+    """.trimIndent(), globals = """var receiver: ScoreRef = scoreRef("#before", "hp")""") { main, functions ->
+        val machine = execute(main, functions)
+        assertEquals(13, machine.score("#points", "hp"))
+        assertEquals(3, machine.score("#other", "other"))
+        assertEquals(3, machine.score("#copy", "hp"))
+        assertEquals(5, machine.score("#first", "hp"))
+        assertEquals(19, machine.score("#second", "hp"))
+        assertEquals(3, machine.score("#before", "hp"))
+        assertEquals(0, machine.score("#after", "hp"))
+        val commands = machine.executed
+        assertTrue("scoreboard players add #points hp 1" in commands)
+        assertTrue("scoreboard players remove #points hp 1" in commands)
+        assertTrue("scoreboard players add #points hp 3" in commands)
+        assertTrue("scoreboard players remove #points hp 4" in commands)
+        for (operator in listOf("+=", "-=", "*=", "/=", "%=", "<", ">", "><")) {
+            assertTrue("scoreboard players operation #points hp $operator #other other" in commands, operator)
+        }
+        assertTrue("scoreboard players operation #copy hp = #points hp" in commands)
+        assertFalse(commands.any { "scoreboard players get" in it && listOf("#points", "#other", "#first", "#second").any(it::contains) })
+    }
+
+    @Test fun scoreOperatorsCompareValuesAndUpdateAddresses() = fixture("""
+        func changeUsed(): int {
+            scoreRef("#used", "hp").set(20)
+            return 2
+        }
+
+        func measure(used: ScoreRef, capacity: ScoreRef) {
+            if (used >= capacity) {
+                /say expand pool
+            }
+            scoreRef("#sum", "hp").set(used + changeUsed())
+            scoreRef("#mixed", "hp").set(2 * used - capacity)
+            used += capacity
+            used -= 2
+            used *= 3
+            used /= capacity
+            used %= 4
+        }
+
+        func main() {
+            const used = scoreRef("#used", "hp")
+            const capacity = scoreRef("#capacity", "hp")
+            const missing = scoreRef("#missing", "hp")
+            used.set(5)
+            capacity.set(3)
+            measure(used, capacity)
+            if (0 == missing && missing < capacity) {
+                /say missing is zero
+            }
+            missing.tryRead { value ->
+                /say unexpected score
+            }
+            used += 1
+            var alice = entityByName("Alice")
+            alice.score["points"] += 2
+            scoreRef("#alice", "hp").set(alice.score["points"] + 0)
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        assertEquals(7, machine.score("#sum", "hp"))
+        assertEquals(37, machine.score("#mixed", "hp"))
+        assertEquals(2, machine.score("#used", "hp"))
+        assertEquals(3, machine.score("#capacity", "hp"))
+        assertEquals(9, machine.score("#alice", "hp"))
+        assertTrue("say expand pool" in machine.executed)
+        assertTrue("say missing is zero" in machine.executed)
+        assertFalse("say unexpected score" in machine.executed)
+        assertTrue("scoreboard players add #used hp 1" in machine.executed)
+        val body = FunctionInventory.all().single { it.identifier.startsWith("measure-call-") }
+        val instructions = assertNotNull(body.typedIR).blocks.flatMap { it.instructions }
+        assertTrue(instructions.any { it is Instruction.ScoreValue })
+        assertTrue(instructions.any { it is ScoreUpdate })
+    }
+
     @Test fun sourceRejectsInvalidExplicitAddressOperandsAndSetTypes() = fixture("""
         func main() {
             var invalid = scoreRef("@a", "hp")
@@ -246,14 +536,15 @@ class ReferenceSourceTest {
         }
     """.trimIndent(), expectErrors = true) { _, _ -> }
 
-    private fun fixture(program: String, expectErrors: Boolean = false,
+    private fun fixture(program: String, expectErrors: Boolean = false, globals: String = "", optimizationLevel: Int = 2,
                         action: (Function, Map<String, List<String>>) -> Unit) {
         val previousConfig = Project.config
         val previousIgnore = CompileSettings.ignoreStdLib
         val previousDebug = CompileSettings.isDebug
         val temporary = Files.createTempDirectory("mcfpp-reference-source-")
         try {
-            Project.config = ProjectConfig().apply { includes = arrayListOf() }
+            Project.config = ProjectConfig(optimization = top.mcfpp.optimization.OptimizationConfig(level = optimizationLevel))
+                .apply { includes = arrayListOf() }
             CompileSettings.ignoreStdLib = true
             fun exportLibrary(name: String, source: String): Path {
                 val output = temporary.resolve(name)
@@ -268,7 +559,7 @@ class ReferenceSourceTest {
             val result = exportLibrary("result", "namespace mcfpp.minecraft.std\n" +
                 Files.readString(Path.of("src/main/mcfpp/minecraft/std/CommandResult.mcfpp")))
             Project.config.includes = arrayListOf(result.toString())
-            val resources = listOf("ResourceID", "Advancement", "EntityType", "LootTablePredicate")
+            val resources = listOf("ResourceID", "Advancement", "EntityType", "LootTablePredicate", "Storage", "Dimension")
                 .joinToString("\n") { Files.readString(Path.of("src/main/mcfpp/minecraft/resource/$it.mcfpp")) }
             val resource = exportLibrary("resource", "namespace mcfpp.minecraft.resource\nimport mcfpp.minecraft.std:*\n$resources")
             Project.config.includes = arrayListOf(result.toString(), resource.toString())
@@ -277,9 +568,9 @@ class ReferenceSourceTest {
                 import mcfpp.minecraft.std:*
                 import mcfpp.minecraft.resource:*
                 data EntityData {
-                    @Name("Air") var air: short
-                    @Name("Passengers") var passengers: list<EntityData>
-                    @Name("Fields") var fields: dict<int>
+                    var Air: short
+                    var Passengers: list<EntityData>
+                    var Fields: dict<int>
                 }
             """.trimIndent())
             Project.config.includes = arrayListOf(result.toString(), resource.toString(), schema.toString())
@@ -288,7 +579,7 @@ class ReferenceSourceTest {
             val (sourceImports, sourceDeclarations) = (factorySource.lines() + entitySource.lines())
                 .partition { it.trimStart().startsWith("import ") }
             val source = (listOf("import mcfpp.minecraft.entity:*", "import mcfpp.minecraft.resource:*") +
-                sourceImports + sourceDeclarations + program).joinToString("\n")
+                sourceImports + globals + sourceDeclarations + program).joinToString("\n")
             val diagnostics = LogProcessor.beginDiagnosticCapture().use { capture ->
                 MCFPPStringTest.readFromString(source, version = "26.3")
                 capture.seal().diagnostics.map { it.message }

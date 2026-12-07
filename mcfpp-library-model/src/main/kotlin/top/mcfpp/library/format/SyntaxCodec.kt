@@ -62,7 +62,6 @@ object SyntaxCodec {
             is Expression.Call -> node.normal.mapNotNull { it.name }.forEach(::add)
             is Expression.InterpolatedString -> text(node.parts)
             is TypeSyntax.Name -> name(node.use)
-            is TypeSyntax.Entity -> addAll(node.names)
             is TypeSyntax.Object -> node.fields.forEach { add(it.name) }
             is Statement.Assign -> add(node.operator)
             is Statement.TryStore -> name(node.destination)
@@ -159,8 +158,8 @@ object SyntaxCodec {
             is Expression.Coordinate -> node.dimensions.forEach { it.value?.let(references::constant) }
             is Expression.NbtArray -> node.values.forEach(references::constant)
             is TypeSyntax.Name -> { name(node.use); node.resolved?.let(references::type) }
+            is TypeSyntax.Literal -> { references.type(node.primitive); references.constant(node.constant) }
             is TypeSyntax.Apply -> node.resolved?.let(references::type)
-            is TypeSyntax.Entity -> node.limit?.let(references::constant)
             is TypeSyntax.AnonymousData -> d(node.declaration)
             is Statement.Local -> d(node.declaration)
             is Statement.Foreach -> d(node.variable)
@@ -306,10 +305,10 @@ object SyntaxCodec {
                 is Expression.NbtArray -> { u8(node.element.wireValue); list(node.values) { u32(it.value) } }
                 is Expression.InterpolatedString -> text(node.parts)
                 is TypeSyntax.Name -> { writeName(this, node.use, strings); optional(node.resolved) { u32(it.value) } }
+                is TypeSyntax.Literal -> { u32(node.primitive.value); u32(node.constant.value) }
                 is TypeSyntax.Apply -> { n(node.base); ns(node.readonly); optional(node.resolved) { u32(it.value) } }
                 is TypeSyntax.Container -> { u8(node.kind.wireValue); n(node.argument) }
                 is TypeSyntax.Vector -> u32(node.dimensions)
-                is TypeSyntax.Entity -> { optional(node.limit) { u32(it.value) }; list(node.names) { u32(strings.reference(it)) } }
                 is TypeSyntax.Union -> ns(node.alternatives)
                 is TypeSyntax.Intersection -> ns(node.components)
                 is TypeSyntax.Object -> list(node.fields) { u32(strings.reference(it.name)); n(it.type) }
@@ -441,7 +440,7 @@ object SyntaxCodec {
             SyntaxTags.MEMBER -> {
                 val receiver = ref(); val name = strings.value(u32()); val kind = wireEnum(u8(), MemberKeyword.values()) { it.wireValue }
                 val candidates = optional { list { TypeTableCodec.readDeclarationReference(this) } }
-                val safe = if (LibraryReadVersion.current >= 5L) bool() else false;
+                val safe = bool();
                 { r -> Expression.Member(scope, r.expression(receiver), name, kind, candidates, safe) }
             }
             SyntaxTags.INDEX -> { val receiver = ref(); val value = maybe(); { r -> Expression.Index(scope, r.expression(receiver), value?.let(r::expression)) } }
@@ -449,7 +448,7 @@ object SyntaxCodec {
             SyntaxTags.CALL -> {
                 val callee = ref(); val readonly = refs(); val normal = list {
                     if (u8() != 1) fail("Legacy/unknown call argument kind", LibraryFormatCode.UNSUPPORTED)
-                    NodeRef(u32()) to if (LibraryReadVersion.current >= 2) optional { strings.value(u32()) } else null
+                    NodeRef(u32()) to optional { strings.value(u32()) }
                 }; val trailing = maybe();
                 { r -> Expression.Call(scope, r.expression(callee), readonly.mapFrozen(r::expression), normal.mapFrozen { Argument(r.expression(it.first), it.second) }, trailing?.let(r::expression)) }
             }
@@ -468,10 +467,14 @@ object SyntaxCodec {
             SyntaxTags.NBT_ARRAY -> { val kind = wireEnum(u8(), NbtArrayElement.values()) { it.wireValue }; val values = list { ConstantRef(u32()) }; { Expression.NbtArray(scope, kind, values) } }
             SyntaxTags.INTERPOLATED_STRING -> text().let { values -> { r -> Expression.InterpolatedString(scope, parts(values, r)) } }
             SyntaxTags.TYPE_NAME -> { val use = readName(this, strings); val resolved = optional { TypeRef(u32()) }; { TypeSyntax.Name(scope, use, resolved) } }
+            SyntaxTags.LITERAL_TYPE -> {
+                val primitive = TypeRef(u32()); val constant = ConstantRef(u32()); { TypeSyntax.Literal(scope, primitive, constant) }
+            }
             SyntaxTags.TYPE_APPLY -> { val base = ref(); val args = refs(); val resolved = optional { TypeRef(u32()) }; { r -> TypeSyntax.Apply(scope, r.type(base), args.mapFrozen(r::expression), resolved) } }
             SyntaxTags.CONTAINER_TYPE -> { val kind = wireEnum(u8(), ContainerKind.values()) { it.wireValue }; val argument = ref(); { r -> TypeSyntax.Container(scope, kind, r.type(argument)) } }
-            SyntaxTags.VECTOR_TYPE -> u32().let { value -> { TypeSyntax.Vector(scope, value) } }
-            SyntaxTags.ENTITY_TYPE -> { val limit = optional { ConstantRef(u32()) }; val names = list { strings.value(u32()) }; { TypeSyntax.Entity(scope, limit, names) } }
+            SyntaxTags.VECTOR_TYPE, SyntaxTags.FLOAT_VECTOR_TYPE -> u32().let { value ->
+                { TypeSyntax.Vector(scope, value, tag == SyntaxTags.FLOAT_VECTOR_TYPE) }
+            }
             SyntaxTags.UNION_TYPE -> refs().let { values -> { r -> TypeSyntax.Union(scope, values.mapFrozen(r::type)) } }
             SyntaxTags.INTERSECTION_TYPE -> refs().let { values -> { r -> TypeSyntax.Intersection(scope, values.mapFrozen(r::type)) } }
             SyntaxTags.OBJECT_TYPE -> list { strings.value(u32()) to ref() }.let { fields -> { r ->
@@ -479,7 +482,7 @@ object SyntaxCodec {
             } }
             SyntaxTags.ANONYMOUS_DATA_TYPE -> DeclarationId(u32()).let { value -> { TypeSyntax.AnonymousData(scope, value) } }
             SyntaxTags.FUNCTION_TYPE -> { val parameters = refs(); val result = ref(); val execution = wireEnum(u8(), FunctionExecution.values()) { it.wireValue };
-                val contexts = if (LibraryReadVersion.current >= 2) refs() else emptyList();
+                val contexts = refs();
                 { r -> TypeSyntax.Function(scope, parameters.mapFrozen(r::type), r.type(result), execution, contexts.mapFrozen(r::type)) } }
             SyntaxTags.VOID_TYPE -> { { TypeSyntax.Void(scope) } }
             SyntaxTags.INFERRED_TYPE -> ref().let { value -> { r -> TypeSyntax.Inferred(scope, r.expression(value)) } }

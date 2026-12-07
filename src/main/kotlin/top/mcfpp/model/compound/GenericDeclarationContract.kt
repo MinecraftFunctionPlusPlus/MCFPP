@@ -1,5 +1,7 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.syntax.DeclaredTypeSyntax.isUnqualifiedReference
+import top.mcfpp.antlr.fieldName
 import org.antlr.v4.runtime.tree.ParseTree
 import org.antlr.v4.runtime.tree.TerminalNode
 import org.antlr.v4.runtime.CharStreams
@@ -54,7 +56,7 @@ fun checkTemplateVariance(template: GenericDataTemplate, inferred: Map<String, S
                 return
             }
         }
-        if (tree is TerminalNode && tree.symbol.type == mcfppLexer.Identifier) occurrence(tree.text, position, shadowed)
+        if (tree is TerminalNode && isUnqualifiedReference(tree)) occurrence(tree.text, position, shadowed)
         else for (index in 0 until tree.childCount) visit(tree.getChild(index), position, shadowed)
     }
 
@@ -78,7 +80,7 @@ fun checkTemplateVariance(template: GenericDataTemplate, inferred: Map<String, S
             val position = if (field.CONST() != null || accessor != null && accessor.setter() == null) 1
             else if (accessor != null && accessor.getter() == null) -1 else 0
             if (!inferredOnly) field.templateType()?.let { visit(it, position, emptySet()) }
-            if (field.templateType() == null) inferred[field.Identifier().text]?.let { text ->
+            if (field.templateType() == null) inferred[field.fieldName]?.let { text ->
                 visit(mcfppParser(CommonTokenStream(mcfppLexer(CharStreams.fromString(text)))).type(), position, emptySet())
             }
         }

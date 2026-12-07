@@ -210,7 +210,7 @@ private class Candidates(private val ir: TypedIR, observable: Set<SymbolId>) {
                 instruction.type == c.branch.type && resultUses[instruction.result].orEmpty().all { it.block == site.block }) {
                 elementReads.add(site)
             } else if (instruction !is Instruction.ListMember || instruction.argumentPlace != c.branch.source ||
-                snapshot in mentionedSymbols(instruction.copy(argumentPlace = null))) return null
+                snapshot in mentionedSymbols(instruction.copy(action = instruction.action.rewrite(operand = { it.copy(origin = null) })))) return null
         }
 
         val producer = footprint(p)
@@ -267,8 +267,8 @@ private class Candidates(private val ir: TypedIR, observable: Set<SymbolId>) {
         i.place.path.isEmpty() && i.sequence && i.parts.isEmpty() && i.type == type
 
     private fun plainRootWrite(i: Instruction.Write, root: SymbolId) =
-        i.location == Location(Place(root)) && i.place == i.location.place &&
-            !i.optionalField && (i.declaration == null || i.declaration.id == root)
+        i.location == Location(Place(root)) &&
+            i.mode != WriteMode.OPTIONAL_FIELD && (i.declaration == null || i.declaration.id == root)
 
     private fun isSetup(i: Instruction, locals: Set<SymbolId>): Boolean = when (i) {
         is SourceMark -> true

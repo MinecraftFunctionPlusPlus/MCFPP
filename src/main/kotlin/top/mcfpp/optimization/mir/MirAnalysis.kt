@@ -54,6 +54,7 @@ internal class MirAnalysis(
     private val counts = Counts()
     private val indexed = mutableMapOf<String, List<MirEffects>>()
     private val incoming = mutableMapOf<String, MutableSet<String>>()
+    private val macroKeys = mutableMapOf<String, Set<String>?>()
     val instructionEffects: Map<String, List<MirEffects>> get() = indexed
     val exactScoreHolderCounts: Map<String, Int> get() = counts.scores
     val exactFrameFieldCounts: Map<String, Int> get() = counts.fields
@@ -76,6 +77,7 @@ internal class MirAnalysis(
     }
 
     fun replace(id: String, body: List<MirStatement>?) {
+        macroKeys.remove(id)
         val old = bodies.remove(id)
         old.orEmpty().forEach { record(it, -1) }
         indexed.remove(id).orEmpty().forEach { effect ->
@@ -127,6 +129,9 @@ internal class MirAnalysis(
         return counts.fields[field] == written + read
     }
 
+    fun hasOnlyFrameReferences(field: String, instructions: List<MirInstruction>): Boolean =
+        counts.fields[field] == instructions.sumOf { summary(it).counts.fields[field] ?: 0 }
+
     fun usesObjective(objective: String) = objective in counts.objectives
 
     fun hasBroadScoreAccess(objective: String) = objective in counts.broadScores || "*" in counts.broadScores
@@ -149,6 +154,39 @@ internal class MirAnalysis(
     }
 
     fun effects(op: MirInstruction): MirEffects = summary(op).effects
+
+    /** With a known function macro, only its top-level parameters read the argument compound. */
+    fun storageReads(op: MirInstruction): Set<MirLocation> = when (op) {
+        is MirInstruction.Execute -> {
+            val nested = storageReads(op.body)
+            if (nested == effects(op.body).nbtReads) effects(op).nbtReads
+            else effects(op.copy(body = MirInstruction.ConditionResult)).nbtReads + nested
+        }
+        is MirInstruction.ReturnRun -> effects(op).nbtReads // Preserve reads of observed command results.
+        is MirInstruction.Call -> {
+            val source = op.withClause?.let(MirCodec::callSource)?.nbtAddress()
+            val keys = if (source == null) null else argumentKeys(op)
+            if (source == null || keys.isNullOrEmpty() || !MirStorageDefinitions.fixed(source.path)) effects(op).nbtReads
+            else keys.mapTo(linkedSetOf()) { key ->
+                val address = source.copy(path = source.path.copy(segments = source.path.segments + NbtSegment.Field(key)))
+                address.frameSlot() ?: address
+            }
+        }
+        else -> effects(op).nbtReads
+    }
+
+    private fun argumentKeys(call: MirInstruction.Call): Set<String>? {
+        val targets = call.macroTargets ?: listOf(call.target)
+        val keys = linkedSetOf<String>()
+        for (target in targets) {
+            if (target.startsWith('#') || "$(" in target) return null
+            val id = StorageId.normalize(target)
+            val parameters = if (id in macroKeys) macroKeys[id] else
+                bodies[id]?.let(MirMacroParameters::keys).also { macroKeys[id] = it }
+            keys += parameters ?: return null
+        }
+        return keys
+    }
 
     /** Check the direct command and all of its possible static callees. */
     fun allEffectsMatch(op: MirInstruction, predicate: (MirEffects) -> Boolean): Boolean {
@@ -209,10 +247,12 @@ internal class MirAnalysis(
         replacements: Map<String, List<MirStatement>> = emptyMap(),
         allowContextModifiers: Boolean = false,
         allowCalleeUnknown: Boolean = false,
+        allowKnownMacroArguments: Boolean = false,
+        requireBalancedFrames: Boolean = false,
         replacementBody: (String) -> List<MirStatement>? = { replacements[it] },
     ): Boolean {
         val requiredFrame = framedTarget?.let(StorageId::normalize)
-        val trackDepth = checkFrameDepth || requiredFrame != null || allowCalleeUnknown
+        val trackDepth = requireBalancedFrames || checkFrameDepth || requiredFrame != null || allowCalleeUnknown
         data class Invocation(val id: String, val depth: Int, val base: Int = depth)
         val visited = mutableSetOf<Invocation>()
         val pending = ArrayDeque(listOf(Invocation(StorageId.normalize(entry), 0)))
@@ -246,7 +286,8 @@ internal class MirAnalysis(
                 val effect = if (replacement != null) effects(op) else summaries[index]
                 if (!nested && (effect.unknown || effect.dynamicCallPrefixes.isNotEmpty())) return false
                 if (allowCalleeUnknown && checkFrameDepth && depth == 0 && effect.calledTargets.isNotEmpty()) return false
-                if (effect.nbtReads.any { !safeAccess(it, depth) }) return false
+                val reads = if (allowKnownMacroArguments) storageReads(op) else effect.nbtReads
+                if (reads.any { !safeAccess(it, depth) }) return false
                 if (op is MirInstruction.Frame) {
                     if (trackDepth) {
                         if (!op.enter && depth <= base) return false
@@ -257,7 +298,7 @@ internal class MirAnalysis(
                 val tail = returningTarget(op)?.let(StorageId::normalize)
                 if (effect.nbtWrites.any { !safeAccess(it, depth) } ||
                     !validControl(op, depth == base, tail != null, allowContextModifiers ||
-                        allowCalleeUnknown && depth > 0, nested)) return false
+                        allowCalleeUnknown && depth > 0, nested || allowKnownMacroArguments)) return false
                 for (target in effect.calledTargets) {
                     if (target !in bodies && nested && (target != tail || depth == base)) continue
                     pending.addLast(Invocation(target, depth, if (target == tail) base else depth))
@@ -302,7 +343,7 @@ internal class MirAnalysis(
             it is ExecuteClause.IfScoreMatches || it is ExecuteClause.IfScoreCompare || it is ExecuteClause.IfData ||
                 it is ExecuteClause.IfEntity || it is ExecuteClause.IfPredicate
         }) returningTarget(op.body) else null
-        is MirInstruction.Call -> op.target.takeIf { op.returning && !it.startsWith('#') }
+        is MirInstruction.Call -> op.target.takeIf { op.returning && op.macroTargets == null && !it.startsWith('#') }
         else -> null
     }
 
@@ -402,10 +443,10 @@ internal class MirAnalysis(
         private fun provider(value: DataSource.Compute) {
             val node = MirJsonInspectors.parse(value.expr)
             references(MirJsonInspectors.references(node), record = true)
-            if (!MirJsonInspectors.isContextFreeProvider(node)) unknown = true
+            if (!MirJsonInspectors.isInspectableProvider(node, allowExecutor = true)) unknown = true
         }
 
-        fun inspect(op: MirInstruction) {
+        fun inspect(op: MirInstruction, observesResult: Boolean = false) {
             when (op) {
                 is MirInstruction.ScoreSet -> score(op.target, read = false, write = true)
                 is MirInstruction.ScoreAdd -> score(op.target, read = true, write = true)
@@ -417,7 +458,8 @@ internal class MirAnalysis(
                 is MirInstruction.DataGet -> nbt(op.target, read = true)
                 is MirInstruction.DataRemove -> nbt(op.target, read = false, write = true)
                 is MirInstruction.DataModify -> {
-                    nbt(op.target, read = op.mode != DataModifyMode.SET, write = true)
+                    // An observed SET reports failure when the replacement leaves the target unchanged.
+                    nbt(op.target, read = op.mode != DataModifyMode.SET || observesResult, write = true)
                     when (val source = op.source) {
                         is DataSource.From -> nbt(source.location, read = true)
                         is DataSource.StringSlice -> nbt(source.location, read = true)
@@ -428,17 +470,18 @@ internal class MirAnalysis(
                 is MirInstruction.Compute -> provider(op.value)
                 is MirInstruction.Execute -> {
                     op.clauses.forEach(::inspectClause)
-                    inspect(op.body)
+                    inspect(op.body, observesResult || op.clauses.any { it is ExecuteClause.StoreScore || it is ExecuteClause.StoreNbt })
                 }
                 is MirInstruction.Call -> {
-                    call(op.target)
+                    val targets = op.macroTargets
+                    if (targets == null) call(op.target) else targets.forEach(::call)
                     op.withClause?.let { args ->
                         val source = MirCodec.callSource(args)
                         if (source != null) nbt(source, read = true)
                         else if (args.startsWith('{')) literal(args) else unknown = true
                     }
                 }
-                is MirInstruction.ReturnRun -> inspect(op.body)
+                is MirInstruction.ReturnRun -> inspect(op.body, observesResult = true)
                 is MirInstruction.Tellraw -> {
                     val node = MirJsonInspectors.parse(op.payload)
                     references(MirJsonInspectors.references(node), record = true)
@@ -453,7 +496,7 @@ internal class MirAnalysis(
                         literal(op.initialCompound)
                     }
                 }
-                is MirInstruction.Opaque -> opaque(op)
+                is MirInstruction.Opaque -> opaque(op, observesResult)
                 MirInstruction.ConditionResult, is MirInstruction.Comment, is MirInstruction.Return -> Unit
             }
         }
@@ -465,12 +508,13 @@ internal class MirAnalysis(
                     score(clause.left, read = true)
                     score(clause.right, read = true)
                 }
-                is ExecuteClause.IfData -> nbt(MirLocation.Nbt(clause.target, clause.path), read = true, presenceOnly = true)
+                is ExecuteClause.IfData -> nbt(MirLocation.Nbt(clause.target, clause.path), read = true,
+                    presenceOnly = clause.path.rootFilter == null && clause.path.segments.none { it is NbtSegment.Filter })
                 is ExecuteClause.IfPredicate -> {
                     val inline = clause.parsed != null
                     val node = clause.parsed ?: predicates[resourceId(clause.raw)]
                     references(MirJsonInspectors.references(node), record = inline)
-                    if (!MirJsonInspectors.isContextFreePredicate(node)) unknown = true
+                    if (!MirJsonInspectors.isInspectablePredicate(node, allowExecutor = true)) unknown = true
                 }
                 is ExecuteClause.StoreScore -> score(clause.score, read = false, write = true)
                 is ExecuteClause.StoreNbt -> nbt(clause.location, read = false, write = true)
@@ -487,11 +531,24 @@ internal class MirAnalysis(
             }
         }
 
-        private fun opaque(op: MirInstruction.Opaque) {
+        private fun opaque(op: MirInstruction.Opaque, observesResult: Boolean) {
             if (op.isMacro) {
                 val body = op.macroBody
                 if (body is MirInstruction.Opaque && MirCodec.tokenize(body.text).firstOrNull() == "say") return
-                if (body != null && (body !is MirInstruction.Opaque || !body.isMacro)) inspect(body)
+                val tokens = MirCodec.tokenize(op.text)
+                // An owned macro can supply the field path, while the entity and copied source stay fixed.
+                if (tokens.take(4) == listOf("\$data", "modify", "entity", "@s") &&
+                    tokens.getOrNull(4)?.matches(macroField) == true && tokens.size == 10 &&
+                    tokens.subList(5, 8) == listOf("set", "from", "storage") && tokens.drop(8).none { "$(" in it }) {
+                    val source = NbtPathParser.parse(tokens[9])
+                    if (source != null && top.mcfpp.api.resources.PackResources.validId(tokens[8])) {
+                        nbt(MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(tokens[8])), source), read = true)
+                        nbt(MirLocation.Nbt(MirLocation.NbtTarget.Entity("@s"), NbtPath(segments = emptyList())),
+                            read = observesResult, write = true)
+                        return
+                    }
+                }
+                if (body != null && (body !is MirInstruction.Opaque || !body.isMacro)) inspect(body, observesResult)
                 unknown = true
                 return
             }
@@ -502,6 +559,7 @@ internal class MirAnalysis(
             val entityWrite = when {
                 first == "tag" && tokens.getOrNull(2) in tagMutations -> tokens.getOrNull(1)
                 first in experienceCommands && tokens.getOrNull(1) in experienceMutations -> tokens.getOrNull(2)
+                first == "ride" -> tokens.getOrNull(1)
                 else -> null
             }
             if (entityWrite != null) nbt(
@@ -528,6 +586,10 @@ internal class MirAnalysis(
                     val offset = if (action == "display") 4 else 3
                     val holder = tokens.getOrNull(offset)
                     val objective = tokens.getOrNull(offset + 1)
+                    if (action == "reset" && tokens.size == 5 && holder != null && objective != null) {
+                        score(MirLocation.Score(holder, objective), read = observesResult, write = true)
+                        return
+                    }
                     if (holder != null && objective != null) score(MirLocation.Score(holder, objective), read = true)
                     if (action == "list" || holder != null && (holder == "*" || action == "reset" && objective == null)) {
                         counts?.broadScores?.merge(objective ?: "*", 1, Int::plus)
@@ -550,8 +612,9 @@ internal class MirAnalysis(
         val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
         val conditionKeywords = setOf("if", "unless")
         val embeddedFunctionCommand = Regex("""\bfunction\s+(#?[a-z0-9_.:/-]+)""")
-        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag")
-        val entityAvailabilityCommands = setOf("summon", "kill", "tp", "teleport")
+        val macroField = Regex("\\$\\([a-zA-Z0-9_]+\\)")
+        val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag", "ride")
+        val entityAvailabilityCommands = setOf("summon", "kill", "tp", "teleport", "ride")
         val experienceCommands = setOf("xp", "experience")
         val experienceMutations = setOf("add", "set")
         val tagMutations = setOf("add", "remove")

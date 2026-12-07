@@ -27,6 +27,15 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class DeclarationsTest {
+    @Test fun unicodeIdentifiersUseLettersAndDecimalDigits() {
+        for (name in listOf("甲", "函数١", "𐐀a", "𠀋３")) {
+            assertEquals(emptyList(), errors("func $name() {}"))
+        }
+        for (name in listOf("😺", "١name", "x💠y", "x\u0301")) {
+            assertTrue(errors("func $name() {}").isNotEmpty(), name)
+        }
+    }
+
     @Test fun acceptsNamedParametersAndKeepsAliasesCastsAndReadonlyShorthand() {
         assertEquals(emptyList(), errors("""
             import example:Thing as Renamed

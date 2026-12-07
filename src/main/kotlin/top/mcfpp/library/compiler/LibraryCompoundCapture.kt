@@ -6,6 +6,7 @@ import top.mcfpp.library.format.*
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.*
 import top.mcfpp.model.Member
+import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.compound.*
@@ -57,14 +58,15 @@ internal fun LibraryCaptureState.captureAnnotation(owner: DeclarationId, annotat
 internal fun LibraryCaptureState.captureNativeProvider(method: Method): PackageKey? = services.native.provider(method.declaringClass).also { metadata.nativeBinding(method) }
 
 internal fun LibraryCaptureState.declaredType(function: Function, name: String, namespace: String?): MCFPPType? {
-    val field = file(function).field
-    val template = if (namespace == null) field.getAccessibleTemplate(name) else field.getAccessibleTemplate(namespace, name)
+    val author = file(function)
+    val field = author.field
+    val template = (if (namespace == null) field.getAccessibleTemplate(name) else field.getAccessibleTemplate(namespace, name))
+        ?: author.withDeclarationContext { GlobalScope.getTemplate(namespace, name) }
     if (template != null) return template.getType()
     val obj = if (namespace == null) field.getAccessibleObject(name) else field.getAccessibleObject(namespace, name)
     if (obj != null) return obj.getType()
     val enumeration = if (namespace == null) field.getAccessibleEnum(name) else field.getAccessibleEnum(namespace, name)
     return enumeration?.getType() ?: (if (namespace == null) field.getType(name) else null)
-        ?: (if (namespace == null || namespace == "mcfpp.minecraft.entity") top.mcfpp.type.EntityTypes.named(name) else null)
 }
 
 internal fun LibraryCaptureState.captureId(value: Any, owner: DeclarationId?): DeclarationId {
@@ -155,7 +157,7 @@ internal fun LibraryCaptureState.capturePreparedParents(value: DataTemplate): Li
         val capture = StatementBridge(bindings)
         return sourceParents.map { parent ->
             val name = parent.className()
-            val base = TypeSyntax.Name(scope(parent), this.name(name.text.substringAfter(':'),
+            val base = TypeSyntax.Name(scope(parent), this.name(name.canonicalLocalName,
                 name.namespacePath()?.text, NameRole.TYPE, name))
             val tree = parent.readOnlyArgs()?.let { TypeSyntax.Apply(scope(parent), base,
                 it.expressionList()?.expression().orEmpty().map(capture::expression)) } ?: base
@@ -164,7 +166,7 @@ internal fun LibraryCaptureState.capturePreparedParents(value: DataTemplate): Li
     }
     if (sourceParents.isNotEmpty()) return sourceParents.map { parent ->
         val name = parent.className()
-        val actual = declaredType(current, name.text.substringAfter(':'), name.namespacePath()?.text)
+        val actual = declaredType(current, name.canonicalLocalName, name.namespacePath()?.text)
             ?: unsupported("A parent has no author declaration binding")
         ParentRecord(type(actual, objects.getValue(value), null), null)
     }

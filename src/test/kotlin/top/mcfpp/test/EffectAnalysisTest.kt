@@ -14,14 +14,14 @@ class EffectAnalysisTest {
     @Test fun ordinaryParameterCopiesHaveNoExternalWrites() {
         val function = SymbolId.fresh()
         val parameter = SymbolId.fresh()
-        assertEquals(Effect.Pure, EffectAnalysis.analyze(mapOf(function to body(listOf(Instruction.Write(Place(parameter), value)), listOf(parameter))))[function])
-        assertEquals(Effect.Pure, EffectAnalysis.analyze(mapOf(function to body(listOf(Instruction.Read(0, Place(parameter), int)), listOf(parameter))))[function])
+        assertEquals(Effect.Pure, EffectAnalysis.analyze(mapOf(function to body(listOf(Instruction.Write(Location(Place(parameter)), value)), listOf(parameter))))[function])
+        assertEquals(Effect.Pure, EffectAnalysis.analyze(mapOf(function to body(listOf(Instruction.Read(0, Location(Place(parameter)), int)), listOf(parameter))))[function])
     }
 
     @Test fun mutualRecursionUsesALeastFixedPointAndPropagatesUnknownEffects() {
         val left = SymbolId.fresh(); val right = SymbolId.fresh()
-        val leftBody = body(listOf(Instruction.Call(null, right, emptyList(), Effect.Unknown)))
-        val rightBody = body(listOf(Instruction.Call(null, left, emptyList(), Effect.Unknown)))
+        val leftBody = body(listOf(Instruction.Call(CallOutput.Discarded(), right, emptyList(), Effect.Unknown)))
+        val rightBody = body(listOf(Instruction.Call(CallOutput.Discarded(), left, emptyList(), Effect.Unknown)))
         assertEquals(setOf(Effect.Pure), EffectAnalysis.analyze(mapOf(left to leftBody, right to rightBody)).values.toSet())
         val unknown = rightBody.copy(blocks = listOf(rightBody.blocks.single().copy(instructions = rightBody.blocks.single().instructions + Instruction.RawCommand("data remove storage fixture:external value"))))
         assertEquals(setOf(Effect.Unknown), EffectAnalysis.analyze(mapOf(left to leftBody, right to unknown)).values.toSet())

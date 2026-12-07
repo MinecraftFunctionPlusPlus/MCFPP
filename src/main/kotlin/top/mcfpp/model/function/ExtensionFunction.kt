@@ -19,15 +19,15 @@ open class ExtensionFunction(
     override val namespaceID: NamespaceID
         get() {
             val n = if(ownerType == Companion.OwnerType.NONE){
-                NamespaceID(namespace, identifier)
+                NamespaceID.fromSource(namespace, identifier)
             }else{
-                NamespaceID(namespace, owner!!.identifier).appendIdentifier("ex")
+                NamespaceID.fromSource(namespace, owner!!.identifier).child("ex")
             }
             val re = StringBuilder(identifier)
             for (p in normalParams) {
                 re.append("_").append(p.typeName)
             }
-            return n.appendIdentifier(re.toString())
+            return n.child(re.toString())
         }
 
     /**

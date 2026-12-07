@@ -56,28 +56,35 @@ object ListFacts {
             ?.takeUnless { it == MCFPPBaseType.Any.typeId || it == MCFPPBaseType.Object.typeId }
             ?.let(TypeKnowledge::Exact) ?: TypeKnowledge.Unknown
 
-    fun edit(state: FlowFacts, instruction: Instruction.ListMember, source: FlowFacts?, from: Place?, value: ValueFacts?) {
-        val place = instruction.receiver.place
+    fun edit(state: FlowFacts, instruction: Instruction.ListMember, source: FlowFacts?, from: Place?, value: ValueFacts?) =
+        edit(state, instruction.receiver.place, instruction.type, instruction.operation, instruction.knownIndex,
+            source, from, instruction.argument?.type, value)
+
+    fun removeFound(state: FlowFacts, instruction: Instruction.ListMember, index: Int?) =
+        edit(state, instruction.receiver.place, instruction.type, ListOperation.REMOVE_AT, index, null, null, null, null)
+
+    private fun edit(state: FlowFacts, place: Place, type: TypeId, operation: ListOperation, index: Int?,
+                     source: FlowFacts?, from: Place?, argumentType: TypeId?, value: ValueFacts?) {
         val old = state.fork()
-        val root = ValueFacts(old.read(place)?.type ?: TypeKnowledge.Exact(instruction.type), ValueKnowledge.Unknown)
+        val root = ValueFacts(old.read(place)?.type ?: TypeKnowledge.Exact(type), ValueKnowledge.Unknown)
         val size = old.length(place)
-        val start = position(instruction.operation, instruction.knownIndex, size)
+        val start = position(operation, index, size)
         val added = when {
-            instruction.operation == ListOperation.CLEAR || instruction.operation == ListOperation.REMOVE_AT -> 0
-            instruction.operation.bulk -> from?.let { source?.length(it) }
+            operation == ListOperation.CLEAR || operation == ListOperation.REMOVE_AT -> 0
+            operation.bulk -> from?.let { source?.length(it) }
             else -> 1
         }
-        if (instruction.operation.bulk && added == 0) return
-        val previous = element(old, place, instruction.type)
-        val incoming = if (added == 0) null else if (instruction.operation.bulk && source != null && from != null)
-            element(source, from, instruction.argument!!.type) else value?.type
+        if (operation.bulk && added == 0) return
+        val previous = element(old, place, type)
+        val incoming = if (added == 0) null else if (operation.bulk && source != null && from != null)
+            element(source, from, requireNotNull(argumentType)) else value?.type
         state.forgetDescendants(place)
         state.write(place, root)
         // One selected list cannot establish new element facts for every list in an unknown range.
         if (PathSegment.UnknownIndex in place.path) return
-        if (instruction.operation == ListOperation.CLEAR) {
+        if (operation == ListOperation.CLEAR) {
             state.setLength(place, 0)
-            state.refine(place, root.copy(value = ValueKnowledge.Constant(CompilerValue.Typed(instruction.type, CompilerValue.Sequence(emptyList())))))
+            state.refine(place, root.copy(value = ValueKnowledge.Constant(CompilerValue.Typed(type, CompilerValue.Sequence(emptyList())))))
             return
         }
         fun copy(facts: FlowFacts?, origin: Place?, target: Place, fallback: ValueFacts) {
@@ -85,7 +92,7 @@ object ListFacts {
             if (state.read(target) == null) state.refine(target, fallback)
         }
         if (size != null && start != null && added != null) {
-            val removed = if (instruction.operation == ListOperation.REMOVE_AT) 1 else 0
+            val removed = if (operation == ListOperation.REMOVE_AT) 1 else 0
             // Bounds errors are reported before command generation; avoid manufacturing an invalid shape meanwhile.
             if (start !in 0..(size - removed)) return
             for (index in 0 until size) {
@@ -94,13 +101,13 @@ object ListFacts {
                 copy(old, place.index(index), place.index(target), ValueFacts(previous, ValueKnowledge.Unknown))
             }
             repeat(added) { index ->
-                copy(source, if (instruction.operation.bulk) from?.index(index) else from, place.index(start + index),
-                    if (instruction.operation.bulk) ValueFacts(incoming ?: TypeKnowledge.Unknown, ValueKnowledge.Unknown) else value!!)
+                copy(source, if (operation.bulk) from?.index(index) else from, place.index(start + index),
+                    if (operation.bulk) ValueFacts(incoming ?: TypeKnowledge.Unknown, ValueKnowledge.Unknown) else value!!)
             }
             state.setLength(place, size - removed + added)
         } else {
             // Appending leaves every existing position intact, even after the loop loses its exact length.
-            if (instruction.operation == ListOperation.APPEND || instruction.operation == ListOperation.APPEND_ALL)
+            if (operation == ListOperation.APPEND || operation == ListOperation.APPEND_ALL)
                 state.copyFrom(old, place, place, includeRoot = false)
             val possible = if (incoming == null) previous else if (size == 0) incoming else previous.join(incoming)
             state.refine(place.unknownIndex(), ValueFacts(possible, ValueKnowledge.Unknown))

@@ -2,78 +2,15 @@ package top.mcfpp.lib
 
 import top.mcfpp.util.StringHelper.toSnakeCase
 
-class NamespaceID {
+/** A Minecraft resource ID with its physical path, including any subdirectories. */
+data class NamespaceID(val namespace: String, val identifier: String) {
+    override fun toString(): String = "$namespace:$identifier"
 
-    var namespace: String
-        private set
-
-    var identifier: String
-        private set
-
-    constructor(namespace: String?, identifier: String) {
-        this.namespace = namespace?.toSnakeCase() ?:"minecraft"
-        this.identifier = identifier.toSnakeCase()
-    }
-
-    constructor(namespace: String?, path: String, identifier: String){
-        this.namespace = namespace?.toSnakeCase()?:"minecraft"
-        this.identifier = path.split("/").joinToString("/") { it.toSnakeCase() } + "/" + identifier
-    }
-
-    override fun toString(): String {
-        return "$namespace:$identifier"
-    }
-
-    override fun equals(other: Any?): Boolean {
-        if (other !is NamespaceID) return false
-        return namespace == other.namespace && identifier == other.identifier
-    }
-
-    override fun hashCode(): Int {
-        return toString().hashCode()
-    }
-
-    fun changeNamespace(namespace: String, check: Boolean = true){
-        if(check){
-            this.namespace = namespace.toSnakeCase()
-        }else {
-            this.namespace = namespace
-        }
-    }
-
-    fun changeIdentifier(identifier: String, check: Boolean = true){
-        if(check){
-            this.identifier = identifier.toSnakeCase()
-        }else{
-            this.identifier = identifier
-        }
-    }
-
-    fun appendIdentifier(identifier: String, check: Boolean = true): NamespaceID{
-        if(check){
-            this.identifier = this.identifier + "/" + identifier.toSnakeCase()
-        }else{
-            this.identifier = this.identifier + "/" + identifier
-        }
-        return this
-    }
-
-    fun prependIdentifier(identifier: String, check: Boolean = true): NamespaceID{
-        if(check){
-            this.identifier = identifier.toSnakeCase() + "/" + this.identifier
-        }else{
-            this.identifier = identifier + "/" + this.identifier
-        }
-        return this
-    }
+    fun child(sourceName: String) = copy(identifier = "$identifier/${sourceName.toSnakeCase()}")
 
     companion object {
-        fun parseFromString(str: String) : NamespaceID{
-            val split = str.split(":", limit = 2)
-            if(split.size != 2){
-                return NamespaceID(null,str)
-            }
-            return NamespaceID(split[0],split[1])
-        }
+        fun fromSource(namespace: String, name: String) = NamespaceID(namespace.toSnakeCase(), name.toSnakeCase())
+
+        fun parse(resource: String) = NamespaceID(resource.substringBefore(':', "minecraft"), resource.substringAfter(':'))
     }
 }

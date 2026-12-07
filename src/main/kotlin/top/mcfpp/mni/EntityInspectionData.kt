@@ -30,9 +30,15 @@ object EntityInspectionData {
         val entity = receiver as? EntityTargetAccess ?: return@withAdapters
         val taggedSelf = top.mcfpp.lib.EntitySelector('s').addPredicate(top.mcfpp.lib.TagPredicate(args[0] as top.mcfpp.core.lang.nbt.MCString, false))
         val result = ScoreBool()
-        top.mcfpp.model.function.Function.addCommand("scoreboard players set ${result.name} ${result.boolObject} 0")
-        top.mcfpp.model.function.Function.addCommands(Command("execute as").build(entity.toEntityTargetCommand())
-            .build("if entity").build(taggedSelf.toCommandPart()).build("run scoreboard players set ${result.name} ${result.boolObject} 1").buildMacroFunction())
+        val target = entity.toEntityTargetCommand()
+        if (!target.isMacro && target.analyze() == "@s") {
+            top.mcfpp.model.function.Function.addCommands(Command("execute store success score ${result.name} ${result.boolObject} if entity")
+                .build(taggedSelf.toCommandPart()).buildMacroFunction())
+        } else {
+            top.mcfpp.model.function.Function.addCommand("scoreboard players set ${result.name} ${result.boolObject} 0")
+            top.mcfpp.model.function.Function.addCommands(Command("execute as").build(target)
+                .build("if entity").build(taggedSelf.toCommandPart()).build("run scoreboard players set ${result.name} ${result.boolObject} 1").buildMacroFunction())
+        }
         StorageAccess.publishBoolean(result, StorageLayout.Scoreboard(result.name, result.boolObject.toString()))
         context.publishResult(result)
     }

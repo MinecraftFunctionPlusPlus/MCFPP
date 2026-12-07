@@ -1,7 +1,6 @@
 package top.mcfpp.compiletime
 
 import top.mcfpp.antlr.mcfppParser
-import top.mcfpp.core.lang.Var
 import top.mcfpp.model.scope.IScope
 import top.mcfpp.model.function.Function
 
@@ -13,17 +12,4 @@ class CompileTimeFunction : Function {
         this.scope = CompileTimeFunctionScope(parent)
     }
 
-    private fun makeField():CompileTimeFunctionScope{
-        return (this.scope as CompileTimeFunctionScope).clone()
-    }
-    private fun argPass(field:CompileTimeFunctionScope, normalArgs: List<Var<*>>) {
-        for (argi in normalArgs.withIndex()){
-            field.putVar(normalParams[argi.index].identifier,argi.value,true)
-        }
-        /*
-        for (argi in readOnlyArgs.withIndex()){
-            field.putVar(readOnlyParams[argi.index].identifier,argi.value,true)
-        }
-         */
-    }
 }

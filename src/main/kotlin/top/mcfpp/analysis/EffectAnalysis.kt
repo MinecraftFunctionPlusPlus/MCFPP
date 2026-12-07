@@ -31,7 +31,7 @@ object EffectAnalysis {
     internal fun checkpointEffectGraph(effects: List<Effect>): EffectGraphSnapshot = captureEffectGraph(emptyList(), effects)
 
     private fun captureEffectGraph(retained: List<Effect>, additional: List<Effect>): EffectGraphSnapshot {
-        check(additional.javaClass == java.util.ArrayList::class.java || additional.javaClass.name in effectRootLists) {
+        check(additional.javaClass in effectRootLists) {
             "Effect journal cannot capture roots ${additional.javaClass.name}"
         }
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Effect, Boolean>())
@@ -40,7 +40,7 @@ object EffectAnalysis {
         val restores = arrayListOf<() -> Unit>()
         fun savePlaces(places: Set<Place>) {
             if (!containers.add(places)) return
-            check(places.javaClass in mutableEffectSets || places.javaClass.name in immutableSets) {
+            check(places.javaClass in effectSets) {
                 "Effect journal cannot capture places ${places.javaClass.name}"
             }
             // Inspect only a known container. A Java generic lie must not reach addAll/hashCode.
@@ -113,15 +113,10 @@ object EffectAnalysis {
         }, { captureActualEffects(frames, graph) })
     }
 
-    private val mutableEffectSets = setOf<Class<*>>(java.util.HashSet::class.java, java.util.LinkedHashSet::class.java)
-    private val effectRootLists = setOf(
-        "kotlin.collections.EmptyList", "java.util.Collections\$EmptyList", "java.util.Collections\$SingletonList",
-        "java.util.Arrays\$ArrayList", "java.util.ImmutableCollections\$List12", "java.util.ImmutableCollections\$ListN"
-    )
-    private val immutableSets = setOf(
-        "kotlin.collections.EmptySet", "java.util.Collections\$EmptySet", "java.util.Collections\$SingletonSet",
-        "java.util.ImmutableCollections\$Set12", "java.util.ImmutableCollections\$SetN"
-    )
+    private val mutableEffectSets = top.mcfpp.compiler.CompilerCollectionShapes.mutableSets
+    private val effectRootLists = top.mcfpp.compiler.CompilerCollectionShapes.immutableLists +
+        top.mcfpp.compiler.CompilerCollectionShapes.fixedList + java.util.ArrayList::class.java
+    private val effectSets = top.mcfpp.compiler.CompilerCollectionShapes.sets + top.mcfpp.compiler.CompilerCollectionShapes.jdkImmutableSets
 
     /** Collect only the body actually being emitted; recursive prototypes remain unproved. */
     fun <T> withActualEffects(function: top.mcfpp.model.function.Function, freshReceiver: Boolean = false, block: () -> T): T {
@@ -264,9 +259,9 @@ object EffectAnalysis {
                 for (block in blocks) for (instruction in block.instructions) {
                     val observed = when (instruction) {
                         is Instruction.RawCommand -> instruction.effect
-                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ContextRegion,
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is NbtCopy, is ScoreUpdate, is ContextRegion,
                         is BorrowedContextCall -> Effect.Unknown
-                        is Instruction.StaticRead -> Effect.ReadsRuntime
+                        is Instruction.StaticRead, is Instruction.ScoreValue -> Effect.ReadsRuntime
                         is Instruction.StaticWrite -> Effect.Unknown
                         is Instruction.Write -> Effect.Writes(setOf(instruction.place))
                         is Instruction.DictionaryMember -> instruction.effect

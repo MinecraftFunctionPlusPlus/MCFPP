@@ -16,30 +16,6 @@ class ArchitectureGuardrailsTest {
     companion object {
         private const val DEFAULT_MAX_LINES = 700
         private const val JAVA_21_MAJOR_VERSION = 65
-
-        // Ratchet caps for pre-existing files above 700 lines: they may shrink, never grow.
-        private val GRANDFATHERED_LINE_CAPS = mapOf(
-            "src/main/kotlin/top/mcfpp/antlr/MCFPPExprVisitor.kt" to 1583,
-            "src/main/kotlin/top/mcfpp/mni/expand/CodeArena.kt" to 1466,
-            "src/main/kotlin/top/mcfpp/mni/minecraft/StdCommands.kt" to 1361,
-            "src/main/kotlin/top/mcfpp/mni/expand/CompilerSourceIndex.kt" to 1359,
-            "src/main/kotlin/top/mcfpp/antlr/MCFPPImVisitor.kt" to 1127,
-            "src/main/kotlin/top/mcfpp/mni/expand/InlineExpander.kt" to 1038,
-            "src/main/kotlin/top/mcfpp/analysis/PreparedTemplateHeaderReader.kt" to 1016,
-            "src/main/kotlin/top/mcfpp/analysis/SignaturePreparation.kt" to 996,
-            "src/main/kotlin/top/mcfpp/mni/expand/BindingEnvironment.kt" to 890,
-            "src/main/kotlin/top/mcfpp/mni/expand/CodeValidator.kt" to 814,
-            "src/main/kotlin/top/mcfpp/analysis/lambda/LambdaBinding.kt" to 810,
-            "src/main/kotlin/top/mcfpp/mni/expand/SourceCodeBinder.kt" to 804,
-            "src/main/kotlin/top/mcfpp/mni/expand/CompilerSourceBindings.kt" to 781,
-            "src/main/kotlin/top/mcfpp/compiler/DeclarationSavepoint.kt" to 776,
-            "src/main/kotlin/top/mcfpp/mni/expand/SourceBodyBinder.kt" to 760,
-            "src/main/kotlin/top/mcfpp/antlr/MCFPPFieldVisitor.kt" to 754,
-            "src/main/kotlin/top/mcfpp/library/api/SourceCompoundIndex.kt" to 748,
-            "src/main/kotlin/top/mcfpp/model/compound/GenericDataTemplate.kt" to 739,
-            "src/main/kotlin/top/mcfpp/model/scope/CompoundDataScope.kt" to 721,
-            "src/main/kotlin/top/mcfpp/library/compiler/ExpressionProjection.kt" to 704,
-        )
     }
 
     private fun repoRoot(): Path {
@@ -52,7 +28,7 @@ class ArchitectureGuardrailsTest {
     }
 
     @Test
-    fun `source files stay within 700-line limit or grandfathered ratchet`() {
+    fun `source files stay within 700-line limit`() {
         val root = repoRoot()
         val sourceRoots = listOf(
             root.resolve("src/main"),
@@ -67,7 +43,7 @@ class ArchitectureGuardrailsTest {
                     .forEach { file ->
                         val relative = root.relativize(file).invariantSeparatorsPathString
                         val lineCount = file.readLines().size
-                        val cap = GRANDFATHERED_LINE_CAPS[relative] ?: DEFAULT_MAX_LINES
+                        val cap = DEFAULT_MAX_LINES
                         if (lineCount > cap) {
                             violations += "$relative has $lineCount lines (limit: $cap)"
                         }

@@ -474,6 +474,8 @@ class MniTemplateCompletionProofTest {
     }
 
     class Probe : Annotation("CompletionProbe", "proof.templates") {
+        override fun stateShell() = Probe()
+        override fun stateFields() = state(::applications, ::mode, ::sawCompletedProof, ::sawField)
         var applications = 0
         var mode = "normal"
         var sawCompletedProof = false

@@ -1,5 +1,7 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.antlr.EnumEvaluation
 import top.mcfpp.lib.SbObject
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.CompoundTag
@@ -7,6 +9,11 @@ import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPEnumType
+import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPNBTType.NBT
+import top.mcfpp.type.TypeCompositions
+import top.mcfpp.type.TypeId
 import top.mcfpp.util.LogProcessor
 
 class Enum(identifier: String, namespace: String) : CompoundData(identifier, namespace){
@@ -16,6 +23,14 @@ class Enum(identifier: String, namespace: String) : CompoundData(identifier, nam
     val sbObject : SbObject = SbObject("${namespace}.${identifier}")
 
     var members: HashMap<String, EnumMember> = LinkedHashMap()
+
+    val dataType: MCFPPType
+        get() {
+            val types = members.values.map { it.dataType }.distinctBy { it.typeId }
+            return if (types.isEmpty()) NBT else TypeCompositions.union(types)
+        }
+
+    fun getMember(name: String): EnumMember? = members[name] ?: EnumEvaluation.current.member(this, name)
 
     /**
      * 获取这个枚举对应的enumType
@@ -69,7 +84,16 @@ class Enum(identifier: String, namespace: String) : CompoundData(identifier, nam
     }
 }
 
-data class EnumMember(var identifier: String, var value: Int, var data: Tag<*> = StringTag(identifier)){
+data class EnumMember @JvmOverloads constructor(
+    var identifier: String,
+    var value: Int,
+    var data: Tag<*> = StringTag(identifier),
+    val dataType: MCFPPType = if (data is StringTag) MCFPPBaseType.String else NBT,
+    val dataValue: CompilerValue? = null,
+    val dataValueTypes: Map<TypeId, MCFPPType> = emptyMap(),
+    val dataCallable: top.mcfpp.model.function.Function? = null,
+    val dataCallableResolver: top.mcfpp.core.lang.FunctionTargetResolver? = null,
+) {
 
     fun dataAsString(): String?{
         return if (data is StringTag) (data as StringTag).value else null

@@ -148,7 +148,7 @@ internal class DeclarationLexicalSnapshot internal constructor(
                 State(children = ArrayList((type as MCFPPTypeWithGeneric).generic))
             MCFPPUnionType::class.java -> State(children = (type as MCFPPUnionType).types.toList())
             MCFPPFunctionType::class.java -> State(children = (type as MCFPPFunctionType).generic)
-            MCFPPNBTRefType::class.java -> State(children = listOf((type as MCFPPNBTRefType).valueType))
+            MCFPPNBTViewType::class.java, MCFPPNBTRefType::class.java -> State(children = listOf((type as MCFPPReferenceType).valueType))
             MCFPPGenericParamType::class.java -> State(text = (type as MCFPPGenericParamType).identifier)
             MCFPPEntityType::class.java -> State(names = (type as MCFPPEntityType).types?.let { ArrayList(it) })
             top.mcfpp.type.MCFPPEntityRefType::class.java -> State(children = listOf((type as top.mcfpp.type.MCFPPEntityRefType).templateArgument))

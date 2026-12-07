@@ -9,7 +9,7 @@ object CompoundCodec : DeclarationPayloadHandler {
     override fun collectStrings(declaration: LibraryDeclaration): Set<String> =
         if (declaration is OperatorDeclaration) setOf(declaration.operator) else emptySet()
 
-    override fun writePayload(writer: LibraryBinaryWriter, declaration: LibraryDeclaration, strings: LibraryStrings) = with(writer) {
+    override fun writePayload(writer: LibraryBinaryWriter, declaration: LibraryDeclaration, strings: LibraryStrings): Unit = with(writer) {
         when (declaration) {
             is CompoundDeclaration -> {
                 u8(declaration.category.wireValue); list(declaration.readonly) { u32(it.value) }
@@ -35,7 +35,11 @@ object CompoundCodec : DeclarationPayloadHandler {
                 TypeTableCodec.writeDeclarationReference(this, declaration.implementation)
             }
             is EnumDeclaration -> list(declaration.members) { u32(it.value) }
-            is EnumMemberDeclaration -> { i64(declaration.ordinal); u32(declaration.data.value) }
+            is EnumMemberDeclaration -> {
+                i64(declaration.ordinal); u32(declaration.data.value)
+                declaration.dataType?.let { u32(it.value) }
+                declaration.dataValue?.let { u32(it.value) }
+            }
             is TypeAliasDeclaration -> { u32(declaration.target.value); optional(declaration.declaredTarget) { u32(it.value) } }
             else -> error("Compound codec cannot write declaration kind ${declaration.tag}")
         }
@@ -54,7 +58,10 @@ object CompoundCodec : DeclarationPayloadHandler {
             6 -> PropertyDeclaration(common, optional { TypeTableCodec.readDeclarationReference(this) }, readAccessor(this), readAccessor(this))
             7 -> OperatorDeclaration(common, strings.value(u32()), optional { TypeRef(u32()) }, TypeTableCodec.readDeclarationReference(this))
             8 -> EnumDeclaration(common, list { DeclarationId(u32()) })
-            9 -> EnumMemberDeclaration(common, i64(), ConstantRef(u32()))
+            // The original bounded D9 record ends immediately after the NBT constant.
+            9 -> EnumMemberDeclaration(common, i64(), ConstantRef(u32()),
+                if (remaining == 0) null else TypeRef(u32()),
+                if (remaining == 0) null else ConstantRef(u32()))
             10 -> TypeAliasDeclaration(common, TypeRef(u32()), optional { NodeRef(u32()) })
             else -> fail("Unknown compound declaration kind $tag", LibraryFormatCode.UNSUPPORTED)
         }
@@ -112,7 +119,11 @@ object CompoundCodec : DeclarationPayloadHandler {
                 require(declaration.members.distinct().size == declaration.members.size)
                 declaration.members.forEach { require(context.declaration(it) is EnumMemberDeclaration && context.declaration(it).common.owner == id) }
             }
-            is EnumMemberDeclaration -> context.constant(declaration.data)
+            is EnumMemberDeclaration -> {
+                context.constant(declaration.data)
+                declaration.dataType?.let(context::type)
+                declaration.dataValue?.let(context::constant)
+            }
             is TypeAliasDeclaration -> { context.type(declaration.target); declaration.declaredTarget?.let { require(context.node(it) is TypeSyntax) } }
             else -> error("Compound codec cannot validate declaration kind ${declaration.tag}")
         }

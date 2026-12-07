@@ -58,6 +58,7 @@ class MniTemplateProcessorJournalTest {
         }
     }
     private class Marker : DataTemplateAnnotation("Marker", "journal.processor") {
+        override fun stateShell() = Marker()
         override fun forDataTemplate(data: DataTemplate) {
             annotations++
         }

@@ -49,6 +49,12 @@ internal object ContextRuntime : ContextCommandEncoder {
         val parent: Region?
     ) {
         private val captures = LinkedHashMap<Key, Capture>()
+        internal var requiresFrame = false
+            private set
+
+        internal fun requireFrame() {
+            requiresFrame = true
+        }
 
         internal fun capture(key: Key): Capture = captures.getOrPut(key) {
             Capture(key, "context_saved_${TempPool.getVarIdentify()}")
@@ -100,6 +106,11 @@ internal object ContextRuntime : ContextCommandEncoder {
 
     fun popFrame(): Command = Command("data remove storage $STORAGE frames[0]")
 
+    fun needsFrame(): Boolean = Project.config.debugInfo ||
+        !Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.FRAMES) ||
+        !Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.CONTEXTS) ||
+        active.get()?.requiresFrame != false
+
     private fun current(): ExecutionContext = ContextBorrowing.currentContext
         ?: throw ContextAccessException("A bound command operand requires an active context callback")
 
@@ -122,6 +133,15 @@ internal object ContextRuntime : ContextCommandEncoder {
         while (region != null) {
             if (matches(region.ambient) && !matches(region.context)) {
                 if (region.parent == null) break
+                // Every intervening frame is part of the generated offset. The parent
+                // owns the captured slot while the child callback is running.
+                val owner = region.parent
+                var frame = active.get()
+                while (frame != null) {
+                    frame.requireFrame()
+                    if (frame === owner) break
+                    frame = frame.parent
+                }
                 return Slot(region.capture(key), depth + 1)
             }
             region = region.parent
@@ -173,6 +193,7 @@ internal object ContextRuntime : ContextCommandEncoder {
             throw ContextAccessException("Preserving a context position requires execute summon support")
         val before = arrayListOf<Command>()
         val after = arrayListOf<Command>()
+        active.get()?.requireFrame()
         val positionPath = if (value.matches(current())) {
             val path = "frames[0].context_entry_position_${TempPool.getVarIdentify()}"
             val capture = function("context_entry_position", listOf(
@@ -320,8 +341,8 @@ internal object ContextRuntime : ContextCommandEncoder {
 
     private fun macro(body: String, path: String): Command {
         val name = TempPool.getFunctionIdentify("context_macro")
-        Project.macroFunction[name] = "$$body"
-        return Command("function mcfpp:dynamic/$name with storage $STORAGE $path")
+        val resource = top.mcfpp.command.publishOwnedMacro(name, "$$body")
+        return Command("function $resource with storage $STORAGE $path")
     }
 
     private fun function(name: String, commands: List<Command>): Function {
@@ -332,7 +353,7 @@ internal object ContextRuntime : ContextCommandEncoder {
         var caller = creator
         while (caller is NoStackFunction || caller is InternalFunction)
             caller = caller.parent.firstOrNull() ?: break
-        return Function(TempPool.getFunctionIdentify(name), creator.namespace, null).apply {
+        return top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify(name), caller, null).apply {
             actualCallBody = true
             bodyCompiled = true
             returnType = MCFPPPrivateType.Void

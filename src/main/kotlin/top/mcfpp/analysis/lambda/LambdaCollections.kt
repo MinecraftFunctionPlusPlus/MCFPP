@@ -1,15 +1,22 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.DeclarationBinding
+import top.mcfpp.analysis.ControlFlowNarrowing
 import top.mcfpp.analysis.Effect
 import top.mcfpp.analysis.EffectAnalysis
+import top.mcfpp.analysis.RuntimeObjectLayouts
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.StructuredBindings
+import top.mcfpp.analysis.TypePredicateInference
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
+import top.mcfpp.antlr.singleExpression
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.Var
@@ -22,7 +29,8 @@ import top.mcfpp.util.TempPool
 /** Shared signature binding and ordinary function lowering for standard value operations. */
 internal object LambdaCollections {
     internal val callbackParameters = setOf("callback", "predicate", "fallback", "action")
-    data class Call(val name: String, val arguments: List<ParserRuleContext>, val readonly: Boolean)
+    data class Call(val name: String, val arguments: List<ParserRuleContext>, val readonly: Boolean,
+                    val expectedResult: MCFPPType? = null)
     data class Parameter(val name: String, val type: MCFPPType)
     data class Plan(val result: MCFPPType, val parameters: List<Parameter>, val body: String,
                     val helperResult: MCFPPType = result, val writeBack: Boolean = false)
@@ -32,7 +40,7 @@ internal object LambdaCollections {
     private val scopes = setOf("let", "also")
     private val bounds = setOf("coerceIn", "coerceAtLeast", "coerceAtMost")
     private val maps = setOf("getOrElse", "getOrPut", "values", "entries")
-    private val names = listMembers + scopes + bounds + maps + setOf("toIntOrElse", "get", "set")
+    private val names = listMembers + scopes + bounds + maps + setOf("toIntOrElse", "filter")
     private val privateListTraversal = Regex("list_(?:filter|map|fold)_[0-9]+-call-.*")
 
     fun inlineLambda(node: ParserRuleContext): P.InlineLambdaContext? = when (node) {
@@ -45,7 +53,7 @@ internal object LambdaCollections {
         var reference: org.antlr.v4.runtime.tree.ParseTree = node
         while (reference !is P.PrimaryContext && reference.childCount == 1) reference = reference.getChild(0)
         return (reference as? P.PrimaryContext)?.`var`()?.varWithSuffix()
-            ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text
+            ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
     }
 
     /** The generated traversal only changes its frame when the callback has no external writes. */
@@ -64,37 +72,67 @@ internal object LambdaCollections {
         return Effect.ReadsRuntime
     }
 
-    private fun ruleValue(type: MCFPPType): MCFPPType? {
-        val template = (type as? MCFPPDataTemplateType)?.template as? top.mcfpp.model.compound.CompiledGenericDataTemplate ?: return null
-        if (template.originTemplate.identifier != "GameRule" || template.originTemplate.namespace != "mcfpp.minecraft") return null
-        return (template.args.singleOrNull() as? top.mcfpp.core.lang.MCFPPTypeVar)?.value
-    }
     fun supports(type: MCFPPType, name: String): Boolean = when {
-        name in setOf("get", "set") -> ruleValue(type) != null
         name in scopes -> type != MCFPPPrivateType.Void
         name in bounds -> type == MCFPPBaseType.Int || type == MCFPPBaseType.Float
         name == "toIntOrElse" -> type == MCFPPBaseType.String
-        type is MCFPPListType || type is MCFPPImmutableListType -> name in listMembers
+        type is MCFPPListType || type is MCFPPImmutableListType -> name in listMembers || name == "filter"
         type is MCFPPMapType -> name in maps
         else -> false
     }
     internal fun arguments(name: String, syntax: P.ArgumentsContext?, trailing: P.InlineLambdaContext?): Call {
         val normal = syntax?.normalArgs()
         val args = normal?.callArgumentList()?.callArgument()?.map {
-            if (it.REF() != null || it.ASSIGNMENT() != null) throw DeclarationBinding.Failure("Standard '$name' expects positional value arguments")
+            if (it.ASSIGNMENT() != null) throw DeclarationBinding.Failure("Standard '$name' expects positional value arguments")
             it.inlineLambda() ?: it.expression()
         } ?: normal?.expressionList()?.expression().orEmpty()
         return Call(name, args.filterNotNull() + listOfNotNull(trailing), syntax?.readOnlyArgs() != null)
     }
     fun global(call: P.FunctionCallContext?, trailing: P.InlineLambdaContext? = null, bare: P.VarWithSuffixContext? = null): Call? {
-        val name = call?.namespaceID()?.text ?: bare?.Identifier()?.text ?: return null
+        val name = call?.namespaceID()?.lookupName ?: bare?.Identifier()?.canonicalName ?: return null
         return if (name in setOf("run", "repeat")) arguments(name, call?.arguments(), trailing) else null
     }
     fun selector(selector: P.SelectorContext, trailing: P.InlineLambdaContext? = null): Call? {
         val call = selector.`var`()?.functionCall()
-        val name = call?.namespaceID()?.text ?: selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()
-            ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text
+        val name = call?.namespaceID()?.lookupName ?: selector.memberKeyword()?.text ?: selector.`var`()?.varWithSuffix()
+            ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
         return if (name in names) arguments(name!!, call?.arguments() ?: selector.arguments(), trailing ?: selector.inlineLambda()) else null
+    }
+
+    fun filteredElement(type: MCFPPType, call: Call, environment: LambdaBinding.Environment): MCFPPType? {
+        if (call.name != "filter" || call.readonly || type !is MCFPPListType && type !is MCFPPImmutableListType) return null
+        val element = (type as MCFPPTypeWithGeneric).generic.single()
+        val node = call.arguments.singleOrNull() ?: return null
+        val caller = environment.caller ?: return null
+        val lambda = inlineLambda(node)
+        val signature = MCFPPFunctionType(listOf(element), MCFPPBaseType.Bool)
+        val predicate = if (lambda != null) {
+            val bound = LambdaBinding.bind(lambda, signature, environment) as? LambdaBinding.Result.Bound ?: return null
+            TypePredicateInference.lambda(caller, lambda, bound.value)
+        } else {
+            val suffix = singleExpression<P.VarWithSuffixContext>(node)
+                ?.takeIf { it.identifierSuffix().isEmpty() } ?: return null
+            val name = suffix.Identifier().canonicalName
+            val candidates = StructuredBindings.functions(suffix, caller)
+                ?: environment.functions(name).takeUnless { name in environment.symbolTypes } ?: return null
+            if (candidates.none { it.typePredicate != null }) return null
+            val resolved = LambdaBinding.resolveReference(name, signature, candidates, suffix) as? LambdaBinding.Result.Bound
+                ?: return null
+            resolved.value.function.typePredicate
+        } ?: return null
+        if (predicate.parameter != 0) return null
+        return ControlFlowNarrowing.intersectPredicate(element, predicate.target)
+            .takeIf { it != element && it != MCFPPNeverType && it.hasRuntimeRepresentation }
+    }
+
+    fun usesFilterTraversal(type: MCFPPType, call: Call, environment: LambdaBinding.Environment): Boolean {
+        if (call.name != "filter" || call.readonly || call.arguments.size != 1 ||
+            type !is MCFPPListType && type !is MCFPPImmutableListType) return false
+        val element = (type as MCFPPTypeWithGeneric).generic.single()
+        // A runtime union supplies its common fields without merging the alternatives'
+        // distinct record layouts into one callback schema.
+        return element is MCFPPUnionType && RuntimeObjectLayouts.identity(element) != null ||
+            filteredElement(type, call, environment) != null
     }
 
     fun plan(type: MCFPPType, call: Call, environment: LambdaBinding.Environment,
@@ -152,12 +190,6 @@ internal object LambdaCollections {
             return signature.result
         }
         fun result(result: MCFPPType, body: String) = Plan(result, params.toList(), body)
-        if (name in setOf("get", "set")) ruleValue(type)?.let { valueType ->
-            arity(if (name == "get") 0 else 1)
-            if (name == "set") value(0, "newValue", valueType)
-            return result(if (name == "get") valueType else GlobalScope.getCanonicalTemplate("mcfpp.minecraft.std", "CommandResult")
-                ?.getType() ?: throw DeclarationBinding.Failure("CommandResult standard declaration is missing; rebuild the standard library"), "")
-        }
         if (name in scopes || name in setOf("run", "repeat")) {
             arity(if (name == "repeat") 2 else 1)
             if (name == "repeat") value(0, "times", int)
@@ -247,7 +279,7 @@ internal object LambdaCollections {
         return when (name) {
             "map", "filter", "fold" -> top.mcfpp.mni.expand.CollectionRuntimeCall.plan(name, when (name) {
                 "map" -> MCFPPListType(out)
-                "filter" -> list
+                "filter" -> if (call.expectedResult == list) list else filteredElement(type, call, environment)?.let(::MCFPPListType) ?: list
                 else -> requireNotNull(initial)
             }, params)
             "mapIndexed", "flatMap" -> result(MCFPPListType(if (name == "flatMap") (out as MCFPPTypeWithGeneric).generic.single() else out),
@@ -280,12 +312,7 @@ internal object LambdaCollections {
                 if (value.isError) return value
                 args += StorageAccess.capture(value); cache += args.last()
             }
-            if (args.any { it.isError }) return UnknownVar().apply { isError = true }
-            if (call.name in setOf("get", "set") && ruleValue(type) != null) {
-                val native = top.mcfpp.mni.NativeCallContext(Function.currFunction, args[0], args.drop(1), plan.result)
-                if (call.name == "get") top.mcfpp.mni.minecraft.GameRuleData.get(native) else top.mcfpp.mni.minecraft.GameRuleData.set(native)
-                return native.resultAdapter() ?: UnknownVar("game_rule").apply { isError = true }
-            }
+            if (args.any { it.isError }) return UnknownVar()
             var body = plan.body
             if (call.name == "toIntOrElse") {
                 fun payload(v: top.mcfpp.analysis.CompilerValue?): top.mcfpp.analysis.CompilerValue? = if (v is top.mcfpp.analysis.CompilerValue.Typed) payload(v.payload) else v
@@ -296,11 +323,10 @@ internal object LambdaCollections {
             val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString("{ ${body.replace("}", "}\n")} }", "standard ${call.name}"))))
             val syntax = parser.curlBlock()
             if (parser.numberOfSyntaxErrors != 0) throw DeclarationBinding.Failure("Cannot lower standard '${call.name}'")
-            val target = Function(TempPool.getFunctionIdentify("list_${call.name}"), Function.currFunction.namespace, syntax)
+            val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("list_${call.name}"), Function.currFunction, syntax)
             target.isDerivedImplementation = true; target.returnType = plan.helperResult
             target.isCollectionHelper = true
             target.scope.putType("CollectionResult", plan.result, true)
-            ruleValue(type)?.let { target.scope.putType("CollectionValue", it, true) }
             (type as? MCFPPTypeWithGeneric)?.generic?.singleOrNull()?.let { target.scope.putType("CollectionValue", it, true) }
             target.scope.putType("CollectionOutput", if (plan.result is MCFPPImmutableListType) MCFPPListType(plan.result.generic.single()) else plan.result, true)
             receiver?.let { target.appendNormalParam(type, "source") }
@@ -320,7 +346,7 @@ internal object LambdaCollections {
             return result
         } catch (failure: DeclarationBinding.Failure) {
             LogProcessor.error(failure.message ?: "Cannot bind standard operation")
-            return UnknownVar("collection_${call.name}").apply { isError = true }
+            return UnknownVar("collection_${call.name}")
         } finally {
             while (cache.size > size) cache.removeAt(cache.lastIndex)
             StorageAccess.restore(spills)

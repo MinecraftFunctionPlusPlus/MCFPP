@@ -70,6 +70,11 @@ tick { frame ->
     return frame < 50
 }
 
+tick(20) { frame ->
+    display.transform.y = (1.0 - bounce(frame / 50.0)) * 4.0
+    return frame < 50
+}
+
 loop(10) { frame ->
     return frame < 2
 }
@@ -79,7 +84,7 @@ schedule(20) {
 }
 ```
 
-`tick` 从下一 tick 开始，每 tick 执行一次；`loop(t)` 等待 t tick 后首次执行，此后每隔 t tick 执行。`loop(1)` 等价于 `tick`。参数 `frame` 是从零开始的执行序号，返回 `false` 后停止并释放任务环境。
+`tick` 从下一 tick 开始，每 tick 执行一次。`tick(delay)` 等待指定的 tick 数后执行第 0 帧，此后每 tick 执行一次。延迟必须非负，0 和 1 都从下一 tick 开始。`loop(t)` 等待 t tick 后首次执行，此后每隔 t tick 执行。`loop(1)` 等价于 `tick`。参数 `frame` 是从零开始的执行序号，返回 `false` 后停止并释放任务环境。
 
 `schedule(t)` 延迟执行一次，`schedule(0)` 在当前调用处同步执行。`loop` 要求正间隔，`schedule` 要求非负延迟。创建任务时固定间隔、延迟和局部捕获值。局部捕获是只读快照，示例通过 `frame` 计算进度；省略参数列表时可使用隐式参数 `it`。每次登记创建独立实例；本轮回调新登记的延迟任务从下一轮开始计时。
 

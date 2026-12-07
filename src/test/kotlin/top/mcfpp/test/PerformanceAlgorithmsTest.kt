@@ -145,7 +145,7 @@ class PerformanceAlgorithmsTest {
     @Test fun costDoesNotEnumerateRecursiveCallPermutations() {
         val bodies = (1L..7L).associate { id ->
             SymbolId(id) to CountedList(listOf(BasicBlock(0, (1L..7L).filter { it != id }.map {
-                Instruction.Call(null, SymbolId(it), emptyList(), Effect.Pure)
+                Instruction.Call(CallOutput.Discarded(), SymbolId(it), emptyList(), Effect.Pure)
             }, Terminator.Return(null))))
         }
         val graph = bodies.mapValues { TypedIR(0, it.value) }
@@ -213,12 +213,12 @@ class PerformanceAlgorithmsTest {
         root.parent.addAll(listOf(left, right))
         left.parent.add(right)
         right.parent.add(root)
-        assertIs<UnknownFunction>(root.getFunction("missing", emptyList(), emptyList()))
+        assertIs<top.mcfpp.model.MemberLookup.Missing>(root.getFunction("missing", emptyList(), emptyList()))
         assertTrue(root.getFunctionCandidates("missing").isEmpty())
         assertEquals(top.mcfpp.model.function.ParameterMatcher.TypeSelection.Missing,
             root.getFunctionByTypes("missing", emptyList()))
         // A completed traversal must not suppress a later query of the same scope.
-        assertIs<UnknownFunction>(root.getFunction("another", emptyList(), emptyList()))
+        assertIs<top.mcfpp.model.MemberLookup.Missing>(root.getFunction("another", emptyList(), emptyList()))
     }
 
     @Test fun nestedAndSiblingRecordsRetainIndependentUtf8Payloads() {

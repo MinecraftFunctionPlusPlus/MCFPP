@@ -20,7 +20,7 @@ internal class LocalAggregateCopies(private val observable: Set<SymbolId>) : Fun
 
     private fun isOpaque(instruction: Instruction): Boolean = when (instruction) {
         is Instruction.RawCommand -> instruction.effect == Effect.Unknown
-        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ContextRegion, is BorrowedContextCall -> true
+        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ScoreUpdate, is ContextRegion, is BorrowedContextCall -> true
         is Instruction.Call -> instruction.effect == Effect.Unknown
         else -> false
     }

@@ -351,8 +351,8 @@ class MniProjectionValidationTest {
             "provenance",
             f.environment(listOf(root, other))
         )
-        val first = f.arena.freshExecutionContext()
-        val second = f.arena.freshExecutionContext()
+        val first = f.arena.rootContext(f.arena.rootScope).id
+        val second = f.arena.rootContext(f.arena.rootScope).id
         val storage = f.storage(f.int, context = first)
         val capture = f.capture(id, storage.location)
         val changed = NodeLocation(storage.location.root, executionContextId = second, capturedBase = id)
@@ -374,7 +374,7 @@ class MniProjectionValidationTest {
         val wrong = f.storage(f.bool)
         val badPath = NodeLocation(root.location.root, listOf(LocationStep.CapturedIndex(wrong.location.root)))
         f.rejects(f.read(f.int, badPath), "component has the wrong actual type", f.environment(listOf(root, wrong)))
-        val context = f.arena.freshExecutionContext()
+        val context = f.arena.rootContext(f.arena.rootScope).id
         val contextualIndex = f.storage(f.int, context = context)
         val movedIndex = NodeLocation(root.location.root, listOf(LocationStep.CapturedIndex(contextualIndex.location.root)))
         f.rejects(f.read(f.int, movedIndex), "component belongs to another execution context", f.environment(listOf(root, contextualIndex)))
@@ -425,7 +425,7 @@ class MniProjectionValidationTest {
             f.meta(),
             FunctionSignature.of(emptyList(), f.int),
             CallbackId(901, "cb"),
-            InlineTarget.Body(emptyList(), body, emptySet(), region)
+            InlineTarget.Body(emptyList(), body, region)
         )
         val call = f.expr(f.int, ExprNode.InlineCall(callback, emptyList()))
         val tree = f.block(f.capture(id, NodeLocation(root.location.root, listOf(LocationStep.Index(0)))), StmtNode.Eval(call))
@@ -452,7 +452,7 @@ class MniProjectionValidationTest {
             f.meta(),
             FunctionSignature.of(emptyList(), f.int),
             CallbackId(901, "shared"),
-            InlineTarget.Body(emptyList(), body, setOf(root.location.root), region)
+            InlineTarget.Body(emptyList(), body, region, mapOf(root.location.root to root))
         )
         val first = f.expr(f.int, ExprNode.InlineCall(callback, emptyList()))
         val second = f.expr(f.int, ExprNode.InlineCall(callback, emptyList()))

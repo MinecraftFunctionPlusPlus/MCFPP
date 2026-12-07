@@ -138,7 +138,6 @@ object Project {
         }
     }
 
-
     /**
      * 当前解析文件的语法树
      */
@@ -303,6 +302,7 @@ object Project {
             top.mcfpp.io.FunctionInventory.clearCallGraph()
             top.mcfpp.io.PackEntrypoints.reset()
             CompilationSession.currentState.resourceIndex.resetPacks()
+            top.mcfpp.antlr.EnumEvaluation.current.reset()
             ctx.clear(); trees.clear(); tokens.clear(); files.clear()
             constants.clear(); macroFunction.clear()
             templateDeclarations.reset()
@@ -348,12 +348,13 @@ object Project {
         if (config.behavior.stackLeakCheck) checks.forEach(commands::add)
     }
 
-    /**
-     * 初始化
-     */
+    /** 初始化 */
     fun init() {
-        CompilationSession.currentState.mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
-        CompilationSession.currentState.resourceIndex.resetPacks()
+        val state = CompilationSession.currentState
+        state.mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
+        state.entityPoolLayouts.clear()
+        state.enumEvaluation.reset()
+        state.resourceIndex.resetPacks()
         top.mcfpp.io.FunctionInventory.clearCallGraph()
         closeLibraryImports()
         top.mcfpp.io.PackEntrypoints.reset()
@@ -422,14 +423,16 @@ object Project {
         readProjectInputs(installedLibraries, readSources = true)
 
     /** A prepared kernel loads the library without manufacturing a placeholder source file. */
-    internal fun prepareLibraryKernel() = readProjectInputs(emptyList(), readSources = false)
+    internal fun prepareLibraryKernel(libraries: List<LibBinReader.Payload> = emptyList()) = readProjectInputs(libraries, readSources = false)
 
     private fun readProjectInputs(installedLibraries: List<LibBinReader.Payload>, readSources: Boolean) =
         loadProjectInputs(installedLibraries, readSources, state)
 
     /** Install only the request's inputs after the kernel has restored its library baseline. */
-    internal fun beginKernelCompilation(configuration: ProjectConfig, source: String) {
+    internal fun beginKernelCompilation(configuration: ProjectConfig, source: String,
+        projectSources: Map<Path, String> = emptyMap(), snippet: Path? = null): MCFPPFile {
         check(libraryImportSession != null) { "The prepared library is unavailable" }
+        top.mcfpp.antlr.EnumEvaluation.current.reset()
         invalidateExpansionSessions()
         TemplateProcessorRunner.reset()
         top.mcfpp.io.PackEntrypoints.reset()
@@ -438,11 +441,13 @@ object Project {
         macroExpansionBudgetSlot = configuration.newExpansionBudget()
         currNamespace = configuration.rootNamespace
         files.clear()
+        projectSources.forEach { (path, text) -> files.add(MCFPPFile(path, text)) }
+        if (snippet != null) return MCFPPFile(snippet, source).also(files::add)
         val directory = requireNotNull(configuration.sourcePath)
         Files.createDirectories(directory)
         val path = directory.resolve("main.mcfpp")
         Files.writeString(path, source)
-        files.add(MCFPPFile(path.toFile()))
+        return MCFPPFile(path.toFile()).also(files::add)
     }
 
     internal fun resolveImportedTemplateParents() = templateDeclarations.resolveImportedTemplateParents()
@@ -590,6 +595,7 @@ object Project {
     }
 
     fun prepareObjectInitializers() = actualObjects().forEach(::prepareObjectInitializer)
+        .also { top.mcfpp.antlr.EnumEvaluation.current.complete() }
 
     private fun orderedObjectInitializers(): List<DataTemplate> {
         val result = arrayListOf<DataTemplate>()
@@ -648,8 +654,8 @@ object Project {
         var hasEntrance = false
         for (namespace in GlobalScope.localNamespaces.values) {
             namespace.scope.forEachFunction { function ->
+                if (top.mcfpp.io.PackEntrypoints.isSourceEntry(function)) hasEntrance = true
                 if (function.parent.isEmpty() && function !is Native && !function.contextGenerated) {
-                    hasEntrance = true
                     EntrypointFrames.prepare(function, logger)
                 }
             }

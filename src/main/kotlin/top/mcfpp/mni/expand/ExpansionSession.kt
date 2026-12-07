@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.mni.api.*
 import java.nio.charset.StandardCharsets
@@ -7,6 +8,9 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
+
+private val generatedNameKind = Regex("[a-z][a-z0-9_]*")
+private val invalidHintCharacter = Regex("[^a-z0-9_]")
 
 internal data class ExpansionSite(val span: SourceSpan, val canonicalMacroSignature: String, val configurationKey: String = "") {
     init {
@@ -37,7 +41,7 @@ internal class ExpansionEnvironment(
     private var compilationBudget: ExpansionBudget? = null
     private val occupiedInstances = linkedMapOf<String, MutableSet<Int>>()
     init {
-        require(namespace.matches(Regex("[a-z0-9_.-]+"))) { "Invalid macro resource namespace" }
+        require(MinecraftNames.isNamespace(namespace)) { "Invalid macro resource namespace" }
     }
 
     internal fun check(site: SourceSpan) {
@@ -489,7 +493,7 @@ internal class ExpansionSession private constructor(
     /** Backend allocations share the expansion's instance path, ordinal and transaction. */
     internal fun reserveCompilerName(hint: String, kind: String = "compiler"): String {
         arenaLive()
-        require(kind.matches(Regex("[a-z][a-z0-9_]*"))) { "Invalid generated compiler name kind" }
+        require(kind.matches(generatedNameKind)) { "Invalid generated compiler name kind" }
         return name(hint, kind)
     }
 
@@ -500,7 +504,7 @@ internal class ExpansionSession private constructor(
             .joinToString("") { "${it.length}:$it" }
         val digest = MessageDigest.getInstance("SHA-256").digest(logical.toByteArray(StandardCharsets.UTF_8))
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-        val safeHint = hint.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "_").take(24).ifBlank { "generated" }
+        val safeHint = hint.lowercase(Locale.ROOT).replace(invalidHintCharacter, "_").take(24).ifBlank { "generated" }
         val value = if (kind == "objective") "m${digest.take(15)}" else "${environment.namespace}:mni/${digest.take(24)}/${kind}_${ordinal}_$safeHint"
         transaction.stage(StagedName(logical, value))
         return value

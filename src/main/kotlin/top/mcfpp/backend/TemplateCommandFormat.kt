@@ -1,5 +1,6 @@
 package top.mcfpp.backend
 
+import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.command.Command
@@ -24,6 +25,7 @@ import top.mcfpp.util.TempPool
 
 /** Internal command codecs for the two nominal standard-library argument types. */
 internal object TemplateCommandFormat {
+
     fun build(value: DataTemplateObject): Command? = when {
         instance(value, "mcfpp.minecraft", "Area") -> area(value)
         instance(value, "mcfpp.minecraft.other", "Slot") -> slot(value)
@@ -42,20 +44,20 @@ internal object TemplateCommandFormat {
     }
 
     private fun blockState(value: DataTemplateObject): Command {
-        val properties = StorageAccess.constantEncoding(field(value, "properties")) as? CompoundTag
+        val properties = StorageAccess.constantEncoding(field(value, "Properties")) as? CompoundTag
         if (properties == null) {
             LogProcessor.error("BlockState command properties require a compile-time NBT compound; use {} for no properties")
             return Command()
         }
         val parts = properties.value.map { (key, tag) ->
             val part = (tag as? StringTag)?.value
-            if (!key.matches(Regex("[a-z0-9_]+")) || part == null || !part.matches(Regex("[a-z0-9_]+"))) {
+            if (!MinecraftNames.isBlockStatePart(key) || part == null || !MinecraftNames.isBlockStatePart(part)) {
                 LogProcessor.error("BlockState properties must be block-state names and string values")
                 return Command()
             }
             "$key=$part"
         }
-        return field(value, "name").toCommandPart().also { command ->
+        return field(value, "Name").toCommandPart().also { command ->
             if (parts.isNotEmpty()) command.build(parts.joinToString(",", "[", "]"), false)
         }
     }

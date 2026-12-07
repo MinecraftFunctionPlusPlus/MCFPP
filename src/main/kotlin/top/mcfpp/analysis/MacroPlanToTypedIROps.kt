@@ -115,7 +115,7 @@ internal fun PrimitiveLowering.macroPlanCall(
         else -> declaration.takeIf { readonly.isEmpty() } ?: fail()
     }
     if (operation.function.kind == PlanCallKind.HELPER ||
-        (target is NativeFunction) != (operation.function.kind == PlanCallKind.LEGACY_NATIVE) ||
+        (target is NativeFunction) != (operation.function.kind == PlanCallKind.NATIVE) ||
         target.normalParams.size != arguments.size) fail()
     val args = target.normalParams.zip(arguments).map { (parameter, argument) ->
         val converted = promote(argument, register(parameter.type).typeId)

@@ -2,13 +2,15 @@ package top.mcfpp.model.scope
 
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.CompilerValue
-import top.mcfpp.analysis.requireCompilerIdentity
+import top.mcfpp.analysis.CompilerIdentityValidator
 import top.mcfpp.compiler.listRestoration
 import top.mcfpp.compiler.mapRestoration
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageCheckpoint
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.compiler.CompilerState
+import top.mcfpp.compiler.CompilerCollectionShapes
+import top.mcfpp.compiler.CompilerModelShapes
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.io.info.MacroFunctionInfo
@@ -62,52 +64,17 @@ internal class NamespaceSavepoint private constructor(
         fun checkpoint(scopes: List<SimpleLibScope> = emptyList()): NamespaceSavepoint =
             Capture(CompilationSession.currentState).apply { enroll(scopes) }.finish()
 
-        private val mapClasses = setOf<Class<*>>(HashMap::class.java, LinkedHashMap::class.java)
-        private val fixedList = java.util.Arrays.asList("").javaClass
-        private val immutableLists = setOf<Class<*>>(
-            emptyList<Any>().javaClass,
-            Collections.emptyList<Any>().javaClass,
-            Collections.singletonList("").javaClass,
-            java.util.List.of("").javaClass,
-            java.util.List.of("", "", "").javaClass
-        )
         private val scopeClasses = setOf<Class<*>>(SimpleLibScope::class.java, NamespaceScope::class.java, FileScope::class.java)
         private val ownedList = Collections.unmodifiableList(ArrayList<Any>()).javaClass
-        private val processorTargets = setOf<Class<*>>(
-            DataTemplate::class.java, ObjectDataTemplate::class.java,
-            GenericDataTemplate::class.java, GenericObjectDataTemplate::class.java, CompiledGenericDataTemplate::class.java,
-            CompiledGenericObjectDataTemplate::class.java, TypeDataTemplate::class.java, UnionDataTemplate::class.java,
-            UnknownTemplate::class.java, UnsolvedTemplate::class.java, UnsolvedObjectTemplate::class.java,
-            UnsolvedGenericTemplate::class.java, UnsolvedGenericObjectTemplate::class.java
-        )
+        private val processorTargets = CompilerModelShapes.compounds - setOf(CompoundData::class.java, Enum::class.java)
         private val processorSyntax = setOf<Class<*>>(
             P.TemplateDeclarationContext::class.java,
             P.ObjectTemplateDeclarationContext::class.java,
         )
-        private val hashTypes = setOf<Class<*>>(
-            top.mcfpp.type.MCFPPEntityRefType::class.java,
-            MCFPPReferenceType::class.java, MCFPPScoreRefType::class.java, MCFPPNBTRefType::class.java,
-            MCFPPType::class.java, MCFPPConcreteType::class.java, MCFPPGenericParamType::class.java, MCFPPFunctionType::class.java,
-            MCFPPObjectType::class.java, MCFPPLiteralType::class.java, MCFPPIntersectionType::class.java, MCFPPNeverType::class.java,
-            UnresolvedType::class.java, MCFPPTypeAliasType::class.java, MCFPPNotCompiledGenericType::class.java,
-            MCFPPDataTemplateType::class.java, MCFPPTypeDataTemplateType::class.java,
-            MCFPPObjectDataTemplateType::class.java, MCFPPEnumType::class.java,
-            MCFPPGenericDataTemplateType::class.java, MCFPPGenericObjectDataTemplateType::class.java,
-            MCFPPUnionType::class.java, MCFPPVectorType::class.java,
-            MCFPPEntityType::class.java, MCFPPEntityType.Player::class.java,
-            MCFPPListType::class.java, MCFPPImmutableListType::class.java, MCFPPCompoundType::class.java,
-            MCFPPDictType::class.java, MCFPPMapType::class.java,
-            MCFPPBaseType.Object::class.java, MCFPPBaseType.Any::class.java, MCFPPBaseType.Int::class.java,
-            MCFPPBaseType.String::class.java, MCFPPBaseType.Float::class.java, MCFPPBaseType.Bool::class.java,
-            MCFPPBaseType.JsonText::class.java, MCFPPBaseType.Range::class.java,
-            MCFPPBaseType.Pos2::class.java, MCFPPBaseType.Pos3::class.java,
-            MCFPPConcreteType.Type::class.java, MCFPPConcreteType.JavaVar::class.java,
-            MCFPPPrivateType.StaticMemberViewType::class.java, MCFPPPrivateType.MCFPPCoordinateDimension::class.java,
-            MCFPPPrivateType.Void::class.java, MCFPPPrivateType.Null::class.java, MCFPPPrivateType.Wildcard::class.java,
-            MCFPPNBTType.NBT::class.java, MCFPPNBTType.Byte::class.java, MCFPPNBTType.Short::class.java,
-            MCFPPNBTType.Long::class.java, MCFPPNBTType.Double::class.java, MCFPPNBTType.ByteArray::class.java,
-            MCFPPNBTType.IntArray::class.java, MCFPPNBTType.LongArray::class.java
-        )
+        private val hashTypes = CompilerModelShapes.types - setOf(MCFPPUUIDType::class.java,
+            top.mcfpp.core.lang.context.MCFPPExecutionContextType::class.java,
+            top.mcfpp.core.lang.context.MCFPPBoundPositionType::class.java,
+            top.mcfpp.core.lang.context.MCFPPBoundComponentType::class.java)
     }
 
     /** Collects every registry and detached scope once during one compiler savepoint. */
@@ -221,6 +188,7 @@ internal class NamespaceSavepoint private constructor(
             }
             owned(snapshot.registrations).forEach(::registration)
             owned(snapshot.retainedRegistrations).forEach(::registration)
+            val identities = CompilerIdentityValidator()
             owned(snapshot.retainedRequests).forEach { value ->
                 check(value?.javaClass == TemplateProcessorRequest::class.java) { "Invalid template processor request" }
                 value as TemplateProcessorRequest
@@ -235,7 +203,7 @@ internal class NamespaceSavepoint private constructor(
                 check(value.order.file >= 0 && value.order.declaration >= 0 && value.order.annotation >= 0)
                 owned(value.arguments).forEach { argument ->
                     check(argument is CompilerValue.Typed) { "Processor arguments require complete typed compiler values" }
-                    requireCompilerIdentity(argument)
+                    identities.validate(argument)
                 }
             }
             owned(snapshot.requests).forEach { request ->
@@ -322,10 +290,7 @@ internal class NamespaceSavepoint private constructor(
 
         private fun checkList(target: List<*>) {
             check(
-                target.javaClass == ArrayList::class.java ||
-                    target.javaClass == java.util.LinkedList::class.java ||
-                    target.javaClass == fixedList ||
-                    target.javaClass in immutableLists
+                target.javaClass in CompilerCollectionShapes.lists
             ) {
                 "Namespace journal cannot capture list ${target.javaClass.name}"
             }
@@ -348,8 +313,8 @@ internal class NamespaceSavepoint private constructor(
             }
             retain(target, { it.list(target, kind) }) {
                 val values = target.toList()
-                if (target.javaClass !in immutableLists) {
-                    val restore = listRestoration(target, values, fixedSize = target.javaClass == fixedList)
+                if (target.javaClass !in CompilerCollectionShapes.immutableLists) {
+                    val restore = listRestoration(target, values, fixedSize = target.javaClass == CompilerCollectionShapes.fixedList)
                     if (kind == Items.TYPE) keyRestores.add(restore) else restores.add(restore)
                 }
                 values.forEach(::follow)
@@ -357,7 +322,7 @@ internal class NamespaceSavepoint private constructor(
         }
 
         private fun map(target: MutableMap<*, *>, kind: Entries) {
-            check(target.javaClass in mapClasses) { "Namespace journal cannot capture map ${target.javaClass.name}" }
+            check(target.javaClass in CompilerCollectionShapes.mutableMaps) { "Namespace journal cannot capture map ${target.javaClass.name}" }
             // Save entries without constructing another hash table: generic keys may contain mutable lists.
             val values = target.entries.map { entry ->
                 val key = entry.key
@@ -403,32 +368,33 @@ internal class NamespaceSavepoint private constructor(
         }
 
         /** Only hash known compiler implementations, after checking every nested input to their getters. */
-        private fun safeType(type: MCFPPType, active: MutableSet<MCFPPType> = Collections.newSetFromMap(IdentityHashMap<MCFPPType, Boolean>())) {
+        private fun safeType(type: MCFPPType, active: MutableSet<MCFPPType> = Collections.newSetFromMap(IdentityHashMap<MCFPPType, Boolean>()),
+                             identities: CompilerIdentityValidator = CompilerIdentityValidator()) {
             check(type.javaClass in hashTypes) { "Namespace journal cannot hash type ${type.javaClass.name}" }
             check(active.add(type)) { "Namespace journal cannot hash a cyclic generic type" }
             try {
                 when (type) {
-                    is MCFPPObjectType -> type.fields.forEach { safeType(it.type, active) }
-                    is MCFPPLiteralType -> safeType(type.primitive, active)
-                    is MCFPPIntersectionType -> type.components.forEach { safeType(it, active) }
+                    is MCFPPObjectType -> type.fields.forEach { safeType(it.type, active, identities) }
+                    is MCFPPLiteralType -> safeType(type.primitive, active, identities)
+                    is MCFPPIntersectionType -> type.components.forEach { safeType(it, active, identities) }
                 }
                 if (type is MCFPPTypeWithGeneric) {
                     val generic = type.generic
                     checkList(generic)
                     (generic as List<*>).forEach {
                         check(it is MCFPPType)
-                        safeType(it, active)
+                        safeType(it, active, identities)
                     }
                 }
                 if (type is MCFPPUnionType) (type.types as Array<*>).forEach {
                     check(it is MCFPPType)
-                    safeType(it, active)
+                    safeType(it, active, identities)
                 }
                 if (type is MCFPPEntityType) type.types?.let {
                     checkList(it)
                     check((it as List<*>).all { item -> item is String })
                 }
-                requireCompilerIdentity(type.typeId)
+                identities.validate(type.typeId)
             } finally {
                 active.remove(type)
             }

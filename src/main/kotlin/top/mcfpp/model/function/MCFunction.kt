@@ -9,13 +9,7 @@ import top.mcfpp.model.CanSelectMember
 class MCFunction(namespace: String, val path: String?, identifier: String): Function(identifier, namespace, null) {
 
     override val namespaceID: NamespaceID
-        get() {
-            return if(path == null){
-                NamespaceID(namespace, identifier)
-            }else{
-                NamespaceID(namespace, path, identifier)
-            }
-        }
+        get() = NamespaceID(namespace, if (path.isNullOrEmpty()) identifier else "$path/$identifier")
 
     override fun invoke(normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> {
         addCommand(Commands.function(this))

@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.backend.isSimpleNbtField
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
@@ -68,21 +69,24 @@ internal object StoragePathEncoding {
         return { emit(Commands.dataSetFrom(destination, path)) }
     }
 
-    fun quotedKey(key: String) = if (key.isNotEmpty() && key.all {
-        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '+' || it == '-'
-    }) key
+    fun quotedKey(key: String) = if (key.isSimpleNbtField()) key
         else top.mcfpp.backend.NbtEncoding.snbt(top.mcfpp.nbt.tags.primitive.StringTag(key))
 
     fun encodeTo(path: NBTPath, source: Var<*>) = encodeTo(path, source, localReference = false)
 
     fun encodeTo(path: NBTPath, source: Var<*>, localReference: Boolean) {
-        if (source is top.mcfpp.core.lang.bool.PresenceBool) {
+        if (source is top.mcfpp.core.lang.bool.RuntimePredicate) {
             encodeTo(path, source.materializePredicate())
             return
         }
         val referenceBorrows = top.mcfpp.core.lang.ref.ReferenceValues.provenance(source)
         (if (referenceBorrows.isEmpty()) ContextBorrowing.escapeDiagnostic(source, "runtime storage")
             else ContextBorrowing.diagnostic(source))?.let { LogProcessor.error(it); return }
+        if (PositionPayload.supportsProjection(source.type)) {
+            val position = (snapshot(source) as? CompilerValue.Typed)?.takeIf { PositionPayload.isPosition(it.type) }
+                ?.let(PositionPayload::encode)
+            if (position != null) { writeLiteral(path, NbtEncoding.snbt(position), localReference); return }
+        }
         if (!hasRuntimeRepresentation(source)) {
             LogProcessor.error("Compiler-only value '${actualType(source)}' cannot be stored in an erased runtime payload")
             return
@@ -106,9 +110,13 @@ internal object StoragePathEncoding {
         LogProcessor.error("Cannot encode a value without an initialized physical producer '${source.identifier}'")
     }
 
-    fun constantEncoding(value: Var<*>): Tag<*>? {
-        if (!hasRuntimeRepresentation(value) || !collectionEncodingSupported(value)) return null
-        return (snapshot(value) ?: knownRawNbtProducer(value))?.let { snapshotTag(it, types = boundTypes(value)) }
+    fun constantEncoding(value: Var<*>, canonicalFloats: Boolean = false): Tag<*>? {
+        if (canonicalFloats && PositionPayload.isPosition(value.type.typeId))
+            return (snapshot(value) as? CompilerValue.Typed)?.let(PositionPayload::encode)
+        if (!hasRuntimeRepresentation(value) || !collectionEncodingSupported(value, canonicalFloats)) return null
+        return (snapshot(value) ?: knownRawNbtProducer(value))?.let {
+            snapshotTag(it, types = boundTypes(value), canonicalFloats = canonicalFloats)
+        }
     }
 
     /** A raw NBT view may expose the original physical tag without claiming target-type facts. */
@@ -118,15 +126,19 @@ internal object StoragePathEncoding {
         if (runtimeOnly(binding)) return null
         val fact = binding.data.facts.read(binding.place)?.takeIf { it.state == ValueState.INITIALIZED } ?: return null
         val closed = (fact.value as? ValueKnowledge.Constant)?.value ?: return null
-        return closed.takeIf { runtimeSnapshot(it, binding.data.types) && snapshotTag(it) != null }
+        return closed.takeIf { runtimeSnapshot(it, binding.data.types) && snapshotTag(it, types = binding.data.types) != null }
     }
 
     fun hasRuntimeRepresentation(value: Var<*>): Boolean {
         if (ContextBorrowing.payload(value) != null) return false
+        if (PositionPayload.isStored(value)) return true
         val type = actualType(value)
         if (!type.hasRuntimeRepresentation) return false
         val closed = snapshot(value)
-        if (closed != null) return runtimeSnapshot(closed, boundTypes(value)) && snapshotTag(closed) != null
+        if (closed != null) {
+            val types = boundTypes(value)
+            return runtimeSnapshot(closed, types) && snapshotTag(closed, types = types) != null
+        }
         val binding = value.storageBinding ?: return type.hasRuntimeRepresentation
         if (binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly) return false
         return binding.data.facts.entries().none { (place, fact) ->
@@ -148,12 +160,15 @@ internal object StoragePathEncoding {
     private val supportsMixedLists get() = top.mcfpp.command.TargetCapabilities
         .forVersion(top.mcfpp.Project.config.version)?.heterogeneousLists == true
 
-    internal fun collectionEncodingSupported(value: Var<*>): Boolean {
+    internal fun collectionEncodingSupported(value: Var<*>, canonicalFloats: Boolean = false): Boolean {
         if (supportsMixedLists) return true
         fun supported(closed: CompilerValue): Boolean = when (closed) {
-            is CompilerValue.Typed -> supported(closed.payload)
+            is CompilerValue.Typed -> if (PositionPayload.isPosition(closed.type)) PositionPayload.encode(closed) != null
+                else supported(closed.payload)
             is CompilerValue.Sequence -> {
-                val encodings = closed.elements.map { snapshotTag(it, types = boundTypes(value))?.javaClass }
+                val encodings = closed.elements.map {
+                    snapshotTag(it, types = boundTypes(value), canonicalFloats = canonicalFloats)?.javaClass
+                }
                 (encodings.size <= 1 || encodings.all { it != null } && encodings.distinct().size == 1) && closed.elements.all(::supported)
             }
             is CompilerValue.Record -> closed.fields.values.all(::supported)
@@ -184,7 +199,7 @@ internal object StoragePathEncoding {
     internal fun sourceEncoding(value: Var<*>): Class<out Tag<*>>? {
         value.storageBinding?.let { binding ->
             val type = (binding.data.facts.read(binding.place)?.type as? TypeKnowledge.Exact)?.type
-                ?.let(binding.data.types::get) ?: return null
+                ?.let(binding.data.types::get) ?: value.type
             return encoding(type)
         }
         if (value is NBTBasedData) constantEncoding(value)?.let { return it.javaClass }
@@ -206,6 +221,7 @@ internal object StoragePathEncoding {
         else -> when (type) {
             is MCFPPUnionType -> type.types.map(::encoding).distinct().singleOrNull()
             is MCFPPEnumType -> type.enum.members.values.map { it.data.javaClass }.distinct().singleOrNull()
+            is MCFPPVectorType -> type.nbtType
             is MCFPPListType, is MCFPPImmutableListType, is MCFPPCompoundType, is MCFPPDataTemplateType,
             is MCFPPReferenceType -> type.nbtType
             else -> if (type in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.String)) type.nbtType else null
@@ -216,9 +232,7 @@ internal object StoragePathEncoding {
         LogProcessor.error("Target '${top.mcfpp.Project.config.version}' cannot materialize or modify a list with mixed or unproven NBT element encodings; convert elements to a common encoding or select a target with heterogeneous lists")
     }
 
-    private fun primitiveIdentity(type: TypeId?): TypeId? = if (type is TypeId.Specialized &&
-        type.constructor == TypeId.Builtin(TypeCompositions.LITERAL))
-        (type.arguments.firstOrNull() as? CompilerValue.TypeValue)?.id ?: type else type
+    private fun primitiveIdentity(type: TypeId?): TypeId? = type?.let { TypeCompositions.runtimeBase(it) ?: it }
 
     internal fun scoreTag(type: TypeId?): String = when (primitiveIdentity(type)) {
         MCFPPBaseType.Bool.typeId, MCFPPNBTType.Byte.typeId -> "byte"
@@ -231,8 +245,12 @@ internal object StoragePathEncoding {
             .build("$tag 1 run scoreboard players get $player $objective"))
     }
 
-    internal fun snapshotTag(value: CompilerValue, type: TypeId? = null, types: Map<TypeId, MCFPPType> = emptyMap()): Tag<*>? = when (value) {
-        is CompilerValue.Typed -> snapshotTag(value.payload, primitiveIdentity(value.type), types)
+    internal fun snapshotTag(value: CompilerValue, type: TypeId? = null, types: Map<TypeId, MCFPPType> = emptyMap(),
+                             canonicalFloats: Boolean = false): Tag<*>? =
+        runtimeTag(value, primitiveIdentity(type), types, canonicalFloats)
+
+    private fun runtimeTag(value: CompilerValue, type: TypeId?, types: Map<TypeId, MCFPPType>, canonicalFloats: Boolean): Tag<*>? = when (value) {
+        is CompilerValue.Typed -> snapshotTag(value.payload, value.type, types, canonicalFloats)
         is CompilerValue.Integral -> when (type) {
             MCFPPNBTType.Byte.typeId -> top.mcfpp.nbt.tags.primitive.ByteTag(value.value.toByte())
             MCFPPNBTType.Short.typeId -> top.mcfpp.nbt.tags.primitive.ShortTag(value.value.toShort())
@@ -241,14 +259,20 @@ internal object StoragePathEncoding {
         }
         is CompilerValue.Bool -> top.mcfpp.nbt.tags.primitive.ByteTag(value.value)
         is CompilerValue.Nbt -> NbtEncoding.parse(value.snbt)
-        is CompilerValue.Text -> top.mcfpp.nbt.tags.primitive.StringTag(value.value)
-        is CompilerValue.FloatBits -> if (FloatProviders.enabled) top.mcfpp.nbt.tags.primitive.FloatTag(Float.fromBits(value.bits)) else {
+        is CompilerValue.Text -> if (type is TypeId.Declaration && type.kind == "enum" || type is TypeId.Opaque) {
+            val enumType = (types[type] ?: MCFPPType.resolveTypeId(type)) as? MCFPPEnumType
+            if (enumType == null && type is TypeId.Opaque) top.mcfpp.nbt.tags.primitive.StringTag(value.value)
+            else enumType?.member(value)?.data
+        } else top.mcfpp.nbt.tags.primitive.StringTag(value.value)
+        is CompilerValue.FloatBits -> if (canonicalFloats || FloatProviders.enabled) top.mcfpp.nbt.tags.primitive.FloatTag(Float.fromBits(value.bits)) else {
             val parts = MCFloat.floatToMCFloat(Float.fromBits(value.bits))
             CompoundTag().apply { for ((i, key) in listOf("sign", "int0", "int1", "exp").withIndex()) put(key, IntTag(parts[i])) }
         }
         is CompilerValue.DoubleBits -> top.mcfpp.nbt.tags.primitive.DoubleTag(Double.fromBits(value.bits))
-        is CompilerValue.Sequence -> {
-            val elements = value.elements.map { snapshotTag(it, types = types) }
+        is CompilerValue.Sequence -> if (type != null && PositionPayload.isPosition(type)) {
+            PositionPayload.encode(CompilerValue.Typed(type, value))
+        } else {
+            val elements = value.elements.map { snapshotTag(it, types = types, canonicalFloats = canonicalFloats) }
             if (elements.any { it == null }) null else when (type) {
                 MCFPPNBTType.ByteArray.typeId -> if (elements.all { it is top.mcfpp.nbt.tags.primitive.ByteTag })
                     top.mcfpp.nbt.tags.collection.ByteArrayTag(elements.map { (it as top.mcfpp.nbt.tags.primitive.ByteTag).value }.toByteArray()) else null
@@ -265,7 +289,9 @@ internal object StoragePathEncoding {
         } else {
             fun isNull(part: CompilerValue): Boolean = part == CompilerValue.NullValue ||
                 part is CompilerValue.Typed && isNull(part.payload)
-            val fields = value.fields.filterValues { !isNull(it) }.mapValues { snapshotTag(it.value, types = types) }
+            val fields = value.fields.filterValues { !isNull(it) }.mapValues {
+                snapshotTag(it.value, types = types, canonicalFloats = canonicalFloats)
+            }
             if (fields.values.any { it == null }) null else CompoundTag().apply { fields.forEach { (key, tag) -> put(key, tag!!) } }
         }
         else -> null

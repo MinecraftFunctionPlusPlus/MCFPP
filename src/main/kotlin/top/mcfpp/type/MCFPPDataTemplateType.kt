@@ -80,39 +80,12 @@ open class MCFPPDataTemplateType(
 
     override val typeId: TypeId get() = template.nominalIdentity
 
-    override val hasRuntimeRepresentation: Boolean
-        get() {
-            // This is an all-reachable-leaves query. A shared node or cycle contributes no
-            // additional constraint after its first visit; a false leaf rejects the whole graph.
-            // Keep the set query-local because template fields can change after resolution.
-            val templates = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DataTemplate, Boolean>())
-            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MCFPPType, Boolean>())
-            val pending = ArrayDeque<MCFPPType>()
-            pending.add(this)
-            while (pending.isNotEmpty()) {
-                val type = pending.removeLast()
-                if (!seen.add(type)) continue
-                when (type) {
-                    is MCFPPTypeDataTemplateType -> pending.add(type.typeAs)
-                    is MCFPPObjectType -> pending.addAll(type.fields.filterNot { it.optional && it.type === MCFPPNeverType }.map { it.type })
-                    is MCFPPDataTemplateType -> if (templates.add(type.template)) {
-                        type.instanceFields.forEach { pending.add(it.type) }
-                    }
-                    is MCFPPListType -> if (type.generic[0] !== MCFPPPrivateType.Wildcard) pending.addAll(type.generic)
-                    is MCFPPImmutableListType -> pending.addAll(type.generic)
-                    is MCFPPDictType -> pending.addAll(type.generic)
-                    is MCFPPMapType -> pending.addAll(type.generic)
-                    is MCFPPUnionType -> pending.addAll(type.types)
-                    else -> if (!type.hasRuntimeRepresentation) return false
-                }
-            }
-            return true
-        }
+    override val hasRuntimeRepresentation: Boolean get() = RuntimeRepresentation.supports(this)
 
     internal open val instanceFields: List<Var<*>>
         get() {
             val readonly = (template as? top.mcfpp.model.compound.CompiledGenericDataTemplate)
-                ?.originTemplate?.readOnlyParams?.map { it.identifier }.orEmpty()
+                ?.originTemplate?.readOnlyParams?.mapTo(hashSetOf()) { it.identifier }.orEmpty()
             return template.scope.allVars.filterNot { it.isStatic || it.isEntityMember || it.identifier in readonly }
                 .filter { top.mcfpp.analysis.MemberDescriptor.of(it, template.scope.getProperty(it.identifier)).backed }
         }

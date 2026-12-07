@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ReferenceIntegrationTest {
@@ -32,7 +33,7 @@ class ReferenceIntegrationTest {
             assertEquals(0, Project.errorCount)
             assertEquals(0, Project.warningCount)
             assertFalse(CompileSettings.ignoreStdLib)
-            assertEquals("mcfpp", Project.config.name)
+            assertSame(previousConfig, Project.config)
             val output = temporary.resolve("build")
             assertTrue(Files.isRegularFile(output.resolve("mcfpp/data/example.references/function/main.mcfunction")))
             assertFalse(Files.exists(output.resolve("Imports")))

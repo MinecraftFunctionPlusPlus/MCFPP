@@ -4,9 +4,11 @@ import org.commonmark.node.*
 import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
 
+private val seeReference = Regex("^([^\\s(]+(?:\\([^)]*\\))?)")
+
 internal class DocumentationLinks(private val symbols: List<DocumentationSymbol>) {
     fun resolve(context: DocumentationSymbol, reference: String): DocumentationSymbol? {
-        val raw = reference.trim().removeSurrounding("[", "]").replace(Regex("\\s+"), "")
+        val raw = reference.trim().removeSurrounding("[", "]").compactDocSignature()
         val path = raw.substringBefore('(').substringBefore('<')
         val normal = if ('(' in raw && raw.endsWith(')')) raw.substringAfter('(').dropLast(1) else null
         val readonly = if ('<' in raw.substringBefore('(')) raw.substringAfter('<').substringBeforeLast('>') else null
@@ -14,8 +16,8 @@ internal class DocumentationLinks(private val symbols: List<DocumentationSymbol>
             val local = (symbol.owner?.let { "$it." }.orEmpty()) + symbol.name
             val full = "${symbol.namespace}:$local"
             val nameMatch = path == symbol.name || path == local || path == full || path == full.replace(':', '.') || path == "${symbol.receiver}.${symbol.name}"
-            nameMatch && (normal == null || normal == symbol.parameters.joinToString(",") { it.type.replace(Regex("\\s+"), "") }) &&
-                (readonly == null || readonly == symbol.readonlyParameters.joinToString(",") { it.type.replace(Regex("\\s+"), "") })
+            nameMatch && (normal == null || normal == symbol.parameters.signatureTypes()) &&
+                (readonly == null || readonly == symbol.readonlyParameters.signatureTypes())
         }
         if (':' in path || candidates.any { path == "${it.namespace}.${it.owner?.let { owner -> "$owner." }.orEmpty()}${it.name}" }) return candidates.singleOrNull()
         val member = candidates.filter { it.packageId == context.packageId && it.namespace == context.namespace && it.owner == context.owner }
@@ -74,7 +76,7 @@ internal object DocumentationMarkdown {
 
     fun seeTarget(content: String): String? {
         if (content.trimStart().startsWith("[")) return null
-        val value = Regex("^([^\\s(]+(?:\\([^)]*\\))?)").find(content.trim())?.value ?: return null
+        val value = seeReference.find(content.trim())?.value ?: return null
         return value.takeUnless { it.startsWith("https://") || it.startsWith("http://") }
     }
 

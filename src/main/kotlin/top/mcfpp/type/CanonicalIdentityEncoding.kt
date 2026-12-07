@@ -3,7 +3,7 @@ package top.mcfpp.type
 import top.mcfpp.analysis.CompilerValue
 import java.util.IdentityHashMap
 
-/** Stable, lossless identity encoding for synthesized intersections (schema 1).
+/** Stable, lossless encoding of compiler type and value identities.
  * Each structural node is emitted once; references preserve sharing without making physical
  * object sharing part of language identity. Length framing preserves arbitrary UTF-16 strings.
  * This format is deliberately independent of diagnostic toString implementations.
@@ -11,7 +11,11 @@ import java.util.IdentityHashMap
 internal object CanonicalIdentityEncoding {
     private data class Node(val kind: String, val attributes: List<String>, val children: List<Int>)
 
-    fun intersection(components: List<TypeId>): String {
+    fun intersection(components: List<TypeId>): String = "0intersection_" + encode("intersection-dag/1", components)
+
+    fun functionParameters(parameters: List<TypeId>): String = encode("function-parameters/1", parameters)
+
+    private fun encode(schema: String, types: List<TypeId>): String {
         val visited = IdentityHashMap<Any, Int>()
         val nodes = linkedMapOf<Node, Int>()
         lateinit var visit: (Any) -> Int
@@ -26,8 +30,6 @@ internal object CanonicalIdentityEncoding {
                     is TypeId.Specialized -> node("specialized", children = listOf(value.constructor) + value.arguments)
                     // Union owns its canonical order; Record owns its sorted field order.
                     is TypeId.Union -> node("union", children = value.alternatives.toList())
-                    is TypeId.Selector -> node("selector", listOf(value.limit?.toString() ?: "unlimited",
-                        value.isName.toString(), if (value.entities == null) "all" else "entities") + value.entities.orEmpty())
                     is TypeId.Opaque -> node("opaque", listOf(value.declaration.toString()))
                     CompilerValue.NullValue -> node("null")
                     is CompilerValue.Integral -> node("integral", listOf(value.value.toString()))
@@ -45,10 +47,10 @@ internal object CanonicalIdentityEncoding {
                 nodes.getOrPut(shape) { nodes.size }.also { visited[value] = it }
             }
         }
-        val roots = components.map(visit)
+        val roots = types.map(visit)
         val encoded = buildString {
             fun text(value: String) { append(value.length).append(':').append(value) }
-            append("intersection-dag/1;")
+            append(schema).append(';')
             append(roots.size).append(':'); roots.forEach { append(it).append(';') }
             append(nodes.size).append(':')
             nodes.forEach { (shape, _) ->
@@ -59,7 +61,6 @@ internal object CanonicalIdentityEncoding {
         }
         val hex = "0123456789abcdef"
         return buildString {
-            append("0intersection_")
             encoded.forEach { char ->
                 for (shift in 12 downTo 0 step 4) append(hex[(char.code ushr shift) and 15])
             }

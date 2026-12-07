@@ -78,7 +78,7 @@ class FunctionParam(
 
     fun buildVar(): Var<*>{
         if (type is top.mcfpp.type.UnresolvedType || type is MCFPPGenericParamType)
-            return top.mcfpp.core.lang.UnknownVar(identifier).apply { type = this@FunctionParam.type }
+            return top.mcfpp.core.lang.UnknownVar(identifier, this@FunctionParam.type)
         val qwq = type.buildUnConcrete(identifier, function)
         qwq.nbtPath = NBTPath.getNormalStackPath(qwq)
         return qwq

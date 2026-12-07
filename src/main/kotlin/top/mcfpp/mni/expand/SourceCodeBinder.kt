@@ -1,5 +1,7 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.Token
 import top.mcfpp.analysis.IntegralLiteralSyntax
@@ -26,7 +28,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
             fail(span(it, env), "Optional operations must be resolved before entering an MNI source projection")
         }
     }
-    override fun call(syntax: P.FunctionCallContext, env: BindingEnvironment, trailing: P.InlineLambdaContext?): SourceCall = call(syntax, env, receiver = null, name = syntax.namespaceID().text, source = span(syntax, env), trailing = trailing)
+    override fun call(syntax: P.FunctionCallContext, env: BindingEnvironment, trailing: P.InlineLambdaContext?): SourceCall = call(syntax, env, receiver = null, name = syntax.namespaceID().lookupName, source = span(syntax, env), trailing = trailing)
 
     override fun memberCall(syntax: P.VarWithSelectorContext, env: BindingEnvironment, trailing: P.InlineLambdaContext?): SourceCall {
         rejectOptionalSelectors(syntax.selector(), env)
@@ -38,7 +40,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         if (callSyntax.namespaceID().namespacePath() != null)
             fail(span(callSyntax, env), "A member call cannot use a namespace qualifier; select it through the receiver")
         val receiver = receiverLocation(syntax, env)
-        return call(callSyntax, env, receiver, callSyntax.namespaceID().text, span(syntax, env), trailing ?: last.inlineLambda())
+        return call(callSyntax, env, receiver, callSyntax.namespaceID().lookupName, span(syntax, env), trailing ?: last.inlineLambda())
     }
 
     override fun receiverLocation(syntax: P.VarWithSelectorContext, env: BindingEnvironment): BoundLocation = selectorLocation(syntax.jvmAccessExpression(), syntax.selector().dropLast(1), env)
@@ -64,7 +66,6 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
                 is P.CallArgumentContext, is P.ExpressionContext -> {
                     val argument = (item as? P.CallArgumentContext)?.expression() ?: item as? P.ExpressionContext
                     when {
-                        item is P.CallArgumentContext && item.REF() != null -> fail(span(item, env), top.mcfpp.antlr.LegacyReferenceSyntax.MESSAGE)
                         index in references && argument != null -> BoundCallArgument.Reference(location(argument, env), span(item, env))
                         argument == null || inlineSyntax(item) != null || emptyCallbackExpression(item) != null || staticFunctionName(argument, env) != null -> null
                         else -> BoundCallArgument.Value(expression(argument, env), source = span(item, env))
@@ -77,7 +78,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         else env.memberFunctions(receiver.type, name, source)
         if (receiver != null && candidates.isEmpty())
             fail(source, "No accessible declared member '$name' on '${receiver.type.name()}' in the immutable declaration snapshot")
-        val target = selectTarget(
+        val target = SourceCallResolution.selectTarget(
             candidates,
             readonly,
             parsed.mapIndexed { index, arg ->
@@ -123,7 +124,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
                 BoundCallArgument.Callback(callback, span(item, env))
             }
         }
-        val checkedRaw = validateSelectedArguments(target, readonly, raw, source, env)
+        val checkedRaw = SourceCallResolution.validateSelectedArguments(target, readonly, raw, source, env)
         val order = readonly.map(SourceEvaluationArgument::Readonly) + checkedRaw.map(SourceEvaluationArgument::Normal)
         val effects = arrayListOf<BoundEffect>()
         receiver?.let { effects += it.effectOrder.fold(BoundEffect.READ, ::combine) }
@@ -165,7 +166,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
     }
 
     override fun condition(syntax: P.ConditionExpressionContext, env: BindingEnvironment): BoundExpr =
-        syntax.primary()?.let { bind(it, env) } ?: bind(syntax.commonBinaryOperatorExpression(), env)
+        bind(syntax.commonBinaryOperatorExpression(), env)
 
     override fun location(syntax: P.ExpressionContext, env: BindingEnvironment): BoundLocation = locationSyntax(syntax, env)
     fun location(syntax: P.VarWithSelectorContext, env: BindingEnvironment): BoundLocation =
@@ -173,7 +174,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
 
     /** Only wrappers that preserve a location may be removed; every operator remains significant. */
     private fun locationSyntax(syntax: ParserRuleContext, env: BindingEnvironment): BoundLocation = when (syntax) {
-        is P.ExpressionContext -> locationSyntax(syntax.primary() ?: syntax.commonBinaryOperatorExpression(), env)
+        is P.ExpressionContext -> locationSyntax(syntax.commonBinaryOperatorExpression(), env)
         is P.PrimaryContext -> syntax.`var`()?.let { variableLocation(it, env) }
             ?: fail(span(syntax, env), "A writable location must start at a source variable")
         is P.CastExpressionContext -> {
@@ -206,7 +207,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
 
     override fun callback(syntax: P.InlineLambdaContext, signature: InlineSignature<*>, env: BindingEnvironment): SourceCallbackSyntax {
         val parameters = syntax.lambdaParameterList()?.lambdaParameter().orEmpty()
-        val names = parameters.map { it.Identifier().text }.ifEmpty {
+        val names = parameters.map { it.Identifier().canonicalName }.ifEmpty {
             if (signature.parameters().size == 1) listOf("it") else emptyList()
         }
         if (names.size != signature.parameters().size)
@@ -216,7 +217,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         parameters.forEachIndexed { index, parameter -> parameter.type()?.let { annotation ->
             val declared = StructuredSourceFacts.type(annotation, env) ?: env.type(annotation.text) ?: fail(span(annotation, env), "Cannot resolve callback parameter type '${annotation.text}'")
             if (env.types.conversionRank(signature.parameters()[index].type(), declared) == null)
-                fail(span(parameter, env), "Callback parameter '${parameter.Identifier().text}' does not accept the target parameter type")
+                fail(span(parameter, env), "Callback parameter '${parameter.Identifier().canonicalName}' does not accept the target parameter type")
         } }
         val sourceSpan = span(syntax, env)
         val text = env.sourceSlice(sourceSpan.startOffset, sourceSpan.endOffset)
@@ -247,7 +248,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         if (variable.functionCall() != null) return null
         val suffix = variable.varWithSuffix() ?: return null
         if (suffix.identifierSuffix().isNotEmpty()) return null
-        val name = suffix.Identifier()?.text ?: return null
+        val name = suffix.Identifier()?.canonicalName ?: return null
         // A value declaration shadows a source function even when the selected parameter is INLINE.
         val bound = StructuredSourceFacts.functions(suffix, env)
         return name.takeIf { if (bound != null) bound.any { function -> function.sourceBody != null }
@@ -327,7 +328,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
             if (syntax.selector().isNotEmpty()) fail(span(syntax, env), "Static INLINE calls cannot select from a trailing callback result")
             val call = call(function, env, syntax.inlineLambda())
             BoundExpr(BoundExprNode.Call(call), call.target.function.returnType(), null, call.effect, call.source)
-        } ?: tree.primary()?.let { bind(it, env) } ?: bind(tree.commonBinaryOperatorExpression(), env)
+        } ?: bind(tree.commonBinaryOperatorExpression(), env)
         is P.PrimaryContext -> when {
             tree.value() != null -> literal(tree.value(), env)
             tree.`var`() != null -> bind(tree.`var`(), env)
@@ -350,7 +351,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
             tree.varWithSuffix() != null -> {
                 val suffix = tree.varWithSuffix()
                 val typeValue = if (suffix.identifierSuffix().isEmpty())
-                    (StructuredSourceFacts.symbol(suffix, env) ?: env.symbol(suffix.Identifier().text))?.constant as? ConstantValue.TypeValue else null
+                    (StructuredSourceFacts.symbol(suffix, env) ?: env.symbol(suffix.Identifier().canonicalName))?.constant as? ConstantValue.TypeValue else null
                 if (typeValue != null) BoundExpr(
                     BoundExprNode.Literal(typeValue),
                     env.types.ref(MCFPPConcreteType.Type),
@@ -432,7 +433,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         var value = bind(primary, env)
         for (selector in syntax.selector()) {
             val variable = selector.`var`()
-            val fieldName = variable.varWithSuffix()?.Identifier()?.text
+            val fieldName = variable.varWithSuffix()?.Identifier()?.canonicalName
                 ?: fail(span(selector, env), "Only a named snapshot field can be selected")
             val field = env.field(value.type, fieldName)
                 ?: fail(span(selector, env), "No declared field '$fieldName' exists in the immutable snapshot")
@@ -476,7 +477,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         for (selector in selectors) {
             val selected = selector.`var`()?.varWithSuffix()
                 ?: fail(span(selector, env), "A writable location must select a named field")
-            val fieldName = selected.Identifier().text
+            val fieldName = selected.Identifier().canonicalName
             val field = env.field(location.type, fieldName)
                 ?: fail(span(selector, env), "No declared field '$fieldName' exists in the immutable snapshot")
             location = location.copy(
@@ -559,7 +560,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
                     ConstantValue.FloatBits(numeric.toRawBits())
             }
             value.LineString() != null -> env.types.ref(top.mcfpp.type.MCFPPBaseType.String) to
-                ConstantValue.Text((top.mcfpp.nbt.tags.Tag.toNBT(text) as top.mcfpp.nbt.tags.primitive.StringTag).value)
+                ConstantValue.Text(top.mcfpp.library.syntax.ScalarTypeLiteral.decodeString(value.LineString().symbol))
             else -> fail(span(value, env), "Only closed scalar literals have source binding in this stage")
         }
         val constant = pair.second ?: fail(span(value, env), "This scalar literal has no supported closed representation")
@@ -580,7 +581,7 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
     }
 
     private fun variableLocation(tree: P.VarWithSuffixContext, env: BindingEnvironment): BoundLocation {
-        val name = tree.Identifier().text
+        val name = tree.Identifier().canonicalName
         val root = StructuredSourceFacts.symbol(tree, env) ?: env.symbol(name) ?: fail(span(tree, env), "Unknown source symbol '$name'")
         var type = root.type
         var writable = root.writable
@@ -626,140 +627,6 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
 
     private fun intConstant(value: ConstantValue?): Int? = (value as? ConstantValue.Integral)?.value
         ?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-
-    private data class CallMatch(
-        val declaration: SourceFunction,
-        val ranks: List<Int>,
-        val targets: List<TypeRef<*>>,
-        val defaults: Int
-    )
-
-    private fun selectTarget(
-        candidates: List<SourceFunction>,
-        readonly: List<BoundExpr>,
-        argumentTypes: List<TypeRef<*>?>,
-        source: SourceSpan,
-        env: BindingEnvironment,
-        receiver: TypeRef<*>?
-    ): SourceFunction {
-        fun match(candidate: SourceFunction): CallMatch? {
-            val function = candidate.function as? ImmutableFunctionRef<*> ?: return null
-            val params = function.parameters()
-            if (readonly.size > candidate.readonlyParameters.size || argumentTypes.size > params.size) return null
-            val missingReadonly = (readonly.size until candidate.readonlyParameters.size).toSet()
-            val missingNormal = (argumentTypes.size until params.size).toSet()
-            if (!candidate.defaultedReadonlyParameters.containsAll(missingReadonly) ||
-                !candidate.defaultedNormalParameters.containsAll(missingNormal)
-            ) return null
-            if (readonly.any { it.constant == null }) return null
-            if (!SourceDefaultBinder.acceptsPrepared(candidate, readonly, env.types)) return null
-            val entityReceiver = receiver?.let { env.types.facts(it).id as? TypeId.Applied }
-                ?.constructor == TypeId.Builtin("EntityRef")
-            val receiverTarget = if (receiver == null) null else if (entityReceiver)
-                candidate.declaredEntityReceiver ?: candidate.declaredReceiver else candidate.declaredReceiver
-            val targetTypes = listOfNotNull(receiverTarget) + candidate.readonlyParameters.take(readonly.size).map { it.type } +
-                params.take(argumentTypes.size).map { it.type() }
-            val ranks = arrayListOf<Int>()
-            if (receiverTarget != null) ranks += env.types.conversionRank(requireNotNull(receiver), receiverTarget) ?: return null
-            for ((actual, target) in readonly.map { it.type }.zip(candidate.readonlyParameters.map { it.type })) {
-                ranks += env.types.conversionRank(actual, target) ?: return null
-            }
-            for ((param, actual) in params.take(argumentTypes.size).zip(argumentTypes)) {
-                if (actual == null) {
-                    ranks += 0
-                } else {
-                    ranks += env.types.conversionRank(actual, param.type()) ?: return null
-                }
-            }
-            return CallMatch(
-                candidate,
-                immutableList(ranks),
-                immutableList(targetTypes),
-                missingReadonly.size + missingNormal.size
-            )
-        }
-        val matches = candidates.mapNotNull(::match)
-        fun better(a: CallMatch, b: CallMatch): Boolean {
-            if (a.ranks.size == b.ranks.size &&
-                a.ranks.zip(b.ranks).all { it.first <= it.second } &&
-                a.ranks.zip(b.ranks).any { it.first < it.second }
-            ) return true
-            if (a.ranks != b.ranks) return false
-            if (a.targets.size == b.targets.size &&
-                a.targets.zip(b.targets).all { (x, y) -> env.types.isSubtype(x, y) } &&
-                a.targets.zip(b.targets).any { (x, y) -> !env.types.isSubtype(y, x) }
-            ) return true
-            return a.targets == b.targets && a.defaults < b.defaults
-        }
-        val best = matches.filter { candidate -> matches.none { other -> other !== candidate && better(other, candidate) } }
-        return best.singleOrNull()?.declaration ?: fail(
-            source,
-            when {
-                candidates.isEmpty() -> "No declaration snapshot contains this function"
-                matches.isEmpty() -> "No overload accepts these source argument types and defaults"
-                else -> "The source call is ambiguous"
-            }
-        )
-    }
-
-    private fun validateSelectedArguments(
-        target: SourceFunction,
-        readonly: List<BoundExpr>,
-        arguments: List<BoundCallArgument>,
-        source: SourceSpan,
-        env: BindingEnvironment
-    ): List<BoundCallArgument> {
-        if (readonly.size > target.readonlyParameters.size)
-            fail(source, "Too many readonly arguments for the selected declaration")
-        for ((value, parameter) in readonly.zip(target.readonlyParameters)) {
-            if (value.constant == null) fail(value.source, "Readonly arguments require a proven closed constant")
-            if (env.types.conversionRank(value.type, parameter.type) == null)
-                fail(value.source, "Readonly argument type does not match the selected declaration")
-        }
-        val function = target.function as? ImmutableFunctionRef<*>
-            ?: fail(source, "Call target is not a compiler-issued immutable function snapshot")
-        if (arguments.size > function.parameters().size) fail(source, "Too many normal arguments")
-        return arguments.mapIndexed { index, argument ->
-            val parameter = function.parameters()[index]
-            when (argument) {
-                is BoundCallArgument.Value -> when (parameter.mode()) {
-                    ParamMode.VALUE -> {
-                        if (env.types.conversionRank(argument.expression.type, parameter.type()) == null)
-                            fail(argument.source, "Argument type does not match the selected function")
-                        argument
-                    }
-                    ParamMode.CONST -> {
-                        if (function.kind != FunctionKind.MACRO || argument.expression.constant == null)
-                            fail(argument.source, "CONST requires a proven constant argument to a macro")
-                        if (env.types.conversionRank(argument.expression.type, parameter.type()) == null)
-                            fail(argument.source, "CONST argument type does not match the selected macro")
-                        argument.copy(mode = ParamMode.CONST)
-                    }
-                    ParamMode.REF -> fail(argument.source, "Compiler-only REF parameters require compiler-issued location handles; public source calls pass ScoreRef or NBTRef<T> as VALUE")
-                    ParamMode.INLINE -> if (function.runtimeTraversal != null) argument else
-                        fail(argument.source, "INLINE requires a static lambda body or ordinary source function; dynamic function values cannot be expanded")
-                }
-                is BoundCallArgument.Reference -> {
-                    if (function.kind != FunctionKind.MACRO || parameter.mode() != ParamMode.REF)
-                        fail(argument.source, "Only macro REF parameters accept explicit ref arguments")
-                    if (!argument.location.writable || !parameter.type().sameType(argument.location.type))
-                        fail(argument.source, "REF requires a writable location with the exact parameter type")
-                    argument
-                }
-                is BoundCallArgument.Callback -> {
-                    if (function.kind != FunctionKind.MACRO || parameter.mode() != ParamMode.INLINE)
-                        fail(argument.source, "Only macro INLINE parameters accept callback syntax")
-                    val expected = parameter.inlineSignature() ?: parameter.type().inlineSignature()
-                        ?: fail(argument.source, "Selected INLINE parameter has no callback signature")
-                    val expectedType = env.types.inlineType(expected)
-                        ?: fail(argument.source, "Selected callback signature is outside the type snapshot")
-                    if (!expectedType.sameType(argument.callback.callbackType))
-                        fail(argument.source, "Callback signature does not match the selected macro parameter")
-                    argument
-                }
-            }
-        }
-    }
 
     private fun fold(op: BinaryOperator, resultType: TypeId, left: ConstantValue?, right: ConstantValue?): ConstantValue? = SourceConstantFacts.binary(op, resultType, left, right)
     private fun binaryOperator(text: String): BinaryOperator? = when (text) {

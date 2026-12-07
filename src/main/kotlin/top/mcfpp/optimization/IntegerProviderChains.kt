@@ -4,7 +4,7 @@ import top.mcfpp.analysis.*
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.optimization.IntegerProviderArithmetic.intRange
 
-/** Fuse integer arithmetic when at least four individually safe operations can share one command. */
+/** Fuse integer arithmetic when at least four operations can share one command. */
 internal object IntegerProviderChains {
     private data class Expression(val node: ProviderNode, val bounds: LongRange, val operations: List<Int> = emptyList())
 
@@ -27,6 +27,7 @@ internal object IntegerProviderChains {
         val candidates = mutableMapOf<Int, Expression>()
         val bounds = mutableMapOf<Int, LongRange>()
         val inputs = linkedMapOf<ValueRef.Result, Int>()
+        val directConsumers = block.directWriteOrReturnResults()
         fun operand(value: ValueRef, expand: Boolean): Expression? = when (value) {
             is ValueRef.Constant -> (value.value as? CompilerValue.Integral)?.value?.takeIf { it in intRange }
                 ?.let { Expression(ProviderNode.Literal(it.toString()), it..it) }
@@ -45,10 +46,11 @@ internal object IntegerProviderChains {
                 val range = IntegerProviderArithmetic.bounds(op, left.bounds, right.bounds) ?: continue
                 bounds[instruction.result] = range
                 val node = ProviderNode.Operation(IntegerProviderArithmetic.nativeName(op), listOf(left.node, right.node))
-                if (!node.bounded) continue
+                if (node.depth > ProviderNode.MAX_DEPTH) continue
                 val expression = Expression(node, range, left.operations + right.operations + instruction.result)
                 available[instruction.result] = expression
-                if (expression.operations.size >= 4) candidates[instruction.result] = expression
+                if (expression.operations.size >= 4 && uses[instruction.result] == 1 &&
+                    directConsumers[instruction.result]?.type == int) candidates[instruction.result] = expression
             }
             is Instruction.Read, is SourceMark -> Unit
             else -> available.clear()

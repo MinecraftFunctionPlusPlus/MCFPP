@@ -710,6 +710,7 @@ class DataInheritanceLayoutRestoreTest {
     }
 
     class Marker : Annotation("Marker", "layout.model") {
+        override fun stateShell() = Marker()
         override fun forFunction(function: Function) = Unit
         override fun forDataTemplate(data: DataTemplate) = Unit
         override fun forField(field: Var<*>) = Unit
@@ -757,6 +758,8 @@ class DataInheritanceLayoutRestoreTest {
     }
 
     class GeneratingAnnotation : Annotation("Generate", "layout.model") {
+        override fun stateShell() = GeneratingAnnotation()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) = Unit
         override fun forField(field: Var<*>) = Unit

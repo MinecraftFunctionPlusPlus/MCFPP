@@ -90,8 +90,13 @@ class MniTypeSyntaxResolutionTest {
         val expected = MCFPPListType(MCFPPUnionType(MCFPPBaseType.Int, MCFPPBaseType.Bool))
         assertEquals(expected.typeId, TypeSyntaxResolver.resolve(parse("list<(int | bool)>"), context)!!.typeId)
         assertSame(MCFPPEntityType.NormalSelector, TypeSyntaxResolver.resolve(parse("entity"), context))
-        val failure = assertFailsWith<TypeSyntaxFailure> { TypeSyntaxResolver.resolve(parse("entity<2>"), context) }
-        assertTrue(failure.message.orEmpty().contains("use entity"))
+        assertFailsWith<TypeSyntaxFailure> {
+            TypeSyntaxResolver.resolve(parse("vec2147483648"), context)
+        }
+        val tokens = CommonTokenStream(mcfppLexer(CharStreams.fromString("entity<2>")))
+        val parser = Parser(tokens)
+        parser.type()
+        assertTrue(parser.numberOfSyntaxErrors > 0 || tokens.LA(1) != Token.EOF)
     }
 
     @Test fun vectorEntityAndValueUnionSyntaxUseBothEntrypoints() {

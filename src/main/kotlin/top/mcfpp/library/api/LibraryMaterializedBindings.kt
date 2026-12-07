@@ -49,7 +49,8 @@ internal class MaterializedBindings(
         val savedMembers = LinkedHashMap(members); val savedFormals = LinkedHashMap(formals)
         val savedProjection = memberProjection; val savedRecipes = recipesScheduled; val savedPending = pendingMemberBindings
         val savedCopies = copiedAnnotations
-        val annotationStates = savedCopies?.values?.map { it.checkpointDeclarationState() }.orEmpty()
+        val admission = top.mcfpp.model.annotation.AnnotationAdmission()
+        val annotationStates = savedCopies?.values?.map { it.checkpointDeclarationState(admission) }.orEmpty()
         val phases = IdentityHashMap<Annotation, AnnotationPhase?>().apply { savedCopies?.values?.forEach { put(it, importUnit.annotationPhases[it]) } }
         return {
             members.clear(); members.putAll(savedMembers); formals.clear(); formals.putAll(savedFormals)
@@ -98,7 +99,7 @@ internal class MaterializedBindings(
             if (value is Function) return StructuredNameBinding.Functions(listOf(value))
             if (value is Var<*>) return StructuredNameBinding.Value { frame ->
                 if (frame.accessorField == value.identifier) frame.scope.getVar("field")
-                else (frame.scope.getVar("this") as? DataTemplateObject)?.getMemberVar(value.identifier, Member.AccessModifier.PRIVATE)?.first
+                else (frame.scope.getVar("this") as? DataTemplateObject)?.getMemberVar(value.identifier, Member.AccessModifier.PRIVATE)?.candidate
                     ?: value
             }
         }
@@ -210,8 +211,13 @@ internal class MaterializedBindings(
         function.ast = null
         val body = when (declaration) { is FunctionDeclaration -> declaration.body; is ConstructorDeclaration -> declaration.body; else -> null }
         function.bodyHandle = body?.let { importUnit.session.repository.handle(projection.handle.library, it) }
-        if (declaration is FunctionDeclaration) function.returnType = if (function is TemplateFactory) function.template.getType()
-            else declaration.result?.let { importUnit.resolveType(it, function, facts()) } ?: MCFPPPrivateType.Void
+        if (declaration is FunctionDeclaration) {
+            function.returnType = if (function is TemplateFactory) function.template.getType()
+                else declaration.result?.let { importUnit.resolveType(it, function, facts()) } ?: MCFPPPrivateType.Void
+            function.typePredicate = declaration.typePredicate?.let {
+                FunctionTypePredicate(it.parameter, importUnit.resolveType(it.target, function, facts()))
+            }
+        }
         attach(id, function)
     }
 

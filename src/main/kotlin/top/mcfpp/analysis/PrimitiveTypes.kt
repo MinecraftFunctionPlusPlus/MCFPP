@@ -20,16 +20,27 @@ internal object PrimitiveTypes {
     private val commandTypes = setOf(int, bool, float, MCFPPBaseType.String.typeId, MCFPPNBTType.Byte.typeId,
         MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId, MCFPPNBTType.Double.typeId)
     val scalarFrameArguments = setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String)
-    fun commandArgument(type: TypeId) = type in commandTypes
+    fun scalarCallbackCapture(type: MCFPPType): Boolean = when (type) {
+        is MCFPPLiteralType -> supportedType(type.primitive)
+        is MCFPPUnionType -> type.types.all { member ->
+            member is MCFPPLiteralType || member is MCFPPEnumType || member.typeId in commandTypes
+        }
+        else -> type in scalarFrameArguments
+    }
+    fun commandArgument(type: TypeId) = TypeCompositions.runtimeBase(type) in commandTypes
     fun closedCommandOperand(type: MCFPPType?): Boolean =
         type is MCFPPEntityType || type == MCFPPBaseType.Pos2 || type == MCFPPBaseType.Pos3
 
     fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashMapOf(), 0)
 
     private fun supportedType(type: MCFPPType, pending: MutableMap<TypeId, Int>, indirect: Int): Boolean = when (type) {
-        is MCFPPEnumType -> type.hasRuntimeRepresentation
+        is MCFPPLiteralType -> supportedType(type.primitive, pending, indirect)
+        is MCFPPEnumType, is MCFPPVectorType -> type.hasRuntimeRepresentation
         is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending, if (it.optional) indirect + 1 else indirect) }
         is MCFPPDataTemplateType -> nominalRuntimeType(type, pending, indirect)
+        is MCFPPNBTViewType -> true
+        MCFPPBlockRefType -> true
+        is MCFPPEntityRefType -> true
         is MCFPPNBTRefType -> supportedType(type.valueType, pending, indirect + 1)
         is MCFPPListType, is MCFPPDictType, is MCFPPImmutableListType, is MCFPPMapType -> (type as MCFPPTypeWithGeneric).generic.all {
             it === MCFPPPrivateType.Wildcard || supportedType(it, pending, indirect + 1)

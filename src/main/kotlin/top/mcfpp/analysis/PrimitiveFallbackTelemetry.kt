@@ -34,7 +34,7 @@ internal enum class PrimitiveFallbackReason {
 
 /** Opt-in records are collected from each test worker's captured output or from the CLI. */
 internal object PrimitiveFallbackTelemetry {
-    fun record(function: Function, reason: PrimitiveFallbackReason, site: ParserRuleContext?): Boolean {
+    fun record(function: Function, reason: PrimitiveFallbackReason, site: ParserRuleContext?) {
         if (System.getProperty("mcfpp.irFallbackReport") == "true") {
             val event = linkedMapOf(
                 "reason" to reason.name,
@@ -46,6 +46,5 @@ internal object PrimitiveFallbackTelemetry {
             )
             println("MCFPP_IR_FALLBACK " + JSON.toJSONString(event))
         }
-        return false
     }
 }

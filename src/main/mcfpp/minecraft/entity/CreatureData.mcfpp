@@ -1,54 +1,47 @@
 import mcfpp.minecraft.other:*
 /// 生物共用的生命、效果和行为数据。
 data CreatureData{
-    @Name("AbsorptionAmount")
     /// 伤害吸收生命值。
-    var absorptionAmount: float
+    var AbsorptionAmount: float
 
-    @Name("active_effects")
     /// 当前状态效果。
-    var activeEffects: list<PotionEffectData>
+    var active_effects: list<PotionEffectData>
 
     /// 生物属性列表。
     var attributes: list<Attribute>
 
-    @Name("Brain")
     /// 生物行为记忆数据。
-    var brain: nbt
+    var Brain: nbt
 
-    @Name("DeathTime")
     /// 死亡过程的计时值。
-    var deathTime: short
+    var DeathTime: short
 
-    @Name("FallFlying")
     /// 是否处于鞘翅滑翔状态。
-    var fallFlying: bool
+    var FallFlying: bool
 
-    @Name("Health")
     /// 生命值。
-    var health: float
+    var Health: float
 
-    @Name("HurtByTimestamp")
     /// 最近一次受攻击的时间记录。
-    var hurtByTimestamp: int
+    var HurtByTimestamp: int
 
-    @Name("HurtTime")
     /// 受伤动画的剩余时间。
-    var hurtTime: short
+    var HurtTime: short
 
-    @Name("SleepingX")
+#if MC >= 1.21.5
+    /// 睡眠位置的三个坐标。
+    var sleeping_pos: IntArray
+#else
     /// 睡眠位置的 X 坐标。
-    var sleepingX: int
+    var SleepingX: int
 
-    @Name("SleepingY")
     /// 睡眠位置的 Y 坐标。
-    var sleepingY: int
+    var SleepingY: int
 
-    @Name("SleepingZ")
     /// 睡眠位置的 Z 坐标。
-    var sleepingZ: int
+    var SleepingZ: int
+#endif
 
-    @Name("Team")
     /// 所属队伍名称。
-    var team: string
+    var Team: string
 }

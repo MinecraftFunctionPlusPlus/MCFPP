@@ -153,9 +153,7 @@ internal object MirRecordFolding {
             }
         }
         val effects = analysis.instructionEffects.values.asSequence().flatten() + analysis.resourceEffects.asSequence()
-        if (!effects.all { it.nbtReads.all(::observe) }) return
-
-        for (id in writable) {
+        if (effects.all { it.nbtReads.all(::observe) }) for (id in writable) {
             val body = program.bodies.getValue(id)
             program.replace(id, body.filterNot { statement ->
                 val write = statement.op as? MirInstruction.DataModify ?: return@filterNot false
@@ -164,31 +162,69 @@ internal object MirRecordFolding {
                     write.mode == DataModifyMode.SET && (write.source is DataSource.Value || write.source is DataSource.From)
             })
         }
-        fun irAccesses(effect: MirEffects) = (effect.nbtReads + effect.nbtWrites).mapNotNull { location ->
-            location.frameSlot()?.takeIf { it.tail.firstField() == ir }
+        removeUnusedIrSeeds(program, writable)
+    }
+
+    /** An empty scratch compound is relevant only to commands that can see that frame. */
+    fun removeUnusedIrSeeds(program: LinkedMirProgram, writable: Set<String>) {
+        val candidates = writable.intersect(program.ids).filter { id ->
+            program.bodies.getValue(id).any { (it.op as? MirInstruction.Frame)?.initialCompound?.contains(ir) == true }
         }
-        // A callee can access the same frame as its caller. Ancestor accesses and resource
-        // references cannot be tied to one frame seed.
-        if (analysis.resourceEffects.any { irAccesses(it).isNotEmpty() }) return
-        val needed = mutableSetOf<String>()
-        for ((id, body) in analysis.instructionEffects) for (effect in body) {
-            val accesses = irAccesses(effect)
-            if (accesses.any { it.frame != 0 }) return
-            if (accesses.isNotEmpty()) needed += id
+        if (candidates.isEmpty()) return
+        fun touches(location: MirLocation, depth: Int?): Boolean {
+            val address = location.nbtAddress() ?: return false
+            if (address.target != system || !address.path.overlaps(stack)) return false
+            val slot = location.frameSlot() ?: return true
+            return (depth == null || slot.frame == depth || slot.frame < 0) &&
+                slot.tail.firstField().let { it == null || it == ir }
         }
-        val pending = ArrayDeque(needed)
-        while (pending.isNotEmpty()) {
-            val id = pending.removeFirst()
-            if (analysis.mayCallDynamically(id)) return
-            analysis.directCallers(id).filterTo(pending, needed::add)
+
+        val analysis = program.analysis
+        val observers = analysis.instructionEffects.filter { (id, effects) ->
+            effects.withIndex().any { (index, effect) ->
+                val op = program.bodies.getValue(id)[index].op
+                effect.unknown || effect.dynamicCallPrefixes.isNotEmpty() || effect.calledTargets.any { it !in program.ids } ||
+                    effect.shiftsFrames || op !is MirInstruction.Frame &&
+                    (effect.nbtReads.any { touches(it, null) } || effect.nbtWrites.any { touches(it, null) })
+            }
+        }.keys
+        val callees = analysis.callersOf(observers)
+        for (id in candidates) {
+            val body = program.bodies.getValue(id)
+            val frames = mutableListOf<Pair<Int, CompoundTag>?>()
+            val output = body.toMutableList()
+            val effects = analysis.instructionEffects.getValue(id)
+            fun strip(seed: Pair<Int, CompoundTag>) {
+                val (start, compound) = seed
+                val fields = CompoundTag().apply {
+                    compound.value.filterKeys { it != ir }.forEach { (key, value) -> put(key, value) }
+                }
+                output[start] = body[start].copy(op = MirInstruction.Frame(true, NbtEncoding.snbt(fields)))
+            }
+            for ((index, statement) in body.withIndex()) {
+                val op = statement.op
+                if (op is MirInstruction.Frame) {
+                    if (op.enter) {
+                        val initial = if (ir in op.initialCompound)
+                            parse(DataSource.Value(op.initialCompound)) as? CompoundTag else null
+                        frames.add(initial?.takeIf { (it[ir] as? CompoundTag)?.value?.isEmpty() == true }
+                            ?.let { index to it })
+                    } else if (frames.isNotEmpty()) frames.removeAt(frames.lastIndex)?.let(::strip)
+                    continue
+                }
+                val effect = effects[index]
+                val unknown = op.returns() || effect.shiftsFrames || effect.unknown || effect.dynamicCallPrefixes.isNotEmpty() ||
+                    effect.calledTargets.any { it !in program.ids || it in callees }
+                for (frame in frames.indices) if (frames[frame] != null) {
+                    val depth = frames.lastIndex - frame
+                    if (unknown || effect.nbtReads.any { touches(it, depth) } ||
+                        effect.nbtWrites.any { touches(it, depth) }) frames[frame] = null
+                }
+            }
+            if (analysis.directCallers(id).isEmpty() &&
+                analysis.resourceEffects.none { it.nbtReads.any { location -> touches(location, null) } })
+                frames.filterNotNull().forEach(::strip)
+            program.replace(id, output)
         }
-        for (id in writable - needed) program.replace(id, program.bodies.getValue(id).map { statement ->
-            val frame = statement.op as? MirInstruction.Frame ?: return@map statement
-            if (!frame.enter || ir !in frame.initialCompound) return@map statement
-            val initial = parse(DataSource.Value(frame.initialCompound)) as? CompoundTag ?: return@map statement
-            if ((initial[ir] as? CompoundTag)?.value?.isEmpty() != true) return@map statement
-            val fields = CompoundTag().apply { initial.value.filterKeys { it != ir }.forEach { (key, value) -> put(key, value) } }
-            statement.copy(op = frame.copy(initialCompound = NbtEncoding.snbt(fields)))
-        })
     }
 }

@@ -7,7 +7,6 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.ParameterMatcher
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.type.*
@@ -77,8 +76,8 @@ class TypeKernelTest {
         assertEquals(0, Project.errorCount)
         for ((type, value) in listOf(MCFPPBaseType.Int to CompilerValue.Integral(0),
             MCFPPBaseType.Float to CompilerValue.FloatBits(0f.toRawBits()), MCFPPBaseType.Bool to CompilerValue.Bool(false))) {
-            val known = StorageAccess.literal(type, value).getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first
-            val runtime = type.buildUnConcrete("runtime").getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first
+            val known = StorageAccess.literal(type, value).getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate
+            val runtime = type.buildUnConcrete("runtime").getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate
             assertIs<top.mcfpp.model.function.NativeFunction>(known)
             assertSame(known, runtime)
         }
@@ -90,7 +89,7 @@ class TypeKernelTest {
             top.mcfpp.command.TargetCapabilities.forVersion("26.3")!!.floatBackend)
         assertNull(top.mcfpp.command.TargetCapabilities.forVersion("26.4"))
         assertNull(top.mcfpp.command.TargetCapabilities.forVersion("unknown"))
-        assertEquals(18, top.mcfpp.util.Utils.getVersion("1.20.2"))
+        assertEquals(18, top.mcfpp.command.TargetCapabilities.forVersion("1.20.2")?.legacyPackFormat)
     }
     @Test fun aliasesResolveTransparentlyIncludingForwardChainsAndContainerArguments() {
         MCFPPStringTest.readFromString("""
@@ -167,7 +166,7 @@ class TypeKernelTest {
         assertFalse(MCFPPNBTType.Byte.isSubOf(MCFPPBaseType.Int))
         assertFalse(MCFPPNBTType.Short.isSubOf(MCFPPBaseType.Int))
         assertNull(TypeRelations.resolveImplicitConversion(MCFPPNBTType.Byte, MCFPPBaseType.Int))
-        assertNull(TypeRelations.resolveNumericOperator("+", MCFPPNBTType.Byte, MCFPPNBTType.Byte))
+        assertNull(TypeRelations.resolveOperator("+", MCFPPNBTType.Byte.typeId, MCFPPNBTType.Byte.typeId))
         val encodedByte = StorageAccess.literal(MCFPPNBTType.Byte, CompilerValue.Integral(37), "value")
         assertEquals(CompilerValue.Typed(MCFPPNBTType.Byte.typeId, CompilerValue.Integral(37)), StorageAccess.snapshot(encodedByte))
         assertEquals(37.toByte(), assertIs<top.mcfpp.nbt.tags.primitive.ByteTag>(StorageAccess.constantEncoding(encodedByte)).value)
@@ -225,8 +224,8 @@ class TypeKernelTest {
         assertEquals(ParameterMatcher.TypeSelection.Missing, ParameterMatcher.selectOperatorTypes(
             listOf(MCFPPBaseType.Float to overload(MCFPPBaseType.Float)), MCFPPBaseType.Int))
         parent.scope.addOperator("|", formal, inherited, true)
-        assertSame(inherited, parent.scope.getOperator("|", actual))
-        assertNull(parent.scope.getOperator("|", null))
+        assertSame(inherited, parent.scope.getOperator("|", actual).candidate)
+        assertEquals(top.mcfpp.model.MemberLookup.Missing, parent.scope.getOperator("|", null))
     }
 
     @Test fun nominalOperatorLookupHandlesNearestParentsAndAmbiguity() {
@@ -237,21 +236,21 @@ class TypeKernelTest {
         val shared = overload(base.getType())
         left.scope.addOperator("|", base.getType(), shared, true)
         right.scope.addOperator("|", base.getType(), shared, true)
-        assertSame(shared, diamond.getOperator("|", diamond.getType()))
+        assertSame(shared, diamond.getOperator("|", diamond.getType()).candidate)
 
         val farther = overload(diamond.getType())
         base.scope.addOperator("|", diamond.getType(), farther, true)
-        assertSame(shared, diamond.getOperator("|", diamond.getType()))
+        assertSame(shared, diamond.getOperator("|", diamond.getType()).candidate)
         left.scope.addOperator("&", left.getType(), overload(left.getType()), true)
         right.scope.addOperator("&", right.getType(), overload(right.getType()), true)
         val errors = Project.errorCount
-        assertIs<UnknownFunction>(diamond.getOperator("&", diamond.getType()))
+        assertIs<top.mcfpp.model.MemberLookup.Ambiguous<*>>(diamond.getOperator("&", diamond.getType()))
         assertEquals(errors + 1, Project.errorCount)
 
         val lexical = DataTemplate("Lexical", "operator.nominal")
         lexical.scope.addOperator("+", diamond.getType(), farther, true)
         diamond.scope.parent.add(lexical.scope)
-        assertNull(diamond.getOperator("+", diamond.getType()))
+        assertEquals(top.mcfpp.model.MemberLookup.Missing, diamond.getOperator("+", diamond.getType()))
     }
 
     @Test fun overloadsPreferExactThenPromotionThenObjectThenAny() {
@@ -260,12 +259,12 @@ class TypeKernelTest {
         val obj = overload(MCFPPBaseType.Object)
         val any = overload(MCFPPBaseType.Any)
         val arg = listOf(MCInt("arg"))
-        assertSame(int, ParameterMatcher.select(listOf(any, obj, float, int), "choose", emptyList(), arg))
-        assertSame(float, ParameterMatcher.select(listOf(any, obj, float), "choose", emptyList(), arg))
-        assertSame(obj, ParameterMatcher.select(listOf(any, obj), "choose", emptyList(), arg))
+        assertSame(int, ParameterMatcher.select(listOf(any, obj, float, int), "choose", emptyList(), arg).candidate)
+        assertSame(float, ParameterMatcher.select(listOf(any, obj, float), "choose", emptyList(), arg).candidate)
+        assertSame(obj, ParameterMatcher.select(listOf(any, obj), "choose", emptyList(), arg).candidate)
         assertTrue(overload(MCFPPBaseType.Float, true).isSelfWithDefaultValue("choose", arg))
         val errors = Project.errorCount
-        assertIs<UnknownFunction>(ParameterMatcher.select(listOf(int, overload(MCFPPBaseType.Int)), "choose", emptyList(), arg))
+        assertIs<top.mcfpp.model.MemberLookup.Ambiguous<*>>(ParameterMatcher.select(listOf(int, overload(MCFPPBaseType.Int)), "choose", emptyList(), arg))
         assertEquals(errors + 1, Project.errorCount)
     }
 
@@ -333,7 +332,7 @@ class TypeKernelTest {
         val encoded = top.mcfpp.analysis.StorageAccess.constantEncoding(target) as top.mcfpp.nbt.tags.CompoundTag
         assertEquals(7, (encoded["count"] as top.mcfpp.nbt.tags.primitive.IntTag).value)
         assertEquals(source.storageBinding!!.place, target.storageBinding!!.place)
-        assertNull(target.getMemberVar("count", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        assertNull(target.getMemberVar("count", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
     }
 
 }

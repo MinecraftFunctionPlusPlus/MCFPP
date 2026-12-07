@@ -1,17 +1,20 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.model.scope.FieldContract
+import top.mcfpp.model.scope.FieldCandidate
+import top.mcfpp.model.scope.InheritedFields
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
+import top.mcfpp.antlr.fieldName
 import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.model.Member.AccessModifier
 import top.mcfpp.model.compound.CompiledGenericDataTemplate
 import top.mcfpp.model.compound.CompiledGenericObjectDataTemplate
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
-import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.compound.GenericObjectDataTemplate
 import top.mcfpp.model.compound.ObjectDataTemplate
-import top.mcfpp.model.compound.RawPreparationFact
 import top.mcfpp.model.scope.CompoundDataScope
 import top.mcfpp.type.*
 import top.mcfpp.type.MCFPPDataTemplateType
@@ -21,380 +24,6 @@ import top.mcfpp.type.TypeId
 import top.mcfpp.util.StringHelper.splitNamespaceID
 import java.util.Collections
 import top.mcfpp.antlr.mcfppParser as P
-
-internal enum class HeaderPhase { RESERVED, HEADER_READY, COMPLETING, COMPLETE }
-
-/**
- * A reservation is a typed canonical shell, never a claim that its empty scope is a field view.
- * The reader/queue adds completed header facts in a subsequent stage. Until then a new reservation
- * can only require completion. No host callback or runtime adapter is retained here.
- */
-internal class PreparedTemplateReservation private constructor(
-    val prototype: GenericDataTemplate,
-    val key: SpecializationKey,
-    val identity: TypeId.Specialized,
-    val model: CompiledGenericDataTemplate,
-    readonlyFacts: List<PreparedExpressionFact>,
-    val source: SourceSpan,
-    val type: MCFPPDataTemplateType,
-    private var currentPhase: HeaderPhase,
-    private var published: Boolean
-) {
-    val readonlyFacts: List<PreparedExpressionFact> = Collections.unmodifiableList(ArrayList(readonlyFacts))
-    // A legacy specialization is installed before its outer declaration barrier runs.
-    // Observe the actual model's revocable proof without mutating compiler state during staging.
-    // RESERVED shells still need a reader/materialization owner even if their empty scope was
-    // accidentally submitted to a declaration barrier.
-    val phase: HeaderPhase get() = if (currentPhase == HeaderPhase.COMPLETING && model.hasCompletedDeclaration)
-        HeaderPhase.COMPLETE else currentPhase
-    val isPublished: Boolean get() = published
-    private var header: PreparedTemplateHeader? = null
-    internal val localHeader: PreparedTemplateHeader? get() = header
-    private val originalNamespace = prototype.namespace
-    private val originalName = prototype.identifier
-    private val parameterNames = prototype.readOnlyParams.map { it.identifier to it.typeIdentifier }
-    private val flags = prototype.isAbstract to prototype.isFinal
-    private val bodyText = prototype.ctx.text
-    private val parentSpellings = prototype.parentID.toList()
-
-    internal fun requireCurrentDeclaration() {
-        if (prototype.namespace != originalNamespace ||
-            prototype.identifier != originalName ||
-            prototype.readOnlyParams.map { it.identifier to it.typeIdentifier } != parameterNames ||
-            (prototype.isAbstract to prototype.isFinal) != flags ||
-            prototype.ctx.text != bodyText ||
-            prototype.parentID.toList() != parentSpellings
-        )
-            throw PreparationFactFailure(
-                PreparationFactCode.UNPREPARED_TYPE,
-                source,
-                "Template declaration changed; discard the batch and prepare a fresh domain"
-            )
-    }
-
-    internal fun publishName(index: Int): Boolean {
-        if (published) return false
-        model.identifier = "${originalName}_${parameterNames.joinToString("_") { it.second }}-$index"
-        published = true
-        return true
-    }
-
-    /** Only the explicit declaration materialization owner may enter this state. */
-    internal fun beginMaterialization() {
-        check(published) { "An unpublished template shell cannot materialize" }
-        check(currentPhase == HeaderPhase.RESERVED || currentPhase == HeaderPhase.HEADER_READY) {
-            "Template shell is already completing or complete"
-        }
-        currentPhase = HeaderPhase.COMPLETING
-    }
-
-    internal fun recordLocalHeader(value: PreparedTemplateHeader) {
-        requireCurrentDeclaration()
-        check(value.owner === this)
-        header = value
-        if (currentPhase == HeaderPhase.RESERVED) currentPhase = HeaderPhase.HEADER_READY
-    }
-
-    // COMPLETE is derived from the materialization state and the real declaration barrier proof.
-    // Checkpoints retain the local state; the deep declaration journal retains the model's proof.
-    private class RawHeaderState(val phase: HeaderPhase, val published: Boolean, val header: PreparedTemplateHeader?)
-    private fun rawHeaderState() = RawHeaderState(currentPhase, published, header)
-
-    /** Raw slots only: observing these facts must never consult the model's completion proof. */
-    internal fun rawPreparationFacts(): RawPreparationFact {
-        val state = rawHeaderState()
-        return RawPreparationFact.row(
-            RawPreparationFact.scalar(state.phase.name),
-            RawPreparationFact.scalar(state.published),
-            RawPreparationFact.identity(state.header)
-        )
-    }
-
-    internal fun checkpoint(): () -> Unit {
-        val state = rawHeaderState()
-        val name = model.identifier
-        return {
-            currentPhase = state.phase
-            published = state.published
-            model.identifier = name
-            header = state.header
-        }
-    }
-
-    /** Private checkpoint publishes actual deep roots, rather than this record's implementation. */
-    internal fun checkpointElements(): List<Any> = buildList {
-        add(prototype)
-        add(model)
-        add(type)
-        add(identity)
-        readonlyFacts.forEach { fact ->
-            add(fact.type)
-            add(fact.value)
-            addAll(fact.bound.descriptors.values)
-        }
-        header?.let { record ->
-            record.parents.forEach {
-                add(it.type)
-                add(it.syntax)
-            }
-            record.fields.forEach { field ->
-                add(field.declaration)
-                add(field.bound.type)
-                field.bound.constant?.let(::add)
-                addAll(field.bound.descriptors.values)
-                addAll(field.annotations)
-            }
-            record.visibleFields.forEach { field ->
-                add(field.origin)
-                add(field.bound.type)
-                field.bound.constant?.let(::add)
-                addAll(field.bound.descriptors.values)
-            }
-            record.members.forEach { member ->
-                add(member.declaration)
-                addAll(member.annotations)
-                (member.readonly + member.normal).forEach { formal ->
-                    add(formal.declaration)
-                    formal.type.type?.let(::add)
-                    formal.defaultValue?.let(::add)
-                    addAll(formal.defaultTypes.values)
-                }
-                member.result.type?.let(::add)
-            }
-        }
-    }
-
-    companion object {
-        internal fun requireSupported(prototype: GenericDataTemplate, source: SourceSpan) {
-            if (prototype.javaClass != GenericDataTemplate::class.java && prototype.javaClass != GenericObjectDataTemplate::class.java)
-                throw PreparationFactFailure(
-                    PreparationFactCode.UNPREPARED_TYPE,
-                    source,
-                    "Pure header reservation does not support template shape ${prototype.javaClass.name}"
-                )
-        }
-
-        internal fun create(
-            prototype: GenericDataTemplate,
-            key: SpecializationKey,
-            facts: List<PreparedExpressionFact>,
-            source: SourceSpan,
-            existing: CompiledGenericDataTemplate? = null
-        ): PreparedTemplateReservation {
-            requireSupported(prototype, source)
-            val values = (key.arguments as List<*>).map {
-                (it as? SpecializationArgument.Constant)?.value
-                    ?: throw PreparationFactFailure(
-                        PreparationFactCode.NON_CLOSED_VALUE,
-                        source,
-                        "Template header keys require complete readonly values"
-                    )
-            }
-            check(key.declaration == prototype.declarationId && values == facts.map { it.value }) {
-                "Template header key does not match its declaration and readonly facts"
-            }
-            val identity = TypeId.Specialized(
-                TypeId.Declaration(
-                    when {
-                        prototype is GenericObjectDataTemplate -> "object"
-                        else -> "template"
-                    },
-                    prototype.namespace,
-                    prototype.identifier
-                ),
-                values
-            )
-            // Exact compiler constructors only; no virtual createCompiledTemplate/initialize/getType.
-            val shell = existing ?: if (prototype is GenericObjectDataTemplate)
-                CompiledGenericObjectDataTemplate("<prepared>", prototype.namespace, prototype, emptyList(), values)
-            else CompiledGenericDataTemplate("<prepared>", prototype.namespace, prototype, emptyList(), values)
-            if (existing != null) {
-                check(
-                    existing.javaClass == CompiledGenericDataTemplate::class.java ||
-                        existing.javaClass == CompiledGenericObjectDataTemplate::class.java
-                ) { "Unknown cached template shape" }
-                check(existing.originTemplate === prototype && existing.inheritanceIdentity == identity) { "Cached template identity does not match the typed header key" }
-            } else {
-                shell.declarationFile = prototype.declarationFile
-                shell.declarationEnvironment = prototype.declarationEnvironment
-                shell.isAbstract = prototype.isAbstract
-                shell.isFinal = prototype.isFinal
-            }
-            val type = if (prototype is GenericObjectDataTemplate)
-                MCFPPGenericObjectDataTemplateType(shell, arrayListOf(), identity)
-            else MCFPPGenericDataTemplateType(shell, arrayListOf(), identity)
-            return PreparedTemplateReservation(
-                prototype, key, identity, shell, facts, source, type,
-                if (existing == null) HeaderPhase.RESERVED else HeaderPhase.COMPLETING, existing != null
-            )
-        }
-    }
-}
-
-private fun <T> headerList(values: Collection<T>): List<T> = Collections.unmodifiableList(ArrayList(values))
-
-/** Own method formals stay templates until that method receives its own readonly arguments. */
-internal class PreparedHeaderType(
-    val syntax: P.TypeContext?,
-    val type: MCFPPType?,
-    dependencies: Set<String> = emptySet()
-) {
-    val dependencies: Set<String> = Collections.unmodifiableSet(LinkedHashSet(dependencies))
-    init {
-        require(type != null || dependencies.isNotEmpty())
-    }
-}
-
-internal class PreparedHeaderParameter(
-    val declaration: ParserRuleContext,
-    val name: String,
-    val readonly: Boolean,
-    val type: PreparedHeaderType,
-    val defaultSyntax: P.ValueContext?,
-    val defaultValue: CompilerValue?,
-    defaultTypes: Map<TypeId, MCFPPType>,
-    defaultDependencies: Set<String>,
-    val source: SourceSpan
-) {
-    val defaultTypes: Map<TypeId, MCFPPType> = Collections.unmodifiableMap(LinkedHashMap(defaultTypes))
-    val defaultDependencies: Set<String> = Collections.unmodifiableSet(LinkedHashSet(defaultDependencies))
-    val defaultNeedsBinding: Boolean get() = defaultSyntax != null && (type.type == null || defaultDependencies.isNotEmpty())
-}
-
-internal enum class PreparedHeaderProperty { DEFAULT, GET, SET, GET_SET }
-internal enum class PreparedHeaderMemberKind { FUNCTION, FACTORY, CONSTRUCTOR, OPERATOR, NATIVE_OPERATOR }
-
-internal class PreparedFieldHeader(
-    val declaration: P.TemplateFieldDeclarationContext,
-    val bound: DeclarationBinding.Bound,
-    val nullable: Boolean,
-    val isConst: Boolean,
-    val isStatic: Boolean,
-    val access: AccessModifier,
-    val property: PreparedHeaderProperty,
-    annotations: List<P.AnnotationContext>,
-    val source: SourceSpan
-) {
-    val name: String = declaration.Identifier().text
-    val initializer: P.ExpressionContext? = declaration.expression()
-    val annotations = headerList(annotations)
-    val type: MCFPPType get() = bound.type
-}
-
-internal class PreparedParentHeader(val syntax: ParserRuleContext, val type: MCFPPType, val source: SourceSpan)
-
-internal class PreparedCallableHeader(
-    val declaration: ParserRuleContext,
-    val name: String,
-    val kind: PreparedHeaderMemberKind,
-    val access: AccessModifier,
-    val isAbstract: Boolean,
-    val isOverride: Boolean,
-    val isStatic: Boolean,
-    readonly: List<PreparedHeaderParameter>,
-    normal: List<PreparedHeaderParameter>,
-    val result: PreparedHeaderType,
-    annotations: List<P.AnnotationContext>,
-    val source: SourceSpan
-) {
-    val readonly = headerList(readonly)
-    val normal = headerList(normal)
-    val annotations = headerList(annotations)
-}
-
-/** A canonical slot fact; local syntax is retained without constructing a Var or Property. */
-internal class PreparedVisibleField(
-    val name: String,
-    val origin: TypeId,
-    val bound: DeclarationBinding.Bound,
-    val contract: CompoundDataScope.FieldContract,
-    val property: PreparedHeaderProperty?,
-    val declaration: P.TemplateFieldDeclarationContext?,
-    val source: SourceSpan,
-    val origins: List<Pair<TypeId, CompoundDataScope.FieldContract>> = listOf(origin to contract)
-)
-
-/** Complete field facts remain preparation records, never a production Ready or layout proof. */
-internal class PreparedTemplateHeader(
-    val owner: PreparedTemplateReservation,
-    parents: List<PreparedParentHeader>,
-    fields: List<PreparedFieldHeader>,
-    members: List<PreparedCallableHeader>,
-    val implicitBaseParent: Boolean,
-    visibleFields: List<PreparedVisibleField>? = null
-) {
-    val parents = headerList(parents)
-    val fields = headerList(fields)
-    val members = headerList(members)
-    val visibleFields = headerList(visibleFields.orEmpty())
-    val hasCompleteInheritedView = visibleFields != null
-
-    // Store immutable identities now, rather than comparing mutable compiler descriptors later.
-    // This also verifies the facts actually consumed from the original lexical domain on reuse.
-    private val facts: List<Any?> = buildList {
-        fun descriptors(values: Map<TypeId, MCFPPType>) = values.mapValues { it.value.typeId }
-        fun type(value: PreparedHeaderType) = listOf(value.syntax, value.type?.typeId, value.dependencies)
-        fun formal(value: PreparedHeaderParameter) = listOf(
-            value.declaration, value.name, value.readonly,
-            type(value.type), value.defaultSyntax, value.defaultValue,
-            descriptors(value.defaultTypes), value.defaultDependencies, value.source
-        )
-        add(implicitBaseParent)
-        add(parents.map { listOf(it.syntax, it.type.typeId, it.source) })
-        add(
-            fields.map {
-                listOf(
-                    it.declaration, it.bound.type.typeId, it.bound.constant,
-                    it.bound.dependencies, it.bound.declaredTypeText, descriptors(it.bound.descriptors),
-                    it.nullable, it.isConst, it.isStatic, it.access, it.property, it.annotations, it.source
-                )
-            }
-        )
-        add(
-            members.map {
-                listOf(
-                    it.declaration, it.name, it.kind, it.access, it.isAbstract,
-                    it.isOverride, it.isStatic, it.readonly.map(::formal), it.normal.map(::formal),
-                    type(it.result), it.annotations, it.source
-                )
-            }
-        )
-        add(hasCompleteInheritedView)
-        add(
-            this@PreparedTemplateHeader.visibleFields.map {
-                listOf(
-                    it.name, it.origin, it.bound.type.typeId,
-                    it.bound.constant, descriptors(it.bound.descriptors), it.contract, it.property, it.declaration, it.source, it.origins
-                )
-            }
-        )
-    }
-
-    internal fun hasSameFacts(other: PreparedTemplateHeader): Boolean = owner === other.owner && facts == other.facts
-}
-
-internal data class HeaderReadLimits(
-    val maxNodes: Int = 32768,
-    val maxSpecializations: Int = 1024,
-    val maxDepth: Int = 128,
-    val maxRounds: Int = 128
-) {
-    init {
-        require(maxNodes > 0 && maxSpecializations > 0 && maxDepth > 0 && maxRounds > 0)
-    }
-}
-
-internal sealed interface HeaderReadResult {
-    class LocalHeaders(headers: List<PreparedTemplateHeader>, val staged: PreparedHeaderBatch) : HeaderReadResult {
-        val headers = headerList(headers)
-    }
-    class NeedsCompletion(requests: List<DeclarationCompletionRequest>, val staged: PreparedHeaderBatch) : HeaderReadResult {
-        val requests = headerList(requests)
-    }
-    class Rejected(diagnostics: List<PreparationDiagnostic>) : HeaderReadResult {
-        val diagnostics = headerList(diagnostics)
-    }
-}
 
 /** Reads compiler syntax and pure facts; it never invokes a field/body visitor or creates adapters. */
 internal class PreparedTemplateHeaderReader(
@@ -537,7 +166,7 @@ internal class PreparedTemplateHeaderReader(
                         field.name,
                         record.owner.identity,
                         bound,
-                        CompoundDataScope.FieldContract(
+                        FieldContract(
                             bound.type.typeId,
                             field.nullable,
                             field.isStatic,
@@ -625,7 +254,7 @@ internal class PreparedTemplateHeaderReader(
                     bound = proof.copy(descriptors = Collections.unmodifiableMap(LinkedHashMap(descriptors)))
                 }
                 bound = fieldBound(bound, field.isConst)
-                val contract = CompoundDataScope.FieldContract(
+                val contract = FieldContract(
                     bound.type.typeId,
                     field.nullable,
                     field.isStatic,
@@ -694,9 +323,9 @@ internal class PreparedTemplateHeaderReader(
             val locals = node.fields.associateBy { it.name }
             val result = linkedMapOf<String, PreparedVisibleField>()
             for ((name, paths) in inherited) {
-                val merge = CompoundDataScope.InheritedFields.merge(
+                val merge = InheritedFields.merge(
                     paths.flatMap { field -> field.origins.map { (origin, contract) ->
-                        CompoundDataScope.FieldCandidate(origin, ancestors[origin].orEmpty(), contract, field)
+                        FieldCandidate(origin, ancestors[origin].orEmpty(), contract, field)
                     } },
                     { it.bound.type }
                 )
@@ -836,7 +465,7 @@ internal class PreparedTemplateHeaderReader(
             if (declaration.templateMember().templateFieldDeclaration() != null) pending.add(declaration to saved)
             else memberSources.add(declaration to saved)
         }
-        val names = pending.map { it.first.templateMember().templateFieldDeclaration().Identifier().text }
+        val names = pending.map { it.first.templateMember().templateFieldDeclaration().fieldName }
         if (names.distinct().size != names.size) fail(owner.source, "Duplicate local field declaration", PreparationFactCode.FORMAL_DEPENDENCY)
         var rounds = 0
         while (pending.isNotEmpty()) {
@@ -871,17 +500,16 @@ internal class PreparedTemplateHeaderReader(
                         descriptors = Collections.unmodifiableMap(bound.descriptors.mapValues { (_, type) -> binder.preparedDeclaredType(type, source) })
                     )
                     if (frozen.constant != null) frozen = PreparedExpressionFact.fromBound(frozen, source, binder).bound
-                    val getter = field.accessor()?.getter() != null
-                    val setter = field.accessor()?.setter() != null
-                    if (declared?.second == true && (getter || setter))
-                        fail(source, "Field '${field.Identifier().text}' with a getter or setter cannot be optional")
+                    val accessor = field.accessor()
+                    if (declared?.second == true && (accessor?.getter() != null || accessor?.setter() != null))
+                        fail(source, "Field '${field.fieldName}' with a getter or setter cannot be optional")
                     val property = when {
-                        getter && setter -> PreparedHeaderProperty.GET_SET
-                        getter -> PreparedHeaderProperty.GET
-                        setter -> PreparedHeaderProperty.SET
+                        accessor?.getter() != null && accessor.setter() != null -> PreparedHeaderProperty.GET_SET
+                        accessor?.getter() != null -> PreparedHeaderProperty.GET
+                        accessor?.setter() != null -> PreparedHeaderProperty.SET
                         else -> PreparedHeaderProperty.DEFAULT
                     }
-                    fields[field.Identifier().text] = PreparedFieldHeader(
+                    fields[field.fieldName] = PreparedFieldHeader(
                         field, frozen, declared?.second == true,
                         field.CONST() != null, owner.prototype is GenericObjectDataTemplate,
                         access(declaration), property, savedAnnotations, source
@@ -895,7 +523,7 @@ internal class PreparedTemplateHeaderReader(
             }
             if (!progressed) {
                 val failure = checkNotNull(blocked)
-                fail(failure.source, "Field inference made no progress (${pending.joinToString { it.first.templateMember().templateFieldDeclaration().Identifier().text }}): ${failure.message}")
+                fail(failure.source, "Field inference made no progress (${pending.joinToString { it.first.templateMember().templateFieldDeclaration().fieldName }}): ${failure.message}")
             }
         }
         val binder = DeclarationBinding(context(entry, fields.values))
@@ -934,8 +562,8 @@ internal class PreparedTemplateHeaderReader(
         val normal = (params?.normalParams() ?: factory?.normalParams() ?: constructor?.normalParams())
             ?.parameterList()?.parameter().orEmpty()
         val names = (
-            readonly.map { parameter -> parameter.Identifier().text } +
-                normal.map { parameter -> parameter.Identifier().text }
+            readonly.map { parameter -> parameter.Identifier().canonicalName } +
+                normal.map { parameter -> parameter.Identifier().canonicalName }
             )
         if (names.distinct().size != names.size) fail(preparationSpan(declaration), "Duplicate member formal name", PreparationFactCode.FORMAL_DEPENDENCY)
         val ownNames = names.take(readonly.size).toSet()
@@ -950,11 +578,11 @@ internal class PreparedTemplateHeaderReader(
                     fail(preparationSpan(node), "Factory signatures have no implicit this or super", PreparationFactCode.FORMAL_DEPENDENCY)
                 when (node) {
                     is P.TypeBodyContext -> {
-                        val name = node.className()?.takeIf { it.namespacePath() == null }?.classWithoutNamespace()?.text
-                            ?: node.Identifier()?.text
+                        val name = node.className()?.takeIf { it.namespacePath() == null }?.classWithoutNamespace()?.canonicalName
+                            ?: node.Identifier()?.canonicalName
                         if (name != null) references.add(name)
                     }
-                    is P.VarWithSuffixContext -> node.Identifier()?.text?.let(references::add)
+                    is P.VarWithSuffixContext -> node.Identifier()?.canonicalName?.let(references::add)
                 }
             }
             if (references.any { it in normalNames }) fail(
@@ -994,6 +622,7 @@ internal class PreparedTemplateHeaderReader(
         }
         val returnSyntax = part?.functionReturnType() ?: operation?.functionReturnType() ?: nativeOperation?.functionReturnType()
         val result = if (factory != null) PreparedHeaderType(null, entry.owner.type)
+            else if (part?.typePredicate() != null) PreparedHeaderType(null, MCFPPBaseType.Bool)
             else returnSyntax?.type()?.let(::type) ?: PreparedHeaderType(null, MCFPPPrivateType.Void)
         val kind = when {
             function != null -> PreparedHeaderMemberKind.FUNCTION
@@ -1003,13 +632,13 @@ internal class PreparedTemplateHeaderReader(
             operation != null -> PreparedHeaderMemberKind.OPERATOR
             else -> fail(preparationSpan(declaration), "Unsupported header member", PreparationFactCode.UNSUPPORTED_EXPRESSION)
         }
-        val name = part?.Identifier()?.text ?: operation?.supportOperator()?.text ?: nativeOperation?.supportOperator()?.text
+        val name = part?.Identifier()?.canonicalName ?: operation?.supportOperator()?.text ?: nativeOperation?.supportOperator()?.text
             ?: if (factory != null) "new" else "<constructor>"
         return PreparedCallableHeader(
             declaration, name, kind, access(declaration), function?.ABSTRACT() != null,
             function?.OVERRIDE() != null, factory != null || entry.owner.prototype is GenericObjectDataTemplate,
-            readonly.map { formal(it, it.Identifier().text, it.type(), it.value(), true) },
-            normal.map { formal(it, it.Identifier().text, it.type(), it.value(), false) }, result,
+            readonly.map { formal(it, it.Identifier().canonicalName, it.type(), it.value(), true) },
+            normal.map { formal(it, it.Identifier().canonicalName, it.type(), it.value(), false) }, result,
             annotations, preparationSpan(declaration)
         )
     }

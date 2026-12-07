@@ -83,9 +83,9 @@ internal class CompilerTransaction private constructor(
     constructor(backend: CompilerTransactionBackend) : this(backend, null)
     private enum class Status { OPEN, MERGED, COMMITTED, DISCARDED }
     private var status = Status.OPEN
-    private val helpers = arrayListOf<StagedHelper>()
-    private val resources = arrayListOf<StagedResource>()
-    private val names = arrayListOf<StagedName>()
+    private val helpers = linkedMapOf<FunctionKey, StagedHelper>()
+    private val resources = linkedMapOf<Pair<ResourceKind, String>, StagedResource>()
+    private val names = linkedMapOf<String, StagedName>()
     private val warnings = arrayListOf<ExpansionDiagnostic>()
     private val participants = arrayListOf<CompilerJournalParticipant>()
     private val children = arrayListOf<CompilerTransaction>()
@@ -96,7 +96,7 @@ internal class CompilerTransaction private constructor(
 
     fun snapshot(): CompilerChanges {
         open()
-        return CompilerChanges(helpers, resources, names, warnings)
+        return CompilerChanges(helpers.values.toList(), resources.values.toList(), names.values.toList(), warnings)
     }
 
     fun child(): CompilerTransaction {
@@ -107,20 +107,21 @@ internal class CompilerTransaction private constructor(
     fun stage(helper: StagedHelper) {
         open()
         val key = (helper.function as ImmutableFunctionRef<*>).key
-        require(allHelpers().none { (it.function as ImmutableFunctionRef<*>).key == key }) { "Duplicate staged helper" }
-        helpers += helper
+        require(!containsHelper(key)) { "Duplicate staged helper" }
+        helpers[key] = helper
     }
 
     fun stage(resource: StagedResource) {
         open()
-        require(allResources().none { it.kind == resource.kind && it.name == resource.name }) { "Duplicate staged resource" }
-        resources += resource
+        val key = resource.kind to resource.name
+        require(!containsResource(key)) { "Duplicate staged resource" }
+        resources[key] = resource
     }
 
     fun stage(name: StagedName) {
         open()
-        require(names.none { it.name == name.name }) { "Duplicate staged name" }
-        names += name
+        require(name.name !in names) { "Duplicate staged name" }
+        names[name.name] = name
     }
     fun warning(diagnostic: ExpansionDiagnostic) {
         open()
@@ -134,18 +135,18 @@ internal class CompilerTransaction private constructor(
 
     fun allHelpers(): List<StagedHelper> {
         open()
-        return immutableList((parent?.allHelpers() ?: emptyList()) + helpers)
+        return immutableList((parent?.allHelpers() ?: emptyList()) + helpers.values)
     }
-    private fun allResources(): List<StagedResource> {
-        open()
-        return (parent?.allResources() ?: emptyList()) + resources
-    }
+    private fun containsHelper(key: FunctionKey): Boolean =
+        key in helpers || parent?.containsHelper(key) == true
+
+    private fun containsResource(key: Pair<ResourceKind, String>): Boolean =
+        key in resources || parent?.containsResource(key) == true
 
     fun finalizeHelper(function: FunctionRef<*>, code: ValidatedCode) {
         open()
-        val index = helpers.indexOfFirst { (it.function as ImmutableFunctionRef<*>).key == (function as ImmutableFunctionRef<*>).key }
-        require(index >= 0) { "Helper does not belong to this transaction savepoint" }
-        val previous = helpers[index]
+        val key = (function as ImmutableFunctionRef<*>).key
+        val previous = requireNotNull(helpers[key]) { "Helper does not belong to this transaction savepoint" }
         require(code.code is Block) { "A helper body must remain a block" }
         val original = previous.code.environment
         require(code.environment.arena === original.arena && code.environment.resultRegion == original.resultRegion) { "Helper validation owner or result region changed" }
@@ -153,8 +154,7 @@ internal class CompilerTransaction private constructor(
             code.environment.externalBindings.size == original.externalBindings.size &&
                 code.environment.externalBindings.zip(original.externalBindings).all { (left, right) -> left === right }
         ) { "Helper parameter or capture capabilities changed" }
-        val checked = CodeValidator().validate(code.code, code.environment, ValidationPhase.FINAL) as ValidatedCode
-        helpers[index] = previous.copy(finalCode = checked)
+        helpers[key] = previous.copy(finalCode = code)
     }
 
     /** A nested savepoint becomes detached state owned by its parent, without publishing. */
@@ -163,15 +163,12 @@ internal class CompilerTransaction private constructor(
         val destination = requireNotNull(parent) { "Only a child transaction can merge" }
         destination.open()
         check(children.none { it.isOpen }) { "A child savepoint is still open" }
-        val helperKeys = (destination.allHelpers() + helpers).map { (it.function as ImmutableFunctionRef<*>).key }
-        require(helperKeys.distinct().size == helperKeys.size) { "Duplicate helper at savepoint merge" }
-        val resourceKeys = (destination.allResources() + resources).map { it.kind to it.name }
-        require(resourceKeys.distinct().size == resourceKeys.size) { "Duplicate resource at savepoint merge" }
-        val nameKeys = (destination.names + names).map { it.name }
-        require(nameKeys.distinct().size == nameKeys.size) { "Duplicate generated name at savepoint merge" }
-        destination.helpers += helpers
-        destination.resources += resources
-        destination.names += names
+        require(helpers.keys.none(destination::containsHelper)) { "Duplicate helper at savepoint merge" }
+        require(resources.keys.none(destination::containsResource)) { "Duplicate resource at savepoint merge" }
+        require(names.keys.none { it in destination.names }) { "Duplicate generated name at savepoint merge" }
+        destination.helpers.putAll(helpers)
+        destination.resources.putAll(resources)
+        destination.names.putAll(names)
         destination.warnings += warnings
         destination.participants += participants
         status = Status.MERGED
@@ -182,7 +179,7 @@ internal class CompilerTransaction private constructor(
         open()
         check(parent == null) { "A child transaction cannot publish independently" }
         check(children.none { it.isOpen }) { "A child savepoint is still open" }
-        check(helpers.all { it.finalCode != null }) { "A staged helper has not passed final validation" }
+        check(helpers.values.all { it.finalCode != null }) { "A staged helper has not passed final validation" }
         val prepared = arrayListOf<PreparedCompilerCommit>()
         val attempted = arrayListOf<PreparedCompilerCommit>()
         try {

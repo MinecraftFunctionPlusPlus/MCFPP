@@ -1,14 +1,17 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
+import top.mcfpp.analysis.StorageBinding
+import top.mcfpp.analysis.Symbol
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.bool.BaseBool
 import top.mcfpp.core.lang.bool.ScoreBool
-import top.mcfpp.core.lang.nbt.MCString
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.core.lang.nbt.NBTList
 import top.mcfpp.core.lang.nbt.NBTDictionary
 import top.mcfpp.core.lang.obj.DataTemplateObject
-import top.mcfpp.lib.MemberPath
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.CanSelectMember
@@ -17,14 +20,10 @@ import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.model.function.UnknownFunction
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.NBTUtil
 import top.mcfpp.util.TempPool
-import top.mcfpp.util.TextTranslator
-import top.mcfpp.util.TextTranslator.translate
 import java.util.*
 
 /**
@@ -50,22 +49,23 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
 
     /** Declaration identity survives tracking loss and backend adapter replacement. */
     @Transient
-    var symbol: top.mcfpp.analysis.Symbol? = null
+    var symbol: Symbol? = null
 
     @Transient
-    var storageBinding: top.mcfpp.analysis.StorageBinding? = null
+    var storageBinding: StorageBinding? = null
 
     @Transient
     var storageReadVersion: Pair<Function, Long>? = null
 
     fun bindDeclaration(name: String = identifier, previous: Var<*>? = null, forceRuntime: Boolean = symbol?.forceRuntime ?: false) {
         if (previous == null && symbol?.isLiteral == true) {
-            top.mcfpp.analysis.StorageAccess.declare(this, top.mcfpp.analysis.Symbol(
-                top.mcfpp.analysis.SymbolId.fresh(), name, type.typeId, !isConst, forceRuntime))
+            top.mcfpp.analysis.StorageAccess.declare(this, Symbol(
+                top.mcfpp.analysis.SymbolId.fresh(), name, type.typeId, !isConst, forceRuntime)
+            )
             return
         }
         val existingDeclaration = symbol?.takeUnless { it.isLiteral }
-        symbol = existingDeclaration?.copy(forceRuntime = forceRuntime) ?: previous?.symbol ?: symbol ?: top.mcfpp.analysis.Symbol(
+        symbol = existingDeclaration?.copy(forceRuntime = forceRuntime) ?: previous?.symbol ?: symbol ?: Symbol(
             top.mcfpp.analysis.SymbolId.fresh(), name, type.typeId, !isConst,
             forceRuntime
         )
@@ -81,24 +81,10 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
         return top.mcfpp.analysis.ValueRef.Read(type.typeId, top.mcfpp.analysis.Place(symbol!!.id))
     }
 
-    private val stackFrameRegex get() = Regex("^stack_frame\\[\\d+]\$\n")
-
-    @Transient
-    private var restoringStorageState = false
-
     /**
      * 变量在栈里面的位置
      */
     var stackIndex: Int = 0
-        set(value) {
-            field = value
-            if (restoringStorageState) return
-            for (p in nbtPath.pathList){
-                if(p is MemberPath && p.value is MCString && top.mcfpp.analysis.StorageAccess.snapshot(p.value) != null && stackFrameRegex.matches((p.value as MCString).value.value)){
-                    p.value = MCString(StringTag("stack_frame[$stackIndex]"))
-                }
-            }
-        }
 
     /**
      * 是否是对象的成员
@@ -144,6 +130,8 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
      * 在mc中的路径
      */
     open lateinit var nbtPath: NBTPath
+
+    internal fun existingNbtPath(): NBTPath? = if (this::nbtPath.isInitialized) nbtPath else null
 
     /**
      * 此变量是否可以为空值。仅用于数据模板的成员变量
@@ -194,8 +182,7 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
             symbol = savedSymbol
             storageBinding = savedBinding
             storageReadVersion = savedReadVersion
-            restoringStorageState = true
-            try { stackIndex = savedStackIndex } finally { restoringStorageState = false }
+            stackIndex = savedStackIndex
             isStatic = savedStatic
             isConst = savedConst
             declarationConstant = savedDeclarationConstant
@@ -296,29 +283,8 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
      */
     @Suppress("UNCHECKED_CAST")
     fun assignedBy(b: Var<*>): Self {
-        if (this is PropertyVar && (top.mcfpp.core.lang.entity.DisplayProperties.recognizes(field) ||
-                field is top.mcfpp.core.lang.entity.DisplayView)) return doAssignedBy(b) as Self
-        if (b is Null && !nullable) {
-            LogProcessor.error("Cannot assign null value to a non-nullable variable.")
-            isError = true
-            return this as Self
-        }
-        if (b !== Null && !b.isError && !top.mcfpp.analysis.StorageAccess.satisfiesContract(b, type)) {
-            LogProcessor.error(TextTranslator.ASSIGN_ERROR.translate(b.type.typeName, type.typeName))
-            return this as Self
-        }
-        val actualType = top.mcfpp.analysis.StorageAccess.actualType(b)
-        if (symbol?.forceRuntime == true && !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(b)) {
-            LogProcessor.error("Compiler-only value '$actualType' cannot be materialized by a dynamic declaration")
-            isError = true
-            return this as Self
-        }
-        var v = b.implicitCast(this.type)
-        if(v.isError){
-            v = b
-        }
-        if (this is PropertyVar) return doAssignedBy(v)
-        val written = top.mcfpp.analysis.StorageAccess.write(this, v)
+        if (this is PropertyVar) return doAssignedBy(b)
+        val written = top.mcfpp.analysis.StorageAccess.write(this, b)
         if (written.isError && storageBinding?.let {
                 it.data.facts.read(it.place)?.state == top.mcfpp.analysis.ValueState.INITIALIZED
             } != true) isError = true
@@ -350,36 +316,25 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
     /**
      * 将这个变量隐式转换为一个类型
      */
-    open fun implicitCast(type: MCFPPType): Var<*> {
-        if(type == this.type){
-            return this
-        }
-        if (TypeRelations.isSubtype(this.type, type))
-            return top.mcfpp.analysis.StorageAccess.view(this, type, diagnose = false)
-        return when(type){
-            MCFPPNBTType.NBT -> if (this.type is MCFPPDictType)
-                top.mcfpp.analysis.StorageAccess.view(this, type, diagnose = false) else buildCastErrorVar(type)
-            MCFPPBaseType.Object -> top.mcfpp.analysis.StorageAccess.view(this, type, diagnose = false)
-            MCFPPBaseType.Any -> {
+    open fun implicitCast(type: MCFPPType): Var<*> =
+        when (TypeRelations.resolveImplicitConversion(this.type, type)) {
+            TypeRelations.Conversion.EXACT -> this
+            TypeRelations.Conversion.INT_TO_FLOAT -> top.mcfpp.backend.NumericConversions.convert(this, type)
+            TypeRelations.Conversion.NBT_ENCODING -> top.mcfpp.analysis.StorageAccess.constantEncoding(this)
+                ?.takeIf { it.value is Number && top.mcfpp.core.lang.context.ContextBorrowing.provenance(this).isEmpty() }?.let { encoded ->
+                    top.mcfpp.analysis.StorageAccess.literal(type,
+                        top.mcfpp.analysis.CompilerValue.Nbt(top.mcfpp.backend.NbtEncoding.snbt(encoded)))
+                } ?: top.mcfpp.analysis.StorageAccess.view(this, type, diagnose = false)
+            TypeRelations.Conversion.NOMINAL, TypeRelations.Conversion.OBJECT, TypeRelations.Conversion.ANY ->
                 top.mcfpp.analysis.StorageAccess.view(this, type, diagnose = false)
-            }
-            is MCFPPUnionType -> {
-                if(type.types.contains(this.type)){
-                    top.mcfpp.analysis.StorageAccess.view(this, type)
-                }else{
-                    buildCastErrorVar(type)
-                }
-            }
-            is MCFPPTypeWithGeneric -> {
-                return genericCast(type)
-            }
-            else -> {
-                buildCastErrorVar(type)
-            }
+            null -> TypeCompositions.matchingLiteral(this.type, type) { top.mcfpp.analysis.ConstantBinding.literalSnapshot(this) }
+                ?.let { literal ->
+                    val known = top.mcfpp.analysis.StorageAccess.literal(literal, literal.value, identifier)
+                    if (literal == type) known else top.mcfpp.analysis.StorageAccess.view(known, type, diagnose = false)
+                } ?: buildCastErrorVar(type)
         }
-    }
-
-    open fun canImplicitCast(type: MCFPPType): Boolean = TypeRelations.resolveImplicitConversion(this.type, type) != null
+    open fun canImplicitCast(type: MCFPPType): Boolean = TypeRelations.resolveImplicitConversion(this.type, type) != null ||
+        TypeCompositions.matchingLiteral(this.type, type) { top.mcfpp.analysis.ConstantBinding.literalSnapshot(this) } != null
 
     open fun genericCast(type: MCFPPType): Var<*> =
         if (TypeRelations.isSubtype(this.type, type)) top.mcfpp.analysis.StorageAccess.view(this, type) else buildCastErrorVar(type)
@@ -412,7 +367,7 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
             val operand = top.mcfpp.analysis.StorageAccess.actualView(a)
             return if (operand.isError) operand else binaryComputation(operand, operation)
         }
-        if (rejectNbtArithmetic(a, operation)) return UnknownVar(identifier).apply { isError = true }
+        if (rejectNbtArithmetic(a, operation)) return UnknownVar(identifier)
         var qwq = a.implicitCast(this.type)
         if(qwq.isError){
             val pwp = this.implicitCast(a.type)
@@ -422,14 +377,20 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
                 qwq = a
             }
         }
-        val operator = type.instanceData.getOperator(operation, qwq.type)
-        val re = if(operator != null) {
-            operator.invoke(arrayListOf(qwq), this)
-        } else {
-            LogProcessor.error("Unsupported operation '$operation' between ${type.typeName} and ${a.type.typeName}")
-            UnknownVar("${type.typeName}_${operation}_${a.type.typeName}_" + TempPool.getVarIdentify()).apply { isError = true }
+        val lookup = type.instanceData.getOperator(operation, qwq.type)
+        if (lookup is MemberLookup.Found) {
+            val native = lookup.candidate as? top.mcfpp.model.function.NativeFunction
+            // Both operands have already been evaluated. Builtin arithmetic consumes them immediately.
+            if (type == qwq.type && !top.mcfpp.Project.config.debugInfo &&
+                top.mcfpp.Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COPIES) &&
+                (native?.javaMethod?.declaringClass == top.mcfpp.mni.MCIntData::class.java ||
+                    native?.javaMethod?.declaringClass == top.mcfpp.mni.MCFloatData::class.java)) {
+                return top.mcfpp.backend.NativeOperatorOperations.arithmetic(this, qwq, operation)
+            }
+            return lookup.candidate.invoke(arrayListOf(qwq), this)
         }
-        return re
+        if (lookup == MemberLookup.Missing) LogProcessor.error("Unsupported operation '$operation' between ${type.typeName} and ${a.type.typeName}")
+        return UnknownVar("${type.typeName}_${operation}_${a.type.typeName}_" + TempPool.getVarIdentify())
     }
 
     fun unaryComputation(operation: String): Var<*>{
@@ -439,15 +400,11 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
             val receiver = top.mcfpp.analysis.StorageAccess.actualView(this)
             return if (receiver.isError) receiver else receiver.unaryComputation(operation)
         }
-        if (rejectNbtArithmetic(null, operation)) return UnknownVar(identifier).apply { isError = true }
-        val operator = type.instanceData.getOperator(operation, null)
-        val re = if(operator != null) {
-            operator.invoke(arrayListOf(), this)
-        } else {
-            LogProcessor.error("Unsupported operation '$operation' for ${type.typeName}")
-            UnknownVar("${type.typeName}_${operation}_" + TempPool.getVarIdentify()).apply { isError = true }
-        }
-        return re
+        if (rejectNbtArithmetic(null, operation)) return UnknownVar(identifier)
+        val lookup = type.instanceData.getOperator(operation, null)
+        if (lookup is MemberLookup.Found) return lookup.candidate.invoke(arrayListOf(), this)
+        if (lookup == MemberLookup.Missing) LogProcessor.error("Unsupported operation '$operation' for ${type.typeName}")
+        return UnknownVar("${type.typeName}_${operation}_" + TempPool.getVarIdentify())
     }
 
     private fun rejectNbtArithmetic(other: Var<*>?, operation: String): Boolean {
@@ -564,8 +521,8 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
 
     open fun getFromStack() { top.mcfpp.analysis.StorageAccess.read(this) }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        return null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
+        return null withAccess true
     }
 
     override fun getMemberFunction(
@@ -573,14 +530,10 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         //获取函数
-        val member = type.instanceData.getFunction(key, readOnlyArgs, normalArgs, receiver = type)
-        return if(member is UnknownFunction){
-            Pair(UnknownFunction(key), true)
-        }else{
-            Pair(member, accessModifier >= member.accessModifier)
-        }
+        return top.mcfpp.model.function.ParameterMatcher.selectMember(
+            type.instanceData.scope.getFunctionCandidates(key, Function.currFunction), key, readOnlyArgs, normalArgs, type, accessModifier)
     }
 
     override fun getAccess(function: Function): Member.AccessModifier {
@@ -631,20 +584,21 @@ abstract class Var<Self: Var<Self>> : Member, Cloneable, CanSelectMember{
     companion object {
 
         fun buildCastErrorVar(type: MCFPPType): Var<*>{
-            val qwq = UnknownVar("error_cast_" + UUID.randomUUID().toString()).apply { this.type = type }
-            qwq.isError = true
-            return qwq
+            return UnknownVar("error_cast_" + UUID.randomUUID().toString(), type)
         }
 
-        fun checkMember(member: Pair<Var<*>?, Boolean>, identifier: String): Var<*>{
-            return if (member.first == null) {
+        fun checkMember(member: MemberLookup<Var<*>>, identifier: String): Var<*> = when (member) {
+            is MemberLookup.Found -> member.candidate
+            is MemberLookup.Rejected -> member.candidate
+            is MemberLookup.Ambiguous -> UnknownVar(identifier)
+            MemberLookup.Failed -> UnknownVar(identifier)
+            MemberLookup.Missing -> {
                 LogProcessor.error("Cannot get member $identifier")
                 UnknownVar(identifier)
-            }else if (!member.second){
+            }
+            is MemberLookup.Inaccessible -> {
                 LogProcessor.error("Cannot access member $identifier")
                 UnknownVar(identifier)
-            }else{
-                member.first!!
             }
         }
 

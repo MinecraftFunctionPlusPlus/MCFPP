@@ -9,11 +9,13 @@ import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.EffectAnalysis
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.lambda.LambdaCaptureScope
+import top.mcfpp.analysis.lambda.LambdaBinding
 import top.mcfpp.analysis.lambda.LambdaLowering
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.backend.EntityContextCommandOperations
 import top.mcfpp.command.Command
+import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.FunctionValue
 import top.mcfpp.core.lang.LambdaCaptureResult
 import top.mcfpp.core.lang.UnknownVar
@@ -23,6 +25,7 @@ import top.mcfpp.core.lang.entity.EntityTargetAccess
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.FunctionScope
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.lib.NBTPath
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -53,9 +56,10 @@ internal object ContextCallbackLowering {
             if (relation != null && relation.commandName !in
                 top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.executeRelations.orEmpty())
                 return fail("Target '${Project.config.version}' does not support execute on ${relation.commandName}")
-            if (containsReturn(call.lambda().lambdaBody()) &&
+            if ((call.first || containsReturn(call.lambda().lambdaBody())) &&
                 top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
-                return fail("Context callback return requires a target with function return support")
+                return fail(if (call.first) "${call.name} requires a target with function return support"
+                    else "Context callback return requires a target with function return support")
             val captured = if (receiver === Void) Void else StorageAccess.capture(receiver)
             if (captured.isError) return captured
             val parent = ContextBorrowing.currentContext ?: ContextSession().also { ownSession = it }.root()
@@ -79,73 +83,33 @@ internal object ContextCallbackLowering {
             val observed = StorageAccess.visibleValues(creator.scope)
             StorageAccess.flush(observed)
             val errors = Project.errorCount
-            ContextRuntime.withRegion(parent, child) { region ->
-            ContextBorrowing.withContext(child) {
-                val structured = top.mcfpp.analysis.lambda.StructuredLambdaBodies.handle(call.lambda(), creator, returnTail = false)
-                val body = if (structured == null) body(plan) else null
-                val targetFunction = Function(TempPool.getFunctionIdentify("context_body"), creator.namespace, body).apply {
-                    bodyHandle = structured
-                    returnType = MCFPPPrivateType.Void
-                    actualCallBody = true
-                    contextGenerated = true
-                    declarationFile = creator.declarationFile
-                    declarationEnvironment = creator.declarationEnvironment
-                }
-                val captures = LambdaCaptureScope(targetFunction, creator.scope, controlledContext = true)
-                targetFunction.scope = captures
-                val parameter = plan.binding.parameters.single()
-                targetFunction.appendNormalParam(parameter.type, parameter.name)
-                val argument = ExecutionContextVar(parameter.name, child,
-                    parameter.type as MCFPPExecutionContextType, EntityContextCommandOperations.encoder())
-                captures.putVar(parameter.name, argument, true)
-                targetFunction.callbackContextArguments = listOf(argument)
-                targetFunction.callbackFrameType = plan.callback.parameters.single() as MCFPPExecutionContextType
-                GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(targetFunction, false)
-                targetFunction.compileBody()
-                if (Project.errorCount != errors) {
-                    return@withContext
-                }
-                val ordinary = captures.captures().map { result -> when (result) {
-                    is LambdaCaptureResult.Captured -> result.capture
-                    is LambdaCaptureResult.Rejected -> {
-                        LogProcessor.error(result.diagnostic.message)
-                        return@withContext
-                    }
-                } }
-                val callable = FunctionValue(TempPool.getVarIdentify(), plan.callback, targetFunction)
-                callable.initializeEnvironment(ordinary)
-                val entry = Function(TempPool.getFunctionIdentify("context_entry"), creator.namespace, null).apply {
-                    actualCallBody = true
-                    returnType = MCFPPPrivateType.Void
-                    declarationFile = creator.declarationFile
-                    bodyCompiled = true
-                    contextGenerated = true
-                    contextRegion = top.mcfpp.optimization.mir.ContextRegionInfo(
-                        targetFunction.namespaceID.toString(), parent.components, child.components,
-                        ordinary.isNotEmpty(), containsReturn(call.lambda().lambdaBody()))
-                }
-                GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(entry, false)
-                entry.runInFunction {
-                    Function.addCommands(ContextRuntime.pushFrame().toTypedArray())
-                    LambdaLowering.invokeKnown(callable, listOf(argument), targetFunction)
-                    Function.addCommand(ContextRuntime.popFrame())
-                }
-                if (Project.errorCount == errors) {
+            return ContextRuntime.withRegion(parent, child) { region ->
+                ContextBorrowing.withContext(child) {
+                    val action = callback(creator, parent, child, call.lambda(), plan.binding)
+                        ?: return@withContext invalidCallback()
+                    val guard = plan.predicate?.let { ContextFirstMatch.directCondition(it, child) }
+                    val predicate = if (plan.predicate != null && guard == null) {
+                        callback(creator, parent, child, plan.predicate.syntax, plan.predicate.binding,
+                            ContextFirstMatch.predicateValue) ?: return@withContext invalidCallback()
+                    } else null
+                    if (Project.errorCount != errors) return@withContext invalidCallback()
                     Function.addCommands(transition?.before.orEmpty().toTypedArray())
                     Function.addCommands(region.before().toTypedArray())
-                    val invocation = if (transition?.direct == true) Command("function ${entry.namespaceID}")
-                        else prefix.build("run function ${entry.namespaceID}")
-                    Function.addCommands(invocation.buildMacroFunction())
+                    val result = if (call.first) ContextFirstMatch.emit(creator, prefix, action.entry, predicate?.entry, guard)
+                    else {
+                        val invocation = if (transition?.direct == true) Commands.function(action.entry)
+                            else prefix.build("run").build(Commands.function(action.entry))
+                        Function.addCommands(invocation.buildMacroFunction())
+                        Void
+                    }
                     Function.addCommands(region.after().toTypedArray())
                     Function.addCommands(transition?.after.orEmpty().toTypedArray())
-                    creator.child.add(entry)
-                    entry.parent.add(creator)
-                    val effect = EffectAnalysis.recordCall(targetFunction)
-                    StorageAccess.applyEffect(observed, effect)
+                    for (compiled in listOfNotNull(action, predicate)) {
+                        StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(compiled.body))
+                    }
+                    result
                 }
             }
-            }
-            return if (Project.errorCount == errors) Void else UnknownVar("context_callback").apply { isError = true }
         } catch (failure: DeclarationBinding.Failure) {
             return fail(failure.message.orEmpty())
         } catch (failure: ContextAccessException) {
@@ -157,18 +121,102 @@ internal object ContextCallbackLowering {
         }
     }
 
+    internal data class CompiledCallback(val body: Function, val entry: Function)
+
+    internal fun callback(creator: Function, parent: ExecutionContext, child: ExecutionContext,
+                         syntax: P.InlineLambdaContext, binding: LambdaBinding.BoundLambda,
+                         destination: NBTPath? = null,
+                         parameterAdapter: ((LambdaBinding.Parameter) -> Var<*>)? = null,
+                         result: ((Var<*>) -> Unit)? = null): CompiledCallback? {
+        val errors = Project.errorCount
+        val signature = binding.signature
+        val returnTail = signature.result != MCFPPPrivateType.Void
+        val structured = top.mcfpp.analysis.lambda.StructuredLambdaBodies.handle(syntax, creator, returnTail)
+        val body = if (structured == null) body(syntax, binding, returnTail) else null
+        val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("context_body"), creator, body).apply {
+            bodyHandle = structured
+            returnType = signature.result
+            actualCallBody = true
+            contextGenerated = true
+            declarationFile = creator.declarationFile
+            declarationEnvironment = creator.declarationEnvironment
+        }
+        val optimization = Project.config.optimization
+        val environment = if (!Project.config.debugInfo &&
+            optimization.enabled(top.mcfpp.optimization.PassIds.CONTEXTS) &&
+            optimization.enabled(top.mcfpp.optimization.PassIds.FRAMES)) {
+            top.mcfpp.core.lang.nbt.NBTBasedData(TempPool.getVarIdentify()).apply {
+                nbtPath = NBTPath.stack.intIndex(0).memberIndex(identifier)
+            }
+        } else null
+        val captures = LambdaCaptureScope(target, creator.scope, controlledContext = true, parentEnvironment = environment)
+        target.scope = captures
+        val parameter = binding.parameters.single()
+        target.appendNormalParam(parameter.type, parameter.name)
+        val argument = parameterAdapter?.invoke(parameter) ?: ExecutionContextVar(parameter.name, child,
+            parameter.type as MCFPPExecutionContextType, EntityContextCommandOperations.encoder())
+        captures.putVar(parameter.name, argument, true)
+        target.callbackContextArguments = listOfNotNull(argument as? ExecutionContextVar)
+        target.callbackFrameType = ContextTypes.of(child)
+        val namespace = GlobalScope.getOrCreateNamespace(creator.namespace)
+        namespace.scope.addFunction(target, false)
+        target.compileBody()
+        if (Project.errorCount != errors) return null
+        val ordinary = captures.captures().map { result -> when (result) {
+            is LambdaCaptureResult.Captured -> result.capture
+            is LambdaCaptureResult.Rejected -> {
+                LogProcessor.error(result.diagnostic.message)
+                return null
+            }
+        } }
+        val callable = FunctionValue(TempPool.getVarIdentify(), signature, target)
+        if (environment == null) callable.initializeEnvironment(ordinary, synchronous = true)
+        else if (ordinary.isNotEmpty()) {
+            Function.addCommand(Commands.dataSetValue(environment.nbtPath, top.mcfpp.nbt.tags.CompoundTag()))
+            val storage = StorageAccess.ensure(StorageAccess.publishNbt(environment))
+            if (!FunctionValue.writeEnvironment(storage, ordinary, synchronous = true)) return null
+        }
+        val entry = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("context_entry"), creator, null).apply {
+            actualCallBody = true
+            returnType = MCFPPPrivateType.Void
+            declarationFile = creator.declarationFile
+            bodyCompiled = true
+            contextGenerated = true
+            // Predicate entries transfer a boolean to the invocation's workspace.
+            if (destination == null && result == null) contextRegion = top.mcfpp.optimization.mir.ContextRegionInfo(
+                target.namespaceID.toString(), parent.components, child.components,
+                ordinary.isNotEmpty(), containsReturn(syntax.lambdaBody()))
+        }
+        namespace.scope.addFunction(entry, false)
+        entry.runInFunction {
+            val frameNeeded = ContextRuntime.needsFrame()
+            if (frameNeeded) Function.addCommands(ContextRuntime.pushFrame().toTypedArray())
+            val returned = LambdaLowering.invokeKnown(callable, listOf(argument), target, destination)
+            result?.invoke(returned)
+            if (frameNeeded) Function.addCommand(ContextRuntime.popFrame())
+        }
+        creator.child.add(entry)
+        entry.parent.add(creator)
+        return CompiledCallback(target, entry)
+    }
+
+    private fun invalidCallback() = UnknownVar("context_callback")
+
     private fun containsReturn(node: org.antlr.v4.runtime.tree.ParseTree): Boolean {
         if (node is P.ReturnStatementContext) return true
         if (node is P.InlineLambdaContext) return false
         return (0 until node.childCount).any { containsReturn(node.getChild(it)) }
     }
 
-    private fun body(plan: ContextCallbacks.Plan): P.CurlBlockContext {
+    private fun body(syntax: P.InlineLambdaContext, binding: LambdaBinding.BoundLambda, returnTail: Boolean): P.CurlBlockContext {
         fun text(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
         val source = buildString {
             append("{\n")
-            plan.call.lambda().lambdaBody().statement().forEach { append(text(it)); append("\n;\n") }
-            plan.binding.tailExpression?.let { append(text(it)); append(";\n") }
+            top.mcfpp.syntax.LambdaBodySyntax.statements(syntax.lambdaBody()).forEach { append(text(it)); append("\n;\n") }
+            binding.tailExpression?.let {
+                if (returnTail) append("return ")
+                append(text(it)); append(";\n")
+            }
             append("}")
         }
         val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "controlled context callback"))))
@@ -215,6 +263,6 @@ internal object ContextCallbackLowering {
 
     private fun fail(message: String): Var<*> {
         LogProcessor.error(message)
-        return UnknownVar("context_callback").apply { isError = true }
+        return UnknownVar("context_callback")
     }
 }

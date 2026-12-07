@@ -19,6 +19,10 @@ import top.mcfpp.type.*
 
 internal fun signatureFallback(function: Function, acceptsReceiver: Boolean = false): Fallback? = when {
     function.contextParams.isNotEmpty() && !function.hasBoundContexts() -> Fallback.CONTEXT_PARAMETER
+    function.actualCallBody && function.normalParams.any {
+        function.scope.vars[it.identifier] is top.mcfpp.core.lang.pool.PoolEntryValue ||
+            function.scope.vars[it.identifier] is top.mcfpp.core.lang.pool.PoolTargetValue
+    } -> Fallback.CONTEXT_PARAMETER
     function.actualCallBody && function.normalParams.any { parameter ->
         !boundContextParameter(function, parameter.identifier) && function.scope.vars[parameter.identifier]?.let { value ->
             top.mcfpp.core.lang.context.ContextBorrowing.provenance(value).isNotEmpty()
@@ -114,6 +118,7 @@ internal fun callSignatureFallback(function: Function, acceptsReceiver: Boolean 
         function.caller == MCFPPPrivateType.Void && function.contextParams.isEmpty() &&
         supportedType(function.returnType)) return null
     if (storageReferenceFactory(function) && !acceptsReceiver && readonlyCount == 1) return null
+    if (runtimeStringMember(function) && acceptsReceiver && readonlyCount == 0) return null
     val scalarTypes = PrimitiveTypes.scalarFrameArguments
     val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
     val types = scalarTypes + MCFPPBaseType.JsonText
@@ -125,22 +130,32 @@ internal fun callSignatureFallback(function: Function, acceptsReceiver: Boolean 
         function.normalParams.any {
             it.type !in types && !(textFactory && (it.type as? MCFPPListType)?.generic?.single() == MCFPPBaseType.JsonText)
         } ||
-        function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && !scoreReferenceFactory(function) ||
+        function.returnType !== MCFPPPrivateType.Void && function.returnType !in types && referenceFactory(function) != ReferenceFactory.SCORE ||
         EffectAnalysis.previewCall(function) != Effect.ReadsRuntime
     ) return Fallback.NATIVE_FUNCTION
     return null
 }
+
+internal fun runtimeStringMember(function: NativeFunction): Boolean =
+    function.javaMethod.declaringClass == top.mcfpp.mni.MCStringData::class.java &&
+        function.javaMethod.name in setOf("length", "isEmpty", "isNotEmpty", "substring", "contact", "toText")
 
 internal fun conversion(function: Function) = function is NativeFunction &&
     function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
 
 internal fun referenceWrite(function: Function) = function is NativeFunction &&
     function.caller is MCFPPReferenceType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
-    function.javaMethod.name == "set"
+    function.identifier == "set"
 
-internal fun scoreReferenceFactory(function: Function) = function is NativeFunction &&
-    function.returnType == MCFPPScoreRefType && function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
-    function.javaMethod.name == "scoreRef"
+internal fun referenceFactory(function: Function): ReferenceFactory? {
+    if (function !is NativeFunction ||
+        function.javaMethod.declaringClass != top.mcfpp.mni.ReferenceData::class.java) return null
+    return when (function.javaMethod.name) {
+        "scoreRef" -> ReferenceFactory.SCORE.takeIf { function.returnType == MCFPPScoreRefType }
+        "nbtStorageRef" -> ReferenceFactory.NBT_STORAGE
+        else -> null
+    }
+}
 
 internal fun literalTeleport(function: Function) = function is NativeFunction &&
     function.javaMethod.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
@@ -160,7 +175,3 @@ internal fun scoreboardObjectiveCommand(function: Function) = function is Native
 internal fun storageReferenceFactory(function: Function) = function is NativeFunction &&
     function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
     function.javaMethod.name in setOf("nbtStorageRef", "nbtBlockRef")
-
-internal fun nbtStorageReferenceFactory(function: Function) = function is NativeFunction &&
-    function.javaMethod.declaringClass == top.mcfpp.mni.ReferenceData::class.java &&
-    function.javaMethod.name == "nbtStorageRef"

@@ -1,5 +1,7 @@
 package top.mcfpp.antlr
 
+import top.mcfpp.library.syntax.canonicalName
+
 /**
  * 解释只读参数声明，包括将 <T> 识别为 <T: type>。
  */
@@ -21,5 +23,5 @@ object ReadonlyParamsDeclarationSyntax {
      * 获取只读参数显式声明的名称。
      */
     fun readonlyParameterName(param: mcfppParser.ReadOnlyParameterContext): String =
-        param.Identifier().text
+        param.Identifier().canonicalName
 }

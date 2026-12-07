@@ -1,7 +1,11 @@
 package top.mcfpp.mni.api
 
+import top.mcfpp.api.resources.MinecraftNames
 import java.util.function.BiConsumer
 import java.util.function.Consumer
+
+private val entityTag = Regex("[A-Za-z0-9_.:+-]+")
+private val fixedScoreHolder = Regex("[#A-Za-z0-9_.+-]+")
 
 /** Builds Minecraft operations as generated MCFPP code. JVM callbacks run once while the compiler constructs the code. */
 interface MinecraftBuilder : CodeBuilder {
@@ -101,7 +105,7 @@ class EntityQuery private constructor(
     }
     /** Returns a query with one more required entity tag. */
     fun withTag(tag: String): EntityQuery {
-        require(tag.matches(Regex("[A-Za-z0-9_.:+-]+"))) { "Invalid entity tag" }
+        require(tag.matches(entityTag)) { "Invalid entity tag" }
         return EntityQuery(selection, entityType, tags + tag, limit, sort)
     }
     /** Returns a query limited to the positive [count]. */
@@ -125,7 +129,7 @@ class ScoreHolder private constructor(val name: String) {
     companion object {
         /** Creates a holder with 1–40 characters from letters, digits, `#`, `_`, `.`, `+`, and `-`. */
         @JvmStatic fun named(name: String): ScoreHolder {
-            require(name.length in 1..40 && name.matches(Regex("[#A-Za-z0-9_.+-]+"))) { "Invalid fixed score holder" }
+            require(name.length in 1..40 && name.matches(fixedScoreHolder)) { "Invalid fixed score holder" }
             return ScoreHolder(name)
         }
     }
@@ -141,7 +145,7 @@ class BlockPredicate private constructor(val resource: String, val isTag: Boolea
     val states: Map<String, String> = immutableMap(states.toSortedMap())
     /** Returns a predicate with the selected state value. State names and values use lowercase letters, digits, or underscores. */
     fun withState(name: String, value: String): BlockPredicate {
-        require(name.matches(Regex("[a-z0-9_]+")) && value.matches(Regex("[a-z0-9_]+"))) { "Invalid block state" }
+        require(MinecraftNames.isBlockStatePart(name) && MinecraftNames.isBlockStatePart(value)) { "Invalid block state" }
         return BlockPredicate(resource, isTag, states + (name to value))
     }
     companion object {
@@ -159,11 +163,11 @@ class BlockPredicate private constructor(val resource: String, val isTag: Boolea
 }
 
 internal fun requireMinecraftResource(resource: String) {
-    require(resource.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+"))) { "Invalid Minecraft resource identifier" }
+    require(MinecraftNames.isQualifiedResource(resource)) { "Invalid Minecraft resource identifier" }
 }
 
 internal fun requireMinecraftObjective(objective: String) {
-    require(objective.length in 1..16 && objective.matches(Regex("[A-Za-z0-9_.+-]+"))) { "Invalid score objective" }
+    require(objective.length in 1..16 && MinecraftNames.isSimpleName(objective)) { "Invalid score objective" }
 }
 
 internal fun requireMinecraftSession(metadata: CodeMetadata, vararg dependencies: Code) {

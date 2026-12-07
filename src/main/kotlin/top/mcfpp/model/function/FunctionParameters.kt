@@ -1,12 +1,16 @@
 package top.mcfpp.model.function
 
+import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.TypeUsage
+import top.mcfpp.antlr.EnumEvaluation
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.command.*
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.Void
+import top.mcfpp.io.MCFPPFile
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.*
 import top.mcfpp.model.compound.CompoundData
@@ -46,6 +50,7 @@ internal fun Function.refreshParameterTypes() {
         returnVar = buildReturnVar(normalizedReturn).apply { bindDeclaration(previous = previousValue) }
         retagDeclaration(returnVar, normalizedReturn)
     }
+    validateTypePredicate()
 }
 
 internal fun Function.bindFrameParameters() {
@@ -67,15 +72,24 @@ internal fun Function.bindFrameParameters() {
 internal fun Function.resolveFunctionParameterType(context: mcfppParser.TypeContext): MCFPPType {
     top.mcfpp.analysis.StructuredBindings.type(context, this)?.let { return it }
     val names = (this as? GenericFunction)?.readOnlyParams?.map { it.identifier }?.toSet().orEmpty()
-    fun dependsOnReadonly(tree: org.antlr.v4.runtime.tree.ParseTree): Boolean =
-        if (tree is org.antlr.v4.runtime.tree.TerminalNode)
-            tree.symbol.type == top.mcfpp.antlr.mcfppLexer.Identifier && tree.text in names
-        else (0 until tree.childCount).any { dependsOnReadonly(tree.getChild(it)) }
-    return if (dependsOnReadonly(context)) UnresolvedType(context.text)
+    return if (dependsOnReadonly(context, names)) UnresolvedType(context.text)
     else MCFPPType.parseFromContextNotNull(context, scope, this)
 }
 
+private fun dependsOnReadonly(tree: org.antlr.v4.runtime.tree.ParseTree, names: Set<String>): Boolean =
+    if (tree is org.antlr.v4.runtime.tree.TerminalNode)
+        tree.symbol.type == top.mcfpp.antlr.mcfppLexer.Identifier && tree.text in names
+    else (0 until tree.childCount).any { dependsOnReadonly(tree.getChild(it), names) }
+
 internal fun Function.resolveFunctionReturnType(context: mcfppParser.TypeContext): MCFPPType {
+    if (this is NativeFunction) {
+        val head = context.typeBody().className()?.text?.substringAfterLast(':')
+        val args = context.typeBody().readOnlyArgs()
+        // A named library template needs concrete arguments before it can be instantiated.
+        // Built-in reference types already represent an unbound type parameter.
+        if (args != null && head != null && head !in setOf("EntityRef", "NBTRef", "NBTView") &&
+            dependsOnReadonly(args, readOnlyParams.map { it.identifier }.toSet())) return UnresolvedType(context.text)
+    }
     val type = parseDeclaredType(context)
     top.mcfpp.analysis.TypeUsage.ordinaryDiagnostic(type)?.let {
         LogProcessor.error(it)
@@ -117,26 +131,36 @@ internal fun Function.buildDeclaredParameter(
             hasDefault.set(true)
             param1.defaultContext = defaultSyntax
             try {
-                val bound = top.mcfpp.analysis.DeclarationBinding(this, emptyMap(), literalDefaultsOnly = !isReadOnly).value(defaultSyntax, declaredType)
-                val error = if (isReadOnly) null else top.mcfpp.analysis.TypeUsage.ordinaryDiagnostic(bound.type, bound.constant)
-                if (error != null) LogProcessor.error(error)
-                else if (isReadOnly && bound.constant == null) LogProcessor.error("Readonly default requires a complete immutable value")
-                else if (bound.constant != null) {
-                    val types = bound.descriptors.toMutableMap().apply { put(bound.type.typeId, bound.type) }
-                    MCFPPType.registerSnapshotTypes(bound.constant!!, types)
-                    param1.defaultVar = top.mcfpp.analysis.StorageAccess.restore(bound.type, bound.constant!!, param1.identifier, types)
-                }
-            } catch (failure: top.mcfpp.analysis.DeclarationBinding.Failure) {
+                param1.captureConstantDefault(defaultSyntax, declaredType)
+            } catch (failure: DeclarationBinding.Failure) {
                 if (isReadOnly) LogProcessor.error(failure.message ?: "Cannot bind default declaration")
+                else if (failure is DeclarationBinding.DeferredEnumMember)
+                    MCFPPFile.currFile?.let { EnumEvaluation.current.deferDefault(param1, it) }
             }
         }
     }
     return param1 to v
 }
 
+internal fun FunctionParam.captureConstantDefault(syntax: mcfppParser.ValueContext, expected: MCFPPType = type) {
+    val bound = DeclarationBinding(function, emptyMap(), literalDefaultsOnly = !isReadOnly).value(syntax, expected)
+    if (!isReadOnly) TypeUsage.ordinaryDiagnostic(bound.type, bound.constant)?.let { error ->
+        LogProcessor.error(error)
+        return
+    }
+    val constant = bound.constant
+    if (constant == null) {
+        if (isReadOnly) LogProcessor.error("Readonly default requires a complete immutable value")
+        return
+    }
+    val types = bound.descriptors.toMutableMap().apply { put(bound.type.typeId, bound.type) }
+    MCFPPType.registerSnapshotTypes(constant, types)
+    defaultVar = StorageAccess.restore(bound.type, constant, identifier, types)
+}
+
 internal fun Function.createFunctionReturnVar(returnType: MCFPPType): Var<*> {
     if (returnType is UnresolvedType || returnType is top.mcfpp.type.MCFPPGenericParamType)
-        return top.mcfpp.core.lang.UnknownVar("return").apply { type = returnType }
+        return top.mcfpp.core.lang.UnknownVar("return", returnType)
     val result = if(returnType is MCFPPPrivateType){
         returnType.buildReturnVar()
     }else{
@@ -158,7 +182,7 @@ internal fun Function.validateFunctionDefaults() {
         try {
             val bound = top.mcfpp.analysis.DeclarationBinding(this, emptyMap()).value(context, parameter.type)
             top.mcfpp.analysis.TypeUsage.ordinaryDiagnostic(bound.type, bound.constant)?.let(LogProcessor::error)
-            if (TypeRelations.resolveImplicitConversion(bound.type, parameter.type) == null)
+            if (!ParameterMatcher.accepts(bound.type, parameter.type, bound.literalConstant))
                 LogProcessor.error("Default value for '${parameter.identifier}' expects '${parameter.type.typeName}', found '${bound.type.typeName}'")
         } catch (failure: top.mcfpp.analysis.DeclarationBinding.Failure) {
             LogProcessor.error(failure.message ?: "Cannot bind default declaration")
@@ -193,7 +217,7 @@ internal fun Function.completeFunctionDefaults(
                 val value = p.defaultVar
                 if (value == null) {
                     LogProcessor.error("Default value for '${p.identifier}' has no complete declaration payload")
-                    UnknownVar(p.identifier).apply { type = expected; isError = true }
+                    UnknownVar(p.identifier, expected)
                 } else if (expected is UnresolvedType) value else value.implicitCast(expected)
             } else {
                 val caller = currFunction

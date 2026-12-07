@@ -4,18 +4,6 @@ class Comment(comment: String, commentLevel: CommentLevel = CommentLevel.INFO) :
 
     val level: CommentLevel = commentLevel
 
-    init {
-        isCompleted = true
-    }
-
-    override fun analyze(): String {
-        return this.commandParts[0].toString()
-    }
-
-    override fun toString(): String {
-        return this.commandParts[0].toString()
-    }
-
 }
 
 enum class CommentLevel{

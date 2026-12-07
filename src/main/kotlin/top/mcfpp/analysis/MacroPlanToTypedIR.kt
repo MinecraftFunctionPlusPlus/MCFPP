@@ -27,7 +27,8 @@ internal class MacroPlanToTypedIR(
     private val string = MCFPPBaseType.String.typeId
 
     private data class Address(val location: Location, val type: TypeId, val root: Symbol,
-                               val container: TypeId? = null, val map: PrimitiveLowering.MapDestination? = null)
+                               val container: TypeId? = null, val map: PrimitiveLowering.MapDestination? = null,
+                               val narrowed: Boolean = false)
 
     fun lower(): ValueRef {
         if (plan.contextRegions.isNotEmpty() || call.cached.changes.helpers.isNotEmpty() ||
@@ -88,8 +89,8 @@ internal class MacroPlanToTypedIR(
             is PlanOperation.Write -> write(address(op.location), value(op.value))
             is PlanOperation.PopListHead -> {
                 val source = address(op.head).root
-                out.instructions += Instruction.ListMember(ListOperation.REMOVE_AT, out.location(source), source.declaredType,
-                    index = ValueRef.Constant(int, CompilerValue.Integral(0)), knownIndex = 0, declaration = source)
+                out.instructions += Instruction.ListMember(ListAction.RemoveAt(ListIndex(ValueRef.Constant(int, CompilerValue.Integral(0)), 0)),
+                    out.location(source), source.declaredType, source)
             }
             is PlanOperation.Move -> set(op.result, value(op.value))
             is PlanOperation.Unary -> {
@@ -163,19 +164,22 @@ internal class MacroPlanToTypedIR(
         Address(out.borrowedListElements[symbol.id] ?: out.location(symbol), symbol.declaredType, symbol)
 
     private fun address(id: PlanLocationId): Address = addresses[id] ?: fail()
-    private fun read(address: Address): ValueRef = out.read(address.location, address.type, null).also {
+    private fun read(address: Address): ValueRef = out.read(address.location,
+        if (address.narrowed) address.root.declaredType else address.type, null,
+        narrowedType = address.type.takeIf { address.narrowed }).also {
         if (address.location.place.path.isEmpty()) out.accessDeclarations[(it as ValueRef.Result).instruction] = address.root
     }
 
     private fun write(address: Address, value: ValueRef) {
-        if (!out.assignable(value, address.type)) fail()
+        if (address.narrowed || !out.assignable(value, address.type)) fail()
+        if (!address.root.compilerTemporary) out.invalidateNarrowing(address.root.id)
         out.knowledge.remove(address.root.id)
         if (out.runtime(value)) out.runtimeSymbols.add(address.location.place.root)
         val map = address.map
         out.instructions += if (map != null)
-            Instruction.MapMember(MapOperation.PUT, map.receiver, map.type, map.key, value, declaration = address.root)
-        else Instruction.Write(address.location.place, value, address.container, address.location, address.root,
-            rebindsDeclaration = address.location.place.path.isEmpty())
+            Instruction.MapMember(MapAction.Put(map.key, value), map.receiver, map.type, address.root)
+        else Instruction.Write(address.location, value, address.container, address.root,
+            mode = if (address.location.place.path.isEmpty()) WriteMode.REBIND else WriteMode.CONTENTS)
     }
 
     private fun root(binding: PlanBindingId): Symbol = roots.getOrPut(binding) {
@@ -200,8 +204,11 @@ internal class MacroPlanToTypedIR(
                     constants[step.symbol.binding] ?: read(address(root(step.symbol.binding))))
             }
         }
-        if (base.type != type(location.type)) fail()
-        return base
+        val expected = type(location.type)
+        if (base.type == expected) return base
+        if (location.steps.isEmpty() && base.container == null && out.narrowedTypes[base.root.id]?.typeId == expected)
+            return base.copy(type = expected, narrowed = true)
+        fail()
     }
 
     private fun field(base: Address, field: PlanField, writing: Boolean): Address {

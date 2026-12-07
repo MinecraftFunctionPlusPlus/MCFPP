@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.model.scope.FieldOrigin
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
@@ -69,6 +70,8 @@ class MniDeclarationPrivateStateTest {
     private fun bound(generic: GenericDataTemplate, name: String, value: Long) = CompiledGenericDataTemplate(name, "journal.declaration", generic, emptyList(), listOf(CompilerValue.Integral(value)))
 
     private class Marker : Annotation("Marker", "journal.declaration") {
+        override fun stateShell() = Marker()
+        override fun stateFields() = state(::invocations)
         var invocations = 0
         override fun forFunction(function: Function) {
             invocations++
@@ -480,7 +483,7 @@ class MniDeclarationPrivateStateTest {
             check(value is Annotation)
         }
         graph.list(shared, TemplatePrivateCapture.ListRole.ORIGINS) { _, value ->
-            check(value is CompoundDataScope.FieldOrigin)
+            check(value is FieldOrigin)
         }
 
         assertTrue(graph.elements.any { it === shared })

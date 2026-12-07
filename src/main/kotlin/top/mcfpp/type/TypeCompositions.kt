@@ -6,11 +6,13 @@ import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.core.lang.obj.DataTemplateObject
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.property.Property
 import top.mcfpp.model.property.SimpleAccessor
 import top.mcfpp.model.property.SimpleMutator
+import top.mcfpp.syntax.IdentifierSyntax
 import java.util.Collections
 
 enum class ObjectMemberKind { VAR, CONST }
@@ -54,9 +56,7 @@ class MCFPPObjectType private constructor(
         "${it.name}${if (it.optional) "?" else ""}: ${it.type.typeName}"
     }
 
-    override val hasRuntimeRepresentation: Boolean get() = fields.all {
-        it.optional && it.type === MCFPPNeverType || it.type.hasRuntimeRepresentation
-    }
+    override val hasRuntimeRepresentation: Boolean get() = RuntimeRepresentation.supports(this)
 
     internal override val instanceFields: List<Var<*>> get() = templateForRuntime().scope.allVars.toList()
 
@@ -119,23 +119,40 @@ class MCFPPObjectType private constructor(
     }
 }
 
-/** A primitive value in type position; the payload is an immutable compiler value. */
+/** A scalar value or enum member in type position. */
 class MCFPPLiteralType(val primitive: MCFPPType, value: CompilerValue) : MCFPPType(arrayListOf(primitive)) {
     val value: CompilerValue = canonicalValue(primitive, value)
     override val typeId: TypeId = TypeId.Specialized(TypeId.Builtin(TypeCompositions.LITERAL),
         listOf(CompilerValue.TypeValue(primitive.typeId), this.value))
-    override val hasRuntimeRepresentation: Boolean get() = primitive.hasRuntimeRepresentation
+    override val hasRuntimeRepresentation: Boolean get() = RuntimeRepresentation.supports(this)
     override val instanceData get() = primitive.instanceData
     override val objectData get() = primitive.objectData
     override val nbtType get() = primitive.nbtType
     override val typeName: String get() = when (val literal = value) {
-        is CompilerValue.Integral -> literal.value.toString()
+        is CompilerValue.Integral -> when (primitive) {
+            MCFPPNBTType.Byte -> "${literal.value}b"
+            MCFPPNBTType.Short -> "${literal.value}s"
+            MCFPPNBTType.Long -> "${literal.value}L"
+            else -> literal.value.toString()
+        }
         is CompilerValue.Bool -> literal.value.toString()
-        is CompilerValue.Text -> "\"${literal.value}\""
-        is CompilerValue.FloatBits -> Float.fromBits(literal.bits).toString()
-        is CompilerValue.DoubleBits -> Double.fromBits(literal.bits).toString()
-        else -> error("Invalid primitive literal")
+        is CompilerValue.Text -> if (primitive is MCFPPEnumType)
+            "${primitive.typeName}.${IdentifierSyntax.sourceSpelling(literal.value)}" else ScalarTypeLiteral.quote(literal.value)
+        is CompilerValue.FloatBits -> "${Float.fromBits(literal.bits)}f"
+        is CompilerValue.DoubleBits -> "${Double.fromBits(literal.bits)}d"
+        else -> error("Invalid literal type value")
     }
+
+    internal fun matches(candidate: CompilerValue?): Boolean {
+        var payload = candidate
+        while (payload is CompilerValue.Typed) payload = payload.payload
+        if (payload == value) return true
+        return primitive is MCFPPEnumType && payload is CompilerValue.Record &&
+            primitive.member(payload)?.identifier == (value as CompilerValue.Text).value
+    }
+
+    internal fun widenedValue(): CompilerValue = if (primitive is MCFPPEnumType)
+        primitive.enum.members[(value as CompilerValue.Text).value]?.let { primitive.snapshot(it).payload } ?: value else value
 
     override fun buildUnConcrete(identifier: String): Var<*> = primitive.buildUnConcrete(identifier).also { it.type = this }
     override fun build(identifier: String, value: Any?): Var<*> =
@@ -144,21 +161,27 @@ class MCFPPLiteralType(val primitive: MCFPPType, value: CompilerValue) : MCFPPTy
 
     companion object {
         private fun canonicalValue(primitive: MCFPPType, input: CompilerValue): CompilerValue {
-            require(primitive !is MCFPPLiteralType) { "A literal's parent must be a primitive type" }
+            require(primitive !is MCFPPLiteralType) { "A literal's parent cannot be another literal" }
             var value = input
             while (value is CompilerValue.Typed) {
-                require(value.type == primitive.typeId) { "Literal payload has a different primitive type" }
+                require(value.type == primitive.typeId) { "Literal payload has a different base type" }
                 value = value.payload
             }
+            if (primitive is MCFPPEnumType && value is CompilerValue.Record)
+                value = primitive.member(value)?.let { CompilerValue.Text(it.identifier) } ?: value
             val valid = when (primitive) {
-                MCFPPBaseType.Int, MCFPPNBTType.Byte, MCFPPNBTType.Short, MCFPPNBTType.Long -> value is CompilerValue.Integral
-                MCFPPBaseType.Float -> value is CompilerValue.FloatBits
-                MCFPPNBTType.Double -> value is CompilerValue.DoubleBits
+                MCFPPBaseType.Int -> value is CompilerValue.Integral && value.value in Int.MIN_VALUE..Int.MAX_VALUE
+                MCFPPNBTType.Byte -> value is CompilerValue.Integral && value.value in Byte.MIN_VALUE..Byte.MAX_VALUE
+                MCFPPNBTType.Short -> value is CompilerValue.Integral && value.value in Short.MIN_VALUE..Short.MAX_VALUE
+                MCFPPNBTType.Long -> value is CompilerValue.Integral
+                MCFPPBaseType.Float -> value is CompilerValue.FloatBits && Float.fromBits(value.bits).isFinite()
+                MCFPPNBTType.Double -> value is CompilerValue.DoubleBits && Double.fromBits(value.bits).isFinite()
                 MCFPPBaseType.Bool -> value is CompilerValue.Bool
                 MCFPPBaseType.String -> value is CompilerValue.Text
+                is MCFPPEnumType -> value is CompilerValue.Text && IdentifierSyntax.isRepresentable(value.value)
                 else -> false
             }
-            require(valid) { "Literal types require a matching primitive compiler value" }
+            require(valid) { "Literal types require a valid value for their base type" }
             return value
         }
     }
@@ -215,6 +238,27 @@ object TypeCompositions {
     fun literalOrNull(primitive: MCFPPType, value: CompilerValue): MCFPPLiteralType? =
         try { MCFPPLiteralType(primitive, value) } catch (_: IllegalArgumentException) { null }
 
+    internal fun hasLiteralConstraint(type: MCFPPType): Boolean = when (type) {
+        is MCFPPLiteralType -> true
+        is MCFPPUnionType -> type.types.any(::hasLiteralConstraint)
+        is MCFPPObjectType -> type.fields.any { hasLiteralConstraint(it.type) }
+        is MCFPPIntersectionType -> type.components.any(::hasLiteralConstraint)
+        is MCFPPTypeWithGeneric -> type.generic.any(::hasLiteralConstraint)
+        else -> false
+    }
+
+    internal fun matchingLiteral(source: MCFPPType, target: MCFPPType, snapshot: () -> CompilerValue?): MCFPPLiteralType? {
+        val primitive = (source as? MCFPPLiteralType)?.primitive ?: source
+        return when (target) {
+            is MCFPPLiteralType -> target.takeIf { it.primitive == primitive && it.matches(snapshot()) }
+            is MCFPPUnionType -> {
+                val known by lazy(LazyThreadSafetyMode.NONE, snapshot)
+                target.types.firstNotNullOfOrNull { matchingLiteral(source, it) { known } }
+            }
+            else -> null
+        }
+    }
+
     fun widen(type: MCFPPType): MCFPPType = when (type) {
         is MCFPPLiteralType -> type.primitive
         is MCFPPObjectType -> MCFPPObjectType(type.fields.map {
@@ -225,6 +269,26 @@ object TypeCompositions {
         is MCFPPDictType -> MCFPPDictType(widen(type.generic.single()))
         is MCFPPMapType -> MCFPPMapType(widen(type.generic.single()))
         is MCFPPUnionType -> union(type.types.map(::widen))
+        else -> type
+    }
+
+    /** The common runtime type of a literal or homogeneous union. */
+    fun runtimeBase(type: MCFPPType): MCFPPType? = when (type) {
+        is MCFPPLiteralType -> type.primitive
+        is MCFPPUnionType -> {
+            val first = runtimeBase(type.types.first())
+            first?.takeIf { base -> type.types.all { runtimeBase(it)?.typeId == base.typeId } }
+        }
+        else -> type
+    }
+
+    fun runtimeBase(type: TypeId): TypeId? = when (type) {
+        is TypeId.Specialized -> if (type.constructor == TypeId.Builtin(LITERAL))
+            (type.arguments.firstOrNull() as? CompilerValue.TypeValue)?.id else type
+        is TypeId.Union -> {
+            val first = type.alternatives.firstOrNull()?.let(::runtimeBase)
+            first?.takeIf { base -> type.alternatives.all { runtimeBase(it) == base } }
+        }
         else -> type
     }
 
@@ -342,7 +406,9 @@ object TypeCompositions {
             intersect(components.filterNot { it === unionComponent } + alternative, active)
         }.toTypedArray())
         val reduced = components.filterIndexed { index, component -> components.indices.none { other ->
-            other != index && TypeRelations.isSubtype(components[other], component) &&
+            other != index && (TypeRelations.isSubtype(components[other], component) ||
+                component === MCFPPBaseType.Any &&
+                TypeRelations.resolveImplicitConversion(components[other], component) == TypeRelations.Conversion.ANY) &&
                 preservesAccess(component, components[other]) &&
                 (!TypeRelations.isSubtype(component, components[other]) || other < index)
         } }

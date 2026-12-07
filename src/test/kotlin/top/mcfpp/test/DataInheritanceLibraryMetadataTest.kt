@@ -594,6 +594,8 @@ class DataInheritanceLibraryMetadataTest {
     }
 
     class MetadataMarker : Annotation("MetadataMarker", "fixture.metadata") {
+        override fun stateShell() = MetadataMarker()
+        override fun stateFields() = state(::values)
         var values = arrayListOf<String>()
             private set
         internal fun restorePortableValues(values: ArrayList<String>) { this.values = values }
@@ -603,6 +605,8 @@ class DataInheritanceLibraryMetadataTest {
     }
 
     class GeneratingAnnotation : Annotation("Generate", "fixture.metadata") {
+        override fun stateShell() = GeneratingAnnotation()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) = Unit
         override fun forField(field: Var<*>) = Unit

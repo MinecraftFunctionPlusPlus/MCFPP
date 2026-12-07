@@ -1,0 +1,73 @@
+namespace mcfpp.math
+
+#if MC >= 26.3
+/// Rotation quaternion in x, y, z, w order.
+data Quat as fvec4 {
+    func dot(other: Quat): float {
+        var left = this as fvec4
+        var right = other as fvec4
+        return left[0] * right[0] + left[1] * right[1] + left[2] * right[2] + left[3] * right[3]
+    }
+
+    func normalized(): Quat {
+        var length = sqrt(this.dot(this))
+        if (length == 0.0f) {
+            return [0, 0, 0, 1]
+        }
+        return ((this as fvec4) / length) as Quat
+    }
+
+    /// Interpolates along the shorter rotation and accepts progress outside [0, 1].
+    func slerp(other: Quat, progress: float): Quat {
+        var interpolation = this.prepareSlerp(other)
+        return interpolation.at(progress)
+    }
+
+    /// Prepares reusable interpolation data for several samples of the same rotation.
+    func prepareSlerp(other: Quat): QuatInterpolation {
+        var initial = this.normalized()
+        var destination = other.normalized()
+        var cosine = initial.dot(destination)
+        if (cosine < 0.0f) {
+            destination = (-(destination as fvec4)) as Quat
+            cosine = -cosine
+        }
+        if (cosine > 0.9995f) {
+            return QuatInterpolation(initial, destination, true, 0.0f, 1.0f)
+        }
+        var angle = acos(cosine)
+        return QuatInterpolation(initial, destination, false, angle, sin(angle))
+    }
+}
+
+data QuatInterpolation {
+    private var initial: Quat
+    private var destination: Quat
+    private var linear: bool
+    private var angle: float
+    private var divisor: float
+
+    new(initial: Quat, destination: Quat, linear: bool, angle: float, divisor: float) {
+        return { initial, destination, linear, angle, divisor }
+    }
+
+    /// Evaluates the prepared rotation at any progress, including extrapolation.
+    func at(progress: float): Quat {
+        var initial = this.initial as fvec4
+        var destination = this.destination as fvec4
+        if (this.linear) {
+            var blended: Quat = [
+                lerp(initial[0], destination[0], progress), lerp(initial[1], destination[1], progress),
+                lerp(initial[2], destination[2], progress), lerp(initial[3], destination[3], progress)
+            ]
+            return blended.normalized()
+        }
+        var angle = this.angle
+        var divisor = this.divisor
+        var a = sin((1.0f - progress) * angle) / divisor
+        var b = sin(progress * angle) / divisor
+        var blended = (initial * a + destination * b) as Quat
+        return blended.normalized()
+    }
+}
+#endif

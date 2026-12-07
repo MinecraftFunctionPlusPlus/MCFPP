@@ -42,6 +42,7 @@ class MniDeclarationPreparationCompletionTest {
     }
 
     class GenerateField : Annotation("GenerateField", "completion.actual") {
+        override fun stateShell() = GenerateField()
         override fun forFunction(function: Function) = error("Template annotation applied to a function")
         override fun forField(field: Var<*>) = error("Template annotation applied to a field")
         override fun forDataTemplate(data: DataTemplate) {

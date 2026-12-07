@@ -41,7 +41,6 @@ object ApiVersion {
      * [required] accepts `major.minor` or `major.minor.patch`, with an optional suffix such as `-experimental`.
      * An omitted patch means zero. The comparison uses the numeric components.
      * In the 0.x series, major and minor must match, and the current patch must meet the required patch.
-     * From 1.0, a newer minor also satisfies an older required minor within the same major.
      * Returns false for malformed versions or negative components.
      */
     @JvmStatic
@@ -53,8 +52,6 @@ object ApiVersion {
         val requiredMinor = parts[1].toIntOrNull() ?: return false
         val requiredPatch = if (parts.size == 3) parts[2].toIntOrNull() ?: return false else 0
         if (requiredMajor < 0 || requiredMinor < 0 || requiredPatch < 0) return false
-        if (requiredMajor != MAJOR) return false
-        if (MAJOR == 0) return requiredMinor == MINOR && requiredPatch <= PATCH
-        return requiredMinor < MINOR || (requiredMinor == MINOR && requiredPatch <= PATCH)
+        return requiredMajor == MAJOR && requiredMinor == MINOR && requiredPatch <= PATCH
     }
 }

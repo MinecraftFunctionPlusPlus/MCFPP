@@ -1,8 +1,18 @@
 package top.mcfpp.test.library
 
+import top.mcfpp.Project
+import top.mcfpp.compiler.CompilationSession
+import top.mcfpp.library.api.LibraryImportSession
+import top.mcfpp.library.compiler.LibraryExporter
+import top.mcfpp.library.compiler.LibraryIdentity
+import top.mcfpp.library.compiler.OwnedLibrarySelection
 import top.mcfpp.library.format.*
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.*
+import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.test.util.MCFPPStringTest
+import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.MCFPPListType
 import kotlin.test.*
 
 class LibraryModelCodecTest {
@@ -51,6 +61,134 @@ class LibraryModelCodecTest {
         assertEquals(original.syntax.nodes, decoded.syntax.nodes)
         assertEquals(original.tables.constants, decoded.tables.constants)
         assertContentEquals(encoded, codec.encode(decoded))
+    }
+
+    @Test fun enumMemberDataTypesAndConstantsRoundTripAlongsideLegacyMembers() {
+        val enumId = DeclarationId(1)
+        val typed = EnumMemberDeclaration(common("numeric", enumId), 0, ConstantRef(1), TypeRef(2), ConstantRef(2))
+        val legacy = EnumMemberDeclaration(common("legacy", enumId), 1, ConstantRef(3))
+        val records = listOf(EnumDeclaration(common("Mode", kind = 8), listOf(DeclarationId(2), DeclarationId(3))), typed, legacy)
+        val manifest = LibraryManifest(PackageKey("fixture:enum-data", "1"), "main", target,
+            entryEnvironments = listOf(environment), rootDeclarations = listOf(enumId))
+        val tables = LibraryTables(listOf(LibraryType.Builtin("int"), LibraryType.Applied(TypeRef(3), listOf(TypeRef(1))),
+            LibraryType.Builtin("constructor:list")),
+            listOf(ConstantValue.Nbt("[7]"), ConstantValue.Sequence(listOf(ConstantRef(4))),
+                ConstantValue.Nbt("\"legacy\""), ConstantValue.Integral(7)))
+        val codec = LibraryModelCodec(listOf(CompoundCodec))
+        val environments = listOf(EnvironmentRecord("fixture", emptyList()))
+        fun document(declarations: List<LibraryDeclaration>) = LibraryModel(manifest,
+            LibraryDeclarations(declarations, environments), tables, LibrarySyntax(emptyList(), emptyList(), emptyList()))
+
+        val bytes = codec.encode(document(records))
+        val decoded = codec.decode(bytes)
+        val typedRecord = assertIs<EnumMemberDeclaration>(decoded.declarations.declaration(DeclarationId(2)))
+        assertEquals(tables.type(TypeRef(2)), decoded.tables.type(assertNotNull(typedRecord.dataType)))
+        assertEquals(tables.constant(ConstantRef(2)), decoded.tables.constant(assertNotNull(typedRecord.dataValue)))
+        assertEquals(legacy, decoded.declarations.declaration(DeclarationId(3)))
+        assertContentEquals(bytes, codec.encode(decoded))
+
+        val invalid = records.toMutableList().apply { this[1] = typed.copy(dataType = TypeRef(99)) }
+        assertEquals(LibraryFormatCode.CORRUPT, assertFailsWith<LibraryFormatException> { codec.encode(document(invalid)) }.code)
+    }
+
+    @Test fun importedEnumRestoresTypedDataFromCompilerExport() {
+        val identity = LibraryIdentity(PackageKey("fixture:typed-enum-export", "1"), "main")
+        val expectedType = MCFPPListType(MCFPPBaseType.Int).typeId
+        val (bytes, originalValue) = CompilationSession.runIsolated {
+            MCFPPStringTest.readFromString("""
+                namespace fixture.typed_enum
+                enum Numbers { small = [1, 2], large = [3, 4] }
+                func main() {}
+            """.trimIndent(), arrayOf("-ignoreStdLib"), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            val source = GlobalScope.localNamespaces.getValue("fixture.typed_enum").scope
+            val enum = source.enums.single()
+            val member = enum.members.getValue("small")
+            assertEquals(expectedType, member.dataType.typeId)
+            val file = assertNotNull(source.functions.getValue("main").single().declarationFile)
+            val model = LibraryExporter.capture(OwnedLibrarySelection(identity, target, emptyList(), listOf(file), enums = listOf(enum)))
+            LibraryModelCodec(listOf(CompoundCodec)).encode(model) to assertNotNull(member.dataValue)
+        }
+        CompilationSession.runIsolated {
+            Project.config.version = target.minecraftVersion
+            Project.init()
+            LibraryImportSession(LibraryCompatibility(minecraftVersion = target.minecraftVersion)).use { session ->
+                session.stage(bytes, identity)
+                session.bindAll()
+                session.commit()
+                val imported = GlobalScope.libNamespaces.getValue("fixture.typed_enum").scope.enums.single()
+                assertEquals(expectedType, imported.dataType.typeId)
+                val member = imported.members.getValue("small")
+                assertEquals(expectedType, member.dataType.typeId)
+                assertEquals(originalValue, member.dataValue)
+            }
+        }
+    }
+
+    @Test fun literalTypesRoundTripThroughCompilerExportAndImport() {
+        val identity = LibraryIdentity(PackageKey("fixture:literal-export", "1"), "main")
+        val namespace = "fixture.literal"
+        val codec = LibraryModelCodec(listOf(CompoundCodec))
+        val (bytes, names) = CompilationSession.runIsolated {
+            MCFPPStringTest.readFromString("""
+                namespace fixture.literal
+                func literals(b: -1b, s: 0s, i: -1, l: 1L, f: -1.5f, d: 1.5,
+                              flag: true, label: "active", mode: Mode.active,
+                              choice: ("hello\nworld" | "active")) {}
+                enum Mode { idle, active }
+            """.trimIndent(), arrayOf("-ignoreStdLib"), version = "26.3")
+            assertEquals(0, Project.errorCount)
+            val scope = GlobalScope.localNamespaces.getValue(namespace).scope
+            val function = scope.functions.getValue("literals").single()
+            val model = LibraryExporter.capture(OwnedLibrarySelection(identity, target, listOf(function),
+                listOf(assertNotNull(function.declarationFile)), enums = scope.enums.toList()))
+            codec.encode(model) to function.normalParams.map { it.type.typeName }
+        }
+
+        val decoded = codec.decode(bytes)
+        assertContentEquals(bytes, codec.encode(decoded))
+        val function = decoded.declarations.declarations.filterIsInstance<FunctionDeclaration>().single()
+        val parameters = function.normal.map { assertIs<ValueDeclaration>(decoded.declarations.declaration(it)) }
+        val expected = listOf(
+            "byte" to ConstantValue.Integral(-1),
+            "short" to ConstantValue.Integral(0),
+            "int" to ConstantValue.Integral(-1),
+            "long" to ConstantValue.Integral(1),
+            "float" to ConstantValue.FloatBits((-1.5f).toRawBits()),
+            "double" to ConstantValue.DoubleBits(1.5.toRawBits()),
+            "bool" to ConstantValue.Bool(true),
+            "string" to ConstantValue.Text("active"),
+        )
+        parameters.take(expected.size).zip(expected).forEach { (parameter, expectedLiteral) ->
+            val literal = assertIs<LibraryType.Literal>(decoded.tables.type(assertNotNull(parameter.type)))
+            assertEquals(LibraryType.Builtin(expectedLiteral.first), decoded.tables.type(literal.primitive))
+            assertEquals(expectedLiteral.second, decoded.tables.constant(literal.value))
+            assertEquals(TypeSyntax.Literal(decoded.syntax.node(assertNotNull(parameter.declaredType)).scope, literal.primitive, literal.value),
+                decoded.syntax.node(assertNotNull(parameter.declaredType)))
+        }
+        val mode = assertIs<LibraryType.Literal>(decoded.tables.type(assertNotNull(parameters[8].type)))
+        val declaration = assertIs<LibraryType.Declaration>(decoded.tables.type(mode.primitive))
+        val enumId = assertIs<DeclarationReference.Local>(declaration.target).target
+        assertIs<EnumDeclaration>(decoded.declarations.declaration(enumId))
+        assertEquals(ConstantValue.Text("active"), decoded.tables.constant(mode.value))
+        assertIs<TypeSyntax.Literal>(decoded.syntax.node(assertNotNull(parameters[8].declaredType)))
+        val choice = assertIs<LibraryType.Union>(decoded.tables.type(assertNotNull(parameters[9].type)))
+        assertEquals(setOf(ConstantValue.Text("hello\nworld"), ConstantValue.Text("active")), choice.alternatives.map {
+            decoded.tables.constant(assertIs<LibraryType.Literal>(decoded.tables.type(it)).value)
+        }.toSet())
+
+        CompilationSession.runIsolated {
+            Project.config.version = target.minecraftVersion
+            Project.init()
+            LibraryImportSession(LibraryCompatibility(minecraftVersion = target.minecraftVersion)).use { session ->
+                session.stage(bytes, identity)
+                session.bindAll()
+                session.commit()
+                val scope = GlobalScope.libNamespaces.getValue(namespace).scope
+                val imported = scope.functions.getValue("literals").single()
+                assertEquals(names, imported.normalParams.map { it.type.typeName })
+            }
+        }
     }
 
     @Test fun cachedBuiltinGraphIsImmutableAndValidationStatusIsSessionOwned() {
@@ -112,6 +250,9 @@ class LibraryModelCodecTest {
         fun withManifest(manifest: LibraryManifest) = LibraryModel(manifest, original.declarations, original.tables, original.syntax)
         assertEquals("LIB_SEMANTICS_UNSUPPORTED", assertFailsWith<LibraryFormatException> {
             codec.encode(withManifest(original.manifest.copy(semantics = "future/2")))
+        }.code)
+        assertEquals("LIB_SEMANTICS_UNSUPPORTED", assertFailsWith<LibraryFormatException> {
+            codec.encode(withManifest(original.manifest.copy(semantics = "mcfpp.source/1")))
         }.code)
         assertEquals("LIB_RUNTIME_ABI", assertFailsWith<LibraryFormatException> {
             codec.encode(withManifest(original.manifest.copy(runtimeAbi = "future/2")))

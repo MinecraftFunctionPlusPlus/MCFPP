@@ -27,7 +27,8 @@ abstract class MCFPPPrivateType(parentType: ArrayList<MCFPPType> = arrayListOf()
             get() = "StaticMemberView"
 
         override fun buildReturnVar(): Var<*> {
-            TODO("Not yet implemented")
+            LogProcessor.error("Cannot return a value of compiler-only type: $typeName")
+            return UnknownVar("return", this)
         }
     }
 
@@ -42,7 +43,8 @@ abstract class MCFPPPrivateType(parentType: ArrayList<MCFPPType> = arrayListOf()
             get() = "CoordinateDimension"
 
         override fun buildReturnVar(): Var<*> {
-            TODO("Not yet implemented")
+            LogProcessor.error("Cannot return a value of compiler-only type: $typeName")
+            return UnknownVar("return", this)
         }
     }
 

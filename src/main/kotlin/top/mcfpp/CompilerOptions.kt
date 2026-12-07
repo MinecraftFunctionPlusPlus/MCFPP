@@ -68,6 +68,26 @@ open class CompilerFlags {
     @CommandLine.Option(names = ["-dumpMacroExpansion"], arity = "0..1", fallbackValue = "true", converter = [StrictBooleanConverter::class], description = ["Print expanded macro trees."])
     var dumpMacroExpansion: Boolean? = null
 
+    internal fun cacheOptions(): Map<String, Any?> = linkedMapOf(
+        "debugInfo" to debugInfo,
+        "renderInfo" to renderInfo,
+        "runInfo" to runInfo,
+        "optimizationLevel" to optimizationLevel,
+        "disabledPasses" to disabledPasses?.sorted(),
+        "uuidOrigin" to uuidOrigin,
+        "stackLeakCheck" to stackLeakCheck,
+        "debug" to debug,
+        "ignoreStdLib" to ignoreStdLib,
+        "isLib" to isLib,
+        "maxWhileInline" to maxWhileInline,
+        "printAll" to printAll,
+        "dumpIR" to dumpIR,
+        "level" to level,
+        "macroMaxDepth" to macroMaxDepth,
+        "macroMaxNodes" to macroMaxNodes,
+        "dumpMacroExpansion" to dumpMacroExpansion
+    )
+
     // 覆写宏配置
     internal fun applyMacroOverrides(config: MacroExpansionConfig) = MacroExpansionConfig(
         macroMaxDepth ?: config.maxDepth,

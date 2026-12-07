@@ -1,5 +1,7 @@
 package top.mcfpp.library.compiler
 
+import top.mcfpp.antlr.fieldName
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
@@ -25,6 +27,7 @@ import top.mcfpp.type.*
 interface CompoundCaptureBindings : FunctionCaptureBindings {
     fun id(value: Any, owner: DeclarationId?): DeclarationId
     fun reference(value: Any): DeclarationReference
+    fun callableConstant(target: Function, type: TypeRef): ConstantRef? = null
     fun compoundKey(value: Any): DeclarationKey?
     fun compoundOrigin(value: Any): AnonymousOrigin? = null
     fun compoundOwner(value: Any): DeclarationId? = null
@@ -70,6 +73,7 @@ interface CompoundRestoreBindings {
     fun reference(reference: DeclarationReference): Any
     fun type(reference: TypeRef): MCFPPType
     fun constant(reference: ConstantRef): RestoredDefault
+    fun callableResolver(reference: ConstantRef): top.mcfpp.core.lang.FunctionTargetResolver? = null
     fun environment(reference: EnvironmentId): MCFPPFile
     fun annotation(reference: AnnotationId): Annotation
     /** The provider resolves the unique owned TemplateBody root and projects it without parsing text. */
@@ -117,7 +121,7 @@ object CompoundDeclarations {
                 parameterId
             }
             val sourceFields = sourceBody?.templateMemberDeclaration().orEmpty().mapNotNull { it.templateMember().templateFieldDeclaration() }
-                .associateBy { it.Identifier().text }
+                .associateBy { it.fieldName }
             val members = mutableListOf<Pair<Any, DeclarationId>>()
             val accessorTargets = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
             template.scope.allProperties.filter { it.declaredParentTemplate === template }.forEach { value ->
@@ -201,7 +205,7 @@ object CompoundDeclarations {
                 val source = sourceParents(context)
                 if (source.isNotEmpty()) source.mapIndexed { index, parent ->
                     val name = parent.className()
-                    val base = TypeSyntax.Name(bindings.scope(parent), bindings.name(name.text.substringAfter(':'),
+                    val base = TypeSyntax.Name(bindings.scope(parent), bindings.name(name.canonicalLocalName,
                         name.namespacePath()?.text, NameRole.TYPE, name))
                     val tree = parent.readOnlyArgs()?.let { TypeSyntax.Apply(bindings.scope(parent), base,
                         it.expressionList()?.expression().orEmpty().map(statements::expression)) } ?: base
@@ -325,8 +329,13 @@ object CompoundDeclarations {
         val records = linkedMapOf<DeclarationId, LibraryDeclaration>()
         val members = value.members.values.sortedWith(compareBy<EnumMember> { it.value }.thenBy { it.identifier }).map { member ->
             val memberId = bindings.id(member, id)
-            records[memberId] = EnumMemberDeclaration(common(member, member.identifier, id, environment, DeclarationAccess.PUBLIC, 0,
-                emptyList(), bindings), member.value.toLong(), bindings.constant(CompilerValue.Nbt(NbtEncoding.snbt(member.data)), emptyMap()))
+            val dataType = bindings.type(member.dataType, memberId, null)
+            val callable = member.dataCallable?.let { bindings.callableConstant(it, dataType) }
+            records[memberId] = EnumMemberDeclaration(
+                common(member, member.identifier, id, environment, DeclarationAccess.PUBLIC, 0, emptyList(), bindings),
+                member.value.toLong(), bindings.constant(CompilerValue.Nbt(NbtEncoding.snbt(member.data)), emptyMap()),
+                dataType, callable ?: member.dataValue?.let { bindings.constant(it, member.dataValueTypes) },
+            )
             memberId
         }
         records[id] = EnumDeclaration(common(value, value.identifier, null, environment, DeclarationAccess.PUBLIC, 0,
@@ -488,7 +497,20 @@ object CompoundDeclarations {
             is EnumMemberDeclaration -> {
                 require(declaration.ordinal in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Enum ordinal exceeds the current compiler's integer domain" }
                 val data = bindings.constant(declaration.data).value as? CompilerValue.Nbt ?: error("Enum data must be canonical NBT")
-                EnumMember(common.name, declaration.ordinal.toInt(), NbtEncoding.parse(data.snbt))
+                val dataType = declaration.dataType?.let(bindings::type) ?: MCFPPNBTType.NBT
+                val dataValue = declaration.dataValue?.let(bindings::constant)
+                val resolver = declaration.dataValue?.let(bindings::callableResolver)
+                val tag = NbtEncoding.parse(data.snbt)
+                if (resolver != null && tag is top.mcfpp.nbt.tags.CompoundTag) {
+                    val callable = (dataValue?.value as? CompilerValue.Typed)?.payload as? CompilerValue.Record
+                    val target = (callable?.fields?.get("target") as? CompilerValue.Text)?.value
+                    if (target != null) {
+                        tag.put("target", top.mcfpp.nbt.tags.primitive.StringTag(target))
+                        tag.put("entryKey", top.mcfpp.nbt.tags.primitive.StringTag(top.mcfpp.core.lang.FunctionValue.entryKey(target)))
+                    }
+                }
+                EnumMember(common.name, declaration.ordinal.toInt(), tag,
+                    dataType, dataValue?.value, dataValue?.types.orEmpty(), dataCallableResolver = resolver)
             }
             is TypeAliasDeclaration -> bindings.type(declaration.target)
             else -> error("Not a compound declaration kind ${declaration.tag}")
@@ -523,8 +545,8 @@ object CompoundDeclarations {
         source?.templateMemberDeclaration()?.forEach { declaration ->
             val member = declaration.templateMember()
             members.filter { (value, _) -> when (value) {
-                is Var<*> -> member.templateFieldDeclaration()?.Identifier()?.text == value.identifier
-                is Property -> member.templateFieldDeclaration()?.Identifier()?.text == value.identifier
+                is Var<*> -> member.templateFieldDeclaration()?.fieldName == value.identifier
+                is Property -> member.templateFieldDeclaration()?.fieldName == value.identifier
                 is DataTemplateConstructor -> member.templateConstructorDeclaration()?.curlBlock() === value.ast
                 is Function -> (member.templateFunctionDeclaration()?.curlBlock() ?: member.templateFactoryDeclaration()?.curlBlock()) === value.ast
                 is OperatorSlot -> member.operationOverrideDeclaration()?.supportOperator()?.text == value.operator ||

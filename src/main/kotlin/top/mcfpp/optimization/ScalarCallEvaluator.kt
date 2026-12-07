@@ -166,6 +166,7 @@ internal class ScalarCallEvaluator(
                             locals[symbol.id] = typedValue(value(instruction.value), symbol.declaredType) ?: return null
                         }
                         is Instruction.Binary -> {
+                            if (instruction.comparesNbtTags()) return null
                             val left = value(instruction.left) ?: return null
                             val right = value(instruction.right) ?: return null
                             // A fused float provider can carry a non-finite intermediate to its final consumer.
@@ -204,24 +205,26 @@ internal class ScalarCallEvaluator(
                             locals[owner.id] = CompilerValue.Typed(owner.declaredType, CompilerValue.Sequence(updated))
                         }
                         is Instruction.EnumProjection -> {
-                            val enum = body.ir.boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType ?: return null
+                            val enum = body.ir.boundTypes[instruction.value.type]?.let(top.mcfpp.type.TypeCompositions::runtimeBase)
+                                as? top.mcfpp.type.MCFPPEnumType ?: return null
                             val input = value(instruction.value) ?: return null
-                            results[instruction.result] = instruction.field.constant(enum, input) ?: return null
+                            val type = body.ir.boundTypes.getValue(instruction.type)
+                            results[instruction.result] = instruction.field.constant(enum, input, type) ?: return null
                         }
                         is Instruction.TextStyleRead -> {
                             val input = value(instruction.value) ?: return null
                             results[instruction.result] = instruction.style.constant(input) ?: return null
                         }
                         is Instruction.Elvis -> {
-                            val snapshot = read(Place(instruction.source.root)) as? CompilerValue.Typed ?: return null
+                            val snapshot = read(Place(instruction.source.root, instruction.source.path.dropLast(1))) as? CompilerValue.Typed ?: return null
                             val record = snapshot.payload as? CompilerValue.Record ?: return null
-                            val name = (instruction.source.path.single() as PathSegment.Field).name
+                            val name = (instruction.source.path.last() as PathSegment.Field).name
                             results[instruction.result] = typedValue(instruction.select(record.fields[name]),
                                 instruction.alternative.type) ?: return null
                         }
                         is Instruction.Call -> {
                             if (instruction.provisional || instruction.result == null) return null
-                            val returnType = instruction.returnType ?: return null
+                            val returnType = instruction.returnType
                             val arguments = instruction.arguments.map { value(it) ?: return null }
                             val receiverValue = instruction.receiver?.let { value(it) ?: return null }
                             val callee = resolve(instruction.declaration)
@@ -251,8 +254,8 @@ internal class ScalarCallEvaluator(
                         if (condition) terminator.whenTrue else terminator.whenFalse
                     }
                     is Terminator.PresenceBranch -> {
-                        val snapshot = read(Place(terminator.source.root)) as? CompilerValue.Typed ?: return null
-                        val path = terminator.source.path.singleOrNull() ?: return null
+                        val snapshot = read(Place(terminator.source.root, terminator.source.path.dropLast(1))) as? CompilerValue.Typed ?: return null
+                        val path = terminator.source.path.lastOrNull() ?: return null
                         if (path is PathSegment.Field && snapshot.payload !is CompilerValue.Record ||
                             path is PathSegment.Index && snapshot.payload !is CompilerValue.Sequence ||
                             path == PathSegment.UnknownIndex) return null

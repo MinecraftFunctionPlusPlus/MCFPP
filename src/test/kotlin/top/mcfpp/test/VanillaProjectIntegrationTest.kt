@@ -26,9 +26,19 @@ class VanillaProjectIntegrationTest {
             val config = project.file
             Files.writeString(config, toml(project.values + mapOf(
                 "name" to "demo", "namespace" to "demo", "version" to "1.21.8",
-                "entrypoints" to mapOf("demo:on_use" to "demo:handleUse")
+                "entrypoints" to mapOf("demo:on_use" to "demo:handleUse", "demo:on_alias" to "示例:入口")
             )))
-            write(root, "src/main/mcfpp/main.mcfpp", "func handleUse() {\n    print(\"callback\")\n    /function demo:raw\n}\n")
+            write(root, "src/main/mcfpp/main.mcfpp", """
+                @Run
+                func handleUse() {
+                    print("callback")
+                    /function demo:raw
+                }
+                func unused() {
+                    /say unused
+                }
+            """.trimIndent())
+            write(root, "src/main/mcfpp/alias.mcfpp", "namespace 示例\n@Run\nfunc 入口() {\n    /say alias\n}\n")
             write(root, "src/main/resources/data/demo/function/raw.mcfunction", "say raw\n")
             write(root, "src/main/resources/data/demo/advancement/use.json", """{"criteria":{"used":{"trigger":"minecraft:impossible"}},"rewards":{"function":"demo:on_use"}}""")
             write(root, "src/main/resources/data/minecraft/tags/function/load.json", """{"replace":true,"values":["demo:raw"]}""")
@@ -40,8 +50,12 @@ class VanillaProjectIntegrationTest {
             }
             val first = build(); assertEquals(0, first.first, first.second)
             val data = root.resolve("build/demo/data")
+            assertFalse(Files.exists(data.resolve("demo/function/unused.mcfunction")))
             val wrapper = Files.readString(data.resolve("demo/function/on_use.mcfunction"))
             assertEquals("function demo:handle_use", wrapper.trim())
+            val alias = Files.readString(data.resolve("demo/function/on_alias.mcfunction"))
+            val target = top.mcfpp.lib.NamespaceID.fromSource("示例", "入口")
+            assertTrue("say alias" in alias || PackResources.functionCalls(alias).any { it.key().id() == target.toString() }, alias)
             val body = Files.readString(data.resolve("demo/function/handle_use.mcfunction"))
             assertFalse(body.contains("prepend value"), body)
             val load = JSON.parseObject(Files.readString(data.resolve("minecraft/tags/function/load.json"))).getJSONArray("values")
@@ -50,6 +64,12 @@ class VanillaProjectIntegrationTest {
             assertEquals(64, resourceMeta.getJSONObject("pack").getIntValue("pack_format"))
             assertEquals(81, JSON.parseObject(Files.readString(root.resolve("build/demo/pack.mcmeta"))).getJSONObject("pack").getIntValue("pack_format"))
             val previousRaw = Files.readString(data.resolve("demo/function/raw.mcfunction"))
+            val validConfig = Files.readString(config)
+            Files.writeString(config, validConfig.replace("demo:handleUse", "demo:unused"))
+            val hidden = build()
+            assertNotEquals(0, hidden.first, hidden.second)
+            assertEquals(wrapper, Files.readString(data.resolve("demo/function/on_use.mcfunction")))
+            Files.writeString(config, validConfig)
             write(root, "src/main/resources/data/demo/function/raw.mcfunction", "function demo:missing\n")
             val missing = build(); assertNotEquals(0, missing.first, missing.second)
             assertEquals(previousRaw, Files.readString(data.resolve("demo/function/raw.mcfunction")))
@@ -70,6 +90,13 @@ class VanillaProjectIntegrationTest {
     @Test fun typedReferencesKeepCommentsTextAndOptionalTagsOutOfMissingChecks() {
         val refs = PackResources.references("# function demo:ignored\nsay function demo:ignored\nexecute if predicate demo:ready run function #demo:actions\nschedule function demo:later 1t\n", PackResources.Key("function", "demo:raw"), false)
         assertEquals(listOf("predicate", "tag/function", "function"), refs.map { it.key().kind() })
+        val nested = "return run execute as @s run function demo:inner"
+        val call = PackResources.references(nested, null, false).single()
+        assertEquals("demo:inner", nested.substring(call.start(), call.end()))
+        val commands = "schedule clear demo:old\r\nexecute if function demo:test run function #demo:actions\r\nschedule function demo:later 1t"
+        val calls = PackResources.functionCalls(commands)
+        assertEquals(listOf("demo:test", "#demo:actions", "demo:later"), calls.map { commands.substring(it.start(), it.end()) })
+        assertEquals("demo:old", PackResources.references(commands, null, false).first().key().id())
         val tag = PackResources.references("""{"values":[{"id":"demo:optional","required":false},"demo:required"]}""", PackResources.Key("tag/function", "demo:load"), false)
         assertTrue(tag.first().optional()); assertFalse(tag.last().optional())
         assertFalse(PackResources.validId("demo:../outside"))

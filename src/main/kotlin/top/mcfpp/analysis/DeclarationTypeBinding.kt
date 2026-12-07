@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.fieldName
+
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -123,7 +125,7 @@ internal fun DeclarationBinding.dependencies(node: ParseTree): Set<String> = if 
 internal fun DeclarationBinding.fieldDeclarationText(name: String): String? {
     val origin = (template as? top.mcfpp.model.compound.CompiledGenericDataTemplate)?.originTemplate ?: return null
     return origin.ctx.templateMemberDeclaration().firstNotNullOfOrNull {
-        it.templateMember().templateFieldDeclaration()?.takeIf { field -> field.Identifier().text == name }
+        it.templateMember().templateFieldDeclaration()?.takeIf { field -> field.fieldName == name }
             ?.templateType()?.singleTemplateFieldType()?.type()?.text
     }
 }

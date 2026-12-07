@@ -101,7 +101,6 @@ class MniInlineReturnTest {
             signature: FunctionSignature<*>,
             body: Block,
             returnRegion: RegionId = arena.freshRegion(),
-            captures: Set<SymbolId> = emptySet(),
             captureReferences: Map<SymbolId, Ref<*>> = emptyMap()
         ): ImmutableInlineFn<Any?> {
             val id = ++callbackSequence
@@ -109,7 +108,7 @@ class MniInlineReturnTest {
                 meta,
                 signature,
                 CallbackId(id, "inline-return-callback-$id"),
-                InlineTarget.Body(emptyList(), body, captures, returnRegion, captureReferences)
+                InlineTarget.Body(emptyList(), body, returnRegion, captureReferences)
             )
         }
 
@@ -344,7 +343,6 @@ class MniInlineReturnTest {
                 FunctionSignature.of(emptyList(), f.int),
                 alignedBody,
                 returnRegion,
-                setOf<SymbolId>(flagRoot),
                 mapOf<SymbolId, Ref<*>>(flagRoot to flag)
             )
             val counter = f.ref(f.int)
@@ -539,7 +537,6 @@ class MniInlineReturnTest {
                 FunctionSignature.of(emptyList(), f.void),
                 body,
                 returnRegion,
-                setOf<SymbolId>(counterRoot),
                 mapOf<SymbolId, Ref<*>>(counterRoot to counter)
             )
             val call = f.arena.expr(f.meta, f.void, ExprNode.InlineCall(callback, emptyList()))
@@ -766,7 +763,6 @@ class MniInlineReturnTest {
                 InlineTarget.Body(
                     emptyList(),
                     callbackBody,
-                    setOf(counterRoot),
                     returnRegion,
                     mapOf<SymbolId, Ref<*>>(counterRoot to counter)
                 )

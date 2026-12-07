@@ -1,5 +1,6 @@
 package top.mcfpp.model.function
 
+import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.command.*
 import top.mcfpp.lib.NamespaceID
 import top.mcfpp.model.*
@@ -7,32 +8,48 @@ import top.mcfpp.model.compound.ObjectCompoundData
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
+import top.mcfpp.util.StringHelper.toSnakeCase
 import top.mcfpp.model.function.Function.Companion.OwnerType
+import java.security.MessageDigest
+import java.util.HexFormat
 
 internal fun Function.signatureIdentifier(): String {
-        val re = StringBuilder()
-        for (p in normalParams) {
-            re.append("_").append(p.typeName)
-        }
-        val full = identifier + re
-        if ((NamespaceID(namespace, full).identifier + ".mcfunction").length <= 255) return full
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(re.toString().toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
-        val compact = identifier + "_signature_" + digest
-        if ((NamespaceID(namespace, compact).identifier + ".mcfunction").length > 255)
-            LogProcessor.error("Function declaration name '$identifier' exceeds the generated filename limit")
-        return compact
+    val parameters = normalParams.map { it.type.typeId }
+    val visited = hashSetOf<TypeId>()
+    val identity = if (parameters.any { it.containsLiteral(visited) }) {
+        CanonicalIdentityEncoding.functionParameters(parameters)
+    } else {
+        val suffix = normalParams.joinToString("") { "_${it.typeName}" }
+        val full = identifier + suffix
+        val limit = if (isDerivedImplementation || contextGenerated) 80 else 255
+        if ((full.toSnakeCase() + ".mcfunction").length <= limit) return full
+        CanonicalIdentityEncoding.functionParameters(parameters)
     }
+    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+    val compact = identifier + "_s" + HexFormat.of().formatHex(digest, 0, 12)
+    if ((compact.toSnakeCase() + ".mcfunction").length > 255)
+        LogProcessor.error("Function declaration name '$identifier' exceeds the generated filename limit")
+    return compact
+}
 
-internal fun Function.runtimeResourceId(): NamespaceID {
-        val emittedIdentifier = identifierWithParamType
+private fun TypeId.containsLiteral(visited: MutableSet<TypeId>): Boolean {
+    if (!visited.add(this)) return false
+    return when (this) {
+        is TypeId.Specialized -> constructor == TypeId.Builtin(TypeCompositions.LITERAL) ||
+            arguments.any { (it as? CompilerValue.TypeValue)?.id?.containsLiteral(visited) == true }
+        is TypeId.Applied -> arguments.any { it.containsLiteral(visited) }
+        is TypeId.Union -> alternatives.any { it.containsLiteral(visited) }
+        else -> false
+    }
+}
+
+internal fun Function.runtimeResourceId(emittedIdentifier: String = identifierWithParamType): NamespaceID {
         return if(ownerType == OwnerType.NONE){
-            NamespaceID(namespace, emittedIdentifier)
+            NamespaceID.fromSource(namespace, emittedIdentifier)
         }else if(owner is ObjectCompoundData){
-            NamespaceID(namespace, owner!!.identifier).appendIdentifier("static")
-                .appendIdentifier(emittedIdentifier)
+            NamespaceID.fromSource(namespace, owner!!.identifier).child("static").child(emittedIdentifier)
         }else{
-            NamespaceID(namespace, owner!!.identifier).appendIdentifier(emittedIdentifier)
+            NamespaceID.fromSource(namespace, owner!!.identifier).child(emittedIdentifier)
         }
     }
 
@@ -69,27 +86,21 @@ internal fun Function.renderFunctionSignature(): String {
 }
 
 internal fun Function.addNamedFunctionTag(namespace: String, identifier: String): Function {
-    val nID = "$namespace:$identifier"
-    if(GlobalScope.functionTags[nID] == null){
-        GlobalScope.functionTags[nID] = FunctionTag(namespace, identifier)
-    }
-    val qwq = GlobalScope.functionTags[nID]!!
-    if(qwq.functions.contains(this)){
-        LogProcessor.warn("Function $identifier already has tag $nID")
-    }else{
-        qwq.functions.add(this)
+    val tag = GlobalScope.functionTags.getOrPut("$namespace:$identifier") { FunctionTag(namespace, identifier) }
+    if (acceptsTag(tag)) {
+        if (this in tag.functions) LogProcessor.warn("Function $namespaceID already has tag ${tag.namespaceID}")
+        else tag.functions.add(this)
     }
     return this
 }
 
-internal fun Function.isEntrypoint(): Boolean {
-        for (tag in tags){
-            if(tags.equals(FunctionTag.TICK) || tags.equals(FunctionTag.LOAD)){
-                return true
-            }
-        }
-        return false
-    }
+internal fun Function.acceptsTag(tag: FunctionTag): Boolean {
+    if (tag != FunctionTag.TICK && tag != FunctionTag.LOAD) return true
+    val readonly = (this as? Generic<*>)?.readOnlyParams ?: (this as? NativeFunction)?.readOnlyParams.orEmpty()
+    if (normalParams.isEmpty() && readonly.isEmpty()) return true
+    LogProcessor.error("Function $namespaceID in ${tag.namespaceID} must have no parameters")
+    return false
+}
 
 internal fun Function.renderFunctionCommands(): String {
         val qwq: StringBuilder = StringBuilder()
@@ -108,6 +119,7 @@ internal fun Function.parameterTypes(): ArrayList<MCFPPType> {
     }
 
 internal fun Function.copyDeclarationMetadata(function: Function) {
+    typePredicate = function.typePredicate
     this.receiverless = function.receiverless
     this.accessModifier = function.accessModifier
     this.ast = function.ast

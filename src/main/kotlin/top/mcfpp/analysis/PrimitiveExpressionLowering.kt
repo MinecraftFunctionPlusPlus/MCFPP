@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.Token
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
@@ -15,8 +16,7 @@ import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.property.SimpleAccessor
-import top.mcfpp.nbt.tags.Tag
-import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.type.*
 import top.mcfpp.util.NBTUtil.toNBTByte
 import top.mcfpp.util.NBTUtil.toNBTDouble
@@ -24,7 +24,16 @@ import top.mcfpp.util.NBTUtil.toNBTFloat
 import top.mcfpp.util.NBTUtil.toNBTLong
 import top.mcfpp.util.NBTUtil.toNBTShort
 
-private fun PrimitiveLowering.construct(node: ParserRuleContext, parts: Map<PathSegment, ValueRef>, sequence: Boolean, valueType: MCFPPType? = null): ValueRef {
+private val narrowNumericTypes = setOf(MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId)
+
+private fun PrimitiveLowering.convertNumeric(value: ValueRef, type: TypeId): ValueRef {
+    val result = nextResult++
+    if (runtime(value)) runtimeResults.add(result)
+    instructions += Instruction.Convert(result, value, type)
+    return ValueRef.Result(type, result)
+}
+
+internal fun PrimitiveLowering.construct(node: ParserRuleContext, parts: Map<PathSegment, ValueRef>, sequence: Boolean, valueType: MCFPPType? = null): ValueRef {
     val alternatives = parts.values.map { types[it.type] ?: invalid("A void expression cannot initialize a collection element") }.distinctBy { it.typeId }
     val element = when (alternatives.size) {
         0 -> if (sequence) MCFPPPrivateType.Wildcard else MCFPPBaseType.Any
@@ -38,13 +47,13 @@ private fun PrimitiveLowering.construct(node: ParserRuleContext, parts: Map<Path
     if (expected != null && expected != valueType && contextual == null &&
         (TemplateLiteralSupport.containsTemplateLiteralTarget(expected) || expected is MCFPPUnionType)
     ) unsupported(Fallback.TEMPLATE_LITERAL, node)
+    val type = register(valueType ?: contextual ?: if (sequence) MCFPPListType(element) else MCFPPDictType(element)).typeId
     if (contextual != null) {
         val target = (contextual as MCFPPTypeWithGeneric).generic.single()
         for (part in parts.values) if (!(exploratory && part.type == any) &&
-            TypeRelations.resolveImplicitConversion(types.getValue(part.type), target) == null)
+            TypeRelations.resolveImplicitConversion(types.getValue(part.type), target) == null && matchingLiteral(part, target) == null)
             invalid("Literal element cannot be assigned to ${target.typeName}")
     }
-    val type = register(valueType ?: contextual ?: if (sequence) MCFPPListType(element) else MCFPPDictType(element)).typeId
     val token = if (node is Parser.RangeContext) node.RANGE().symbol.tokenIndex else node.start.tokenIndex
     val name = "\$collection_$token"
     val symbol = Symbol(declarationIds.getOrPut(-token - 1, SymbolId::fresh), name, type, mutable = true)
@@ -71,19 +80,18 @@ private fun PrimitiveLowering.objectLiteral(node: ParserRuleContext, entries: Li
         unsupported(Fallback.TEMPLATE_LITERAL, node)
     val contracts = (nominal ?: expected?.let(TypeCompositions::objectShape))?.fieldsByName.orEmpty()
     val parts = entries.associate { (name, child) ->
-        val previous = expectedLiteral
         val target = dictionary?.generic?.single() ?: contracts[name]?.type
-        expectedLiteral = target?.let { literalToken(child)?.let { token -> token to it } }
-        val field = try {
-            when {
-                node is Parser.InlineLambdaContext && TemplateLiteralSupport.hasInactiveObjectParameter(node, name) -> read(lookup(name), child)
-                child is Parser.NbtKeyValuePairContext -> child.expression()?.let(::expression) ?: read(lookup(name), child)
-                else -> expression(child)
-            }
-        } finally { expectedLiteral = previous }
+        target?.let(::register)
+        val field = when {
+            node is Parser.InlineLambdaContext && TemplateLiteralSupport.hasInactiveObjectParameter(node, name) -> read(lookup(name), child)
+            child is Parser.NbtKeyValuePairContext -> child.expression()?.let { contextualExpression(it, target) }
+                ?: read(lookup(name), child)
+            else -> contextualExpression(child, target)
+        }
         val supplied = boundValue(field)
         val assigned = if (dictionary == null && target != null &&
-            types[supplied.type]?.let { TypeRelations.resolveImplicitConversion(it, target) } != null)
+            (types[supplied.type]?.let { TypeRelations.resolveImplicitConversion(it, target) } != null ||
+                matchingLiteral(supplied, target) != null))
             promote(supplied, target.typeId) else supplied
         PathSegment.Field(name) as PathSegment to assigned
     }
@@ -114,12 +122,6 @@ private fun PrimitiveLowering.objectLiteral(node: ParserRuleContext, entries: Li
     return construct(node, parts, false, descriptor)
 }
 
-private fun PrimitiveLowering.mapRepresentation(type: MCFPPMapType): MCFPPObjectType = MCFPPObjectType(listOf(
-    ObjectFieldContract("entries", MCFPPListType(MCFPPObjectType(listOf(
-        ObjectFieldContract("key", MCFPPBaseType.String), ObjectFieldContract("value", type.generic.single())
-    ))))
-))
-
 private fun PrimitiveLowering.array(node: Parser.NbtValueContext, type: MCFPPType, elements: List<Long>): ValueRef {
     val elementType = TypeRelations.arrayElementType(type.typeId)!!.typeId
     val parts = elements.mapIndexed { index, value ->
@@ -132,7 +134,7 @@ private fun PrimitiveLowering.rangeValue(node: Parser.RangeContext): ValueRef {
     val parts = linkedMapOf<PathSegment, ValueRef>()
     for ((name, endpoint) in listOf("left" to node.num1, "right" to node.num2)) {
         if (endpoint == null) continue
-        val value = boundValue(expression(endpoint.`var`() ?: endpoint.value()))
+        val value = runtimeOperand(boundValue(expression(endpoint.`var`() ?: endpoint.value())))
         if (value.type !in setOf(int, float) && !(exploratory && value.type == any)) unsupported(Fallback.UNSUPPORTED_TYPE, node)
         parts[PathSegment.Field(name)] = value
     }
@@ -151,10 +153,12 @@ private fun PrimitiveLowering.rangeValue(node: Parser.RangeContext): ValueRef {
 internal fun PrimitiveLowering.binary(operation: String, sourceLeft: ValueRef, sourceRight: ValueRef): ValueRef {
     var left = boundValue(sourceLeft)
     var right = boundValue(sourceRight)
+    if (types[left.type] is MCFPPVectorType || types[right.type] is MCFPPVectorType)
+        return vectorOperation(operation, listOf(left, right))
     val text = MCFPPBaseType.JsonText
     if (operation == "+" && left.type == text.typeId) {
         val rightType = types[right.type] ?: unsupported(Fallback.UNSUPPORTED_OPERATOR)
-        val operator = text.instanceData.getOperator(operation, rightType) as? NativeFunction
+        val operator = text.instanceData.getOperator(operation, rightType).candidate as? NativeFunction
             ?: unsupported(Fallback.UNSUPPORTED_OPERATOR)
         if (operator.javaMethod.declaringClass != top.mcfpp.mni.JsonTextData::class.java ||
             callSignatureFallback(operator, acceptsReceiver = true) != null)
@@ -162,36 +166,87 @@ internal fun PrimitiveLowering.binary(operation: String, sourceLeft: ValueRef, s
         val result = nextResult++
         runtimeResults.add(result)
         calls[operator.declarationId] = operator
-        instructions += Instruction.Call(result, operator.declarationId, listOf(right), Effect.ReadsRuntime,
-            text.typeId, receiver = left)
+        instructions += Instruction.Call(CallOutput.Value(result, text.typeId), operator.declarationId, listOf(right),
+            Effect.ReadsRuntime, dispatch = CallDispatch.Instance(left))
         return ValueRef.Result(text.typeId, result)
     }
-    fun hasMemberOperator(value: ValueRef): Boolean = types[value.type] is MCFPPDataTemplateType || types[value.type] is MCFPPEnumType
+    fun hasMemberOperator(value: ValueRef): Boolean = types[value.type] is MCFPPDataTemplateType
     if (hasMemberOperator(left) || hasMemberOperator(right))
         unsupported(Fallback.UNSUPPORTED_OPERATOR)
-    if (left.type == MCFPPBaseType.String.typeId || right.type == MCFPPBaseType.String.typeId) unsupported(Fallback.UNSUPPORTED_OPERATOR)
     if (operation !in setOf("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||")) unsupported(Fallback.UNSUPPORTED_OPERATOR)
-    if (operation == "/" && left.type != float && right.type != float) {
-        if (left.type != int || right.type != int) unsupported(Fallback.UNSUPPORTED_OPERATOR)
-    }
     val type = if (left.type == any || right.type == any) {
         if (!exploratory) invalid("Actual type of any is unknown; use 'as' before a concrete operation")
         any
     } else top.mcfpp.type.TypeRelations.resolveOperator(operation, left.type, right.type)
-        ?: invalid("Unsupported operation '$operation' between ${left.type} and ${right.type}")
+        ?: invalid("Unsupported operation '$operation' between ${types[left.type]?.typeName} and ${types[right.type]?.typeName}")
+    val scoreOperands = setOf(int, bool, float, any)
+    val leftBase = TypeCompositions.runtimeBase(left.type)
+    val rightBase = TypeCompositions.runtimeBase(right.type)
+    val nbtComparison = comparesNbtTags(operation, left.type, right.type)
+    if (nbtComparison && left is ValueRef.Constant && right is ValueRef.Constant) {
+        val first = StorageAccess.snapshotTag(left.value, left.type, types)
+        val second = StorageAccess.snapshotTag(right.value, right.type, types)
+        if (first != null && second != null)
+            return ValueRef.Constant(bool, CompilerValue.Bool((first == second) == (operation == "==")))
+    }
+    if (type == MCFPPBaseType.String.typeId && operation == "+") {
+        val first = literalEvidence(left) as? CompilerValue.Text
+        val second = literalEvidence(right) as? CompilerValue.Text
+        if (first != null && second != null) return ValueRef.Constant(type, CompilerValue.Text(first.value + second.value))
+        if (top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.functionMacros != true)
+            unsupported(Fallback.UNSUPPORTED_OPERATOR)
+        val target = MCFPPBaseType.String.instanceData.scope.getFunctionCandidates("contact").filterIsInstance<NativeFunction>()
+            .firstOrNull { it.javaMethod.declaringClass == top.mcfpp.mni.MCStringData::class.java }
+            ?: unsupported(Fallback.UNSUPPORTED_OPERATOR)
+        val result = nextResult++
+        val receiver = runtimeOperand(left)
+        val argument = runtimeOperand(right)
+        runtimeResults.add(result)
+        calls[target.declarationId] = target
+        instructions += Instruction.Call(CallOutput.Value(result, type), target.declarationId, listOf(argument),
+            Effect.ReadsRuntime, dispatch = CallDispatch.Instance(receiver))
+        return ValueRef.Result(type, result)
+    }
+    if (!nbtComparison && leftBase == rightBase && leftBase in narrowNumericTypes) {
+        val first = convertNumeric(runtimeOperand(left), int)
+        val second = convertNumeric(runtimeOperand(right), int)
+        val result = binary(operation, first, second)
+        return if (type == bool) result else convertNumeric(result, type)
+    }
+    if (!nbtComparison && (leftBase !in scoreOperands || rightBase !in scoreOperands)) unsupported(Fallback.UNSUPPORTED_OPERATOR)
+    if (!nbtComparison) {
+        left = runtimeOperand(left)
+        right = runtimeOperand(right)
+    }
     if (left.type == float || right.type == float) {
         left = promote(left, float)
         right = promote(right, float)
     }
     val result = nextResult++
-    if (runtime(left) || runtime(right)) runtimeResults.add(result)
+    if (nbtComparison || runtime(left) || runtime(right)) runtimeResults.add(result)
     instructions += Instruction.Binary(result, operation, left, right, type)
     return ValueRef.Result(type, result)
 }
 
-private fun PrimitiveLowering.fold(nodes: List<ParserRuleContext>, operations: List<Token>): ValueRef {
+private fun PrimitiveLowering.fold(nodes: List<ParserRuleContext>, operations: List<Token>, comparison: Boolean = false): ValueRef {
     var value = expression(nodes.first())
-    operations.forEachIndexed { index, operation -> value = binary(operation.text, value, expression(nodes[index + 1])) }
+    operations.forEachIndexed { index, token ->
+        val operation = token.text
+        val left = boundValue(value)
+        val leftScore = left.type == MCFPPScoreRefType.typeId
+        // Capture the left score before evaluating a right operand that may write it.
+        val numericLeft = if (leftScore) scoreOperand(left) else left
+        val right = boundValue(expression(nodes[index + 1]))
+        if (comparison && operations.size == 1) comparisonOperands?.let {
+            it[nodes.first()] = left
+            it[nodes[1]] = right
+        }
+        value = if (leftScore || right.type == MCFPPScoreRefType.typeId) {
+            if (TypeRelations.resolveScoreOperator(operation, left.type, right.type) == null)
+                unsupported(Fallback.UNSUPPORTED_OPERATOR, nodes[index + 1])
+            binary(operation, numericLeft, scoreOperand(right))
+        } else binary(operation, left, right)
+    }
     return value
 }
 
@@ -219,7 +274,7 @@ private fun PrimitiveLowering.elvis(node: Parser.ElvisExpressionContext): ValueR
     val location = locations[base.instruction] ?: unsupported(Fallback.OPTIONAL_OPERATOR, left)
     if (location.place.path.isNotEmpty() || location != Location(location.place) || sourceTypes[base.instruction] != type.typeId)
         unsupported(Fallback.OPTIONAL_OPERATOR, left)
-    val name = selection.Identifier().text
+    val name = selection.Identifier().canonicalName
     val field = TypeCompositions.objectShape(type)?.fieldsByName?.get(name)
         ?: unsupported(Fallback.OPTIONAL_OPERATOR, selection)
     if (!field.optional || !field.readable || !PrimitiveTypes.commandArgument(field.type.typeId))
@@ -282,6 +337,24 @@ private fun PrimitiveLowering.elvis(node: Parser.ElvisExpressionContext): ValueR
     return read(destination)
 }
 
+internal fun PrimitiveLowering.contextualExpression(node: ParserRuleContext, expected: MCFPPType?): ValueRef {
+    contextualDecimalLiteral(node, expected)?.let { bound ->
+        val type = register(bound.type)
+        return ValueRef.Constant(type.typeId, (bound.constant as CompilerValue.Typed).payload)
+    }
+    val previous = expectedLiteral
+    val previousCall = expectedCallResult
+    val previousCollection = expectedCollectionResult
+    expectedLiteral = expected?.let { literalToken(node)?.let { token -> token to it } }
+    expectedCallResult = expected?.let { top.mcfpp.syntax.ExpressionShape.resultCall(node)?.let { call -> call to it } }
+    expectedCollectionResult = expected?.let { top.mcfpp.syntax.ExpressionShape.resultSelector(node)?.let { selector -> selector to it } }
+    return try { expression(node) } finally {
+        expectedLiteral = previous
+        expectedCallResult = previousCall
+        expectedCollectionResult = previousCollection
+    }
+}
+
 internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
     if (node is Parser.UnaryExpressionContext || node is Parser.NbtValueContext)
         integralLiteral(node)?.let { return ValueRef.Constant(it.type.typeId, it.value) }
@@ -293,11 +366,11 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
     }
     return when (node) {
     is Parser.ExpressionContext -> node.lambdaCallExpression()?.let(::referenceLambdaCall)
-        ?: expression(node.primary() ?: node.commonBinaryOperatorExpression())
+        ?: expression(node.commonBinaryOperatorExpression())
     is Parser.CommonBinaryOperatorExpressionContext -> fold(node.conditionalOrExpression(), node.op)
     is Parser.ConditionalOrExpressionContext -> fold(node.conditionalAndExpression(), node.op)
     is Parser.ConditionalAndExpressionContext -> fold(node.equalityExpression(), node.op)
-    is Parser.EqualityExpressionContext -> fold(node.relationalExpression(), node.op)
+    is Parser.EqualityExpressionContext -> fold(node.relationalExpression(), node.op, comparison = true)
     is Parser.RelationalExpressionContext -> fold(node.elvisExpression(), node.op)
     is Parser.ElvisExpressionContext -> elvis(node)
     is Parser.AdditiveExpressionContext -> fold(node.multiplicativeExpression(), node.op)
@@ -307,7 +380,7 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
         val previous = expectedLiteral
         if (targetDescriptor is MCFPPDictType || targetDescriptor is MCFPPMapType)
             literalToken(node.unaryExpression())?.let { expectedLiteral = it to
-                if (targetDescriptor is MCFPPMapType) mapRepresentation(targetDescriptor) else targetDescriptor }
+                if (targetDescriptor is MCFPPMapType) TemplateLiteralSupport.mapLiteralShape(targetDescriptor) else targetDescriptor }
         val source = try { expression(node.unaryExpression()) } finally { expectedLiteral = previous }
         if (targetDescriptor == null) source else {
             val target = targetDescriptor.typeId
@@ -337,13 +410,14 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
             accessDeclarations[(source as ValueRef.Result).instruction]?.let { accessDeclarations[result] = it }
             if (source.instruction in accessRebindings) accessRebindings.add(result)
             runtimeResults.add(result)
-            instructions += Instruction.View(result, ValueRef.TypedView(target, source, place, locations.getValue(result)))
+            instructions += Instruction.View(result, ValueRef.TypedView(target, source, locations.getValue(result)))
             ValueRef.Result(target, result)
         }
     }
     is Parser.UnaryExpressionContext -> if (node.rightVarExpression() != null) expression(node.rightVarExpression()) else {
-        val value = expression(node.unaryExpression())
-        if (node.SUB() != null && value is ValueRef.Constant && value.value is CompilerValue.Integral &&
+        val value = runtimeOperand(boundValue(expression(node.unaryExpression())))
+        if (node.SUB() != null && types[value.type] is MCFPPVectorType) vectorOperation("negation", listOf(value))
+        else if (node.SUB() != null && value is ValueRef.Constant && value.value is CompilerValue.Integral &&
             value.type in setOf(int, MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId, MCFPPNBTType.Long.typeId)) {
             val negated = when (value.type) {
                 MCFPPNBTType.Byte.typeId -> (-value.value.value).toByte().toLong()
@@ -357,6 +431,8 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
             ValueRef.Constant(value.type, CompilerValue.DoubleBits(value.value.bits xor Long.MIN_VALUE))
         else if (node.SUB() != null && value.type == float && value is ValueRef.Constant && value.value is CompilerValue.FloatBits)
             ValueRef.Constant(float, CompilerValue.FloatBits(value.value.bits xor Int.MIN_VALUE))
+        else if (node.SUB() != null && value.type in narrowNumericTypes)
+            convertNumeric(binary("-", ValueRef.Constant(int, CompilerValue.Integral(0)), convertNumeric(value, int)), value.type)
         else if (node.SUB() != null && boundValue(value).type == float)
             binary("*", ValueRef.Constant(float, CompilerValue.FloatBits((-1f).toRawBits())), value)
         else if (node.SUB() != null) binary("-", ValueRef.Constant(int, CompilerValue.Integral(0)), value)
@@ -397,7 +473,7 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
     is Parser.VarWithSuffixContext -> indexed(node)
     is Parser.ValueContext -> when {
         node.LineString() != null -> ValueRef.Constant(MCFPPBaseType.String.typeId,
-            CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value))
+            CompilerValue.Text(ScalarTypeLiteral.decodeString(node.LineString().symbol)))
         node.TargetSelector() != null -> commandLiteral(node) ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
         else -> expression(node.nbtValue() ?: unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node))
     }
@@ -415,17 +491,16 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
             ValueRef.Constant(float, CompilerValue.FloatBits(value.toRawBits()))
         }
         node.nbtBool() != null -> ValueRef.Constant(bool, CompilerValue.Bool(node.nbtBool().TRUE() != null))
-        node.LineString() != null -> ValueRef.Constant(MCFPPBaseType.String.typeId, CompilerValue.Text((Tag.toNBT(node.LineString().text) as StringTag).value))
+        node.LineString() != null -> ValueRef.Constant(MCFPPBaseType.String.typeId,
+            CompilerValue.Text(ScalarTypeLiteral.decodeString(node.LineString().symbol)))
         node.nbtList() != null -> {
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
+            if (top.mcfpp.antlr.vectorRepresentation(expected) != null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
             val element = (expected as? MCFPPTypeWithGeneric)?.takeIf {
                 it is MCFPPListType || it is MCFPPImmutableListType
             }?.generic?.single()
             val parts = node.nbtList().expression().mapIndexed { index, part ->
-                val previous = expectedLiteral
-                expectedLiteral = element?.let { literalToken(part)?.let { token -> token to it } }
-                val value = try { expression(part) } finally { expectedLiteral = previous }
-                PathSegment.Index(index) as PathSegment to boundValue(value)
+                PathSegment.Index(index) as PathSegment to boundValue(contextualExpression(part, element))
             }.toMap()
             construct(node, parts, true)
         }

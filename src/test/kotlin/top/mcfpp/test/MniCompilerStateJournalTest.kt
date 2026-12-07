@@ -54,7 +54,7 @@ class MniCompilerStateJournalTest {
     companion object {
         private var calls = 0
         private var mutation: () -> Unit = {}
-        @JvmStatic fun legacy() {
+        @JvmStatic fun legacy(context: top.mcfpp.mni.NativeCallContext) {
             calls++
             mutation()
         }
@@ -90,7 +90,7 @@ class MniCompilerStateJournalTest {
         fun native(): NativeFunction = NativeFunction(
             "mutate",
             namespace.identifier,
-            MniCompilerStateJournalTest::class.java.getMethod("legacy")
+            MniCompilerStateJournalTest::class.java.getMethod("legacy", top.mcfpp.mni.NativeCallContext::class.java)
         ).also { namespace.scope.addFunction(it, true) }
     }
 

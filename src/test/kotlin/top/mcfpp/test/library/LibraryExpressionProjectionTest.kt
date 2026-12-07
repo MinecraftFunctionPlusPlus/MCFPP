@@ -39,7 +39,7 @@ class LibraryExpressionProjectionTest {
         override fun lambda(site: P.InlineLambdaContext, capture: ExpressionBridge): Expression.Lambda =
             projection?.origin(site)?.node as? Expression.Lambda ?: Expression.Lambda(ScopeId(7), DeclarationId(90),
                 site.lambdaParameterList()?.lambdaParameter()?.mapIndexed { index, _ -> DeclarationId(100L + index) }.orEmpty(),
-                site.lambdaParameterList() != null, BodyId(10), site.lambdaBody().lambdaTailExpression()?.expression()?.let(capture::expression))
+                site.lambdaParameterList() != null, BodyId(10), top.mcfpp.syntax.LambdaBodySyntax.tail(site.lambdaBody())?.let(capture::expression))
         override fun anonymousType(site: P.AnonymousTemplateTypeContext, capture: ExpressionBridge) = DeclarationId(900)
     }
 
@@ -140,9 +140,9 @@ class LibraryExpressionProjectionTest {
     }
 
     @Test
-    fun typesKeepApplicationsFunctionResultsEntityConstraintsAndBindings() {
+    fun typesKeepApplicationsFunctionResultsEntityTypesAndBindings() {
         listOf("list<int>", "ImmutableList<dict<string>>", "author.lib:Box<int, value>",
-            "vec3", "entity<2, \"minecraft:pig\", \"minecraft:cow\">", "(int|string)", "(First & Second)",
+            "vec3", "entity", "EntityRef<EntityData>", "(int|string)", "(First & Second)",
             "(int,list<string>)->void", "()->int").forEach { source ->
             val tables = Tables()
             val original = tables.capture.type(parse(source) { type() })
@@ -209,8 +209,10 @@ class LibraryExpressionProjectionTest {
                     }
                     projection.child(this, projection.node(P.LambdaBodyContext(null, -1), node) {
                         node.tail?.let { tail ->
-                            projection.child(this, projection.node(P.LambdaTailExpressionContext(null, -1), tail) {
-                                projection.child(this, projection.expression(tail))
+                            projection.child(this, projection.node(P.StatementContext(null, -1), tail) {
+                                projection.child(this, projection.node(P.StatementExpressionContext(null, -1), tail) {
+                                    projection.child(this, projection.expression(tail))
+                                })
                             })
                         }
                     })

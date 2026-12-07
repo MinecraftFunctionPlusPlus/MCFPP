@@ -8,6 +8,11 @@ import top.mcfpp.io.FunctionInventory
 import top.mcfpp.nbt.tags.primitive.IntTag
 import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.optimization.PassIds
+import top.mcfpp.core.lang.context.ContextSession
+import top.mcfpp.optimization.mir.ContextRegionInfo
+import top.mcfpp.optimization.mir.LinkedMirProgram
+import top.mcfpp.optimization.mir.MirCodec
+import top.mcfpp.optimization.mir.MirContextMacroDispatch
 import top.mcfpp.test.util.*
 import kotlin.test.*
 
@@ -118,6 +123,45 @@ class ContextOptimizationTest {
         assertEquals(listOf("7", "7", "after"), result.messages)
         assertTrue(result.functions.values.flatten().any { "mcfpp:system stack_frame prepend" in it })
         assertTrue(result.functions.values.flatten().none { "mcfpp:context frames" in it })
+    }
+
+    @Test fun aDynamicEntityWriteReadsBothCapturedValuesInTheCallerFrame() {
+        val source = mapOf(
+            "test:main" to listOf("execute on origin run function test:entry"),
+            "test:entry" to listOf(Commands.stackIn().analyze(), "function test:callback", Commands.stackOut().analyze()),
+            "test:callback" to listOf("function test:write with storage mcfpp:system stack_frame[1].capture"),
+            "test:write" to listOf("\$data modify entity @s \$(path) set from storage mcfpp:system stack_frame[1].capture.value"),
+        )
+        val components = ContextSession().use { it.root().components }
+        val program = LinkedMirProgram.fromBodies(source.mapValues { (_, commands) -> commands.map { MirCodec.parse(it) } })
+        MirContextMacroDispatch.run(program, mapOf("test:entry" to
+            ContextRegionInfo("test:callback", components, components, capturesValues = true, localReturn = false)))
+        assertEquals("function test:write with storage mcfpp:system stack_frame[0].capture",
+            MirCodec.render(program.bodies.getValue("test:entry").single()))
+        assertEquals(source.getValue("test:write").single().replace("[1]", "[0]"),
+            MirCodec.render(program.bodies.getValue("test:write").single()))
+    }
+
+    @Test fun aMacroCanReuseTopLevelArgumentsAndReadNestedValuesByNbtPath() {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val call = "execute on origin run function test:write with $frame.temp_7"
+        val macro = "\$data modify entity @s \$(capture_path) set from $frame.temp_7.capture_value.end"
+        fun lower(path: String): List<List<String>> {
+            val caller = listOf(
+                "data modify $frame.temp_7 set value {}",
+                "data modify $frame.temp_7.capture_path set from $frame.$path",
+                "data modify $frame.temp_7.capture_value set from $frame.record.inner",
+                call,
+            )
+            val program = LinkedMirProgram.fromBodies(mapOf("test:main" to caller, "test:write" to listOf(macro))
+                .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+            MirContextMacroDispatch.forwardFrameCaptures(program, program.ids, setOf("test:write"))
+            return program.bodies.values.map { it.map(MirCodec::render) }
+        }
+        assertEquals(listOf(listOf(call.removeSuffix(".temp_7")),
+            listOf(macro.replace("capture_path", "path").replace("temp_7.capture_value", "record.inner"))), lower("path"))
+        assertEquals(call, lower("record.path").first().last())
+        assertEquals(listOf(macro), lower("record.path").last())
     }
 
     @Test fun dynamicContextMacrosFuseTheirCallbackWithoutMovingArgumentPreparation() {

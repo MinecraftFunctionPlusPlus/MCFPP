@@ -180,10 +180,10 @@ class MniLambdaMigrationTest {
 
     @Test fun oldArrowCapturedWritesAndDynamicInlineArgumentsAreRejected() = providers().use { loader ->
         val cases = listOf(
-            "func main(){ repeat(1, (i) => {}); }" to "Legacy lambda",
+            "func main(){ repeat(1, (i) => {}); }" to "Syntax Error",
             "func main(){ var outer=1; repeat(1, { i -> outer = i; }); }" to "Captured local",
             "func main(){ var outer=1; repeat(1, { i -> outer += i; }); }" to "Captured local",
-            "func main(){ var outer=1; repeat(1, { i -> observe({ 1 }, ref outer); }); }" to "Legacy 'ref expression'",
+            "func main(){ var outer=1; repeat(1, { i -> observe({ 1 }, ref outer); }); }" to "Syntax Error",
             "func main(){ var callback: (int)->void = { i -> i; }; repeat(1, callback); }" to "dynamic function values"
         )
         for ((source, diagnostic) in cases) {
@@ -193,7 +193,7 @@ class MniLambdaMigrationTest {
         }
     }
 
-    @Test fun ordinaryLambdaLegacyReferenceReportsThePublicMigrationDiagnostic() = providers().use { loader ->
+    @Test fun ordinaryLambdaRetiredReferenceFailsSyntaxChecking() = providers().use { loader ->
         val diagnostics = compile("""
             func main() {
                 external outside: int = 7;
@@ -206,7 +206,7 @@ class MniLambdaMigrationTest {
             }
         """.trimIndent(), loader)
         assertTrue(Project.errorCount > 0)
-        assertTrue(diagnostics.any { it.contains("Legacy 'ref expression'") }, diagnostics.joinToString("\n"))
+        assertTrue(diagnostics.any { it.contains("Syntax Error", ignoreCase = true) }, diagnostics.joinToString("\n"))
     }
 
     @Test fun actualExampleCallbackTreesAreEquivalentUnderSllAndLl() {

@@ -30,32 +30,15 @@ internal object LegacyAnnotationFixtures {
         override fun loader(provider: PackageKey?) = LegacyAnnotationFixtures::class.java.classLoader
         override fun provider(owner: Class<*>) = providers[owner.name]
     }
-    private class Codec<A : Annotation>(override val annotationClass: Class<A>,
-        private val captureState: (A, PortableAnnotationWriter) -> List<StateField>,
-        private val shell: () -> A, private val restoreState: (A, PortableAnnotationReader) -> Unit,
-        override val constructorParameters: List<String> = emptyList(),
-    ) : PortableAnnotationCodec<A> {
-        override val schema = "fixture.legacy.${annotationClass.name}"
-        override val version = 1L
-        override fun capture(value: A, writer: PortableAnnotationWriter) = captureState(value, writer)
-        override fun allocateShell(reader: PortableAnnotationReader) = shell()
-        override fun restore(value: A, reader: PortableAnnotationReader) = restoreState(value, reader)
-    }
+    private fun <A : Annotation> codec(type: Class<A>, parameters: List<String> = emptyList(), shell: () -> A) =
+        AnnotationStateCodec(type, "fixture.legacy.${type.name}", constructorParameters = parameters) { shell() }
     @Suppress("UNCHECKED_CAST")
     private fun registry() = PortableAnnotationCodecs.builtins().apply {
-        register(Codec(MetadataMarker::class.java, { value, writer -> writer.fields("values" to value.values) }, ::MetadataMarker,
-            { value, reader -> value.restorePortableValues(reader.list("values") as ArrayList<String>) }), provider, managed)
-        register(Codec(GeneratingAnnotation::class.java, { value, writer -> writer.fields("applications" to value.applications) }, ::GeneratingAnnotation,
-            { value, reader -> value.applications = reader.integer("applications") }), provider, managed)
-        register(Codec(HeaderProbe::class.java, { value, writer -> writer.fields("applications" to value.applications,
-            "environments" to value.environments, "shared" to value.shared, "nested" to value.nested) }, { HeaderProbe.restoreShell() },
-            { value, reader -> value.restorePortableState(reader.integer("applications"), reader.list("environments") as ArrayList<String>,
-                reader.list("shared") as ArrayList<String>, reader.list("nested") as ArrayList<ArrayList<String>>) }), provider, managed)
-        register(Codec(ParentProbe::class.java, { value, writer -> writer.fields("applications" to value.applications, "shared" to value.shared) }, { ParentProbe.restoreShell() },
-            { value, reader -> value.restorePortableState(reader.integer("applications"), reader.list("shared") as ArrayList<String>) },
-            constructorParameters = listOf("java.util.ArrayList")), provider, managed)
-        register(Codec(BodyProbe::class.java, { value, writer -> writer.fields("applications" to value.applications) }, ::BodyProbe,
-            { value, reader -> value.applications = reader.integer("applications") }), provider, managed)
+        register(codec(MetadataMarker::class.java, shell = ::MetadataMarker), provider, managed)
+        register(codec(GeneratingAnnotation::class.java, shell = ::GeneratingAnnotation), provider, managed)
+        register(codec(HeaderProbe::class.java) { HeaderProbe.restoreShell() }, provider, managed)
+        register(codec(ParentProbe::class.java, listOf("java.util.ArrayList")) { ParentProbe.restoreShell() }, provider, managed)
+        register(codec(BodyProbe::class.java, shell = ::BodyProbe), provider, managed)
     }
 
     fun write(output: Path) {

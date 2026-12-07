@@ -19,7 +19,7 @@ import top.mcfpp.antlr.MCFPPErrorListener
 import top.mcfpp.antlr.MCFPPFieldVisitor
 import top.mcfpp.antlr.MCFPPImVisitor
 import top.mcfpp.antlr.MCFPPTypeVisitor
-import top.mcfpp.antlr.VersionPreprocessor
+import top.mcfpp.language.VersionPreprocessor
 import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.command.Comment

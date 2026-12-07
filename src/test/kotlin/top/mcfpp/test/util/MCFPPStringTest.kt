@@ -1,5 +1,6 @@
 package top.mcfpp.test.util
 
+import top.mcfpp.language.VersionPreprocessor
 import org.antlr.v4.runtime.CharStream
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -98,6 +99,7 @@ object MCFPPStringTest {
         MCFPPFile.currFile!!.resolveImports()
         MCFPPFile.currFile!!.field.checkIndex()
         MCFPPFieldVisitor().visit(context)
+        MCFPPFile.currFile!!.completeFunctionImports()
         GlobalScope.importedLibNamespaces.clear()
 
         //继承解析

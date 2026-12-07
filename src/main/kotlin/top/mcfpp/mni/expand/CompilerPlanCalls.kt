@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.lib.offsetStackFrameAddress
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
@@ -16,6 +17,9 @@ import top.mcfpp.type.MCFPPNotCompiledGenericType
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.UnresolvedType
 
+private val invalidReceiverCharacter = Regex("[^A-Za-z0-9_]")
+private fun PlanFunction.receiverName() = "receiver_${name.substringAfterLast(':').replace(invalidReceiverCharacter, "_")}"
+
 /**
  * Complete-argument ordinary/generic/native call emission.
  *
@@ -30,12 +34,12 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
         val spec = operation.function
         val target = out.bindings.function(spec.key)
         if (target is NativeFunction) {
-            if (spec.kind != PlanCallKind.LEGACY_NATIVE)
+            if (spec.kind != PlanCallKind.NATIVE)
                 out.fail("Native target '${spec.name}' was selected as ${spec.kind} instead of a legacy native call")
             nativeCall(spec, target, operation)
             return
         }
-        if (spec.kind == PlanCallKind.LEGACY_NATIVE)
+        if (spec.kind == PlanCallKind.NATIVE)
             out.fail("Legacy native call lowering requires a native target for '${spec.name}', not ${target::class.simpleName}")
         if (spec.kind == PlanCallKind.HELPER) {
             helperCall(spec, target, operation)
@@ -53,7 +57,7 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
         val receiver = operation.receiver?.let { reference ->
             out.locations.memberReceiver(
                 reference.location,
-                "receiver_${spec.name.substringAfterLast(':').replace(Regex("[^A-Za-z0-9_]"), "_")}"
+                spec.receiverName()
             )
         }
 
@@ -256,7 +260,7 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
                 out.fail("Helper REF parameter '${parameter.name}' has no stable physical address")
             if (location.type.key != parameter.type.key)
                 out.fail("Helper REF parameter '${parameter.name}' address type differs from its declaration")
-            substitutions[symbol] = location.withAddress(address?.let(::shiftFrame))
+            substitutions[symbol] = location.withAddress(address?.let { offsetStackFrameAddress(it, 1) })
         }
         val callee = if (substitutions.isEmpty()) target
         else out.specializeHelper(binding, substitutions, externalFrames, externalExecutors, out.currentFrame())
@@ -272,7 +276,7 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
                         out.fail("Helper VALUE parameter '${parameter.name}' has no runtime representation")
                     val known = out.values.known(argument.value)
                     if (known != null && CompilerPlanValues.isNull(known)) out.emit("data remove $destination")
-                    else out.emit("data modify $destination set from ${shiftFrame(out.values.slot(argument.value))}")
+                    else out.emit("data modify $destination set from ${out.values.slot(argument.value, frameOffset = 1)}")
                 }
                 is PlanArgument.Reference -> {
                     if (parameter.mode != ParamMode.REF)
@@ -285,23 +289,14 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
         val resultSlot = operation.result
         if (resultSlot != null) {
             val result = binding.resultPath ?: out.fail("Helper '${spec.name}' has no captured result slot")
-            out.emit("data modify ${shiftFrame(out.values.slot(resultSlot))} set from $result")
+            out.emit("data modify ${out.values.slot(resultSlot, frameOffset = 1)} set from $result")
         }
         out.emit("data remove storage mcfpp:system stack_frame[0]")
         val caller = Function.currFunction
         caller.recordCall(callee)
     }
 
-    private fun stackParameter(name: String): String = "storage mcfpp:system stack_frame[0].${top.mcfpp.analysis.StorageAccess.quotedKey(name)}"
-
-    /**
-     * A helper call prepends its own frame, so a caller workspace path that was emitted as
-     * `stack_frame[0]` must address `stack_frame[1]` between prepend and remove. Helper parameter
-     * and return slots deliberately keep index zero because they belong to the new frame.
-     */
-    private fun shiftFrame(path: String): String = Regex("^(storage \\S+ stack_frame\\[)(\\d+)(])").replace(path) {
-        it.groupValues[1] + (it.groupValues[2].toInt() + 1) + it.groupValues[3]
-    }
+    private fun stackParameter(name: String): String = "storage mcfpp:system stack_frame[0].${StorageAccess.quotedKey(name)}"
 
     /**
      * Native targets use their own readonly list rather than the generic one, carry a
@@ -330,7 +325,7 @@ internal class CompilerPlanCalls(private val out: CompilerPlanEmitter) {
                 out.fail("Native call '${spec.name}' receiver type differs from its declared caller type")
             out.locations.memberReceiver(
                 reference.location,
-                "receiver_${spec.name.substringAfterLast(':').replace(Regex("[^A-Za-z0-9_]"), "_")}"
+                spec.receiverName()
             )
         }
         val diagnostics = Project.errorCount

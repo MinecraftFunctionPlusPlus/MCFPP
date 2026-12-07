@@ -47,7 +47,7 @@ internal abstract class PrimitiveCommandValues(
     private val fusedFloats = ir.blocks.flatMap { it.instructions }.filterIsInstance<Instruction.Binary>()
         .filter { it.result in ir.fusedFloatResults }.associateBy { it.result }
     private val conditionalFloats = ir.blocks.flatMap { it.instructions }.filterIsInstance<NumberProvider>()
-        .filter { it.type == float }.associateBy { it.result }
+        .filter { it.type == float && !it.materialize }.associateBy { it.result }
     protected val viewResults = mutableMapOf<Int, ValueRef.TypedView>()
     protected val constants = mutableMapOf<Pair<TypeId, CompilerValue>, Score>()
     protected val symbols = bindings.symbols.values.associateBy { it.id } + ir.declarations
@@ -256,9 +256,9 @@ internal abstract class PrimitiveCommandValues(
         val place = location.place
         val name = storageNames.getValue(place.root)
         var path = if (name.startsWith("$")) internal(name, location.frameOffset)
-            else frame(location.frameOffset).memberIndex(name)
+            else frame(location.frameOffset).fieldIndex(name)
         for ((position, segment) in place.path.withIndex()) path = when (segment) {
-            is PathSegment.Field -> path.memberIndex(StorageAccess.quotedKey(segment.name))
+            is PathSegment.Field -> path.fieldIndex(segment.name)
             is PathSegment.Index -> path.intIndex(segment.index)
             PathSegment.UnknownIndex -> {
                 val key = location.keys[position]
@@ -327,10 +327,13 @@ internal abstract class PrimitiveCommandValues(
         nbtResults[result] = destination
     }
     protected fun computeFloat(destination: NBTPath, provider: String) {
+        computeInto(destination, "float", provider)
+    }
+    protected fun computeInto(destination: NBTPath, mode: String, provider: String) {
         val location = storageLocation(destination)
         if (location == null)
-            emit(Command("data modify").build(destination.toCommandPart()).build("set compute default float $provider"))
-        else emit(MirInstruction.DataModify(location, DataModifyMode.SET, source = DataSource.Compute("float", provider)))
+            emit(VectorCommands.compute(destination, mode, provider))
+        else emit(MirInstruction.DataModify(location, DataModifyMode.SET, source = DataSource.Compute(mode, provider)))
     }
     private fun providerExpression(instruction: NumberProvider): String {
         val operands = instruction.inputs.map { value ->
@@ -341,8 +344,10 @@ internal abstract class PrimitiveCommandValues(
         return FloatProviders.render(instruction.expression, operands::get)
     }
     protected fun numberProvider(instruction: NumberProvider) {
-        // Float consumers immediately encode the result to the destination NBT slot.
-        if (instruction.type == float) return
+        if (instruction.type == float) {
+            if (instruction.materialize) computeFloat(instruction.result, providerExpression(instruction))
+            return
+        }
         val destination = scoreDestinations[instruction.result] ?: temporary(int)
         execute(ExecuteClause.StoreScore(StoreKind.RESULT, destination.mir),
             MirInstruction.Compute(DataSource.Compute("integer", providerExpression(instruction))))
@@ -353,7 +358,7 @@ internal abstract class PrimitiveCommandValues(
         val destination = instruction.place?.let(::path) ?: internal("convert_${instruction.result}")
         val result = ValueRef.Result(instruction.type, instruction.result)
         when {
-            instruction.type == MCFPPNBTType.NBT.typeId || instruction.type == value.type -> encode(destination, value)
+            instruction.type == MCFPPNBTType.NBT.typeId || TypeCompositions.runtimeBase(value.type) == instruction.type -> encode(destination, value)
             !runtime(result) -> dataSetValue(destination, StorageAccess.snapshotTag(constant(result)!!, instruction.type, types)!!)
             value.type == MCFPPNBTType.Long.typeId && instruction.type == MCFPPNBTType.Double.typeId -> {
                 val input = internal("convert_input_${instruction.result}")
@@ -429,10 +434,14 @@ internal abstract class PrimitiveCommandValues(
         }
         val known = constant(value)
         if (known != null && (value !is ValueRef.Result || value.instruction !in backendRuntime)) {
-            val tag = StorageAccess.snapshotTag(known, value.type, types) ?: error("Unsupported constant encoding")
+            val producer = (value as? ValueRef.Result)?.let {
+                (facts.values[blockId to it.instruction]?.type as? TypeKnowledge.Exact)?.type
+            }
+            val type = if (value.type is TypeId.Union) producer ?: value.type else value.type
+            val tag = StorageAccess.snapshotTag(known, type, types) ?: error("Unsupported constant encoding")
             dataSetValue(destination, tag)
         } else {
-            val tag = if (value.type == bool) "byte" else "int"
+            val tag = if (TypeCompositions.runtimeBase(value.type) == bool) "byte" else "int"
             storeScore(destination, score(value), tag)
         }
     }
@@ -503,7 +512,7 @@ internal abstract class PrimitiveCommandValues(
         if (data.mode != DataModifyMode.SET || data.source !is DataSource.Value || slot.frame != 0) return
         val written = initialized.firstOrNull { place ->
             place.path.isEmpty() && place in scorePlaces &&
-                NbtPathParser.parse(address(place).pathToCommandPart().toString())?.asFrameSlot() == (slot.frame to slot.tail)
+                address(place).toMirPath()?.asFrameSlot() == (slot.frame to slot.tail)
         } ?: return
         emit(MirInstruction.Execute(listOf(ExecuteClause.StoreScore(StoreKind.RESULT, place(written).mir)),
             MirInstruction.DataGet(slot, "1")))
@@ -515,25 +524,6 @@ internal abstract class PrimitiveCommandValues(
     protected fun readStatic(instruction: Instruction.StaticRead) {
         val destination = path(instruction.place)
         dataSetFrom(destination, staticAddress(instruction.storage))
-        nbtResults[instruction.result] = destination
-        initialized.add(instruction.place)
-        materializedPlaces.add(instruction.place)
-    }
-
-    protected fun enumProjection(instruction: Instruction.EnumProjection) {
-        if (!runtime(ValueRef.Result(instruction.field.type, instruction.result))) return
-        val descriptor = types.getValue(instruction.value.type) as MCFPPEnumType
-        val input = (instruction.value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
-            ?: internal("enum_input_${instruction.result}").also { encode(it, instruction.value) }
-        val destination = path(instruction.place)
-        if (instruction.field == EnumField.DATA) dataSetFrom(destination, input)
-        else EnumLookup(::emit).project(descriptor.enum, input, destination) { member ->
-            when (instruction.field) {
-                EnumField.ORDINAL -> top.mcfpp.nbt.tags.primitive.IntTag(member.value)
-                EnumField.IDENTIFIER -> StringTag(member.identifier)
-                EnumField.DATA -> error("Enum payload uses a direct storage copy")
-            }
-        }
         nbtResults[instruction.result] = destination
         initialized.add(instruction.place)
         materializedPlaces.add(instruction.place)
@@ -588,45 +578,39 @@ internal abstract class PrimitiveCommandValues(
     }
     protected fun map(instruction: Instruction.MapMember) {
         val destination = address(instruction.receiver).memberIndex("entries")
-        if (instruction.operation.query && constant(ValueRef.Result(
-                if (instruction.operation == MapOperation.SIZE) int else bool, instruction.result!!)) != null &&
-            instruction.result !in backendRuntime) return
-        if (instruction.operation == MapOperation.CLEAR) {
-            dataSetValue(destination, ListTag())
-            return
-        }
-        if (instruction.operation == MapOperation.SIZE || instruction.operation == MapOperation.IS_EMPTY) {
-            val count = temporary(int)
-            loadScore(count, destination, scale = null)
-            results[instruction.result!!] = if (instruction.operation == MapOperation.SIZE) count else temporary(bool).also {
-                storeSuccess(it, ExecuteClause.IfScoreMatches(false, count.mir, "0"))
+        val action = instruction.action
+        action.output?.let { if (!runtime(ValueRef.Result(if (action is MapAction.Size) int else bool, it.result))) return }
+        val workspace by lazy { internal("map_${callNumber++}").also {
+            dataSetValue(it, top.mcfpp.nbt.tags.CompoundTag()); dataSetFrom(it.memberIndex("source"), destination)
+        } }
+        when (action) {
+            MapAction.Clear -> dataSetValue(destination, ListTag())
+            is MapAction.Count -> {
+                val count = temporary(int)
+                loadScore(count, destination, scale = null)
+                results[action.output.result] = if (action is MapAction.Size) count else temporary(bool).also {
+                    storeSuccess(it, ExecuteClause.IfScoreMatches(false, count.mir, "0"))
+                }
             }
-            return
-        }
-        val workspace = internal("map_${callNumber++}")
-        dataSetValue(workspace, top.mcfpp.nbt.tags.CompoundTag())
-        dataSetFrom(workspace.memberIndex("source"), destination)
-        when (instruction.operation) {
-            MapOperation.CONTAINS_KEY -> {
-                encode(workspace.memberIndex("needle"), instruction.key!!)
+            is MapAction.ContainsKey -> {
+                encode(workspace.memberIndex("needle"), action.key)
                 val found = top.mcfpp.backend.MapCommands.contains(workspace, ::emit)
-                results[instruction.result!!] = Score(found.name, found.sbObject.toString())
+                results[action.output.result] = Score(found.name, found.sbObject.toString())
             }
-            MapOperation.MERGE -> {
-                encode(workspace.memberIndex("map"), instruction.argument!!)
+            is MapAction.Merge -> {
+                encode(workspace.memberIndex("map"), action.argument)
                 dataSetFrom(workspace.memberIndex("rows"), workspace.memberIndex("map").memberIndex("entries"))
                 top.mcfpp.backend.MapCommands.merge(workspace, ::emit)
                 dataSetFrom(destination, workspace.memberIndex("output"))
             }
-            MapOperation.PUT, MapOperation.REMOVE -> {
+            is MapAction.Overlay -> {
                 val incoming = workspace.memberIndex("incoming")
                 dataSetValue(incoming, top.mcfpp.nbt.tags.CompoundTag())
-                encode(incoming.memberIndex("key"), instruction.key!!)
-                instruction.argument?.let { encode(incoming.memberIndex("value"), it) }
-                top.mcfpp.backend.MapCommands.overlay(workspace, instruction.operation == MapOperation.REMOVE, ::emit)
+                encode(incoming.memberIndex("key"), action.key)
+                if (action is MapAction.Put) encode(incoming.memberIndex("value"), action.argument)
+                top.mcfpp.backend.MapCommands.overlay(workspace, action is MapAction.Remove, ::emit)
                 dataSetFrom(destination, workspace.memberIndex("output"))
             }
-            else -> error("Unsupported map operation")
         }
     }
     protected fun constant(value: ValueRef, fromBlock: Int = blockId): CompilerValue? = when (value) {

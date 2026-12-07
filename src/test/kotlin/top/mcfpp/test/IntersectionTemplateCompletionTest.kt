@@ -70,7 +70,7 @@ class IntersectionTemplateCompletionTest {
                 assertTrue(layout.parent.isEmpty())
                 assertEquals(listOf("x", "y"), layout.scope.allVars.map { it.identifier })
                 for (name in listOf("x", "y")) {
-                    assertNotNull(first.getMemberVar(name, top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+                    assertNotNull(first.getMemberVar(name, top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
                 }
                 assertEquals(18, execute(entry).read(assertIs<MCInt>(entry.scope.getVar("result"))))
                 assertEquals(0, Project.errorCount)
@@ -270,6 +270,8 @@ class IntersectionTemplateCompletionTest {
     }
 
     class RestoreProbe : Annotation("RestoreProbe", "fixture.intersection") {
+        override fun stateShell() = RestoreProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(data: DataTemplate) { applications++ }
         override fun forFunction(function: Function) = Unit

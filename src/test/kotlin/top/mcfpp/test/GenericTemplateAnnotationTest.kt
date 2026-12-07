@@ -267,6 +267,8 @@ class GenericTemplateAnnotationTest {
     }
 
     class HeaderProbe private constructor(restoring: Boolean) : Annotation("HeaderProbe", GenericTemplateAnnotationTest.namespace) {
+        override fun stateShell() = HeaderProbe(true)
+        override fun stateFields() = state(::applications, ::environments, ::shared, ::nested)
         constructor() : this(false)
         var applications = 0
         var environments = arrayListOf<String>()
@@ -292,6 +294,8 @@ class GenericTemplateAnnotationTest {
     }
 
     class ParentProbe(shared: ArrayList<String>) : Annotation("ParentProbe", GenericTemplateAnnotationTest.namespace) {
+        override fun stateShell() = ParentProbe(arrayListOf())
+        override fun stateFields() = state(::shared, ::applications)
         var shared = shared
             private set
         var applications = 0
@@ -303,6 +307,8 @@ class GenericTemplateAnnotationTest {
     }
 
     class BodyProbe : Annotation("BodyProbe", GenericTemplateAnnotationTest.namespace) {
+        override fun stateShell() = BodyProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) = Unit
         override fun forDataTemplate(data: DataTemplate) = Unit

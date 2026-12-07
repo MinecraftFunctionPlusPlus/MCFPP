@@ -10,14 +10,18 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.obj.DataTemplateObject
+import top.mcfpp.mni.NativeCallContext
+import top.mcfpp.mni.annotation.NoExternalWrites
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.LogProcessor
 
 /** Typed handles reject invented rule IDs, wrong value types and unavailable target versions. */
 object GameRuleData {
+    internal const val OWNER = "mcfpp.minecraft:GameRule"
+    private const val RECEIVER = "$OWNER<T>"
+
     internal fun constant(context: NativeCallContext, publicName: String) {
         val row = rules.first { it.getString("name") == publicName && compare(top.mcfpp.Project.config.version, it.getString("since")) >= 0 &&
             (it.getString("until")?.let { until -> compare(top.mcfpp.Project.config.version, until) < 0 } != false) }
@@ -57,6 +61,9 @@ object GameRuleData {
         }
         return name
     }
+    /** Reads the current game rule value. */
+    @JvmStatic @NoExternalWrites
+    @MNIFunction(caller = RECEIVER, genericType = ["T"], returnType = "T")
     fun get(context: NativeCallContext) = context.withAdapters { receiver, _ ->
         val name = rule(receiver, context) ?: return@withAdapters
         if (context.declaredReturnType == MCFPPBaseType.Bool) {
@@ -71,6 +78,10 @@ object GameRuleData {
             context.publishResult(result)
         }
     }
+    /** Sets the game rule value. */
+    @JvmStatic @NoExternalWrites
+    @MNIFunction(caller = RECEIVER, genericType = ["T"], normalParams = ["T"], parameterNames = ["newValue"],
+        returnType = "mcfpp.minecraft.std:CommandResult")
     fun set(context: NativeCallContext) = context.withAdapters { receiver, args ->
         val name = rule(receiver, context, args[0]) ?: return@withAdapters
         if (args[0].type == MCFPPBaseType.Int) captureCommandResult(context) { Command("gamerule $name").buildMacro(args[0]) }

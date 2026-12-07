@@ -2,6 +2,7 @@ package top.mcfpp.tools
 
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
+import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.cli.jvm.compiler.EnvironmentConfigFiles
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
@@ -50,18 +51,16 @@ class KotlinSnippetFacts(private val factory: KtPsiFactory) {
         }
         fun knownType(expression: KtExpression?): String? = when (expression) {
             is KtStringTemplateExpression -> "String"
-            is KtConstantExpression -> when {
-                expression.text == "null" -> null
-                expression.text in listOf("true", "false") -> "Boolean"
-                expression.text.startsWith("'") -> "Char"
-                expression.text.replace("_", "").matches(Regex("(?i)(?:0x[0-9a-f]+|0b[01]+|[0-9]+)(?:u?l|u)?")) -> when {
+            is KtConstantExpression -> when (expression.node.elementType) {
+                KtNodeTypes.BOOLEAN_CONSTANT -> "Boolean"
+                KtNodeTypes.CHARACTER_CONSTANT -> "Char"
+                KtNodeTypes.INTEGER_CONSTANT -> when {
                     expression.text.endsWith("ul", true) -> "ULong"
                     expression.text.endsWith("u", true) -> "UInt"
                     expression.text.endsWith("l", true) -> "Long"
                     else -> "Int"
                 }
-                expression.text.endsWith("f", true) -> "Float"
-                expression.text.contains('.') || expression.text.contains('e', true) -> "Double"
+                KtNodeTypes.FLOAT_CONSTANT -> if (expression.text.endsWith("f", true)) "Float" else "Double"
                 else -> null
             }
             is KtPrefixExpression -> knownType(expression.baseExpression)

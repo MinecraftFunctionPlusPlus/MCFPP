@@ -60,7 +60,7 @@ func main() {
 // Invoke as an entity to inspect its Air field in the caller's execution context.
 func inspect() {
     @s.withEntityCtx { ctx ->
-        var air: NBTRef<short> = ctx.executor.dat.air
+        var air: NBTRef<short> = ctx.executor.dat().Air
         var found = air.tryRead { value ->
             /say air-present
         }

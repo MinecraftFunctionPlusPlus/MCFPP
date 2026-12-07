@@ -2,30 +2,30 @@
 /// 村民的实体数据。继承的字段由各父数据类型提供。
 data VillagerData: EntityData, CreatureData, AIMobData, GrowableData {
     /// 是否在生成时分配职业。
-    @Name("AssignProfessionWhenSpawned") var assignProfessionWhenSpawned: bool
+    var AssignProfessionWhenSpawned: bool
     /// 饥饿值。
-    @Name("FoodLevel") var foodLevel: byte
+    var FoodLevel: byte
     /// 物品栏数据。
-    @Name("Inventory") var inventory: list<ItemData>
+    var Inventory: list<ItemData>
     /// 村民流言记录。
-    @Name("Gossips") var gossips: list<VillagerGossip>
+    var Gossips: list<VillagerGossip>
     /// 上次补货的游戏时间。
-    @Name("LastRestock") var lastRestock: long
+    var LastRestock: long
     /// 上次流言衰减的游戏时间。
-    @Name("LastGossipDecay") var lastGossipDecay: long
+    var LastGossipDecay: long
 
     /// 可提供的交易。
-    @Name("Offers") var offers: Offers
+    var Offers: Offers
     data Offers {
         /// 配方或交易记录列表。
-        @Name("Recipes") var recipes: list<VillagerRecipe>
+        var Recipes: list<VillagerRecipe>
     }
 
     /// 当天已经补货的次数。
-    @Name("RestocksToday") var restocksToday: int
+    var RestocksToday: int
 
     /// 村民的等级、职业和外观数据。
-    @Name("VillagerData") var villagerData: VillagerDetails
+    var VillagerData: VillagerDetails
     data VillagerDetails {
         /// 等级。
         var level: int
@@ -36,7 +36,7 @@ data VillagerData: EntityData, CreatureData, AIMobData, GrowableData {
     }
 
     /// 经验值。
-    @Name("Xp") var xp: int
+    var Xp: int
 }
 
 /// 村民流言的类别。

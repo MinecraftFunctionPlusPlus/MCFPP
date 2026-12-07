@@ -17,6 +17,8 @@ interface ExpressionCaptureBindings {
     /** null keeps dynamic receiver lookup; a non-null list freezes the author's callable candidates. */
     fun memberCandidates(receiver: Expression, name: String, site: ParserRuleContext): List<DeclarationReference>? = null
     fun resolvedType(site: ParserRuleContext): TypeRef? = null
+    fun namedLiteralType(site: Parser.TypeBodyContext): TypeSyntax.Literal? = null
+    fun readonlyTypeArgument(site: Parser.TypeBodyContext, argument: Parser.ExpressionContext, index: Int): Parser.TypeContext? = null
     fun owner(site: ParserRuleContext): DeclarationReference =
         throw SyntaxCaptureException("LIB_BODY_UNSUPPORTED", "This/super requires its declaration owner")
 
@@ -49,13 +51,12 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
 
     fun lambda(site: Parser.InlineLambdaContext): Expression.Lambda {
         requireValid(site)
-        if (site.lambdaBody() == null) unsupported("Legacy lambda syntax cannot be exported")
         val captured = bindings.lambda(site, this)
         val explicit = site.lambdaParameterList() != null
         if (captured.explicitParameters != explicit ||
             (explicit && captured.parameters.size != site.lambdaParameterList().lambdaParameter().size))
             unsupported("Lambda capturer did not preserve the explicit parameter list")
-        if ((captured.tail != null) != (site.lambdaBody().lambdaTailExpression() != null))
+        if ((captured.tail != null) != (top.mcfpp.syntax.LambdaBodySyntax.tail(site.lambdaBody()) != null))
             unsupported("Lambda capturer did not preserve its distinct tail expression")
         return captured
     }
@@ -73,9 +74,8 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
 
     private fun capture(site: ParserRuleContext): Expression = when (site) {
         is Parser.ExpressionContext -> site.lambdaCallExpression()?.let(::lambdaCall)
-            ?: site.primary()?.let(::primary) ?: capture(site.commonBinaryOperatorExpression())
-        is Parser.ConditionExpressionContext -> site.primary()?.let(::primary)
             ?: capture(site.commonBinaryOperatorExpression())
+        is Parser.ConditionExpressionContext -> capture(site.commonBinaryOperatorExpression())
         is Parser.CommonBinaryOperatorExpressionContext -> fold(site, site.conditionalOrExpression(), site.op)
         is Parser.ConditionalOrExpressionContext -> fold(site, site.conditionalAndExpression(), site.op)
         is Parser.ConditionalAndExpressionContext -> fold(site, site.equalityExpression(), site.op)
@@ -100,7 +100,7 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
         is Parser.PropertyOperatorContext -> primary(site.primary()).let { receiver ->
             if (site.propertyOperatorExpression().isEmpty()) receiver else Expression.PropertyFilter(
                 scope(site), receiver, site.propertyOperatorExpression().map {
-                    PropertyEntry(it.Identifier().text, capture(it.expression()))
+                    PropertyEntry(it.Identifier().canonicalName, capture(it.expression()))
                 }
             )
         }
@@ -142,7 +142,7 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
         ?: suffixed(site.varWithSuffix(), null)
 
     private fun suffixed(site: Parser.VarWithSuffixContext, receiver: Expression?): Expression {
-        val name = site.Identifier().text
+        val name = site.Identifier().canonicalName
         var result: Expression = if (receiver == null)
             Expression.Name(scope(site), bindings.name(name, null, NameRole.VALUE, site))
         else Expression.Member(scope(site), receiver, name, candidates = bindings.memberCandidates(receiver, name, site)?.toList())
@@ -155,12 +155,13 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
     private fun functionCall(site: Parser.FunctionCallContext, receiver: Expression?): Expression.Call {
         val id = site.namespaceID()
         val namespace = id.namespacePath()?.text
+        val name = id.Identifier()?.canonicalName ?: id.text
         val callee = if (receiver == null)
-            Expression.Name(scope(id), bindings.name(id.Identifier().text, namespace, NameRole.VALUE, id))
+            Expression.Name(scope(id), bindings.name(name, namespace, NameRole.VALUE, id))
         else {
             if (namespace != null) unsupported("A member name cannot have a namespace qualifier")
-            Expression.Member(scope(id), receiver, id.Identifier().text,
-                candidates = bindings.memberCandidates(receiver, id.Identifier().text, site)?.toList())
+            Expression.Member(scope(id), receiver, name,
+                candidates = bindings.memberCandidates(receiver, name, site)?.toList())
         }
         return arguments(callee, site.arguments())
     }
@@ -170,9 +171,8 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
         val normal = site.normalArgs()
         val values = normal.expressionList()?.expression()?.map { Argument(capture(it)) }
             ?: normal.callArgumentList()?.callArgument()?.map { argument ->
-                if (argument.legacy != null) unsupported("Legacy ref expression cannot be exported")
                 Argument(argument.inlineLambda()?.let(::lambda) ?: capture(argument.expression()),
-                    argument.Identifier()?.text.takeIf { argument.ASSIGNMENT() != null })
+                    argument.Identifier()?.canonicalName.takeIf { argument.ASSIGNMENT() != null })
             }.orEmpty()
         return Expression.Call(scope(site), callee, readonly, values)
     }
@@ -197,7 +197,7 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
     private fun selectMember(receiver: Expression, site: Parser.SelectorContext): Expression {
         if (site.inlineLambda() != null) {
             val call = site.`var`()?.functionCall()
-            val name = call?.namespaceID()?.text ?: site.memberKeyword()?.text ?: site.`var`()?.varWithSuffix()?.Identifier()?.text
+            val name = call?.namespaceID()?.lookupName ?: site.memberKeyword()?.text ?: site.`var`()?.varWithSuffix()?.Identifier()?.canonicalName
                 ?: unsupported("Missing trailing callback member")
             val member = Expression.Member(scope(site), receiver, name,
                 candidates = bindings.memberCandidates(receiver, name, site)?.toList())
@@ -241,7 +241,7 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
 
     private fun value(site: Parser.ValueContext): Expression = when {
         site.coordinate() != null -> Expression.Coordinate(scope(site), site.coordinate().coordinateDimension().map(::dimension))
-        site.LineString() != null -> literal(site, ConstantValue.Text(decodeString(site.LineString().text)))
+        site.LineString() != null -> literal(site, ConstantValue.Text(ScalarTypeLiteral.decodeString(site.LineString().symbol)))
         site.multiLineStringLiteral() != null -> interpolated(site.multiLineStringLiteral())
         site.nbtValue() != null -> nbt(site.nbtValue())
         site.NULL() != null -> literal(site, ConstantValue.Null)
@@ -257,11 +257,12 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
     }
 
     private fun nbt(site: Parser.NbtValueContext): Expression = when {
-        site.LineString() != null -> literal(site, ConstantValue.Text(decodeString(site.LineString().text)))
+        site.LineString() != null -> literal(site, ConstantValue.Text(ScalarTypeLiteral.decodeString(site.LineString().symbol)))
         site.nbtList() != null -> Expression.ListValue(scope(site), site.nbtList().expression().map(::capture))
         site.nbtCompound() != null -> Expression.Compound(scope(site), site.nbtCompound().nbtKeyValuePair().map {
-            CompoundEntry(it.key.text, it.expression()?.let(::capture)
-                ?: Expression.Name(scope(it), bindings.name(it.key.text, null, NameRole.VALUE, it)))
+            val key = if (it.LineString() != null) ScalarTypeLiteral.quote(ScalarTypeLiteral.decodeString(it.key)) else it.key.text
+            CompoundEntry(key, it.expression()?.let(::capture)
+                ?: Expression.Name(scope(it), bindings.name(top.mcfpp.syntax.IdentifierSyntax.canonicalName(it.key.text), null, NameRole.VALUE, it)))
         })
         site.nbtByteArray() != null -> Expression.NbtArray(scope(site), NbtArrayElement.BYTE,
             site.nbtByteArray().nbtByte().map { scalar(it, "byte") })
@@ -378,11 +379,20 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
     }
 
     private fun typeBody(site: Parser.TypeBodyContext): TypeSyntax {
+        site.literalType()?.let {
+            val literal = try {
+                ScalarTypeLiteral.parse(it)
+            } catch (failure: IllegalArgumentException) {
+                throw SyntaxCaptureException("LIB_TYPE_UNSUPPORTED", requireNotNull(failure.message))
+            }
+            return TypeSyntax.Literal(scope(site), bindings.builtinType(literal.primitiveKey, site),
+                bindings.internConstant(literal.constant, site))
+        }
         site.normalType()?.let { builtin ->
             val key = builtin.text
             return TypeSyntax.Name(scope(site), bindings.name(key, null, NameRole.TYPE, site), bindings.builtinType(key, site))
         }
-        site.VecType()?.let { return TypeSyntax.Vector(scope(site), it.text.drop(3).toLong()) }
+        site.VecType()?.let { return TypeSyntax.Vector(scope(site), it.text.substringAfter("vec").toLong(), it.text.startsWith("fvec")) }
         if (site.LIST() != null || site.IMMUTABLE_LIST() != null || site.MAP() != null || site.DICT() != null) {
             val kind = when {
                 site.LIST() != null -> ContainerKind.LIST
@@ -392,12 +402,10 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
             }
             return TypeSyntax.Container(scope(site), kind, type(site.type()))
         }
-        if (site.ENTITY() != null) return TypeSyntax.Entity(scope(site), site.nbtInt()?.let { scalar(it, "int") },
-            site.LineString().map { decodeString(it.text) })
         site.unionType()?.let { return TypeSyntax.Union(scope(site), it.type().map(::type)) }
         site.unionTemplateType()?.let { return TypeSyntax.Intersection(scope(site), it.type().map(::type)) }
         site.literalObjectType()?.let { literal ->
-            return TypeSyntax.Object(scope(site), literal.literalObjectTypeField().map { ObjectFieldSyntax(it.Identifier().text, type(it.type())) })
+            return TypeSyntax.Object(scope(site), literal.literalObjectTypeField().map { ObjectFieldSyntax(it.Identifier().canonicalName, type(it.type())) })
         }
         site.anonymousTemplateType()?.let {
             return TypeSyntax.AnonymousData(scope(site), bindings.anonymousType(it, this))
@@ -407,13 +415,19 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
                 contexts = it.contextTypeParameters()?.type().orEmpty().map(::type))
         }
         val className = site.className()
-        val name = className?.text?.substringAfter(':') ?: site.Identifier()?.text
+        val name = className?.canonicalLocalName ?: site.Identifier()?.canonicalName
             ?: throw SyntaxCaptureException("LIB_TYPE_UNSUPPORTED", "Type rule has no persistent operation")
         val namespace = className?.namespacePath()?.text
+        if (site.readOnlyArgs() == null && !className?.nestedClassName().isNullOrEmpty())
+            bindings.namedLiteralType(site)?.let { return it }
         val base = TypeSyntax.Name(scope(site), bindings.name(name, namespace, NameRole.TYPE, site),
             if (site.readOnlyArgs() == null) bindings.resolvedType(site) else null)
         return site.readOnlyArgs()?.let {
-            TypeSyntax.Apply(scope(site), base, it.expressionList()?.expression().orEmpty().map(::capture), bindings.resolvedType(site))
+            val arguments = it.expressionList()?.expression().orEmpty().mapIndexed { index, argument ->
+                val type = bindings.readonlyTypeArgument(site, argument, index)
+                if (type == null) capture(argument) else Expression.TypeValue(scope(argument), typeBody(type.typeBody()))
+            }
+            TypeSyntax.Apply(scope(site), base, arguments, bindings.resolvedType(site))
         } ?: base
     }
 
@@ -421,23 +435,6 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
         if (site is ErrorNode || (site is ParserRuleContext && site.exception != null))
             unsupported("Recovered parser syntax cannot be exported")
         for (index in 0 until site.childCount) requireValid(site.getChild(index))
-    }
-
-    private fun decodeString(text: String): String {
-        if (text.length < 2 || text.first() != text.last() || text.first() !in "\"'")
-            unsupported("Invalid quoted string")
-        val result = StringBuilder()
-        var index = 1
-        while (index < text.lastIndex) {
-            val character = text[index++]
-            if (character == '\\') {
-                if (index >= text.lastIndex) unsupported("Incomplete string escape")
-                val escaped = text[index++]
-                if (escaped != '\\' && escaped != text.first()) unsupported("Invalid string escape")
-                result.append(escaped)
-            } else result.append(character)
-        }
-        return result.toString()
     }
 
     private fun unsupported(message: String): Nothing = throw SyntaxCaptureException("LIB_BODY_UNSUPPORTED", message)

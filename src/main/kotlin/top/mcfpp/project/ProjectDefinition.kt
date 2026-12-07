@@ -9,12 +9,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
+private val configurationName = Regex("[A-Za-z][A-Za-z0-9_]*")
+private val dependencyCoordinate = Regex("[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*")
+
 /** User-owned declarations. Generated files are always derived from this snapshot. */
 data class ProjectDefinition(val file: Path, val values: Map<String, Any?>, val packages: PackageDeclarations) {
     val root: Path get() = file.parent
     val generated: Path get() = root.resolve(".mcfpp")
-    val mni: Map<String, Any?> get() = table(values["mni"], "mni")
-    val mniEnabled: Boolean get() = mni["enabled"] as? Boolean ?: false
+    val mni: MniConfiguration = MniConfiguration.parse(table(values["mni"], "mni"))
+    val mniEnabled: Boolean get() = mni.enabled
     val packs: List<VanillaPacks.Dependency> = VanillaPacks.dependencies(
         values["packs"], root.resolve(values["root"] as? String ?: "").normalize())
     val output: Path get() = root.resolve(values["root"] as? String ?: "").resolve(values["targetPath"] as? String ?: "build").normalize()
@@ -23,17 +26,12 @@ data class ProjectDefinition(val file: Path, val values: Map<String, Any?>, val 
         require(!output.startsWith(generated) && output.startsWith(root) && output != root) { "targetPath must be a directory below the project root, outside .mcfpp" }
         val toolchain = table(values["toolchain"], "toolchain")["version"]
         require(toolchain == null || toolchain == TOOLCHAIN) { "Unsupported toolchain '$toolchain'; this distribution provides $TOOLCHAIN" }
-        require(mni["enabled"] == null || mni["enabled"] is Boolean) { "mni.enabled must be boolean" }
-        require(mni.keys.all { it in setOf("enabled", "extensions", "plugins", "repositories") }) { "Unsupported mni configuration item" }
-        for (key in listOf("extensions", "repositories")) {
-            require(mni[key] == null || (mni[key] as? List<*>)?.all { it is String && it.isNotBlank() } == true) { "mni.$key must be an array of strings" }
-        }
     }
 
-    fun enableMni(): String {
+    fun withMniEnabled(): ProjectDefinition {
         val next = LinkedHashMap(values)
-        next["mni"] = LinkedHashMap(mni).apply { put("enabled", true) }
-        return toml(next)
+        next["mni"] = LinkedHashMap(table(values["mni"], "mni")).apply { put("enabled", true) }
+        return copy(values = next)
     }
 
     companion object {
@@ -74,11 +72,42 @@ data class ProjectDefinition(val file: Path, val values: Map<String, Any?>, val 
     }
 }
 
+data class MniConfiguration(
+    val enabled: Boolean,
+    val extensions: List<String>,
+    val repositories: List<String>,
+    val plugins: Map<String, String>,
+) {
+    companion object {
+        internal fun parse(values: Map<String, Any?>): MniConfiguration {
+            require(values.keys.all { it in setOf("enabled", "extensions", "plugins", "repositories") }) {
+                "Unsupported mni configuration item"
+            }
+            val enabled = values["enabled"]
+            require(enabled == null || enabled is Boolean) { "mni.enabled must be boolean" }
+            fun strings(key: String, default: List<String> = emptyList()): List<String> {
+                val raw = values[key] ?: return default
+                require(raw is List<*>) { "mni.$key must be an array of strings" }
+                return raw.map { entry ->
+                    require(entry is String && entry.isNotBlank()) { "mni.$key must be an array of strings" }
+                    entry
+                }
+            }
+            val plugins = table(values["plugins"], "mni.plugins").mapValues { (_, version) ->
+                require(version is String && version.isNotBlank()) { "mni.plugins must map plugin IDs to versions" }
+                version
+            }
+            return MniConfiguration(enabled == true, strings("extensions"),
+                strings("repositories", listOf("https://repo.maven.apache.org/maven2/")), plugins)
+        }
+    }
+}
+
 data class MniDependency(val id: String, val configuration: String = "implementation") {
     val module: String get() = id.substringBeforeLast(':')
     init {
         require(id.split(':').size == 3 && id.split(':').all { it.isNotBlank() && it.none(Char::isWhitespace) }) { "MNI dependency must be group:artifact:version: $id" }
-        require(configuration.matches(Regex("[A-Za-z][A-Za-z0-9_]*"))) { "Invalid MNI configuration: $configuration" }
+        require(configuration.matches(configurationName)) { "Invalid MNI configuration: $configuration" }
     }
     fun json(): Any = if (configuration == "implementation") id else mapOf("id" to id, "configuration" to configuration)
 }
@@ -87,7 +116,7 @@ data class PackageDeclarations(val mcfpp: Map<String, Any?> = emptyMap(), val mn
     init {
         require(mni.map { it.module to it.configuration }.distinct().size == mni.size) { "Duplicate MNI dependency/configuration" }
         mcfpp.forEach { (id, spec) ->
-            require(id.matches(Regex("[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*"))) { "MCFPP dependency requires a complete group:name: $id" }
+            require(id.matches(dependencyCoordinate)) { "MCFPP dependency requires a complete group:name: $id" }
             require(spec is String || spec is Map<*, *>) { "Invalid dependency: $id" }
             if (spec is Map<*, *>) {
                 require(spec.keys.all { it in setOf("version", "features", "optional") } && spec["version"] is String) { "Invalid dependency options: $id" }

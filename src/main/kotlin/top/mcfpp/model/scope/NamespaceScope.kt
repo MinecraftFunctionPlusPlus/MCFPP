@@ -5,7 +5,6 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
 
 /**
@@ -63,15 +62,14 @@ class NamespaceScope: SimpleLibScope{
      * @param normalArgs 参数类型
      * @return 如果此缓存中存在这个函数，则返回这个函数的对象，否则返回null
      */
-    @Nullable
-    override fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function {
-        var re = super.getFunction(key, readOnlyArgs, normalArgs)
-        var i = 0
-        while (re is UnknownFunction && i < fileFields.size){
-            re = fileFields[i].getFunction(key, readOnlyArgs, normalArgs)
-            i++
+    override fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): top.mcfpp.model.function.ParameterMatcher.TypeSelection {
+        val local = super.resolveFunction(key, readOnlyArgs, normalArgs)
+        if (local != top.mcfpp.model.function.ParameterMatcher.TypeSelection.Missing) return local
+        for (scope in fileFields) {
+            val selected = scope.resolveFunction(key, readOnlyArgs, normalArgs)
+            if (selected != top.mcfpp.model.function.ParameterMatcher.TypeSelection.Missing) return selected
         }
-        return re
+        return local
     }
 
     override fun getFunctionByTypes(key: String, normalArgs: List<MCFPPType>): top.mcfpp.model.function.ParameterMatcher.TypeSelection {

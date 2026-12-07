@@ -14,13 +14,12 @@ data class DocumentationExportResult(val directory: Path, val files: List<Path>)
 object DocumentationExport {
     /** Runs the shared project frontend, closes its compiler session, and returns a detached snapshot. */
     fun generate(request: Map<String, Any>, options: DocumentationOptions = DocumentationOptions()): DocumentationModel {
-        LibraryCompilerSession.openSession(request).use { session ->
-            val result = LibraryCompilerSession.documentSession(session, options)
-            check(result["success"] == true) {
-                (result["diagnostics"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.filter { it["severity"] == "error" }
-                    ?.joinToString("\n") { it["message"].toString() } ?: "Documentation declaration preparation failed"
+        LibraryCompilerSession.openWithOptions(request, null).use { session ->
+            val result = session.document(options)
+            check(result.success) {
+                result.diagnostics.filter { it.isError }.joinToString("\n") { it.message }
             }
-            return result["documentation"] as DocumentationModel
+            return checkNotNull(result.documentation)
         }
     }
 
@@ -128,7 +127,7 @@ object DocumentationExport {
     internal fun symbolId(packageId: String, namespace: String, owner: String?, name: String, kind: String,
                           parameters: List<DocumentationParameter>, readonly: List<DocumentationParameter>, receiver: String?): String {
         val identity = listOf(packageId, namespace, owner.orEmpty(), name, kind, receiver.orEmpty(),
-            readonly.joinToString(",") { it.type.replace(Regex("\\s+"), "") }, parameters.joinToString(",") { it.type.replace(Regex("\\s+"), "") }).joinToString("\u0000")
+            readonly.signatureTypes(), parameters.signatureTypes()).joinToString("\u0000")
         return "s-" + MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 }

@@ -1,12 +1,14 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.command.Command
 import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
@@ -51,9 +53,9 @@ object Null: Var<Null>("") {
         LogProcessor.error("$identifier is null")
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         LogProcessor.error("$identifier is null")
-        return UnknownVar(key) to true
+        return UnknownVar(key) withAccess true
     }
 
     override fun getMemberFunction(
@@ -61,9 +63,9 @@ object Null: Var<Null>("") {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         LogProcessor.error("$identifier is null")
-        return UnknownFunction(key) to true
+        return MemberLookup.Failed
     }
 
     override fun toNBTVar(): NBTBasedData {

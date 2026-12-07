@@ -41,7 +41,8 @@ class ExpressionProjection(
         return child
     }
 
-    fun token(parent: ParserRuleContext, type: Int, text: String): Token = source.token(type, text).also {
+    fun token(parent: ParserRuleContext, type: Int, text: String): Token = source.token(type,
+        if (type == L.Identifier) top.mcfpp.syntax.IdentifierSyntax.sourceSpelling(text) else text).also {
         parent.addChild(TerminalNodeImpl(it))
     }
     fun space() = source.append(" ")
@@ -63,8 +64,6 @@ class ExpressionProjection(
     fun expression(value: Expression): P.ExpressionContext = node(P.ExpressionContext(null, -1), value) {
         val trailing = trailingChain(value)
         if (trailing != null) child(this, trailingCall(trailing.first, trailing.second))
-        // Contextual lambda typing reads this grammar alternative to carry the expected result.
-        else if (value is Expression.Lambda) child(this, primary(value))
         else child(this, binary(value, 0))
     }
 
@@ -319,7 +318,11 @@ class ExpressionProjection(
     private fun functionCall(call: Expression.Call, name: ProjectedName): P.FunctionCallContext =
         node(P.FunctionCallContext(null, -1), call) {
             child(this, node(P.NamespaceIDContext(null, -1), call.callee) {
-                namespace(this, name); token(this, L.Identifier, name.name)
+                namespace(this, name)
+                val lookup = (call.callee as? Expression.Name)?.use as? NameUse.Lookup
+                val kind = if (name.namespace == null && lookup?.candidates?.isEmpty() == true &&
+                    top.mcfpp.type.MCFPPVectorType.fromSpelling(name.name) != null) L.VecType else L.Identifier
+                token(this, kind, name.name)
             })
             child(this, arguments(call))
         }
@@ -437,9 +440,7 @@ class ExpressionProjection(
     private fun literal(parent: P.ValueContext, value: Expression.Literal) {
         when (val constant = bindings.constant(value.constant)) {
             ConstantValue.Null -> token(parent, L.NULL, "null")
-            is ConstantValue.Text -> if ('\n' !in constant.value && '\r' !in constant.value)
-                token(parent, L.LineString, quote(constant.value))
-            else child(parent, string(Expression.InterpolatedString(value.scope, listOf(TextPart.Text(constant.value)))))
+            is ConstantValue.Text -> token(parent, L.LineString, quote(constant.value))
             is ConstantValue.Integral, is ConstantValue.FloatBits, is ConstantValue.DoubleBits,
             is ConstantValue.Bool, is ConstantValue.Typed -> {
                 val scalar = scalar(value.constant, null, value)
@@ -451,7 +452,7 @@ class ExpressionProjection(
         }
     }
 
-    private fun scalar(reference: ConstantRef, expected: String?, semantic: SemanticNode): ParserRuleContext? {
+    internal fun scalar(reference: ConstantRef, expected: String?, semantic: SemanticNode): ParserRuleContext? {
         var constant = bindings.constant(reference)
         var key = expected
         val visited = mutableSetOf<ConstantRef>()
@@ -527,7 +528,9 @@ class ExpressionProjection(
                 value.entries.forEachIndexed { index, entry ->
                     if (index != 0) token(this, L.COMMA, ",")
                     child(this, node(P.NbtKeyValuePairContext(null, -1), value) {
-                        key = token(this, L.Identifier, entry.key)
+                        val spelling = entry.key
+                        key = if (spelling.startsWith('"') || spelling.startsWith('\'')) token(this, L.LineString, spelling)
+                        else token(this, L.Identifier, top.mcfpp.syntax.IdentifierSyntax.canonicalName(spelling))
                         token(this, L.COLON, ":"); child(this, expression(entry.value))
                     })
                 }
@@ -602,6 +605,8 @@ class ExpressionProjection(
     private fun typeBody(value: TypeSyntax): P.TypeBodyContext = node(P.TypeBodyContext(null, -1), value) {
         when (value) {
             is TypeSyntax.Name -> typeName(this, value)
+            is TypeSyntax.Literal -> literalType(value)?.let { child(this, it) }
+                ?: className(this, ProjectedName("__literal_type__"), value)
             is TypeSyntax.Inferred -> className(this, ProjectedName("__inferred_type__"), value)
             is TypeSyntax.Apply -> {
                 val base = value.base as? TypeSyntax.Name ?: unsupportedType("Current type application requires a named base")
@@ -615,20 +620,7 @@ class ExpressionProjection(
                 }
                 token(this, kind, spelling); token(this, L.LANGLE, "<"); child(this, type(value.argument)); token(this, L.RANGLE, ">")
             }
-            is TypeSyntax.Vector -> token(this, L.VecType, "vec${value.dimensions}")
-            is TypeSyntax.Entity -> {
-                if (value.limit != null || value.names.isNotEmpty()) {
-                    token(this, L.ENTITY, "entity")
-                    token(this, L.LANGLE, "<")
-                    value.limit?.let { child(this, scalar(it, "int", value)
-                        ?: unsupportedType("Entity limit requires an integer")) }
-                    value.names.forEachIndexed { index, name ->
-                        if (index != 0 || value.limit != null) token(this, L.COMMA, ",")
-                        token(this, L.LineString, quote(name))
-                    }
-                    token(this, L.RANGLE, ">")
-                } else child(this, node(P.NormalTypeContext(null, -1), value) { token(this, L.ENTITY, "entity") })
-            }
+            is TypeSyntax.Vector -> token(this, L.VecType, (if (value.floating) "fvec" else "vec") + value.dimensions)
             is TypeSyntax.Union -> child(this, node(P.UnionTypeContext(null, -1), value) {
                 token(this, L.LPAREN, "(")
                 value.alternatives.forEachIndexed { index, alternative ->
@@ -690,7 +682,7 @@ class ExpressionProjection(
         })
     }
 
-    internal fun quote(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    internal fun quote(value: String) = ScalarTypeLiteral.quote(value)
     private fun unsupported(message: String): Nothing = throw SyntaxProjectionException("LIB_BODY_UNSUPPORTED", message)
     private fun unsupportedType(message: String): Nothing = throw SyntaxProjectionException("LIB_TYPE_UNSUPPORTED", message)
 

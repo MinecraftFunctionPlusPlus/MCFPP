@@ -69,7 +69,10 @@ object ContextTypes {
 
     /** Declaration binding must not instantiate a context value to discover these types. */
     fun memberType(type: MCFPPType, name: String): MCFPPType? =
-        if (type !is MCFPPExecutionContextType) null else when {
+        when {
+            name == "block" && (type == Position || type is MCFPPExecutionContextType && supports(type, PosContext)) ->
+                top.mcfpp.type.MCFPPBlockRefType
+            type !is MCFPPExecutionContextType -> null
             name == "executor" && supports(type, EntityContext) -> MCFPPEntityType.NormalSelector
             name == "pos" && supports(type, PosContext) -> Position
             name == "rotation" && supports(type, RotationContext) -> Rotation

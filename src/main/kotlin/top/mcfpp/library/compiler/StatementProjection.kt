@@ -147,6 +147,7 @@ class StatementProjection(
             })
             space(); token(this, L.Identifier, facts.name)
             facts.declaredType?.let { token(this, L.COLON, ":"); child(this, expressions.type(it)) }
+            if (facts.nullable) token(this, L.QUEST, "?")
             // The statement owns this initializer. The provider's optional snapshot is never executed again.
             value.initializer?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.expression(it)) }
         }, value.declaration)
@@ -219,8 +220,10 @@ class StatementProjection(
             token(this, L.NL, "\n")
             val body = child(this, context(P.LambdaBodyContext(null, -1), root) {
                 root.statements.forEach { child(this, statement(it)); separator(this, root) }
-                node.tail?.let { tail -> child(this, context(P.LambdaTailExpressionContext(null, -1), tail) {
-                    child(this, expressions.expression(tail))
+                node.tail?.let { tail -> child(this, context(P.StatementContext(null, -1), tail) {
+                    child(this, context(P.StatementExpressionContext(null, -1), tail) {
+                        child(this, expressions.expression(tail))
+                    })
                 }) }
             })
             if (node.tail != null) token(this, L.NL, "\n")
@@ -346,7 +349,13 @@ class StatementProjection(
                 })
                 token(this, L.FUNCTION, "func"); space(); token(this, L.Identifier, facts.name)
                 child(this, parameters(value, facts.readonly, facts.normal))
-                token(this, L.COLON, ":"); child(this, expressions.returnType(facts.result))
+                token(this, L.COLON, ":")
+                val predicate = facts.typePredicate
+                if (predicate == null) child(this, expressions.returnType(facts.result))
+                else child(this, context(P.TypePredicateContext(null, -1), value) {
+                    token(this, L.Identifier, predicate.first); space(); token(this, L.IS, "is"); space()
+                    child(this, expressions.type(predicate.second))
+                })
             })
             facts.body?.let { space(); child(this, block(bodyBlock(it))) }
         }, value.declaration)

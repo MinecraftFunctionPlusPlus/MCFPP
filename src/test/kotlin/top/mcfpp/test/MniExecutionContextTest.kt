@@ -23,7 +23,7 @@ import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.util.LogLevel
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import java.util.IdentityHashMap
 import java.util.function.Consumer
 import kotlin.test.*
@@ -84,7 +84,7 @@ class MniExecutionContextTest {
             val marker = NativeFunction(
                 "marker",
                 namespace.identifier,
-                TransactionalMniProvider::class.java.getMethod("mutate", ValueWrapper::class.java)
+                TransactionalMniProvider::class.java.getMethod("mutate", NativeCallContext::class.java)
             ).apply {
                 declarationFile = file
                 returnType = MCFPPBaseType.Int
@@ -675,7 +675,7 @@ class MniExecutionContextTest {
                 metadata,
                 signature,
                 CallbackId(932, "context-inline"),
-                InlineTarget.Body(emptyList(), template, emptySet(), session.arena.freshRegion())
+                InlineTarget.Body(emptyList(), template, session.arena.freshRegion())
             )
             val call = session.arena.expr(metadata, types.void, ExprNode.InlineCall(callback, emptyList()))
             val tree = session.arena.block(metadata, listOf(session.arena.stmt(metadata, StmtNode.Eval(call))))
@@ -719,7 +719,7 @@ class MniExecutionContextTest {
                 metadata,
                 FunctionSignature.of(emptyList(), f.void),
                 CallbackId(934, "context-inline-production"),
-                InlineTarget.Body(emptyList(), template, emptySet(), f.session.arena.freshRegion())
+                InlineTarget.Body(emptyList(), template, f.session.arena.freshRegion())
             )
             val call = f.session.arena.expr(metadata, f.void, ExprNode.InlineCall(callback, emptyList()))
             val after = f.session.arena.expr(

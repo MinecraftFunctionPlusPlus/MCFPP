@@ -22,6 +22,8 @@ import top.mcfpp.util.TempPool
 
 /** One queue per compilation's namespace, with a frozen active batch for each game tick. */
 internal class SchedulerRuntime {
+    enum class Kind { TICK, LOOP, SCHEDULE }
+
     companion object {
         val current get() = CompilationSession.currentState.scheduler
         private const val activeHead = "active[0]"
@@ -38,14 +40,20 @@ internal class SchedulerRuntime {
     private var repeatTask: Function? = null
     private val taskPath get() = if (nativeUpdates) activeHead else "current"
 
-    fun register(interval: Var<*>, callback: Var<*>, repeating: Boolean) {
+    fun register(delay: Var<*>, callback: Var<*>, kind: Kind) {
         val callable = callback as? FunctionValue
-        if (interval !is MCInt || callable == null) { LogProcessor.error("Scheduler requires an int delay and a callback"); return }
-        val known = StorageAccess.snapshot(interval)?.let { ((it as? CompilerValue.Typed)?.payload ?: it) as? CompilerValue.Integral }?.value
-        if (known != null && known < if (repeating) 1 else 0) {
-            LogProcessor.error(if (repeating) "loop interval must be at least 1 tick" else "schedule delay must be nonnegative")
+        if (delay !is MCInt || callable == null) { LogProcessor.error("Scheduler requires an int delay and a callback"); return }
+        val repeating = kind != Kind.SCHEDULE
+        val knownDelay = StorageAccess.snapshot(delay)?.let { ((it as? CompilerValue.Typed)?.payload ?: it) as? CompilerValue.Integral }?.value
+        if (knownDelay != null && knownDelay < if (kind == Kind.LOOP) 1 else 0) {
+            LogProcessor.error(when (kind) {
+                Kind.TICK -> "tick delay must be nonnegative"
+                Kind.LOOP -> "loop interval must be at least 1 tick"
+                Kind.SCHEDULE -> "schedule delay must be nonnegative"
+            })
             return
         }
+        val known = if (kind == Kind.TICK) knownDelay?.coerceAtLeast(1) else knownDelay
         if (!repeating && known == 0L) { LambdaLowering.invoke(callable, emptyList()); return }
         ensureRuntime(known == 1L)
         val caller = Function.currFunction
@@ -54,7 +62,7 @@ internal class SchedulerRuntime {
             callable.knownTarget()?.normalParams?.size != signature.parameters.size
         val directReturn = !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.SAVES)
         val code = nextCode++
-        val entry = Function(TempPool.getFunctionIdentify("scheduled_callback"), caller.namespace, null)
+        val entry = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("scheduled_callback"), caller, null)
         entry.isDerivedImplementation = true
         GlobalScope.getOrCreateNamespace(entry.namespace).scope.addFunction(entry, false)
         entry.runInFunction {
@@ -99,10 +107,9 @@ internal class SchedulerRuntime {
             if (known == 1L) record.put("oneTick", ByteTag(1))
         }
         val needsInterval = !nativeUpdates || (repeating && known != 1L)
-        if (known != null) {
-            if (needsInterval) record.put("interval", IntTag(known.toInt()))
-            state.put("remaining", IntTag(known.toInt()))
-        }
+        val repeatInterval = if (kind == Kind.TICK) 1 else known?.toInt()
+        if (needsInterval && repeatInterval != null) record.put("interval", IntTag(repeatInterval))
+        if (known != null) state.put("remaining", IntTag(known.toInt()))
         fun enqueueRecord() {
             if (known != null && !needsPayload) {
                 Function.addCommand("data modify storage $runtimeStorage queued append value ${NbtEncoding.snbt(record)}")
@@ -111,9 +118,14 @@ internal class SchedulerRuntime {
             val slot = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
             Function.addCommand(Commands.dataSetValue(slot, record))
             if (known == null) {
-                if (needsInterval) StorageAccess.encodeTo(slot.memberIndex("interval"), interval)
+                if (needsInterval && repeatInterval == null) StorageAccess.encodeTo(slot.memberIndex("interval"), delay)
                 val stateSlot = if (nativeUpdates) slot.memberIndex("state") else slot
-                StorageAccess.encodeTo(stateSlot.memberIndex("remaining"), interval)
+                val remaining = stateSlot.memberIndex("remaining")
+                StorageAccess.encodeTo(remaining, delay)
+                if (kind == Kind.TICK) {
+                    Function.addCommand(Command("execute if data ${stateSlot.toCommandPart()}{remaining:0} run")
+                        .build(Commands.dataSetValue(remaining, IntTag(1))))
+                }
             }
             if (needsPayload) StorageAccess.encodeTo(slot.memberIndex("callback"), callable)
             Function.addCommand(Command("data modify storage $runtimeStorage queued append from").build(slot.toCommandPart()))
@@ -123,13 +135,15 @@ internal class SchedulerRuntime {
             return
         }
         val enqueue = Commands.tempFunction("schedule_register", caller) { enqueueRecord() }.first
-        val score = StorageAccess.intRegister(interval)
+        val score = StorageAccess.intRegister(delay)
         if (!repeating) {
             val immediate = Commands.tempFunction("schedule_immediate", caller) { LambdaLowering.invoke(callable, emptyList()) }.first
             Function.addCommand("execute if score ${score.player} ${score.objective} matches 0 run $immediate")
         }
-        Function.addCommand("execute if score ${score.player} ${score.objective} matches 1.. run $enqueue")
-        Function.addCommand("execute if score ${score.player} ${score.objective} matches ${if (repeating) "..0" else "..-1"} run tellraw @a {\"type\":\"text\",\"text\":\"Invalid scheduler delay or interval\"}")
+        val enqueueRange = if (kind == Kind.TICK) "0.." else "1.."
+        val invalidRange = if (kind == Kind.LOOP) "..0" else "..-1"
+        Function.addCommand("execute if score ${score.player} ${score.objective} matches $enqueueRange run $enqueue")
+        Function.addCommand("execute if score ${score.player} ${score.objective} matches $invalidRange run tellraw @a {\"type\":\"text\",\"text\":\"Invalid scheduler delay or interval\"}")
     }
 
     private fun task(): NBTPath {
@@ -233,10 +247,7 @@ internal class SchedulerRuntime {
     private fun emitNativeFrameAdvance() {
         val frame = taskNumber("frame")
         val increment = FloatProviders.arithmeticProvider(frame, "1", "+")
-        // The provider rejects overflow. Keep the scoreboard counter's 32-bit wraparound.
-        val maxFrame = intCheck(frame, Int.MAX_VALUE)
-        val next = "{type:\"minecraft:conditional\",condition:$maxFrame,on_true:${Int.MIN_VALUE},on_false:$increment}"
-        Function.addCommand("data modify storage $runtimeStorage $taskPath.frame set compute default integer $next")
+        Function.addCommand("data modify storage $runtimeStorage $taskPath.frame set compute default integer $increment")
     }
 
     private fun batchCommands() {

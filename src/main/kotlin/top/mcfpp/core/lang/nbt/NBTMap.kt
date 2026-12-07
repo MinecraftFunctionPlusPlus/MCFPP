@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.backend.MapOperations
@@ -11,7 +14,6 @@ import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.AnonymousNativeMutator
 import top.mcfpp.model.property.AbstractAccessor
 import top.mcfpp.model.CanSelectMember
@@ -42,36 +44,26 @@ open class NBTMap : NBTBasedData {
         return this
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         val value = when (key) {
             "keys" -> MapOperations.keys(this)
             "keyValueSet" -> MapOperations.dictionary(this)
-            else -> return null to true
+            else -> return null withAccess true
         }
-        return PropertyVar(Property.buildSimpleGetter(key), value, this) to true
+        return PropertyVar(Property.buildSimpleGetter(key), value, this) withAccess true
     }
 
     override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
-                                   accessModifier: Member.AccessModifier): Pair<Function, Boolean> {
-        val candidates = arrayListOf<Function>()
-        data.scope.forEachFunction {
-            candidates.add(if (it is NativeFunction) it.replaceGenericParams(mapOf("E" to genericType)) else it)
-        }
-        var result = top.mcfpp.model.function.ParameterMatcher.select(candidates, key, readOnlyArgs, normalArgs, type)
-        val parents = data.parent.iterator()
-        while (result == null && parents.hasNext()) {
-            val inherited = parents.next().getFunction(key, readOnlyArgs, normalArgs, isStatic, type)
-            if (inherited !is UnknownFunction) result = inherited
-        }
-        val selected = result ?: UnknownFunction(key)
-        return selected to (accessModifier.ordinal >= selected.accessModifier.ordinal)
+                                   accessModifier: Member.AccessModifier): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.collectionMember(data, type, genericType,
+            key, readOnlyArgs, normalArgs, accessModifier)
     }
 
     override fun getByIndex(index: Var<*>): PropertyVar {
         val key = if (index is MCAny && index !is MCObject) top.mcfpp.analysis.StorageAccess.actualView(index) else index
         if (key !is MCString || key.type.typeId != MCFPPBaseType.String.typeId) {
             LogProcessor.error("Map index must be a string")
-            val error = UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            val error = UnknownVar(TempPool.getVarIdentify())
             return PropertyVar(Property.buildSimpleProperty(error), error, this)
         }
         val selected = MapOperations.captureKey(key)

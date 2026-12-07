@@ -139,7 +139,7 @@ class MniConfiguredJarInjectionTest {
                 }
 
                 @MNIFunction(identifier = "jarLegacy")
-                public static void legacy() { legacyCalls++; }
+                public static void legacy(top.mcfpp.mni.NativeCallContext context) { legacyCalls++; }
 
                 @MNIFunction(identifier = "jarInvalid")
                 public static int invalidLegacy() { return 1; }

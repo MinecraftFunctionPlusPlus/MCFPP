@@ -332,21 +332,13 @@ class MniBuilderContextFrameTest {
         assertFailsWith<CodeModelException> { f.quote.block(Consumer { frame(it) }) }
     }
 
-    @Test fun legacyUnregisteredContextStillWorksForOrdinaryCodeButDoesNotGrantAFrame() {
+    @Test fun unregisteredContextCannotValidateOrdinaryCode() {
         val f = Fixture()
-        val legacy = f.arena.freshExecutionContext()
-        val quote = f.quote(context = legacy)
-        val fragment = quote.block(Consumer { it.evaluate(it.intLiteral(0)) })
-        val body = quote.block(
-            Consumer { builder ->
-                builder.append(fragment)
-                builder.evaluate(builder.intLiteral(1))
-                val failure = assertFailsWith<CodeModelException> { frame(builder) }
-                assertEquals(f.site, failure.source)
-            }
-        )
-        assertEquals(legacy, metadata(body).executionContextId)
-        assertNull(f.access.rootContextOrNull(f.arena))
-        f.validate(body)
+        val unknown = f.arena.freshExecutionContext()
+        val quote = f.quote(context = unknown)
+        val body = quote.block(Consumer { it.evaluate(it.intLiteral(1)) })
+        assertEquals(unknown, metadata(body).executionContextId)
+        val failure = assertFailsWith<CodeModelException> { f.validate(body) }
+        assertTrue(failure.message.orEmpty().contains("not allocated"))
     }
 }

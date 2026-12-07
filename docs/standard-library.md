@@ -113,6 +113,8 @@ GameRules.randomTickSpeed.set(3);
 
 完整示例见 [集合奖励](../examples/stdlib/rewards/README.md)、[实体范围技能](../examples/stdlib/area-skill/README.md)、[记分板小游戏](../examples/stdlib/score-game/README.md)。
 
+`EntityPool<T, S>` 提供按句柄登记和访问任务、遍历活跃槽位及常驻计分板状态。[实体任务池](entity-pool.md)
+
 ## 构建与运行检查
 
 修改标准库声明后运行 `./gradlew rebuildStdlib`，更新当前支持目标的库产物。`StandardLibraryExpansionTest` 检查公开接口与诊断，`StandardLibraryRuntimeTest` 导出实际数据包并验证库重新导入。沙箱运行命令及适配范围见[运行检查说明](../tools/stdlib-dsb-compat/README.md)。三个示例还可各自通过 `mcfpp build --offline` 构建，按示例 README 在原版世界运行。

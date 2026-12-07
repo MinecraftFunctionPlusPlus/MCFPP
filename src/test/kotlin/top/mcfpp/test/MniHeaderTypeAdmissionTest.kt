@@ -389,6 +389,8 @@ class MniHeaderTypeAdmissionTest {
     }
 
     class NoExecutionProbe : Annotation("NoExecutionProbe", "admission.original") {
+        override fun stateShell() = NoExecutionProbe()
+        override fun stateFields() = state(::calls)
         var calls = 0
         override fun forFunction(function: Function) {
             calls++

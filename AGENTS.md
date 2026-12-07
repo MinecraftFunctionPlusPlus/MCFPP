@@ -20,3 +20,4 @@
 ## Documentation & Verification
 - **Keep README human and concise**: Put detailed syntax specs, migration rules, and implementation notes under `docs/`. Do NOT append per-PR changelog paragraphs, retired-syntax notices, or `Future Plans` checklists to `README.md` or `README_CN.md`.
 - **Verification**: Never weaken or delete test assertions to make a build pass. Run `ArchitectureGuardrailsTest` alongside targeted tests when adding or editing source files.
+- **Local IDEA plugin updates**: Install the built plugin ZIP from PowerShell before interactive verification in the user's regular IntelliJ IDEA profile. Follow the command-line installation steps in `../mcfpp-language-support/AGENTS.md`.

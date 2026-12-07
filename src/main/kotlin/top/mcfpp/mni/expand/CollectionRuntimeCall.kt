@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.lambda.LambdaBinding
 import top.mcfpp.analysis.lambda.LambdaCollections
@@ -10,13 +11,18 @@ import top.mcfpp.type.*
 
 /** Use the runtime function-value ABI only when the selected macro receives a dynamic callback. */
 internal object CollectionRuntimeCall {
-    fun contextual(receiver: MCFPPType, syntax: P.FunctionCallContext, binding: DeclarationBinding)
+    fun contextual(receiver: MCFPPType, syntax: P.FunctionCallContext, binding: DeclarationBinding,
+                   trailing: P.InlineLambdaContext? = null, expectedResult: MCFPPType? = null)
         : Pair<LambdaCollections.Call, LambdaCollections.Plan>? {
-        val name = syntax.namespaceID().text
-        if (name !in setOf("map", "filter", "fold") || receiver !is MCFPPListType && receiver !is MCFPPImmutableListType) return null
-        val call = LambdaCollections.arguments(name, syntax.arguments(), null)
-        val callback = call.arguments.lastOrNull()?.let(LambdaCollections::functionReference) ?: return null
+        val name = syntax.namespaceID().lookupName
+        if (name !in setOf("map", "filter", "fold") || trailing != null && name != "filter" ||
+            receiver !is MCFPPListType && receiver !is MCFPPImmutableListType) return null
+        val call = LambdaCollections.arguments(name, syntax.arguments(), trailing).copy(expectedResult = expectedResult)
         val environment = binding.lambdaEnvironment()
+        if (LambdaCollections.usesFilterTraversal(receiver, call, environment))
+            return call to binding.collectionPlan(receiver, call)
+        if (trailing != null) return null
+        val callback = call.arguments.lastOrNull()?.let(LambdaCollections::functionReference) ?: return null
         val local = environment.symbolTypes[callback]
         val signatures = if (local != null) listOfNotNull(local as? MCFPPFunctionType)
             else environment.functions(callback).mapNotNull(LambdaBinding::functionType)

@@ -62,7 +62,7 @@ class DataInheritanceSuperTest {
         assertEquals(0, Project.errorCount)
         val receiver = assertIs<DataTemplateObject>(main.scope.getVar("child"))
         assertFalse(StorageAccess.hasRuntimeRepresentation(receiver))
-        val field = receiver.getMemberVar("point", Member.AccessModifier.PUBLIC).first
+        val field = receiver.getMemberVar("point", Member.AccessModifier.PUBLIC).candidate
         val point = assertIs<Pos3Var>(if (field is PropertyVar) field.get() else field)
         assertEquals(7, point.x.number.toInt())
         val machine = executePublishedFunctions(main)

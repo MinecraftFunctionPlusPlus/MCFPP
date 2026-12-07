@@ -341,15 +341,17 @@ class MniAcceptanceTest {
             val commands = reachable(name).values.flatten()
             assertTrue(commands.any { "append compute default integer " in it }, "$name\n${commands.joinToString("\n")}")
         }
-        for (prefix in listOf("reward_total_", "doubled_total_", "reference_read_body_")) {
+        for (prefix in listOf("reward_total_", "doubled_total_", "reference_read_entry_")) {
             val traversal = reachable(prefix)
             val commands = traversal.values.flatten()
             val description = "$prefix\n${commands.joinToString("\n")}"
-            val head = Regex("execute (?:if|unless) data storage .*\\[0] run ")
-            assertEquals(1, commands.count { head.containsMatchIn(it) }, description)
-            assertEquals(1, commands.count { it.startsWith("data remove storage ") && it.endsWith("[0]") }, description)
+            val head = Regex("execute (?:if|unless) data (storage .*\\[0]) run ")
+            val reads = commands.mapNotNull { head.find(it) }
+            assertEquals(1, reads.size, description)
+            val consumed = reads.single().groupValues[1]
+            assertEquals(1, commands.count { it == "data remove $consumed" }, description)
             assertTrue(commands.none { " append " in it || " set value []" in it }, description)
-            if (prefix != "reference_read_body_") {
+            if (prefix != "reference_read_entry_") {
                 val ops = commands.map { MirCodec.parse(it).op }
                 val returnStore = ops.filterIsInstance<MirInstruction.Execute>().single { execute ->
                     val store = execute.clauses.singleOrNull() as? ExecuteClause.StoreNbt

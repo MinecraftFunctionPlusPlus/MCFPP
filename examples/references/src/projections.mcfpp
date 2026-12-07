@@ -1,0 +1,45 @@
+namespace example.references
+
+import mcfpp.minecraft.resource:*
+
+data MotionLayout {
+    var Motion: list<double>
+}
+
+data CounterState {
+    var count: int
+}
+
+func inspectZombie(id: UUID) {
+    var zombie = entityByUUID<Zombie>(id)
+    var health: NBTRef<float> = zombie.dat().Health
+    zombie.withEntityCtx { ctx ->
+        var air: NBTRef<short> = ctx.executor.dat().Air
+        var movement: NBTView<MotionLayout> = ctx.executor.dat<MotionLayout>()
+        var vertical = movement.Motion[1]
+        health.tryRead { value -> health.set(value) }
+    }
+}
+
+data ChestItems {
+    var Items: list<nbt>
+}
+
+context(space: PosContext)
+func captureChest() {
+    const items = space.block.dat<ChestItems>().Items
+    const saved = Storage("example:references")
+    withPosCtx(~ ~1 ~) { upper ->
+        saved.dat<ChestItems>().Items.copyFrom(items)
+    }
+}
+
+func updateCounters(path: string) {
+    const state = nbtStorageRef<CounterState>("example:references", "state")
+    state.tryRead { previous ->
+        previous.count = previous.count + 1
+        state.set(previous)
+    }
+    state.count = 4
+    state.path<int>(path).set(5)
+}

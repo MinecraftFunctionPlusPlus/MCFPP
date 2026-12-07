@@ -37,6 +37,9 @@ class MacroFunctionInfo @JvmOverloads constructor(
     val parameters: List<MacroParameterInfo> get() = Collections.unmodifiableList(sourceParameters)
     val genericParameters: List<String> get() = Collections.unmodifiableList(sourceGenericParameters)
 
+    internal fun declarationInputs(): List<Any?> = listOf(providerClass, methodName, jvmParameters, returnClass,
+        identifier, sourceParameters, sourceReturnType, receiverType, sourceGenericParameters)
+
     /** Stable across catalog versions; never use a projected FunctionKey as a library identity. */
     val methodDescriptor: String get() = "$providerClass#$methodName(${jvmParameters.joinToString(",")}):$returnClass"
 

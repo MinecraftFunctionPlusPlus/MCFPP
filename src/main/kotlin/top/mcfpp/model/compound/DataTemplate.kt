@@ -18,7 +18,6 @@ import top.mcfpp.model.property.Property
 import top.mcfpp.model.scope.CompoundDataScope
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.TypeId
@@ -343,27 +342,6 @@ open class DataTemplate :
 
     override fun getType(): MCFPPDataTemplateType = buildTemplateType(buildingTypes)
 
-    /**
-     * 检查给定复合标签是否符合此数据模板
-     * @param compoundTag 给定的复合标签
-     * @return 返回值
-     */
-    fun checkCompoundStruct(compoundTag: CompoundTag) : Boolean {
-        for (member in scope.allVars.filter { !it.isStatic }) {
-            if (!compoundTag.containsKey(member.identifier)) return false
-            if (!member.type.checkNBTType(compoundTag[member.identifier]!!)) return false
-        }
-        return true
-    }
-
-    fun checkDictionaryStruct(dict: Map<String, Var<*>>) : Boolean {
-        for (member in scope.allVars.filter { !it.nullable && !it.isStatic }) {
-            if (!dict.containsKey(member.identifier)) return false
-            if (!dict[member.identifier]!!.type.isSubOf(member.type)) return false
-        }
-        return true
-    }
-
     override fun isSubOf(compoundData: CompoundData): Boolean {
         if (compoundData.inheritanceIdentity == baseDataTemplate.inheritanceIdentity) return true
         return super.isSubOf(compoundData)
@@ -656,7 +634,7 @@ open class DataTemplate :
         @Suppress("UNCHECKED_CAST")
         @JvmStatic
         fun <T: Var<*>> getField(obj: DataTemplateObject, identifier: String): T? {
-            return obj.getMemberVar(identifier, Member.AccessModifier.PUBLIC).first as T?
+            return obj.getMemberVar(identifier, Member.AccessModifier.PUBLIC).candidate as T?
         }
 
         @JvmStatic

@@ -4,7 +4,9 @@ import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.MCAny
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.MCFPPTypeVar
+import top.mcfpp.model.Generic
 import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPConcreteType
 import top.mcfpp.type.MCFPPGenericParamType
 import top.mcfpp.type.MCFPPTypeWithGeneric
 import top.mcfpp.util.LogProcessor
@@ -75,9 +77,13 @@ object SpecializationPolicy {
     }
 
     data class BoundSignature(val readonlyValues: List<Var<*>>, val readonlyTypes: List<MCFPPType>,
-                              val normalTypes: List<MCFPPType>, val returnType: MCFPPType)
+                              val normalTypes: List<MCFPPType>, val returnType: MCFPPType) {
+        internal var typePredicate: FunctionTypePredicate? = null
+    }
 
-    internal data class DeclaredSignature(val normalTypes: List<MCFPPType>, val returnType: MCFPPType)
+    internal data class DeclaredSignature(val normalTypes: List<MCFPPType>, val returnType: MCFPPType,
+                                         val readonlyValues: List<DeclarationBinding.Bound>,
+                                         val typePredicate: FunctionTypePredicate? = null)
 
     /** Explicit preparation entry: never restores a caller/declaration scope or compiles a body. */
     internal fun prepareDeclaredSignature(function: Function, lexical: DeclarationLexicalSnapshot,
@@ -89,8 +95,17 @@ object SpecializationPolicy {
     /** Signature queries consume immutable payloads, without constructing ordinary values. */
     internal fun resolveDeclaredSignature(function: Function, readonly: List<FunctionParam>,
                                           supplied: List<DeclarationBinding.Bound>,
-                                          receiverTypes: Map<String, MCFPPType> = emptyMap()): DeclaredSignature? {
-        if (supplied.size > readonly.size || readonly.drop(supplied.size).any { !it.hasDefault }) return null
+                                          receiverTypes: Map<String, MCFPPType> = emptyMap(),
+                                          normalTypes: List<MCFPPType> = emptyList(),
+                                          expectedResult: MCFPPType? = null): DeclaredSignature? {
+        if (supplied.size > readonly.size) return null
+        val missing = readonly.drop(supplied.size)
+        val suppliedFacts = readonly.zip(supplied).mapNotNull { (parameter, argument) ->
+            argument.constant?.let { parameter.identifier to ClosedReadonlyBinding(argument.type, it, argument.descriptors) }
+        }.toMap()
+        val inferred = inferReadonlyTypes(function, missing, normalTypes, expectedResult,
+            inferFromArguments = function is Generic<*> || function is NativeFunction, supplied = suppliedFacts) ?: return null
+        if (missing.any { !it.hasDefault && it.identifier !in inferred }) return null
         val resolve = resolve@ {
             val values = linkedMapOf<String, DeclarationBinding.Bound>()
             val types = linkedMapOf<String, MCFPPType>().apply { putAll(receiverTypes) }
@@ -100,7 +115,11 @@ object SpecializationPolicy {
             for ((index, parameter) in readonly.withIndex()) {
                 val binder = DeclarationBinding(function, emptyMap(), values, types)
                 val target = declared(parameter.type, binder)
-                val argument = supplied.getOrNull(index) ?: parameter.defaultSyntax()?.let(binder::value) ?: parameter.defaultVar?.let {
+                val argument = supplied.getOrNull(index) ?: inferred[parameter.identifier]?.let { descriptor ->
+                    DeclarationBinding.Bound(MCFPPConcreteType.Type,
+                        CompilerValue.Typed(MCFPPConcreteType.Type.typeId, CompilerValue.TypeValue(descriptor.typeId)),
+                        descriptors = mapOf(descriptor.typeId to descriptor))
+                } ?: parameter.defaultSyntax()?.let(binder::value) ?: parameter.defaultVar?.let {
                     StorageAccess.snapshot(it)?.let { snapshot -> DeclarationBinding.Bound(it.type, snapshot, descriptors = StorageAccess.boundTypes(it)) }
                 } ?: return@resolve null
                 if (TypeRelations.resolveImplicitConversion(argument.type, target) == null || argument.constant == null) return@resolve null
@@ -116,7 +135,12 @@ object SpecializationPolicy {
             val normal = function.normalParams.map { declared(it.type, binder) }
             val result = declared(function.returnType, binder)
             if ((normal + result).any { TypeUsage.ordinaryDiagnostic(it) != null }) return@resolve null
-            DeclaredSignature(normal, result)
+            val predicate = function.typePredicate?.let {
+                it.copy(target = declared(it.target, binder)).also { bound ->
+                    bound.diagnostic(normal[bound.parameter])?.let { throw DeclarationBinding.Failure(it) }
+                }
+            }
+            DeclaredSignature(normal, result, values.values.toList(), predicate)
         }
         return try {
             val file = function.restoreDeclarationEnvironment()
@@ -168,7 +192,16 @@ object SpecializationPolicy {
                 LogProcessor.error(it)
                 return@resolve null
             }
-            BoundSignature(values, types, normal, result)
+            val predicate = function.typePredicate?.let {
+                val target = resolveType(it.target) ?: return@resolve null
+                it.copy(target = target).also { bound ->
+                    bound.diagnostic(normal[bound.parameter])?.let { message ->
+                        LogProcessor.error(message)
+                        return@resolve null
+                    }
+                }
+            }
+            BoundSignature(values, types, normal, result).also { it.typePredicate = predicate }
         }
         val file = function.restoreDeclarationEnvironment()
         return if (file == null) resolve() else file.withDeclarationContext(resolve)
@@ -233,6 +266,7 @@ object SpecializationPolicy {
         }
         compiled.normalParams = runtimeParams
         compiled.returnType = signature.returnType
+        compiled.typePredicate = signature.typePredicate
         compiled.returnVar = compiled.buildReturnVar(compiled.returnType)
         compiled.commands.clear()
         compiled.identifier = identifier

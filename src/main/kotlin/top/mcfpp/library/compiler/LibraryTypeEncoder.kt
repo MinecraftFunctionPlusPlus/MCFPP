@@ -66,7 +66,7 @@ internal fun LibraryCaptureState.signatureType(site: Parser.TypeContext?, actual
     val names = linkedMapOf<String, DeclarationId>()
     val keys = linkedMapOf<DeclarationId, KeyType>()
     val values = arrayListOf<ConstantValue>()
-    val builtinKeys = linkedMapOf<TypeRef, KeyType>()
+    val boundKeys = linkedMapOf<TypeRef, KeyType>()
     val capture = ExpressionBridge(object : ExpressionCaptureBindings {
         override fun scope(site: ParserRuleContext) = ScopeId(1)
         override fun name(name: String, namespace: String?, role: NameRole, site: ParserRuleContext): NameUse {
@@ -79,24 +79,36 @@ internal fun LibraryCaptureState.signatureType(site: Parser.TypeContext?, actual
             }
             return NameUse.Local(id)
         }
-        override fun builtinType(key: String, site: ParserRuleContext): TypeRef = TypeRef(builtinKeys.size + 1L).also {
-            builtinKeys[it] = keyType(builtin(key).typeId)
+        override fun builtinType(key: String, site: ParserRuleContext): TypeRef = bindKey(builtin(key).typeId)
+        private fun bindKey(type: TypeId): TypeRef = TypeRef(boundKeys.size + 1L).also {
+            boundKeys[it] = keyType(type)
         }
         override fun internConstant(value: ConstantValue, site: ParserRuleContext): ConstantRef =
             ConstantRef(values.size + 1L).also { values.add(value) }
+
+        override fun namedLiteralType(site: Parser.TypeBodyContext): TypeSyntax.Literal? {
+            val scoped = site.parent as? Parser.TypeContext ?: return null
+            val type = file(function).withDeclarationContext { MCFPPType.parseFromContext(scoped, function.scope, function) }
+                as? MCFPPLiteralType ?: return null
+            if (type.primitive !is MCFPPEnumType) return null
+            val value = (type.value as CompilerValue.Text).value
+            return TypeSyntax.Literal(scope(site), bindKey(type.primitive.typeId), internConstant(ConstantValue.Text(value), site))
+        }
+        override fun readonlyTypeArgument(site: Parser.TypeBodyContext, argument: Parser.ExpressionContext, index: Int): Parser.TypeContext? =
+            readonlyLiteralArgument(function, site, argument, index)
     })
     val tree = capture.type(site)
     fun key(type: TypeSyntax): KeyType = when (type) {
-        is TypeSyntax.Name -> type.resolved?.let(builtinKeys::getValue) ?: keys.getValue((type.use as NameUse.Local).target)
+        is TypeSyntax.Name -> type.resolved?.let(boundKeys::getValue) ?: keys.getValue((type.use as NameUse.Local).target)
         is TypeSyntax.Container -> KeyType.Applied(KeyType.Builtin(when (type.kind) {
             ContainerKind.LIST -> "list"; ContainerKind.IMMUTABLE_LIST -> "ImmutableList"; ContainerKind.MAP -> "map"; ContainerKind.DICT -> "dict"
         }), listOf(key(type.argument)))
-        is TypeSyntax.Vector -> KeyType.Builtin("vec${type.dimensions}")
+        is TypeSyntax.Vector -> KeyType.Builtin(vectorKey(type))
         is TypeSyntax.Union -> KeyType.Union(type.alternatives.map(::key))
         is TypeSyntax.Function -> KeyType.Function(type.execution, type.parameters.map(::key), key(type.result), type.contexts.map(::key))
         is TypeSyntax.Void -> KeyType.Builtin("void")
         else -> KeyType.Dependent(inlineTree(type, { keys.getValue((it as NameUse.Local).target) }, { values[(it.value - 1).toInt()] },
-            { builtinKeys.getValue(it) }).toList())
+            { boundKeys.getValue(it) }).toList())
     }
     return key(tree)
 }
@@ -150,10 +162,10 @@ internal fun LibraryCaptureState.inlineTree(tree: SemanticNode, name: (NameUse) 
             fun hint(value: TypeRef?) = optional(value) { TypeTableCodec.writeKeyType(this, type(it)) }
             when (value) {
                 is TypeSyntax.Name -> { TypeTableCodec.writeKeyType(this, name(value.use)); hint(value.resolved) }
+                is TypeSyntax.Literal -> { TypeTableCodec.writeKeyType(this, type(value.primitive)); c(constant(value.constant)) }
                 is TypeSyntax.Apply -> { n(value.base); ns(value.readonly); hint(value.resolved) }
                 is TypeSyntax.Container -> { u8(value.kind.wireValue); n(value.argument) }
                 is TypeSyntax.Vector -> u32(value.dimensions)
-                is TypeSyntax.Entity -> { optional(value.limit) { c(constant(it)) }; list(value.names) { string(it) } }
                 is TypeSyntax.Union -> ns(value.alternatives)
                 is TypeSyntax.Intersection -> ns(value.components)
                 is TypeSyntax.Object -> list(value.fields) { string(it.name); n(it.type) }
@@ -235,7 +247,6 @@ internal fun LibraryCaptureState.keyType(identity: TypeId): KeyType = signatureP
     ?: (compounds.types[identity] as? UnionDataTemplate)?.let(::intersectionKey) ?: when (identity) {
     is TypeId.Builtin -> KeyType.Builtin(LibraryBuiltinTypes.protocolKey(identity) ?: unsupported("Unsupported builtin signature ${identity.key}"))
     is TypeId.Applied -> when ((identity.constructor as? TypeId.Builtin)?.key) {
-        "vector" -> KeyType.Builtin("vec" + (identity.arguments.single() as TypeId.Builtin).key)
         TypeId.FUNCTION_CONSTRUCTOR -> {
             val execution = when ((identity.arguments[0] as TypeId.Builtin).key) {
                 "func.execution:normal" -> FunctionExecution.NORMAL
@@ -361,7 +372,6 @@ internal fun LibraryCaptureState.typeIdentity(identity: TypeId): TypeRef {
         in nativeTypes -> nativeTypes.getValue(identity).let { LibraryType.Parameter(DeclarationReference.Local(it.owner), ParameterRole.NATIVE_TYPE, it.index.toLong()) }
         is TypeId.Builtin -> LibraryType.Builtin(LibraryBuiltinTypes.protocolKey(identity) ?: unsupported("Unsupported builtin type"))
         is TypeId.Applied -> when ((identity.constructor as? TypeId.Builtin)?.key) {
-            "vector" -> LibraryType.Builtin("vec" + (identity.arguments.single() as TypeId.Builtin).key)
             "NBTRef" -> LibraryType.NbtRef(typeIdentity(identity.arguments.single()))
             TypeId.FUNCTION_CONSTRUCTOR -> {
                 val key = keyType(identity) as KeyType.Function
@@ -463,13 +473,16 @@ internal fun LibraryCaptureState.actualType(type: TypeSyntax): MCFPPType = when 
         }
     } ?: type.resolved?.let { actualTypes[it] ?: LibraryBuiltinTypes.restore((types[(it.value - 1).toInt()] as LibraryType.Builtin).key) }
         ?: unsupported("Unbound declared type")
+    is TypeSyntax.Literal -> MCFPPLiteralType(
+        actualTypes[type.primitive] ?: LibraryBuiltinTypes.restore((types[(type.primitive.value - 1).toInt()] as LibraryType.Builtin).key),
+        constants[(type.constant.value - 1).toInt()].compilerLiteralValue())
     is TypeSyntax.Container -> when (type.kind) {
         ContainerKind.LIST -> MCFPPListType(actualType(type.argument)); ContainerKind.IMMUTABLE_LIST -> MCFPPImmutableListType(actualType(type.argument))
         ContainerKind.MAP -> MCFPPMapType(actualType(type.argument)); ContainerKind.DICT -> MCFPPDictType(actualType(type.argument))
     }
     is TypeSyntax.Apply -> type.resolved?.let { actualTypes[it] } ?: capturedType(type)
     is TypeSyntax.AnonymousData -> (objectById[type.declaration] as? DataTemplate)?.getType() ?: unsupported("Anonymous type has no owned declaration")
-    is TypeSyntax.Vector -> MCFPPVectorType(type.dimensions.toInt())
+    is TypeSyntax.Vector -> LibraryBuiltinTypes.restore(vectorKey(type))
     is TypeSyntax.Union -> MCFPPUnionType(*type.alternatives.map(::actualType).toTypedArray())
     is TypeSyntax.Object -> MCFPPObjectType(type.fields.map { ObjectFieldContract(it.name, actualType(it.type)) })
     is TypeSyntax.Intersection -> TypeCompositions.intersection(*type.components.map(::actualType).toTypedArray())
@@ -493,6 +506,7 @@ internal fun LibraryCaptureState.sourceTypeReference(node: TypeSyntax, owner: De
             if (parameter != null) internType(LibraryType.Parameter(DeclarationReference.Local(parameter.owner), ParameterRole.READONLY, parameter.index.toLong()))
             else node.resolved ?: (node.use as? NameUse.Declaration)?.target?.let { internType(LibraryType.Declaration(it)) } ?: dependent()
         }
+        is TypeSyntax.Literal -> internType(LibraryType.Literal(node.primitive, node.constant))
         is TypeSyntax.Container -> internType(LibraryType.Applied(typeIdentity(TypeId.Builtin(when (node.kind) {
             ContainerKind.LIST -> "list"; ContainerKind.IMMUTABLE_LIST -> "ImmutableList"; ContainerKind.MAP -> "map"; ContainerKind.DICT -> "dict"
         })), listOf(type(node.argument))))
@@ -507,8 +521,7 @@ internal fun LibraryCaptureState.sourceTypeReference(node: TypeSyntax, owner: De
                 if (values.any { it == null }) dependent() else internType(LibraryType.Specialized(type(node.base), values.filterNotNull()))
             }
         }
-        is TypeSyntax.Vector -> internType(LibraryType.Builtin("vec${node.dimensions}"))
-        is TypeSyntax.Entity -> typeIdentity(MCFPPEntityType.NormalSelector.typeId)
+        is TypeSyntax.Vector -> internType(LibraryType.Builtin(vectorKey(node)))
         is TypeSyntax.Union -> internType(LibraryType.Union(node.alternatives.map(::type)))
         is TypeSyntax.Intersection -> internType(LibraryType.Intersection(node.components.map(::type), null))
         is TypeSyntax.Object -> internType(LibraryType.Object(node.fields.map { LibraryObjectField(it.name, type(it.type)) }.sortedWith { a, b -> compareUtf8(a.name, b.name) }))
@@ -518,3 +531,5 @@ internal fun LibraryCaptureState.sourceTypeReference(node: TypeSyntax, owner: De
         is TypeSyntax.Inferred -> dependent()
     }
 }
+
+private fun vectorKey(type: TypeSyntax.Vector) = (if (type.floating) "fvec" else "vec") + type.dimensions

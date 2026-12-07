@@ -15,10 +15,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MniArgumentSyntaxTest {
-    @Test fun refKeywordKeepsIdentifierPrefixesAndOriginalSourceSpans() {
+    @Test fun refIsAnOrdinaryIdentifierWithOriginalSourceSpans() {
         val tokens = mcfppLexer(CharStreams.fromString("ref reference ref_value Ref")).allTokens
         assertEquals(
-            listOf(mcfppLexer.REF, mcfppLexer.Identifier, mcfppLexer.Identifier, mcfppLexer.Identifier),
+            List(4) { mcfppLexer.Identifier },
             tokens.map { it.type }
         )
         assertEquals(listOf("ref", "reference", "ref_value", "Ref"), tokens.map { it.text })
@@ -26,20 +26,20 @@ class MniArgumentSyntaxTest {
         assertEquals(2, tokens.first().stopIndex)
     }
 
-    @Test fun diagnosticOnlyRefArgumentsPreserveSourceOrderKindsAndSpans() {
-        val source = "func main(){ macro(7, ref slots[index()], { i, j -> target(i, j); }, tail); }"
+    @Test fun mixedArgumentsPreserveSourceOrderKindsAndSpans() {
+        val source = "func main(){ macro(7, destination = slots[index()], { i, j -> target(i, j); }, tail); }"
         val parsed = parse(source)
-        assertEquals(1, parsed.errors.size)
-        assertTrue(parsed.errors.single().contains("Legacy 'ref expression'"))
+        assertEquals(emptyList(), parsed.errors)
         val arguments = parsed.call("macro").arguments().normalArgs()
         assertNull(arguments.expressionList())
         val values = assertNotNull(arguments.callArgumentList()).callArgument()
         assertEquals(4, values.size)
         assertEquals("7", values[0].expression().text)
-        assertNull(values[0].REF())
-        assertNotNull(values[1].REF())
+        assertNull(values[0].ASSIGNMENT())
+        assertNotNull(values[1].ASSIGNMENT())
+        assertEquals("destination", values[1].Identifier().text)
         assertEquals("slots[index()]", values[1].expression().text)
-        assertEquals("ref slots[index()]", source.substring(values[1].start.startIndex, values[1].stop.stopIndex + 1))
+        assertEquals("destination = slots[index()]", source.substring(values[1].start.startIndex, values[1].stop.stopIndex + 1))
         val lambda = assertNotNull(values[2].inlineLambda())
         assertEquals(listOf("i", "j"), lambda.lambdaParameterList().lambdaParameter().map { it.Identifier().text })
         assertEquals("target(i,j);", lambda.lambdaBody().text)
@@ -140,15 +140,9 @@ class MniArgumentSyntaxTest {
         assertEquals(listOf("3>(2)", "3>(2)", "copy<int>(1)>(2)"), relations)
     }
 
-    @Test fun refAlwaysReportsLocatedMigrationWhileRetainingTheDiagnosticNode() {
-        val source = "func main(){ macro(ref state + 1, 2); }"
-        val parsed = parse(source)
-        assertEquals(1, parsed.errors.size)
-        assertTrue(parsed.errors.single().startsWith("1:${source.indexOf("ref")}"))
-        assertTrue(parsed.errors.single().contains("explicit Minecraft address"))
-        val argument = parsed.call("macro").arguments().normalArgs().callArgumentList().callArgument().first()
-        assertNotNull(argument.REF())
-        assertEquals("state+1", argument.expression().text)
+    @Test fun retiredReferenceArgumentIsRejectedByTheGrammar() {
+        val parsed = parse("func main(){ macro(ref state + 1, 2); }")
+        assertTrue(parsed.errors.isNotEmpty())
     }
 
     @Test fun refOutsideCallsAndLegacyArrowFormsAreRejected() {
@@ -160,9 +154,8 @@ class MniArgumentSyntaxTest {
         )) assertTrue(parse("func main(){ $statement }").errors.isNotEmpty(), statement)
     }
 
-    @Test fun malformedCallbacksAndReferencePrefixesAreRejected() {
+    @Test fun malformedCallbacksAreRejected() {
         for (arguments in listOf(
-            "ref ref state",
             "(i: int) => {}",
             "i => {}",
             "(i,) => {}",
@@ -173,6 +166,10 @@ class MniArgumentSyntaxTest {
 
     @Test fun refCanNameAnOrdinaryVariable() {
         assertEquals(emptyList(), parse("func main(){ var ref = 1; macro(ref); }").errors)
+        val infix = parse("func main(){ macro(ref ref state); }")
+        assertEquals(emptyList(), infix.errors)
+        val expression = infix.call("macro").arguments().normalArgs().expressionList().expression().single()
+        assertEquals("ref", expression.commonBinaryOperatorExpression().op.single().text)
     }
 
     @Test fun namedArgumentsUseTheExistingCallArgumentGrammar() {

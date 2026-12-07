@@ -20,6 +20,23 @@ import kotlin.test.Test
 
 class EnumTest {
     @Test
+    fun enumMembersCanBeSeparatedByNewlines() {
+        MCFPPStringTest.readFromString("""
+            enum Choice {
+                First = 3
+                Second
+                Third = [1, 2]
+            }
+            func main() {}
+        """.trimIndent())
+        assertEquals(0, Project.errorCount)
+        val type = assertIs<MCFPPEnumType>(GlobalScope.getEnum(null, "Choice")?.getType())
+        assertEquals(listOf("First", "Second", "Third"), type.enum.members.keys.toList())
+        assertEquals(IntTag(3), type.enum.members.getValue("First").data)
+        assertEquals(StringTag("Second"), type.enum.members.getValue("Second").data)
+    }
+
+    @Test
     fun declareTest(){
         val test =
             """
@@ -58,7 +75,7 @@ class EnumTest {
         assertEquals(expected, StorageAccess.snapshot(selected))
         assertEquals(CompilerValue.Typed(MCFPPBaseType.Int.typeId, CompilerValue.Integral(1)), StorageAccess.snapshot(selected.asIntVar()))
         assertEquals(CompilerValue.Typed(MCFPPBaseType.String.typeId, CompilerValue.Text("second")),
-            StorageAccess.snapshot(assertNotNull(selected.getMemberVar("identifier", Member.AccessModifier.PUBLIC).first)))
+            StorageAccess.snapshot(assertNotNull(selected.getMemberVar("identifier", Member.AccessModifier.PUBLIC).candidate)))
         assertEquals(IntTag(7), StorageAccess.constantEncoding(selected.asNBTVar()))
         val copy = EnumVar(type.enum, "copy")
         StorageAccess.declare(copy, top.mcfpp.analysis.Symbol(top.mcfpp.analysis.SymbolId.fresh(), "copy", type.typeId, mutable = true))

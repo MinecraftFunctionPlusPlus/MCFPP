@@ -21,7 +21,7 @@ class MCFPPTypeDataTemplateType(
     }
 
     override val nbtType get() = typeAs.nbtType
-    override val hasRuntimeRepresentation get() = typeAs.hasRuntimeRepresentation
+    override val hasRuntimeRepresentation get() = RuntimeRepresentation.supports(this)
     override fun defaultValue(): Any? = typeAs.defaultValue()
 
     override fun defaultValueVar(): Var<*> {

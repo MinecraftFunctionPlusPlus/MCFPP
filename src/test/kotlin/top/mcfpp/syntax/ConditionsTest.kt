@@ -179,7 +179,8 @@ class ConditionsTest {
                     val parser = parser("{$body}")
                     val block = parser.curlBlock()
                     assertEquals(0, parser.numberOfSyntaxErrors)
-                    val visitor = MCFPPCompileTimeVisitor(field)
+                    val visitor = MCFPPCompileTimeVisitor(top.mcfpp.type.MCFPPBaseType.Int,
+                        top.mcfpp.compiletime.CompileTimeEvaluation())
                     visitor.visitCurlBlock(block)
                     assertEquals(0, Project.errorCount)
                     var value = StorageAccess.snapshot(assertNotNull(visitor.returnValue))

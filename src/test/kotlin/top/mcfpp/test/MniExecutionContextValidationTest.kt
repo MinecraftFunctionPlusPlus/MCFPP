@@ -403,10 +403,10 @@ class MniExecutionContextValidationTest {
         assertEquals(before, f.charged)
     }
 
-    @Test fun opaqueLegacyContextsKeepBothTheirPositiveAndNegativeChecks() {
+    @Test fun ordinaryReferencesUseRegisteredExecutionFrames() {
         val f = Fixture()
-        val first = f.arena.freshExecutionContext()
-        val second = f.arena.freshExecutionContext()
+        val first = f.arena.rootContext(f.arena.rootScope).id
+        val second = f.arena.rootContext(f.arena.rootScope).id
         val firstMeta = f.arena.metadata(f.arena.rootScope, f.origin, first)
         val secondMeta = f.arena.metadata(f.arena.rootScope, f.origin, second)
         val ref = f.arena.ref(firstMeta, f.int, NodeLocation(f.arena.freshSymbol(), executionContextId = first))
@@ -415,7 +415,11 @@ class MniExecutionContextValidationTest {
         f.reject(moved, "cannot be rebound", f.environment(listOf(ref)), f.site)
         val literal = f.arena.expr(firstMeta, f.int, ExprNode.Literal(ConstantValue.Integral(1)))
         val block = ImmutableBlock(secondMeta, listOf(ImmutableStmt(secondMeta, StmtNode.Eval(literal))))
-        f.reject(block, "another execution context", source = f.site)
+        f.accept(block)
+        val unknown = f.arena.freshExecutionContext()
+        val forged = ImmutableExpr(f.arena.metadata(f.arena.rootScope, f.origin, unknown), f.int,
+            ExprNode.Literal(ConstantValue.Integral(1)))
+        f.reject(forged, "not allocated", source = f.generated)
     }
 
     @Test fun actualHelperRefArgumentsAcceptScoresWithoutInventingNodeLocations() {

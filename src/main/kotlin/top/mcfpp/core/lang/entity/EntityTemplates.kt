@@ -17,7 +17,6 @@ import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.*
@@ -88,14 +87,6 @@ internal object EntityTemplates {
         else template.scope.addFunction(SummonFunction(template), false)
     }
 
-    /** Kept for source compatibility with the old zero/position-argument helper. */
-    fun summonFunction(template: DataTemplate, arguments: List<Var<*>>): Function {
-        if (arguments.size > 1 || arguments.singleOrNull()?.type?.let {
-                it != MCFPPBaseType.Pos3 && it != top.mcfpp.core.lang.context.ContextTypes.Position
-            } == true) return UnknownFunction("summon")
-        return LegacySummonFunction(template, arguments)
-    }
-
     class SummonFunction(template: DataTemplate) : Function("summon", template, null) {
         init {
             isDerivedImplementation = true
@@ -103,42 +94,27 @@ internal object EntityTemplates {
             appendNormalParam(MCFPPNBTType.NBT, "d")
         }
         override fun invoke(normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> =
-            summon(caller as DataTemplateObject, null, normalArgs.getValue("d"))
+            summon(caller as DataTemplateObject, normalArgs.getValue("d"))
     }
 
-    class LegacySummonFunction(template: DataTemplate, arguments: List<Var<*>>) : Function("summon", template, null) {
-        init {
-            isDerivedImplementation = true
-            returnType = MCFPPEntityRefType(template.getType())
-            arguments.singleOrNull()?.let { appendNormalParam(it.type, "position") }
-        }
-        override fun invoke(normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> {
-            val template = caller as DataTemplateObject
-            if (normalArgs["position"] != null) return summon(template, normalArgs["position"], null)
-            val empty = NBTBasedData(CompoundTag())
-            val member = template.getMemberFunction("summon", emptyList(), listOf(empty), Member.AccessModifier.PUBLIC).first
-            return member.invoke(listOf(empty), template)
-        }
-    }
-
-    private fun summon(template: DataTemplateObject, position: Var<*>?, overrideData: Var<*>?): Var<*> {
+    private fun summon(template: DataTemplateObject, overrideData: Var<*>): Var<*> {
         val owner = template.templateType
         if (top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionMacros != true) {
             LogProcessor.error("Entity template summon requires function macros (Minecraft 1.20.2 or newer)")
-            return UnknownVar("summon").apply { isError = true }
+            return UnknownVar("summon")
         }
         val kind = kind(owner)
         if (owner.isAbstract || kind == null || kind in setOf("minecraft:player", "minecraft:fishing_bobber")) {
             LogProcessor.error("Cannot summon abstract or non-summonable entity template '${owner.identifier}'")
-            return UnknownVar("summon").apply { isError = true }
+            return UnknownVar("summon")
         }
         val resultType = MCFPPEntityRefType(owner.getType())
         val payloadPath by lazy { StorageAccess.ensure(NBTBasedData()).path }
-        val source = (template.getMemberVar("initialNBT", Member.AccessModifier.PRIVATE).first as? PropertyVar)?.get()
+        val source = (template.getMemberVar("initialNBT", Member.AccessModifier.PRIVATE).candidate as? PropertyVar)?.get()
         val known = source?.let(StorageAccess::constantEncoding)
         if (known != null && known !is CompoundTag) {
             LogProcessor.error("Entity initialNBT requires compound NBT data")
-            return UnknownVar("summon").apply { isError = true }
+            return UnknownVar("summon")
         }
         var literal = if (source == null) CompoundTag() else known?.copy()
         fun flushLiteral() {
@@ -154,6 +130,8 @@ internal object EntityTemplates {
         try {
             for (field in owner.scope.allVars.filter { it.isEntityMember }) {
                 val declared = requireNotNull(field.declaredParentTemplate)
+                val property = declared.scope.getProperty(field.identifier)
+                if (!top.mcfpp.analysis.MemberDescriptor.of(field, property).backed) continue
                 val expression = declared.preInit[field.identifier]
                 val value = if (expression == null) field.type.defaultValueVar() else frame.withFieldInitializerOwner(declared) {
                     MCFPPExprVisitor().visitExpression(expression, field.type)
@@ -171,11 +149,11 @@ internal object EntityTemplates {
 
         // Caller data is merged last so explicit values override template defaults and
         // entity-field initializers. The source can be a runtime nbt value.
-        overrideData?.let { data ->
+        overrideData.let { data ->
             val knownData = StorageAccess.constantEncoding(data)
             if (knownData != null && knownData !is CompoundTag) {
                 LogProcessor.error("Entity summon requires compound NBT data")
-                return UnknownVar("summon").apply { isError = true }
+                return UnknownVar("summon")
             }
             when (knownData) {
                 is CompoundTag -> if (literal != null) literal?.mergeNbtFields(knownData)
@@ -212,10 +190,7 @@ internal object EntityTemplates {
             extraTags.forEach { Function.addCommand("tag @s add $it") }
             Function.addCommand(Command("data modify").build(uuidPath.toCommandPart()).build("set from entity @s UUID"))
         }
-        val command = if (position == null) Command("execute summon $kind run").build(initialize)
-            else top.mcfpp.backend.EntityContextCommandOperations.command(listOf(position), changesExecutor = true) { encoded ->
-                Command("execute positioned").build(encoded.single()).build("summon $kind run").build(initialize)
-            }
+        val command = Command("execute summon $kind run").build(initialize)
         Function.addCommands(command.buildMacroFunction())
         if (!nativeUuid) {
             val target = UUIDOperations.target(StorageAccess.publishNbt(capture)).entityTargetOrNull()

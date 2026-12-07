@@ -172,6 +172,8 @@ class MniDeclarationDomainFactsTest {
     }
 
     private class Marker : Annotation("Marker", "facts.test") {
+        override fun stateShell() = Marker()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) {
             applications++

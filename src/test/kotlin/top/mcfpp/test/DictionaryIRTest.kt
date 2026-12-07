@@ -266,7 +266,9 @@ class DictionaryIRTest {
             }
             MCFPPStringTest.readFromString("$declarations\n$body", targetPath = output.toString(), version = "26.3")
             check()
-            assertNotNull(GlobalScope.getFunctionCandidates("fixture.dictionary_composite", "sameNode", null).single().typedIR)
+            for (name in listOf("sameNode", "readDeep", "copyNode", "copyDeep", "returnDeep", "independentDeep", "repeatDeep")) {
+                assertNotNull(GlobalScope.getFunctionCandidates("fixture.dictionary_composite", name, null).single().typedIR, name)
+            }
             Project.config.includes = arrayListOf(output.toString())
             MCFPPStringTest.readFromString("import fixture.dictionary_composite:*;\n$body", version = "26.3")
             check()

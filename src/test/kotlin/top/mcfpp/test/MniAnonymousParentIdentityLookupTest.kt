@@ -246,6 +246,8 @@ class MniAnonymousParentIdentityLookupTest {
     }
 
     class LookupProbe : Annotation("LookupProbe", "lookup.generic") {
+        override fun stateShell() = LookupProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(data: DataTemplate) {
             applications++

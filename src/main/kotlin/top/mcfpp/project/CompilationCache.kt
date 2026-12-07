@@ -15,8 +15,7 @@ internal class CompilationCache private constructor(
 ) {
     private val stamp = project.generated.resolve("compilation-cache/$variant.json")
     // CLI behavior overrides are compiler flags; the TOML table and args are hashed with project.file.
-    private val options = JSON.toJSONString(CompilerFlags::class.java.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }
-        .sortedBy { it.name }.associate { it.isAccessible = true; it.name to it.get(flags) })
+    private val options = JSON.toJSONString(flags.cacheOptions())
 
     fun inputFingerprint(): String? {
         val root = project.root.resolve(project.values["root"] as? String ?: "").normalize()

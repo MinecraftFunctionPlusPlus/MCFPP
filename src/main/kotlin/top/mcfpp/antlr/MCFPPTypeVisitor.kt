@@ -1,5 +1,6 @@
 package top.mcfpp.antlr
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.Project
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.io.MCFPPFile
@@ -7,8 +8,6 @@ import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.*
 import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.backend.NbtEncoding
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPTypeAliasType
@@ -68,7 +67,7 @@ class MCFPPTypeVisitor: mcfppParserBaseVisitor<Unit>() {
 
     override fun visitTypealiasDeclaration(ctx: mcfppParser.TypealiasDeclarationContext) {
         //类型别名引用
-        val id = ctx.Identifier().text
+        val id = ctx.Identifier().canonicalName
         if (!Namespace.currNamespaceField.putType(id, MCFPPTypeAliasType(ctx.type()))) {
             LogProcessor.error("Type has been defined: $id in namespace ${Project.currNamespace}")
         }
@@ -153,7 +152,7 @@ class MCFPPTypeVisitor: mcfppParserBaseVisitor<Unit>() {
      */
     override fun visitObjectTemplateDeclaration(ctx: mcfppParser.ObjectTemplateDeclarationContext): Unit = withCompilationContext(ctx){
         //注册模板
-        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().text
+        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName
         val nsp = GlobalScope.localNamespaces[Project.currNamespace]!!
         if (nsp.scope.hasObject(id)) {
             //重复声明
@@ -188,7 +187,7 @@ class MCFPPTypeVisitor: mcfppParserBaseVisitor<Unit>() {
 
     override fun visitEnumDeclaration(ctx: mcfppParser.EnumDeclarationContext): Unit = withCompilationContext(ctx) {
         //注册枚举
-        val id = ctx.Identifier().text
+        val id = ctx.Identifier().canonicalName
         val nsp = GlobalScope.localNamespaces[Project.currNamespace]!!
         if (nsp.scope.hasDeclaredType(id)) {
             //重复声明
@@ -198,11 +197,6 @@ class MCFPPTypeVisitor: mcfppParserBaseVisitor<Unit>() {
         val enum = Enum(id, Project.currNamespace)
         enum.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
         nsp.scope.addEnum(id, enum)
-        //添加成员
-        for (m in ctx.enumBody().enumMember()) withCompilationContext(m) {
-            val name = m.Identifier().text
-            val data = m.nbtValue()?.let { NbtEncoding.parse(it.text) } ?: StringTag(name)
-            enum.addMember(EnumMember(name, enum.getNextMemberValue(), data))
-        }
+        EnumEvaluation.current.register(requireNotNull(MCFPPFile.currFile), enum, ctx.enumBody())
     }
 }

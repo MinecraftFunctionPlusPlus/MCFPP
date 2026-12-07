@@ -12,6 +12,7 @@ import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.UnionDataTemplate
 import java.util.Collections
 
+
 data class LibraryIdentity(val library: PackageKey, val classifier: String)
 
 data class LibraryDeclarationIdentity(
@@ -165,6 +166,7 @@ object LibraryBuiltinTypes {
             "static-member-view" to MCFPPPrivateType.StaticMemberViewType,
             "coordinate.dimension" to MCFPPPrivateType.MCFPPCoordinateDimension,
             "entity" to MCFPPEntityType.NormalSelector, "ScoreRef" to MCFPPScoreRefType,
+            "BlockRef" to top.mcfpp.type.MCFPPBlockRefType,
             "UUID" to MCFPPUUIDType,
             "never" to MCFPPNeverType,
             "DataObject" to DataTemplate.baseDataTemplate.getType(),
@@ -181,17 +183,17 @@ object LibraryBuiltinTypes {
             "context.bound.anchor" to ContextTypes.Anchor,
         ) + EntityTypes.all.associate { "entity.${it.typeName}" to it }
     }
-    private val constructors = setOf("list", "ImmutableList", "map", "dict", "NBTRef", "EntityRef")
+    private val constructors = setOf("list", "ImmutableList", "map", "dict", "NBTRef", "NBTView", "EntityRef")
     fun protocolKey(id: TypeId): String? = values.entries.firstOrNull { it.value.typeId == id }?.key
+        ?: MCFPPVectorType.fromIdentity(id)?.libraryKey
         ?: (id as? TypeId.Builtin)?.key?.takeIf { it in constructors || it.removePrefix("constructor:") in constructors && it.startsWith("constructor:") }
 
     fun restore(key: String): MCFPPType = values[key] ?: when {
         key in constructors -> requireNotNull(MCFPPType.nativeConstructor(key))
         key.startsWith("constructor:") && key.removePrefix("constructor:") in constructors ->
             requireNotNull(MCFPPType.nativeConstructor(key.removePrefix("constructor:")))
-        key.startsWith("vec") && key.drop(3).matches(Regex("[1-9][0-9]*")) ->
-            MCFPPVectorType(requireNotNull(key.drop(3).toIntOrNull()) { "Vector dimension exceeds the compiler range" })
-        else -> error("LIB_TYPE_UNSUPPORTED: Unregistered builtin key $key")
+        else -> MCFPPVectorType.fromSpelling(key)?.takeIf { it.libraryKey == key }
+            ?: error("LIB_TYPE_UNSUPPORTED: Unregistered builtin key $key")
     }
 }
 
@@ -254,7 +256,6 @@ class CompilerTypeTableCapture(private val bindings: CompilerTypeBindings) : Com
             is TypeId.Applied -> applied(id)
             is TypeId.Specialized -> LibraryType.Specialized(identity(id.constructor), id.arguments.map(::constant))
             is TypeId.Union -> LibraryType.Union(id.alternatives.map(::identity))
-            is TypeId.Selector -> error("Legacy entity subtype metadata cannot be exported")
         }
         val reference = TypeRef(types.size + 1L)
         types.add(value); typeReferences[id] = reference; active.remove(id)
@@ -263,11 +264,6 @@ class CompilerTypeTableCapture(private val bindings: CompilerTypeBindings) : Com
 
     private fun applied(id: TypeId.Applied): LibraryType {
         val key = (id.constructor as? TypeId.Builtin)?.key
-        if (key == "vector") {
-            val dimension = (id.arguments.singleOrNull() as? TypeId.Builtin)?.key
-            require(dimension != null && dimension.matches(Regex("[1-9][0-9]*"))) { "Invalid vector identity" }
-            return LibraryType.Builtin("vec$dimension")
-        }
         if (key == TypeId.FUNCTION_CONSTRUCTOR) {
             require(id.arguments.size in 3..4)
             val marker = (id.arguments[0] as? TypeId.Builtin)?.key
@@ -345,6 +341,7 @@ class CompilerTypeTableRestore(private val tables: LibraryTables, private val bi
                     "ImmutableList", "constructor:ImmutableList" -> MCFPPImmutableListType(arguments.single())
                     "dict", "constructor:dict" -> MCFPPDictType(arguments.single())
                     "map", "constructor:map" -> MCFPPMapType(arguments.single())
+                    "NBTView", "constructor:NBTView" -> MCFPPNBTViewType(arguments.single())
                     "NBTRef", "constructor:NBTRef" -> MCFPPNBTRefType(arguments.single())
                     "EntityRef", "constructor:EntityRef" -> MCFPPEntityRefType(arguments.single())
                     else -> bindings.apply(type(value.constructor), arguments)
@@ -398,7 +395,7 @@ class CompilerTypeTableRestore(private val tables: LibraryTables, private val bi
 
     /** Restore identity data without specializing a generic declaration or executing a body. */
     fun identity(reference: TypeRef): TypeId = identities.getOrPut(reference) { when (val value = tables.type(reference)) {
-        is LibraryType.Builtin -> if (value.key in setOf("list", "ImmutableList", "map", "dict", "NBTRef") || value.key.startsWith("constructor:"))
+        is LibraryType.Builtin -> if (value.key in setOf("list", "ImmutableList", "map", "dict", "NBTRef", "NBTView") || value.key.startsWith("constructor:"))
             TypeId.Builtin(value.key) else LibraryBuiltinTypes.restore(value.key).typeId
         is LibraryType.Declaration -> bindings.restoreDeclaration(value.target).typeId
         is LibraryType.UnresolvedNominal -> TypeId.Declaration(value.kind, value.namespace, value.name)

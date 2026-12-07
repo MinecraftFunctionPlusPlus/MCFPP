@@ -48,7 +48,7 @@ class LibModuleCopyTest {
                 "tags/function/load.json" to "{\"values\":[\"fixture.module:marker\"]}\n"
             )
             for ((relative, content) in payloads) {
-                val file = library.resolve("fixture/data/resources").resolve(relative)
+                val file = library.resolve("datapack/fixture/data/resources").resolve(relative)
                 Files.createDirectories(file.parent)
                 Files.writeString(file, content)
             }

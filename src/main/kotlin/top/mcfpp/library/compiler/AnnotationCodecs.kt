@@ -1,6 +1,7 @@
 package top.mcfpp.library.compiler
 
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.compiler.CompilerCollectionShapes
 import top.mcfpp.library.format.LibraryBinaryWriter
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.AnnotationId
@@ -10,6 +11,8 @@ import top.mcfpp.library.syntax.PackageKey
 import top.mcfpp.library.syntax.TypeRef
 import top.mcfpp.mni.annotation.*
 import top.mcfpp.model.annotation.Annotation
+import top.mcfpp.model.annotation.BuiltinAnnotationDefinition
+import top.mcfpp.model.annotation.BuiltinAnnotationDefinitions
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.type.MCFPPType
@@ -24,11 +27,29 @@ interface PortableAnnotationCodec<A : Annotation> {
     val schema: String
     val version: Long
     val constructorParameters: List<String> get() = emptyList()
-    fun capture(value: A, writer: PortableAnnotationWriter): List<StateField>
+    fun capture(value: A, writer: PortableAnnotationWriter): List<StateField> = value.declaredStateFields().map { field ->
+        if (field.compilerFact) StateField(field.name, writer.constant(field.read() as CompilerValue))
+        else writer.field(field.name, field.read())
+    }
     /** Allocate a fresh instance without running annotation actions or source constructor side effects. */
     fun allocateShell(reader: PortableAnnotationReader): A
     /** All annotations and shared cells are allocated and filled before this callback. */
-    fun restore(value: A, reader: PortableAnnotationReader)
+    fun restore(value: A, reader: PortableAnnotationReader) {
+        value.declaredStateFields().forEach { field ->
+            field.restorePortable(if (field.compilerFact) reader.compilerValue(field.name) else reader.value(field.name))
+        }
+    }
+}
+
+/** The standard provider codec consumes the annotation's own state declaration. */
+class AnnotationStateCodec<A : Annotation>(
+    override val annotationClass: Class<A>,
+    override val schema: String,
+    override val version: Long = 1,
+    override val constructorParameters: List<String> = emptyList(),
+    private val shell: (PortableAnnotationReader) -> A,
+) : PortableAnnotationCodec<A> {
+    override fun allocateShell(reader: PortableAnnotationReader): A = shell(reader)
 }
 
 interface AnnotationCaptureBindings {
@@ -180,41 +201,14 @@ class PortableAnnotationCodecs : AutoCloseable {
                 override fun provider(owner: Class<*>): PackageKey? = null
             }
             val registry = PortableAnnotationCodecs()
-            fun <A : Annotation> stateless(type: Class<A>, factory: () -> A) {
-                registry.register(BuiltinAnnotationCodec(type, factory = { factory() }), null, managed)
+            fun <A : Annotation> register(definition: BuiltinAnnotationDefinition<A>) {
+                registry.register(AnnotationStateCodec(definition.type, "mcfpp.annotation.${definition.type.simpleName}",
+                    constructorParameters = definition.constructorParameters) { definition.shell() }, null, managed)
             }
-            stateless(ConcreteOnly::class.java) { ConcreteOnly.restorePortable() }
-            stateless(DataOnly::class.java) { DataOnly() }
-            stateless(Dynamic::class.java) { Dynamic() }
-            stateless(Load::class.java) { Load() }
-            stateless(Tick::class.java) { Tick() }
-            stateless(MCFPPEntity::class.java) { MCFPPEntity.restorePortable() }
-            stateless(NoInstance::class.java) { NoInstance.restorePortable() }
-            registry.register(BuiltinAnnotationCodec(From::class.java, listOf("java.lang.String"),
-                { value, writer -> writer.fields("className" to value.className) }, { From("") },
-                { value, reader -> value.restorePortableState(reader.text("className")) }), null, managed)
-            registry.register(BuiltinAnnotationCodec(To::class.java, listOf("java.lang.String"),
-                { value, writer -> writer.fields("className" to value.className) }, { To("") },
-                { value, reader -> value.restorePortableState(reader.text("className")) }), null, managed)
-            registry.register(BuiltinAnnotationCodec(Name::class.java, listOf("java.lang.String", "java.lang.String"),
-                { value, writer -> writer.fields("name" to value.name, "version" to value.version) }, { Name("") },
-                { value, reader -> value.restorePortableState(reader.text("name"), reader.nullableText("version")) }), null, managed)
+            BuiltinAnnotationDefinitions.entries.forEach { register(it) }
             return registry
         }
     }
-}
-
-private class BuiltinAnnotationCodec<A : Annotation>(
-    override val annotationClass: Class<A>, override val constructorParameters: List<String> = emptyList(),
-    private val captureState: (A, PortableAnnotationWriter) -> List<StateField> = { _, _ -> emptyList() },
-    private val factory: (PortableAnnotationReader) -> A,
-    private val restoreState: (A, PortableAnnotationReader) -> Unit = { _, _ -> }
-) : PortableAnnotationCodec<A> {
-    override val schema: String = "mcfpp.annotation.${annotationClass.simpleName}"
-    override val version: Long = 1
-    override fun capture(value: A, writer: PortableAnnotationWriter) = captureState(value, writer)
-    override fun allocateShell(reader: PortableAnnotationReader) = factory(reader)
-    override fun restore(value: A, reader: PortableAnnotationReader) = restoreState(value, reader)
 }
 
 private const val RESERVED = "@mcfpp."
@@ -269,6 +263,8 @@ internal class AnnotationCaptureArena(private val registry: PortableAnnotationCo
         is PortableValue -> value
         is Annotation -> PortableValue.Annotation(annotation(value))
         is MCFPPType -> PortableValue.Type(bindings.type(value))
+        is top.mcfpp.model.Namespace, is top.mcfpp.model.compound.CompoundData, is top.mcfpp.model.function.Function,
+        is top.mcfpp.core.lang.Var<*>, is top.mcfpp.model.property.Property -> PortableValue.Declaration(bindings.declaration(value))
         is List<*>, is Map<*, *>, is Set<*> -> PortableValue.Cell(cell(requireNotNull(value)))
         else -> PortableValue.Constant(bindings.constant(scalar(value)))
     }
@@ -279,17 +275,20 @@ internal class AnnotationCaptureArena(private val registry: PortableAnnotationCo
         cellIds[value] = reference; cells += null
         val cell = when (value) {
             is List<*> -> {
+                if (value.javaClass !in CompilerCollectionShapes.lists) unsupported("Unsupported annotation list shape ${value.javaClass.name}")
                 val source = value.toList()
                 hints[reference] = AnnotationCellHint(emptyList(), source.map(::valueKind))
                 StateCell.Sequence(immutable(source.map { this.value(it) }))
             }
             is Map<*, *> -> {
+                if (value.javaClass !in CompilerCollectionShapes.maps) unsupported("Unsupported annotation map shape ${value.javaClass.name}")
                 val entries = value.entries.map { entry -> Key(entry.key, primitive(entry.key), entry.value) }.sortedWith { a, b -> compareBytes(a.bytes, b.bytes) }
                 uniqueKeys(entries)
                 hints[reference] = AnnotationCellHint(entries.map { keyKind(it.host) }, entries.map { valueKind(it.value) })
                 StateCell.Map(immutable(entries.map { StateMapEntry(bindings.constant(it.constant), this.value(it.value)) }))
             }
             is Set<*> -> {
+                if (value.javaClass !in CompilerCollectionShapes.sets) unsupported("Unsupported annotation set shape ${value.javaClass.name}")
                 val entries = value.map { Key(it, primitive(it), null) }.sortedWith { a, b -> compareBytes(a.bytes, b.bytes) }
                 uniqueKeys(entries)
                 hints[reference] = AnnotationCellHint(entries.map { keyKind(it.host) }, emptyList())

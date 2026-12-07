@@ -1,12 +1,18 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.context.ContextBorrowing
+import top.mcfpp.core.lang.nbt.NBTBasedData
+import top.mcfpp.core.lang.pool.PoolTypes
 import top.mcfpp.core.lang.ref.ReferenceValues
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.FunctionScope
+import top.mcfpp.model.scope.IScopeWithVar
+import top.mcfpp.lib.NBTPath
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPEntityRefType
@@ -16,7 +22,8 @@ import top.mcfpp.util.TempPool
 
 /** Resolves free names against their lexical declarations, never a creator's live frame. */
 internal class LambdaCaptureScope(private val target: Function, private val lexical: FunctionScope,
-                                  private val controlledContext: Boolean = false) :
+                                  private val controlledContext: Boolean = false,
+                                  private val parentEnvironment: Var<*>? = null) :
     FunctionScope(target.scope.parent) {
     init {
         target.isDerivedImplementation = true
@@ -25,6 +32,8 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
     private val sources = linkedMapOf<SymbolId, Var<*>>()
     private val aliases = linkedMapOf<String, Var<*>>()
     private var incomingEnvironment: Var<*>? = null
+
+    internal fun declarationCaptureInputs(): List<Any?> = listOf(lexical, sources, aliases, incomingEnvironment)
 
     /** This ABI parameter already has capture aliases in the compiled lambda body. */
     internal fun isEnvironmentParameter(name: String): Boolean = incomingEnvironment?.identifier == name
@@ -45,9 +54,12 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
 
     private fun environment(preferredName: String? = null): Var<*> = incomingEnvironment ?: run {
         val name = preferredName ?: TempPool.getVarIdentify()
-        target.appendNormalParam(MCFPPNBTType.NBT, name)
-        val value = target.normalParams.last().buildVar()
-        putVar(name, value)
+        val value = if (parentEnvironment == null) {
+            target.appendNormalParam(MCFPPNBTType.NBT, name)
+            target.normalParams.last().buildVar().also { putVar(name, it) }
+        } else NBTBasedData(name).apply {
+            nbtPath = NBTPath.stack.intIndex(1).memberIndex(parentEnvironment.identifier)
+        }
         val binding = StorageAccess.bindIncomingParameter(value)
         // Later bindIncomingParameters must retain the already established child layouts.
         val declaration = value.symbol!!.copy(readonly = true)
@@ -56,6 +68,10 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         incomingEnvironment = value
         value
     }
+
+    /** The environment is owned by the caller and accessed from a regular argument frame. */
+    fun usesParentEnvironment(): Boolean = parentEnvironment != null
+    fun parentEnvironmentName(): String? = parentEnvironment?.identifier
 
     override fun getVar(key: String): Var<*>? {
         vars[key]?.let { it.stackIndex = 0; return it }
@@ -83,7 +99,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
             }
             scope = scope.parent.firstOrNull()
         }
-        return null
+        return if (bindEnclosing) (scope as? IScopeWithVar)?.getVar(key) else null
     }
 
     private fun isLocalCapture(source: Var<*>, key: String): Boolean {
@@ -106,7 +122,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
     /** The typed explorer can read a closed capture without allocating or changing an environment. */
     internal fun closedScalar(key: String): ValueRef.Constant? {
         val source = aliases[key] ?: lexicalSource(key, bindEnclosing = false) ?: return null
-        if (source.type !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float) ||
+        if (!PrimitiveTypes.supportedType(source.type) || LambdaCaptureRules.contractFor(source.type) != LambdaCopyContract.SCALAR_SNAPSHOT ||
             !isLocalCapture(source, key)) return null
         val symbol = source.symbol ?: return null
         var value = constantCapture(source, symbol) ?: return null
@@ -121,7 +137,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
     /** Plan a read of an owned scalar capture without allocating an environment. */
     internal fun runtimeScalarCapture(name: String): RuntimeScalarCapture? {
         val source = aliases[name]?.symbol?.id?.let(sources::get) ?: lexicalSource(name, bindEnclosing = false) ?: return null
-        if (source.type !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Bool, MCFPPBaseType.Float, MCFPPBaseType.String) ||
+        if (!PrimitiveTypes.supportedType(source.type) || LambdaCaptureRules.contractFor(source.type) != LambdaCopyContract.SCALAR_SNAPSHOT ||
             source.isError || !isLocalCapture(source, name) || ContextBorrowing.provenance(source).isNotEmpty()) return null
         val symbol = source.symbol ?: return null
         val binding = source.storageBinding ?: return null
@@ -143,7 +159,8 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
         source.bindDeclaration()
         val symbol = source.symbol!!
         aliases.values.firstOrNull { it.symbol?.id == symbol.id }?.let { restoreCaptureEvidence(it); return it }
-        if (controlledContext && ContextBorrowing.provenance(source).isNotEmpty()) {
+        // Only compiler capabilities can be reconstructed without a caller-frame copy.
+        if (controlledContext && ContextBorrowing.payload(source) != null) {
             val borrowed = StorageAccess.capturePayload(source.type, source, key)
                 ?: return source.clone().apply { isError = true }
             val declaration = borrowed.symbol?.copy(readonly = true, lambdaCaptureName = key)
@@ -186,7 +203,10 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
 
     /** A closed capture can be reconstructed in the callback's own frame. */
     private fun constantCapture(source: Var<*>, symbol: Symbol): CompilerValue? {
-        if (symbol.forceRuntime || source.isError || source.isStatic || Project.config.debugInfo ||
+        if (source.isError) return null
+        // Pool lookup needs the ID even when ordinary constant folding is disabled.
+        if (!symbol.mutable && PoolTypes.pool(source.type) != null) return PoolTypes.constant(source)
+        if (symbol.forceRuntime || source.isStatic || Project.config.debugInfo ||
             !Project.config.optimization.enabled(PassIds.CONSTANTS) || ContextBorrowing.provenance(source).isNotEmpty()) return null
         ReferenceValues.addressSnapshot(source)?.let { return it }
         val type = source.type
@@ -223,7 +243,10 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
     }
 
     /** Run only back in the creator: capture copies are emitted at expression evaluation. */
-    fun captures(): List<LambdaCaptureResult> = sources.values.map { LambdaCaptureRules.capture(it, it.symbol) }
+    fun captures(): List<LambdaCaptureResult> = sources.values.map {
+        if (controlledContext) LambdaCaptureRules.captureControlled(it, it.symbol)
+        else LambdaCaptureRules.capture(it, it.symbol)
+    }
 
     /** Context-dependent bodies compile at invocation; freeze their free variables at creation. */
     fun discover(syntax: top.mcfpp.antlr.mcfppParser.InlineLambdaContext, parameters: Set<String>) {
@@ -231,7 +254,7 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
             when (node) {
                 is top.mcfpp.antlr.mcfppParser.InlineLambdaContext -> {
                     val nested = locals.toMutableSet()
-                    node.lambdaParameterList()?.lambdaParameter()?.forEach { nested += it.Identifier().text }
+                    node.lambdaParameterList()?.lambdaParameter()?.forEach { nested += it.Identifier().canonicalName }
                     if (node.lambdaParameterList() == null) nested += "it"
                     scan(node.lambdaBody(), nested)
                     return
@@ -243,15 +266,15 @@ internal class LambdaCaptureScope(private val target: Function, private val lexi
                 }
                 is top.mcfpp.antlr.mcfppParser.FieldDeclarationContext -> {
                     node.expression()?.let { scan(it, locals) }
-                    locals += node.Identifier().text
+                    locals += node.Identifier().canonicalName
                     return
                 }
                 is top.mcfpp.antlr.mcfppParser.PrimaryContext -> node.`var`()?.varWithSuffix()?.let {
-                    val name = it.Identifier().text
+                    val name = it.Identifier().canonicalName
                     if (name !in locals) getVar(name)
                 }
                 is top.mcfpp.antlr.mcfppParser.FunctionCallContext -> {
-                    val name = node.namespaceID().text
+                    val name = node.namespaceID().lookupName
                     if (name !in locals && !name.contains(':') && lexical.getVar(name) is FunctionValue) getVar(name)
                 }
             }

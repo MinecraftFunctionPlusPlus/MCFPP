@@ -33,9 +33,9 @@ class ImmutableListTest {
         val known = StorageAccess.listLiteral(type, emptyList(), "constant")
         assertEquals(CompilerValue.Typed(type.typeId, CompilerValue.Sequence(emptyList())), StorageAccess.snapshot(known))
         assertNull(StorageAccess.snapshot(runtime))
-        val member = known.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first
+        val member = known.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate
         assertIs<top.mcfpp.model.function.NativeFunction>(member)
-        assertSame(member, runtime.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        assertSame(member, runtime.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
         assertEquals(type.typeId, runtime.type.typeId)
         assertEquals(type.typeId, known.type.typeId)
         assertEquals(type.typeId, type.buildUnConcrete("runtime").clone().type.typeId)

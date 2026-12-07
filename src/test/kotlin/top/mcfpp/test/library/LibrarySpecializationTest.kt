@@ -260,6 +260,8 @@ class LibrarySpecializationTest {
     }
 
     class Mark : Annotation("Mark", "author") {
+        override fun stateShell() = Mark()
+        override fun stateFields() = state(::shared, ::target, ::type)
         var shared: MutableList<Any?> = arrayListOf()
         var target: Any? = null
         var type: MCFPPType = MCFPPBaseType.Int
@@ -275,12 +277,7 @@ class LibrarySpecializationTest {
             override val annotationClass = Mark::class.java
             override val schema = "fixture.mark"
             override val version = 1L
-            override fun capture(value: Mark, writer: PortableAnnotationWriter) = writer.fields("shared" to value.shared,
-                "target" to writer.declaration(requireNotNull(value.target)), "type" to writer.type(value.type))
             override fun allocateShell(reader: PortableAnnotationReader) = Mark()
-            override fun restore(value: Mark, reader: PortableAnnotationReader) {
-                value.shared = reader.list("shared"); value.target = reader.value("target"); value.type = reader.value("type") as MCFPPType
-            }
         }
         val managed = object : ManagedNativeBindings {
             override fun loader(provider: PackageKey?) = javaClass.classLoader

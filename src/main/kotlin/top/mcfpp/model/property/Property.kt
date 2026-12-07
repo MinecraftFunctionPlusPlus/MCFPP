@@ -1,5 +1,6 @@
 package top.mcfpp.model.property
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.antlr.mcfppParser
@@ -7,6 +8,7 @@ import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.type.MCFPPDataTemplateType
+import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
 
 /**
@@ -86,34 +88,14 @@ data class Property(val identifier: String, val accessor: AbstractAccessor?, val
     }
 
     companion object {
-        /** Annotations are Serializable declaration objects, including their mutable parent graph. */
+        /** Copy the provider's declared state, preserving identities and aliases within the copy. */
         internal fun copyAnnotations(annotations: List<top.mcfpp.model.annotation.Annotation>): ArrayList<top.mcfpp.model.annotation.Annotation> {
             if (annotations.isEmpty()) return arrayListOf()
             return try {
-                copySerializableAnnotations(annotations)
-            } catch (failure: java.io.IOException) {
+                top.mcfpp.model.annotation.AnnotationCopies().copy(annotations)
+            } catch (failure: top.mcfpp.model.annotation.AnnotationCopyException) {
                 LogProcessor.error("Cannot copy field annotation metadata: ${failure.message}")
                 arrayListOf()
-            } catch (failure: ClassNotFoundException) {
-                LogProcessor.error("Cannot load copied field annotation metadata: ${failure.message}")
-                arrayListOf()
-            }
-        }
-
-        private fun copySerializableAnnotations(annotations: List<top.mcfpp.model.annotation.Annotation>): ArrayList<top.mcfpp.model.annotation.Annotation> {
-            val bytes = java.io.ByteArrayOutputStream().use { output ->
-                java.io.ObjectOutputStream(output).use { it.writeObject(ArrayList(annotations)) }
-                output.toByteArray()
-            }
-            return object : java.io.ObjectInputStream(java.io.ByteArrayInputStream(bytes)) {
-                override fun resolveClass(desc: java.io.ObjectStreamClass): Class<*> = try {
-                    Class.forName(desc.name, false, top.mcfpp.Project.classLoader)
-                } catch (_: ClassNotFoundException) {
-                    super.resolveClass(desc)
-                }
-            }.use {
-                @Suppress("UNCHECKED_CAST")
-                (it.readObject() as ArrayList<top.mcfpp.model.annotation.Annotation>)
             }
         }
 
@@ -156,7 +138,14 @@ data class Property(val identifier: String, val accessor: AbstractAccessor?, val
             }
             val setter = ctx.setter()?.let { declaration ->
                 when {
-                    declaration.javaRefer() != null && !languageReference(declaration.javaRefer().text, field, template) && nativeReference(declaration.javaRefer().text, field.identifier, false) -> NativeMutator(declaration.javaRefer().text, template, field)
+                    declaration.javaRefer() != null && !languageReference(declaration.javaRefer().text, field, template) && nativeReference(declaration.javaRefer().text, field.identifier, false) ->
+                        NativeMutator(declaration.javaRefer().text, template, field,
+                            declaration.type()?.let { MCFPPType.parseFromContextNotNull(it, template.scope) } ?: field.type,
+                            declaration.Identifier()?.canonicalName ?: "value")
+                    declaration.type() != null -> {
+                        LogProcessor.error("A typed setter requires a native implementation")
+                        null
+                    }
                     declaration.javaRefer() != null || declaration.expression() != null -> FunctionMutator(field.clone(), template,
                         expressionBody(declaration, "field = ${source(declaration.expression() ?: declaration.javaRefer())};")).apply {
                         template.scope.addFunction(function, false)

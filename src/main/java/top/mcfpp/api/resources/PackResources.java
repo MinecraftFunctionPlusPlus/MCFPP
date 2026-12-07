@@ -22,10 +22,10 @@ public final class PackResources {
      * @param suffix file suffix removed from the identifier, such as {@code .png}, or an empty string
      */
     public record Reference(Key key, int start, int end, boolean optional, String suffix) {}
-    private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
+    private static final Pattern ITEM_MODEL = Pattern.compile("(?:minecraft:)?item_model\\s*[=:]\\s*[\"'](" + MinecraftNames.QUALIFIED_RESOURCE + ")[\"']");
     /** Tests a namespaced identifier for valid characters and nonempty path segments. Each segment must identify a regular path component. */
     public static boolean validId(String id) {
-        return ID.matcher(id).matches() && Arrays.stream(id.substring(id.indexOf(':') + 1).split("/", -1))
+        return MinecraftNames.isQualifiedResource(id) && Arrays.stream(id.substring(id.indexOf(':') + 1).split("/", -1))
                 .noneMatch(p -> p.isEmpty() || p.equals(".") || p.equals(".."));
     }
     /**
@@ -119,23 +119,42 @@ public final class PackResources {
      * @return references with offsets into text. Incomplete JSON produces an empty list.
      */
     public static List<Reference> references(String text, Key owner, boolean mcfpp) {
+        if (owner == null || owner.kind().equals("function")) return commandReferences(text, mcfpp, false);
         var result = new ArrayList<Reference>();
-        if (owner == null || owner.kind().equals("function")) {
-            int offset = 0;
-            for (String line : text.split("\n", -1)) {
-                int first = 0; while (first < line.length() && Character.isWhitespace(line.charAt(first))) first++;
-                if (!mcfpp || first < line.length() && line.charAt(first) == '/') {
-                    int start = first + (mcfpp ? 1 : 0);
-                    if (start < line.length() && line.charAt(start) == '$') start++;
-                    command(line.substring(start), offset + start, result);
-                }
-                offset += line.length() + 1;
-            }
-            return result;
-        }
         if (!text.stripLeading().startsWith("{") && !text.stripLeading().startsWith("[")) return result;
         try { jsonRefs(new Parser(text).parse(), owner.kind(), result); }
         catch (IllegalArgumentException ignored) { /* An editor may be holding an incomplete JSON document. */ }
+        return result;
+    }
+
+    /** Function and function-tag invocations in mcfunction text, including conditional and scheduled calls. */
+    public static List<Reference> functionCalls(String text) {
+        return commandReferences(text, false, true);
+    }
+
+    @FunctionalInterface
+    private interface CommandOperand {
+        void accept(String kind, Token token, boolean invocation);
+    }
+
+    private static List<Reference> commandReferences(String text, boolean mcfpp, boolean callsOnly) {
+        var result = new ArrayList<Reference>();
+        CommandOperand collect = (kind, token, invocation) -> {
+            if (!callsOnly || invocation) add(result, kind, token, false, "");
+        };
+        int offset = 0;
+        for (String line : text.split("\n", -1)) {
+            int base = offset;
+            offset += line.length() + 1;
+            int start = 0;
+            while (start < line.length() && Character.isWhitespace(line.charAt(start))) start++;
+            if (mcfpp) {
+                if (start == line.length() || line.charAt(start) != '/') continue;
+                start++;
+            }
+            if (start < line.length() && line.charAt(start) == '$') start++;
+            if (start < line.length() && line.charAt(start) != '#') command(line.substring(start), base + start, collect);
+        }
         return result;
     }
     private static void add(List<Reference> refs, String kind, Token token, boolean optional, String suffix) {
@@ -149,7 +168,7 @@ public final class PackResources {
         Key key = key(kind, value);
         if (key != null) refs.add(new Reference(key, token.start, token.end, optional, suffix));
     }
-    private static void command(String line, int base, List<Reference> refs) {
+    private static void command(String line, int base, CommandOperand refs) {
         var words = new ArrayList<Token>();
         int start = -1, brackets = 0; char quote = 0; boolean escaped = false;
         for (int i = 0; i <= line.length(); i++) {
@@ -167,19 +186,27 @@ public final class PackResources {
             }
         }
         command(words, 0, refs);
-        if (!words.isEmpty() && Set.of("give", "item", "execute", "minecraft:give", "minecraft:item", "minecraft:execute").contains(words.getFirst().value)) {
-            var component = Pattern.compile("(?:minecraft:)?item_model\\s*[=:]\\s*[\"']([a-z0-9_.-]+:[a-z0-9_./-]+)[\"']").matcher(line);
-            while (component.find()) add(refs, "item_model", new Token(component.group(1), base + component.start(1), base + component.end(1)), false, "");
+        if (line.contains("item_model") && !words.isEmpty() && Set.of("give", "item", "execute", "minecraft:give", "minecraft:item", "minecraft:execute").contains(words.getFirst().value)) {
+            var component = ITEM_MODEL.matcher(line);
+            while (component.find()) refs.accept("item_model", new Token(component.group(1), base + component.start(1), base + component.end(1)), false);
         }
     }
-    private static void command(List<Token> w, int at, List<Reference> refs) {
+    private static void command(List<Token> w, int at, CommandOperand refs) {
         if (at >= w.size()) return;
         String head = w.get(at).value;
         if (head.startsWith("minecraft:")) head = head.substring(10);
-        int index = -1; String kind = null;
+        int index = -1; String kind = null; boolean invocation = false;
         switch (head) {
-            case "function" -> { index = at + 1; kind = "function"; }
-            case "schedule" -> { index = at + 2; kind = "function"; }
+            case "function" -> { index = at + 1; kind = "function"; invocation = true; }
+            case "return" -> {
+                if (at + 1 < w.size() && w.get(at + 1).value.equals("run")) command(w, at + 2, refs);
+            }
+            case "schedule" -> {
+                if (at + 1 >= w.size()) return;
+                String action = w.get(at + 1).value;
+                if (!action.equals("function") && !action.equals("clear")) return;
+                index = at + 2; kind = "function"; invocation = action.equals("function");
+            }
             case "playsound" -> { index = at + 1; kind = "sound_event"; }
             case "stopsound" -> { index = at + 3; kind = "sound_event"; }
             case "execute" -> {
@@ -187,7 +214,7 @@ public final class PackResources {
                     if (w.get(i).value.equals("run")) { command(w, i + 1, refs); break; }
                     if ((w.get(i).value.equals("if") || w.get(i).value.equals("unless")) && i + 2 < w.size()
                             && Set.of("predicate", "function").contains(w.get(i + 1).value))
-                        add(refs, w.get(i + 1).value, w.get(i + 2), false, "");
+                        refs.accept(w.get(i + 1).value, w.get(i + 2), w.get(i + 1).value.equals("function"));
                 }
             }
             case "advancement" -> {
@@ -202,7 +229,7 @@ public final class PackResources {
                 }
             }
         }
-        if (index >= 0 && index < w.size()) add(refs, kind, w.get(index), false, "");
+        if (index >= 0 && index < w.size()) refs.accept(kind, w.get(index), invocation);
     }
 
     private static void jsonRefs(Node node, String owner, List<Reference> refs) {

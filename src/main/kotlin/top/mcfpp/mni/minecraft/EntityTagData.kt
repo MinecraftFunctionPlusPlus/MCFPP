@@ -5,6 +5,7 @@ import top.mcfpp.backend.NativeMinecraftCommandOperations
 import top.mcfpp.mni.NativeCallContext
 
 /** Implements entity tag management. */
+@top.mcfpp.mni.annotation.NoExternalWrites
 object EntityTagData {
     /** Adds a tag to the receiver entities. Publishes the command result and success status through context. */
     @MNIFunction(normalParams = ["string"], caller = "entity", returnType = "mcfpp.minecraft.std:CommandResult")

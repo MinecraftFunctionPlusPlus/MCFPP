@@ -95,6 +95,7 @@ internal fun ImportedUnit.resolveType(reference: TypeRef, frame: Function?, fact
         "ImmutableList" -> MCFPPImmutableListType(resolveType(type.arguments.single(), frame, facts))
         "dict" -> MCFPPDictType(resolveType(type.arguments.single(), frame, facts))
         "map" -> MCFPPMapType(resolveType(type.arguments.single(), frame, facts))
+        "NBTView" -> MCFPPNBTViewType(resolveType(type.arguments.single(), frame, facts))
         "NBTRef" -> MCFPPNBTRefType(resolveType(type.arguments.single(), frame, facts))
         "EntityRef" -> MCFPPEntityRefType(resolveType(type.arguments.single(), frame, facts))
         else -> (resolveType(type.constructor, frame, facts) as MCFPPNotCompiledGenericType).compile(*type.arguments.map { resolveType(it, frame, facts) }.toTypedArray())
@@ -120,6 +121,7 @@ internal fun ImportedUnit.resolveType(reference: TypeRef, frame: Function?, fact
 } }
 
 internal fun ImportedUnit.resolveTypeNode(node: TypeSyntax, frame: Function?, facts: Map<DeclarationId, ClosedReadonlyBinding>): MCFPPType = when (node) {
+    is TypeSyntax.Literal -> MCFPPLiteralType(resolveType(node.primitive, frame, facts), types.constant(node.constant))
     is TypeSyntax.Name -> {
         val id = (node.use as? NameUse.Local)?.target
         if (id != null) {
@@ -169,11 +171,7 @@ internal fun ImportedUnit.resolveTypeNode(node: TypeSyntax, frame: Function?, fa
         else if (top.mcfpp.Project.shouldDeferTypeCompositions) TypeCompositions.deferIntersection(components)
         else TypeCompositions.intersection(components)
     }
-    is TypeSyntax.Vector -> MCFPPVectorType(node.dimensions.toInt())
-    is TypeSyntax.Entity -> MCFPPEntityType(node.limit?.let { reference ->
-        val value = types.constant(reference).let { if (it is CompilerValue.Typed) it.payload else it }
-        (value as CompilerValue.Integral).value.toInt()
-    }, node.names)
+    is TypeSyntax.Vector -> MCFPPVectorType(node.dimensions.toInt(), node.floating)
     is TypeSyntax.Function -> MCFPPFunctionType(node.parameters.map { resolveTypeNode(it, frame, facts) }, resolveTypeNode(node.result, frame, facts), when (node.execution) {
         FunctionExecution.NORMAL -> MCFPPFunctionType.ExecutionCategory.NORMAL
         FunctionExecution.PAUSED -> MCFPPFunctionType.ExecutionCategory.PAUSED
@@ -263,7 +261,7 @@ internal fun ImportedUnit.restoreFunctionConstant(value: ConstantValue.FunctionV
     val captured = value.captures.associate { capture -> capture.declaration to restore(capture.value) }
     if (captured.isEmpty() && codeId !in codeUnit.lambdaNodes) {
         val target = codeUnit.heads.getValue(codeId).function
-        return CompilerValue.Record(mapOf("target" to CompilerValue.Text(target.namespaceID.toString()), "environment" to CompilerValue.Record(emptyMap())))
+        return top.mcfpp.core.lang.FunctionValue.payload(target.namespaceID.toString())
     }
     require(codeUnit === this) { "A foreign implementation must be restored by its owning library" }
     val function = Function("__library_${privatePrefix}_${codeId.value}_constant_${constantFunctions.size}",
@@ -318,7 +316,7 @@ internal fun ImportedUnit.restoreFunctionConstant(value: ConstantValue.FunctionV
     val library = session.repository.register(provider, provider)
     function.bodyHandle = session.repository.handle(library, bodyId)
     constantFunctions.add(function)
-    return CompilerValue.Record(mapOf("target" to CompilerValue.Text(function.namespaceID.toString()), "environment" to CompilerValue.Record(emptyMap()))).also {
+    return top.mcfpp.core.lang.FunctionValue.payload(function.namespaceID.toString()).also {
         if (frame == null && readonly.isEmpty()) functionConstantCache[value] = it
     }
 }

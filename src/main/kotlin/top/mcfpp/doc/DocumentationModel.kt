@@ -3,6 +3,10 @@ package top.mcfpp.doc
 import java.util.Collections
 
 data class DocumentationParameter(val name: String, val type: String, val defaultValue: String? = null)
+private val signatureWhitespace = Regex("\\s+")
+internal fun String.compactDocSignature() = replace(signatureWhitespace, "")
+internal fun List<DocumentationParameter>.signatureTypes() = joinToString(",") { it.type.compactDocSignature() }
+
 data class DocumentationTag(val name: String, val subject: String?, val content: String)
 data class DocumentationSource(val file: String, val line: Int, val column: Int)
 data class DocumentationReference(val text: String, val target: String?, val included: Boolean)

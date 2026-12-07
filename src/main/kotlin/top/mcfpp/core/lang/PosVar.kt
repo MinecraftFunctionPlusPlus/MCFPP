@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.ValueFacts
@@ -40,8 +43,8 @@ class Pos3Var : Var<Pos3Var> {
         val snapshot = StorageAccess.snapshot(v) ?: error("Coordinate dimension has no complete value")
         root.data.write(root.place.index(index), ValueFacts(TypeKnowledge.Exact(v.type.typeId), ValueKnowledge.Constant(snapshot)))
     }
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> = when (key) {
-        "x" -> x to true; "y" -> y to true; "z" -> z to true; else -> null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> = when (key) {
+        "x" -> x withAccess true; "y" -> y withAccess true; "z" -> z withAccess true; else -> null withAccess true
     }
     override fun replaceMemberVar(v: Var<*>) { when (v.identifier) {
         "x" -> x = v as PosDimension; "y" -> y = v as PosDimension; "z" -> z = v as PosDimension
@@ -76,8 +79,8 @@ class Pos2Var : Var<Pos2Var> {
         val snapshot = StorageAccess.snapshot(v) ?: error("Coordinate dimension has no complete value")
         root.data.write(root.place.index(index), ValueFacts(TypeKnowledge.Exact(v.type.typeId), ValueKnowledge.Constant(snapshot)))
     }
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> = when (key) {
-        "x" -> x to true; "z" -> z to true; else -> null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> = when (key) {
+        "x" -> x withAccess true; "z" -> z withAccess true; else -> null withAccess true
     }
     override fun replaceMemberVar(v: Var<*>) { when (v.identifier) { "x" -> x = v as PosDimension; "z" -> z = v as PosDimension } }
     override fun doAssignedBy(b: Var<*>): Pos2Var { StorageAccess.write(this, b); return this }

@@ -2,6 +2,7 @@ package example.mniscore
 
 import top.mcfpp.mni.api.kotlin
 import top.mcfpp.Project
+import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.core.lang.Var
 import top.mcfpp.mni.api.BoolT
 import top.mcfpp.mni.api.ConstantValue
@@ -59,7 +60,7 @@ class KotlinScoreMappingProcessor : TemplateProcessor {
             val annotation = annotations.single()
             val objective = (annotation.arguments()["0"] as? ConstantValue.Text)?.value
                 ?: fail(context, annotation.source(), "Field '${field.field().name()}' requires a string objective")
-            if (!objective.matches(Regex("[A-Za-z0-9_.+-]{1,16}")))
+            if (objective.length > 16 || !MinecraftNames.isSimpleName(objective))
                 fail(context, annotation.source(), "Invalid score objective '$objective'")
             if (!field.field().writable())
                 fail(context, field.source(), "Field '${field.field().name()}' is read-only; score load requires a writable field")

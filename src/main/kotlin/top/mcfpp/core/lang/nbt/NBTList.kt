@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.nbt.NBTBasedData.Companion.NBTTypeWithTag
@@ -9,7 +12,6 @@ import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.Property
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
@@ -31,25 +33,15 @@ open class NBTList : NBTBasedData {
         StorageAccess.write(this, a)
         return this
     }
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> =
-        null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> =
+        null withAccess true
     override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
-                                  accessModifier: Member.AccessModifier): Pair<Function, Boolean> {
-        val members = type.instanceData
-        val candidates = arrayListOf<Function>()
-        members.scope.forEachFunction { function ->
-            candidates.add(if (function is NativeFunction) function.replaceGenericParams(mapOf("E" to genericType)) else function)
-        }
-        var result = top.mcfpp.model.function.ParameterMatcher.select(candidates, key, readOnlyArgs, normalArgs, type)
-        for (parent in members.parent) if (result == null) {
-            val inherited = parent.getFunction(key, readOnlyArgs, normalArgs, isStatic, type)
-            if (inherited !is UnknownFunction) result = inherited
-        }
-        val selected = result ?: UnknownFunction(key)
-        return selected to (accessModifier.ordinal >= selected.accessModifier.ordinal)
+                                  accessModifier: Member.AccessModifier): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.collectionMember(type.instanceData, type, genericType,
+            key, readOnlyArgs, normalArgs, accessModifier)
     }
     override fun getByIndex(index: Var<*>): PropertyVar {
-        val actual = if (index is MCAny && index !is MCObject) StorageAccess.actualView(index) else index
+        val actual = StorageAccess.primitiveView(if (index is MCAny && index !is MCObject) StorageAccess.actualView(index) else index)
         if (actual is MCInt && actual.type.typeId == MCFPPBaseType.Int.typeId) {
             val value = StorageAccess.element(this, actual, genericType)
             val property = if (type is MCFPPImmutableListType) Property.buildSimpleGetter(value.identifier)

@@ -5,12 +5,11 @@ import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.lib.*
+import top.mcfpp.library.syntax.isLanguageIdentifier
 import top.mcfpp.mni.api.*
 import top.mcfpp.mni.api.SymbolId
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.*
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.IdentityHashMap
 
 /** A detached address operand. A captured operand retains its original data and Location. */
@@ -133,7 +132,7 @@ internal class CompilerSourceBindings private constructor(
     val roots: Map<SymbolId, Ref<*>>
     val loweringTarget: LoweringTarget
     private val storageProof: StorageProof
-    private val storedData: Map<Identity, CompilerStoredData>
+    private val storedData: Map<PreparationIdentity, CompilerStoredData>
     private val targetProof: List<Any?>
 
     init {
@@ -197,7 +196,7 @@ internal class CompilerSourceBindings private constructor(
         loweringTarget = LoweringTarget(
             targetKey,
             session.rootExecutionContext().id,
-            PlanDomainStamp(setOf(universe), fingerprint(storageProof.facts), fingerprint(targetProof))
+            PlanDomainStamp(setOf(universe), compilerFactFingerprint(storageProof.facts), compilerFactFingerprint(targetProof))
         )
         session.registerSourceProof(::requireCurrent)
     }
@@ -285,7 +284,7 @@ internal class CompilerSourceBindings private constructor(
         signature.zip(parameterRefs).forEach { (parameter, symbol) ->
             val compilerType = compilerType(parameter.type())
             require(compilerType.hasRuntimeRepresentation) { "Helper parameter '${parameter.name()}' has no runtime representation" }
-            parameterSlots[symbol] = stackParameter(stackName(parameter.name()), compilerType)
+            parameterSlots[symbol] = stackParameter(parameter.name(), compilerType)
             parameterOrder += symbol
             if (parameter.mode() == ParamMode.REF) refParameters += symbol
         }
@@ -325,25 +324,22 @@ internal class CompilerSourceBindings private constructor(
         }
     }
 
-    private fun stackName(name: String): String {
-        require(name.matches(Regex("[A-Za-z_][A-Za-z0-9_]*")) && name != "return") {
+    private fun stackParameter(name: String, type: MCFPPType): CompilerStorageLocation {
+        require(isLanguageIdentifier(name) && name != "return") {
             "Helper parameter '$name' cannot be represented in a stack frame"
         }
-        return name
-    }
-
-    private fun stackParameter(name: String, type: MCFPPType): CompilerStorageLocation {
+        val key = StorageAccess.quotedKey(name)
         fun operand(value: CompilerValue) = CompilerAddressOperand(value, null, null, null)
         val path = CompilerNbtPath(
             CompilerNbtSource.Storage("mcfpp:system"),
             listOf(
                 CompilerNbtStep.Member(operand(CompilerValue.Text("stack_frame"))),
                 CompilerNbtStep.Index(operand(CompilerValue.Integral(0L))),
-                CompilerNbtStep.Member(operand(CompilerValue.Text(name)))
+                CompilerNbtStep.Member(operand(CompilerValue.Text(key)))
             )
         )
         return CompilerStorageLocation(
-            null, null, StorageLayout.Nbt("mcfpp:system", "stack_frame[0].$name"),
+            null, null, StorageLayout.Nbt("mcfpp:system", "stack_frame[0].$key"),
             path, null, 0, null, trustConstants = false, contextBound = false, global = true
         )
     }
@@ -353,7 +349,7 @@ internal class CompilerSourceBindings private constructor(
     fun storage(symbol: SymbolId): CompilerStorageLocation = helperFunctions.values.firstNotNullOfOrNull { it.parameters[symbol] }
         ?: locations[reboundRoots[symbol] ?: symbol]
         ?: throw IllegalArgumentException("Session symbol has no enrolled compiler position")
-    fun stored(data: StoredData): CompilerStoredData = storedData[Identity(data)]
+    fun stored(data: StoredData): CompilerStoredData = storedData[PreparationIdentity(data)]
         ?: throw IllegalArgumentException("Captured data is outside this compiler bridge")
     fun function(key: FunctionKey): Function = helperFunctions[key]?.function ?: functions[reboundFunctions[key] ?: key]
         ?: throw IllegalArgumentException("Function identity is outside this compiler bridge. Helper '$key' is not bound")
@@ -397,44 +393,27 @@ internal class CompilerSourceBindings private constructor(
 
 }
 
-/** An identity token is safe even when the wrapped compiler class has effectful equals/toString. */
-private class Identity(private val value: Any) {
-    override fun equals(other: Any?): Boolean = other is Identity && value === other.value
-    override fun hashCode(): Int = System.identityHashCode(value)
-    fun text(): String = "${value.javaClass.name}:${System.identityHashCode(value)}"
-}
-private fun identity(value: Any?): Any? = value?.let(::Identity)
-
-private fun raw(value: Any, name: String): Any? {
-    var owner: Class<*>? = value.javaClass
-    while (owner != null) {
-        try {
-            return owner.getDeclaredField(name).apply { isAccessible = true }.get(value)
-        } catch (_: NoSuchFieldException) {
-            owner = owner.superclass
-        }
-    }
-    return null
-}
-
 /** Raw score carriers already name a physical register; their unused NBT path is not an address. */
-private fun usesRawScores(variable: Var<*>): Boolean = (variable is MCNumber<*> || variable is ScoreBool) && raw(variable, "isDataOnly") == false
+private fun usesRawScores(variable: Var<*>): Boolean = when (variable) {
+    is MCNumber<*> -> !variable.isDataOnly
+    is ScoreBool -> !variable.isDataOnly
+    else -> false
+}
 
 private fun rawScore(variable: Var<*>): CompilerScoreAddress? {
     if (!usesRawScores(variable)) return null
-    val type = when {
-        variable is MCInt && raw(variable, "type") === MCFPPBaseType.Int -> MCFPPBaseType.Int.typeId
-        variable is ScoreBool && raw(variable, "type") === MCFPPBaseType.Bool -> MCFPPBaseType.Bool.typeId
+    val (player, objective, type) = when {
+        variable is MCInt && variable.type === MCFPPBaseType.Int -> Triple(variable.name, variable.sbObject.name, MCFPPBaseType.Int.typeId)
+        variable is ScoreBool && variable.type === MCFPPBaseType.Bool -> Triple(variable.name, variable.boolObject.name, MCFPPBaseType.Bool.typeId)
         else -> return null
     }
-    val player = raw(variable, "name") as? String ?: return null
-    val objective = (raw(variable, if (variable is ScoreBool) "boolObject" else "sbObject") as? SbObject)?.name ?: return null
     return CompilerScoreAddress(player, objective, type, player.startsWith("@"))
 }
 
 /** Every mutable carrier reachable from an address is enrolled, including captured selector data. */
 private class StorageProof(private val roots: List<Var<*>>) {
     private val enrolledData = arrayListOf<StoredData>()
+    private val enrolled = java.util.Collections.newSetFromMap(IdentityHashMap<StoredData, Boolean>())
     val facts: List<Any?> = snapshot()
     fun requireCurrent() {
         require(snapshot() == facts) { "Compiler storage address, layout or write version changed; capture a fresh source binding domain" }
@@ -452,11 +431,11 @@ private class StorageProof(private val roots: List<Var<*>>) {
                 is StorageSource -> listOf("storage", source.storage)
                 is EntitySource -> {
                     visit(source.entity)
-                    listOf("entity", identity(source.entity))
+                    listOf("entity", compilerFactIdentity(source.entity))
                 }
                 is BlockSource -> {
                     visit(source.pos)
-                    listOf("block", identity(source.pos))
+                    listOf("block", compilerFactIdentity(source.pos))
                 }
                 else -> throw IllegalArgumentException("Unsupported compiler NBT address source")
             }
@@ -464,34 +443,34 @@ private class StorageProof(private val roots: List<Var<*>>) {
                 when (step) {
                     is MemberPath -> {
                         visit(step.value)
-                        listOf("member", identity(step.value))
+                        listOf("member", compilerFactIdentity(step.value))
                     }
                     is IntPath -> {
                         visit(step.value)
-                        listOf("index", identity(step.value))
+                        listOf("index", compilerFactIdentity(step.value))
                     }
                     is NBTPredicatePath -> {
                         visit(step.value)
-                        listOf("predicate", identity(step.value))
+                        listOf("predicate", compilerFactIdentity(step.value))
                     }
                     is IteratorPath -> listOf("iterator")
                     else -> throw IllegalArgumentException("Unsupported compiler NBT address step")
                 }
             }
-            return listOf(identity(path), identity(path.source), source, parts)
+            return listOf(compilerFactIdentity(path), compilerFactIdentity(path.source), source, parts)
         }
         stored = { value ->
             if (data.put(value, true) == null) {
-                if (enrolledData.none { it === value }) enrolledData.add(value)
+                if (enrolled.add(value)) enrolledData.add(value)
                 val state = listOf(
-                    identity(value), frozen(value.root), path(value.path), frozen(value.layout),
+                    compilerFactIdentity(value), freezeCompilerFact(value.root), path(value.path), freezeCompilerFact(value.layout),
                     value.versions.version(value.root),
-                    (raw(value, "childLayouts") as Map<*, *>).entries.map { listOf(frozen(it.key), frozen(it.value)) },
-                    value.types.entries.map { listOf(frozen(it.key), identity(it.value)) },
-                    value.declarations.entries.map { listOf(frozen(it.key), frozen(it.value)) },
-                    value.facts.entries().entries.map { listOf(frozen(it.key), frozen(it.value)) },
-                    value.facts.knownLengths().entries.map { listOf(frozen(it.key), it.value) }, value.facts.reachable,
-                    value.retainedSources().map(::identity)
+                    value.childLayoutSnapshot().entries.map { listOf(freezeCompilerFact(it.key), freezeCompilerFact(it.value)) },
+                    value.types.entries.map { listOf(freezeCompilerFact(it.key), compilerFactIdentity(it.value)) },
+                    value.declarations.entries.map { listOf(freezeCompilerFact(it.key), freezeCompilerFact(it.value)) },
+                    value.facts.entries().entries.map { listOf(freezeCompilerFact(it.key), freezeCompilerFact(it.value)) },
+                    value.facts.knownLengths().entries.map { listOf(freezeCompilerFact(it.key), it.value) }, value.facts.reachable,
+                    value.retainedSources().map(::compilerFactIdentity)
                 )
                 states.add(state)
                 value.retainedSources().forEach(stored)
@@ -499,39 +478,40 @@ private class StorageProof(private val roots: List<Var<*>>) {
         }
         visit = { value ->
             if (variables.put(value, true) == null) {
+                require(value.javaClass in top.mcfpp.compiler.CompilerModelShapes.values || MCFPPEntityType.isOwnedScores(value)) {
+                    "Unsupported compiler storage adapter ${value.javaClass.name}"
+                }
                 val binding = value.storageBinding
                 val number = value as? MCNumber<*>
                 val bool = value as? ScoreBool
                 states.add(
                     listOf(
-                        identity(value), value.javaClass.name, value.identifier, identity(raw(value, "type")),
-                        value.stackIndex, identity(raw(value, "parent")), frozen(value.symbol),
-                        value.storageReadVersion?.let { listOf(identity(it.first), it.second) },
-                        identity(binding), binding?.let { listOf(identity(it.data), frozen(it.place), frozen(it.location), frozen(it.view), it.trustConstants) },
-                        if (binding == null && usesRawScores(value)) null else path(raw(value, "nbtPath") as? NBTPath),
-                        DeclarationLexicalSnapshot.rawValue(value)?.constant?.let(::frozen),
-                        number?.let { listOf(it.name, identity(it.sbObject), it.sbObject.name, it.sbObject.criterion, identity(it.holder), it.isDataOnly) },
-                        bool?.let { listOf(it.name, identity(it.boolObject), it.boolObject.name, it.boolObject.criterion, it.isDataOnly) },
-                        top.mcfpp.core.lang.context.ContextBorrowing.payload(value)?.identity?.let(::frozen)
+                        compilerFactIdentity(value), value.javaClass.name, value.identifier, compilerFactIdentity(value.type),
+                        value.stackIndex, compilerFactIdentity(value.parent), freezeCompilerFact(value.symbol),
+                        value.storageReadVersion?.let { listOf(compilerFactIdentity(it.first), it.second) },
+                        compilerFactIdentity(binding), binding?.let { listOf(compilerFactIdentity(it.data), freezeCompilerFact(it.place), freezeCompilerFact(it.location), freezeCompilerFact(it.view), it.trustConstants) },
+                        if (binding == null && usesRawScores(value)) null else path(value.existingNbtPath()),
+                        DeclarationLexicalSnapshot.rawValue(value)?.constant?.let(::freezeCompilerFact),
+                        number?.let { listOf(it.name, compilerFactIdentity(it.sbObject), it.sbObject.name, it.sbObject.criterion, compilerFactIdentity(it.holder), it.isDataOnly) },
+                        bool?.let { listOf(it.name, compilerFactIdentity(it.boolObject), it.boolObject.name, it.boolObject.criterion, it.isDataOnly) },
+                        top.mcfpp.core.lang.context.ContextBorrowing.payload(value)?.identity?.let(::freezeCompilerFact)
                     )
                 )
                 binding?.data?.let(stored)
                 if (value is MCFloat) listOf(value.sign, value.int0, value.int1, value.exp).forEach(visit)
-                if (value is Pos3Var) listOfNotNull(raw(value, "x") as? Var<*>, raw(value, "y") as? Var<*>, raw(value, "z") as? Var<*>).forEach(visit)
             }
         }
         roots.forEach(visit)
         return states
     }
 
-    @Suppress("UNCHECKED_CAST")
-    fun freezeData(): Map<Identity, CompilerStoredData> = enrolledData.associate { data ->
-        Identity(data) to CompilerStoredData(
+    fun freezeData(): Map<PreparationIdentity, CompilerStoredData> = enrolledData.associate { data ->
+        PreparationIdentity(data) to CompilerStoredData(
             data,
             data.root,
             freezePath(data.path),
             data.layout.checkpointCopy(),
-            (raw(data, "childLayouts") as Map<Place, StorageLayout>).mapValues { it.value.checkpointCopy() },
+            data.childLayoutSnapshot(),
             data.versions.version(data.root),
             data.retainedSources().associateBy { it.root.root },
             data.facts.entries()
@@ -540,13 +520,13 @@ private class StorageProof(private val roots: List<Var<*>>) {
 
     fun alias(variable: Var<*>): List<Any?> {
         val binding = variable.storageBinding
-        return if (binding != null) listOf(identity(binding.data), frozen(binding.location))
+        return if (binding != null) listOf(compilerFactIdentity(binding.data), freezeCompilerFact(binding.location))
         else when (variable) {
             is MCNumber<*> -> if (!variable.isDataOnly) listOf("score", variable.name, variable.sbObject.name)
-            else listOf("adapter", identity(variable))
+            else listOf("adapter", compilerFactIdentity(variable))
             is ScoreBool -> if (!variable.isDataOnly) listOf("score", variable.name, variable.boolObject.name)
-            else listOf("adapter", identity(variable))
-            else -> listOf("adapter", identity(variable))
+            else listOf("adapter", compilerFactIdentity(variable))
+            else -> listOf("adapter", compilerFactIdentity(variable))
         }
     }
 
@@ -554,7 +534,7 @@ private class StorageProof(private val roots: List<Var<*>>) {
         val binding = variable.storageBinding
         val number = variable as? MCNumber<*>
         val bool = variable as? ScoreBool
-        val path = binding?.data?.path ?: if (usesRawScores(variable)) null else raw(variable, "nbtPath") as? NBTPath
+        val path = binding?.data?.path ?: if (usesRawScores(variable)) null else variable.existingNbtPath()
         val layout = binding?.data?.layoutAt(binding.place)?.checkpointCopy() ?: when {
             variable is MCFloat && !variable.isDataOnly -> StorageLayout.LegacyFloat(
                 immutableList(
@@ -570,11 +550,7 @@ private class StorageProof(private val roots: List<Var<*>>) {
         val context = top.mcfpp.core.lang.context.ContextBorrowing.payload(variable) != null || frozenPath?.contextBound == true ||
             (layout is StorageLayout.Scoreboard && layout.player.startsWith("@")) ||
             (layout is StorageLayout.LegacyFloat && layout.components.any { it.player.startsWith("@") })
-        val stack = frozenPath?.steps.orEmpty().any { step ->
-            val constant = (step as? CompilerNbtStep.Member)?.value?.constant
-            val payload = (constant as? CompilerValue.Typed)?.payload ?: constant
-            (payload as? CompilerValue.Text)?.value?.startsWith("stack_frame") == true
-        }
+        val stack = path?.isStackFramePath == true
         return CompilerStorageLocation(
             binding?.data, binding?.location, layout, frozenPath,
             binding?.let { it.data.versions.version(it.place) }, variable.stackIndex, binding?.view,
@@ -610,7 +586,7 @@ private class StorageProof(private val roots: List<Var<*>>) {
             layout is StorageLayout.LegacyFloat &&
             layout.components.any { it.player.startsWith("@") }
         ) return true
-        val path = binding?.data?.path ?: raw(variable, "nbtPath") as? NBTPath ?: return false
+        val path = binding?.data?.path ?: variable.existingNbtPath() ?: return false
         if (path.source is EntitySource || path.source is BlockSource) return true
         return path.pathList.any { step ->
             when (step) {
@@ -644,127 +620,14 @@ private class StorageProof(private val roots: List<Var<*>>) {
 }
 
 private fun targetFacts(target: Function): List<Any?> = listOf(
-    identity(target), target.declarationId.value,
-    identity(Project.config), Project.config.version, Project.config.rootNamespace,
-    target.namespace, target.identifier, identity(target.scope), identity(target.returnType),
-    target.scope.vars.entries.map { listOf(it.key, identity(it.value)) },
-    identity(target.commands),
+    compilerFactIdentity(target), target.declarationId.value,
+    compilerFactIdentity(Project.config), Project.config.version, Project.config.rootNamespace,
+    target.namespace, target.identifier, compilerFactIdentity(target.scope), compilerFactIdentity(target.returnType),
+    target.scope.vars.entries.map { listOf(it.key, compilerFactIdentity(it.value)) },
+    compilerFactIdentity(target.commands),
     target.commands.map { command ->
-        listOf(
-            identity(command),
-            command.isCompleted,
-            (raw(command, "commandParts") as List<*>).map { part ->
-                listOf(
-                    part?.javaClass?.name,
-                    part?.let { raw(it, "command") },
-                    identity(part?.let { raw(it, "v") }),
-                    identity(part?.let { raw(it, "value") }),
-                    part?.let { raw(it, "word") }
-                )
-            },
-            frozen(raw(command, "replacePoint")),
-            (raw(command, "tags") as List<*>).toList()
-        )
+        listOf(compilerFactIdentity(command), command.preparationFacts(::compilerFactIdentity))
     },
-    target.child.map(::identity), target.parent.map(::identity),
-    target.isReturned, identity(raw(target, "ast")), raw(target, "bodyCompiled")
+    target.child.map(::compilerFactIdentity), target.parent.map(::compilerFactIdentity),
+    target.isReturned, compilerFactIdentity(target.ast), target.bodyCompiled
 )
-
-/** Encode only closed compiler facts. No arbitrary compiler getter, equals or command renderer. */
-private fun frozen(value: Any?): Any? = when (value) {
-    null, is String, is Number, is Boolean -> value
-    is Enum<*> -> listOf(value.javaClass.name, value.name)
-    is TypeId.Builtin -> listOf("builtin", value.key)
-    is TypeId.Declaration -> listOf("declaration", value.kind, value.namespace, value.name)
-    is TypeId.Applied -> listOf("applied", frozen(value.constructor), value.arguments.map(::frozen))
-    is TypeId.Specialized -> listOf("specialized", frozen(value.constructor), value.arguments.map(::frozen))
-    is TypeId.Union -> listOf("union", value.alternatives.map(::frozen))
-    is TypeId.Selector -> listOf("selector-type", value.limit, value.entities?.toList(), value.isName)
-    is TypeId.Opaque -> listOf("opaque", value.declaration)
-    is CompilerValue -> when (value) {
-        CompilerValue.NullValue -> listOf("null")
-        is CompilerValue.Integral -> listOf("int", value.value)
-        is CompilerValue.FloatBits -> listOf("float", value.bits)
-        is CompilerValue.DoubleBits -> listOf("double", value.bits)
-        is CompilerValue.Bool -> listOf("bool", value.value)
-        is CompilerValue.Text -> listOf("text", value.value)
-        is CompilerValue.TypeValue -> listOf("type-value", frozen(value.id))
-        is CompilerValue.Nbt -> listOf("nbt", value.snbt)
-        is CompilerValue.Sequence -> listOf("sequence", value.elements.map(::frozen))
-        is CompilerValue.Record -> listOf("record", value.fields.entries.map { listOf(it.key, frozen(it.value)) })
-        is CompilerValue.Typed -> listOf("typed", frozen(value.type), frozen(value.payload))
-    }
-    is Place -> listOf(value.root.value, value.path.map(::frozen))
-    is PathSegment.Field -> listOf("field", value.name)
-    is PathSegment.Index -> listOf("index", value.index)
-    PathSegment.UnknownIndex -> listOf("unknown-index")
-    is Location -> listOf(
-        frozen(value.place),
-        value.frameOffset,
-        frozen(value.indices),
-        frozen(value.keys),
-        frozen(value.captured),
-        value.predicates.sorted(),
-        frozen(value.capturedLocations)
-    )
-    is ValueRef.Constant -> listOf("constant", frozen(value.type), frozen(value.value))
-    is ValueRef.Read -> listOf("read", frozen(value.type), frozen(value.place))
-    is ValueRef.Result -> listOf("result", frozen(value.type), value.instruction)
-    is ValueRef.TypedView -> listOf("view", frozen(value.type), frozen(value.source), frozen(value.place), frozen(value.location))
-    is Symbol -> listOf(value.id.value, value.name, frozen(value.declaredType), value.mutable, value.forceRuntime, value.isLiteral, value.readonly,
-        value.contextScope?.let { listOf(it.session.id, it.id, it.isActive) })
-    is StorageLayout.Scoreboard -> listOf("score", value.player, value.objective)
-    is StorageLayout.Nbt -> listOf("nbt", value.source, value.path)
-    is StorageLayout.LegacyFloat -> listOf("legacy-float", value.components.map(::frozen))
-    StorageLayout.Constant -> listOf("constant-layout")
-    StorageLayout.CompilerOnly -> listOf("compiler-layout")
-    is ValueFacts -> listOf(frozen(value.type), frozen(value.value), frozen(value.state), frozen(value.readableLayout), frozen(value.reference))
-    is top.mcfpp.core.lang.ref.ReferenceMetadata -> listOf("reference", value.descriptors.map(::frozen),
-        value.borrows.map { frozen(it.identity) }, frozen(value.targetFacts))
-    is top.mcfpp.core.lang.ref.ReferenceDescriptor -> listOf(frozen(value.kind), frozen(value.fields), frozen(value.targetShape), value.complete,
-        value.pathShape.map { part -> when (part) {
-            is top.mcfpp.core.lang.ref.ReferencePathShape.Field -> listOf("field", part.name)
-            top.mcfpp.core.lang.ref.ReferencePathShape.Index -> listOf("index")
-        } })
-    is top.mcfpp.lib.EntityFacts -> listOf(value.upperBound, value.playersOnly, value.knownKinds?.sorted())
-    is top.mcfpp.core.lang.ref.ReferenceTargetShape.Selector -> listOf("selector-shape", frozen(value.kind), value.filters.map {
-        listOf(it.name, it.reverse, frozen(it.type))
-    })
-    top.mcfpp.core.lang.ref.ReferenceTargetShape.PlayerName -> "player-name-shape"
-    top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDText -> "uuid-shape"
-    top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDValue -> "uuid-value-shape"
-    top.mcfpp.core.lang.ref.ReferenceTargetShape.BoundExecutor -> "bound-executor-shape"
-    is TypeKnowledge.Exact -> listOf("exact", frozen(value.type))
-    is TypeKnowledge.Candidates -> listOf("candidates", value.types.map(::frozen))
-    TypeKnowledge.Unknown -> listOf("unknown-type")
-    is ValueKnowledge.Constant -> listOf("known", frozen(value.value))
-    is ValueKnowledge.Program -> frozen(value.expression)
-    is ValueKnowledge.Borrow -> listOf("scoped-borrow", frozen(value.payload.identity))
-    is ValueKnowledge.Partial -> listOf("partial", frozen(value.parts))
-    ValueKnowledge.Unknown -> listOf("unknown-value")
-    is SelectorExpression -> listOf(
-        "selector",
-        value.selectorKind?.name,
-        value.ownerFrame,
-        value.predicates.map {
-            listOf(it.identifier, it.reverse, frozen(it.operand.reference), frozen(it.operand.location))
-        },
-        value.directTarget?.let { listOf(it.kind.name, frozen(it.operand.reference), frozen(it.operand.location)) }
-    )
-    is Map<*, *> -> value.entries.map { listOf(frozen(it.key), frozen(it.value)) }
-    else -> throw IllegalArgumentException("Unsupported frozen compiler fact '${value.javaClass.name}'")
-}
-
-private fun fingerprint(facts: List<Any?>): String {
-    fun encode(value: Any?): String = when (value) {
-        null -> "n"
-        is List<*> -> "l${value.size}:${value.joinToString("") { encode(it) }}"
-        is Identity -> encode(value.text())
-        is String -> "s${value.length}:$value"
-        is Boolean -> if (value) "t" else "f"
-        is Number -> "${value.javaClass.simpleName}:${value};"
-        else -> error("Nonclosed compiler fingerprint")
-    }
-    return MessageDigest.getInstance("SHA-256").digest(encode(facts).toByteArray(StandardCharsets.UTF_8))
-        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-}

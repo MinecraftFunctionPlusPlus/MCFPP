@@ -28,6 +28,12 @@ class ReferenceValueTest {
         assertTrue(child.getType().isSubOf(parent.getType()))
         assertFalse(childRef.isSubOf(parentRef))
         assertNull(TypeRelations.resolveImplicitConversion(childRef, parentRef))
+        val parentView = MCFPPNBTViewType(parent.getType())
+        val childView = MCFPPNBTViewType(child.getType())
+        assertFalse(childView.isSubOf(parentView))
+        assertNull(TypeRelations.resolveImplicitConversion(childView, parentView))
+        assertNull(TypeRelations.resolveImplicitConversion(parentView, parentRef))
+        assertFailsWith<IllegalArgumentException> { MCFPPNBTViewType(MCFPPBaseType.Int) }
         val nbtInt = MCFPPNBTRefType(MCFPPBaseType.Int)
         assertNotEquals<MCFPPType>(MCFPPScoreRefType, nbtInt)
         assertNull(TypeRelations.resolveImplicitConversion(MCFPPBaseType.Int, MCFPPScoreRefType))

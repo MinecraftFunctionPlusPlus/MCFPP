@@ -268,6 +268,17 @@ internal class SourceDefaultBinder(private val binder: SourceCodeBinder = Snapsh
 
 /** The source parser and default closure share exactly one pure arithmetic implementation. */
 internal object SourceConstantFacts {
+    internal fun scalarLiteral(value: top.mcfpp.analysis.CompilerValue): ConstantValue? = when (value) {
+        is top.mcfpp.analysis.CompilerValue.Integral -> ConstantValue.Integral(value.value)
+        is top.mcfpp.analysis.CompilerValue.FloatBits -> Float.fromBits(value.bits).takeIf(Float::isFinite)
+            ?.let { ConstantValue.FloatBits(value.bits) }
+        is top.mcfpp.analysis.CompilerValue.DoubleBits -> Double.fromBits(value.bits).takeIf(Double::isFinite)
+            ?.let { ConstantValue.DoubleBits(value.bits) }
+        is top.mcfpp.analysis.CompilerValue.Bool -> ConstantValue.Bool(value.value)
+        is top.mcfpp.analysis.CompilerValue.Text -> ConstantValue.Text(value.value)
+        else -> null
+    }
+
     /** Adapt immutable compiler proofs using the final canonical schema; no Var is reconstructed. */
     fun compilerConstant(
         proof: top.mcfpp.analysis.CompilerValue,
@@ -297,14 +308,8 @@ internal object SourceConstantFacts {
                     }
                 )
             }
-            is ConstantSchema.Scalar -> when (value) {
-                is top.mcfpp.analysis.CompilerValue.Integral -> ConstantValue.Integral(value.value)
-                is top.mcfpp.analysis.CompilerValue.FloatBits -> if (Float.fromBits(value.bits).isFinite())
-                    ConstantValue.FloatBits(value.bits) else reject()
-                is top.mcfpp.analysis.CompilerValue.DoubleBits -> if (Double.fromBits(value.bits).isFinite())
-                    ConstantValue.DoubleBits(value.bits) else reject()
-                is top.mcfpp.analysis.CompilerValue.Bool -> ConstantValue.Bool(value.value)
-                is top.mcfpp.analysis.CompilerValue.Text -> ConstantValue.Text(value.value)
+            is ConstantSchema.Literal -> scalarLiteral(value) ?: reject()
+            is ConstantSchema.Scalar -> scalarLiteral(value) ?: when (value) {
                 is top.mcfpp.analysis.CompilerValue.TypeValue -> ConstantValue.TypeValue(
                     try {
                         types.ref(value.id)
@@ -376,6 +381,7 @@ internal object SourceConstantFacts {
                 if (record.fields.keys != schema.fields.keys) reject()
                 schema.fields.forEach { (name, key) -> validateClosed(graph.type(key), record.fields.getValue(name), types, source) }
             }
+            is ConstantSchema.Literal -> if (value != schema.value) reject()
             is ConstantSchema.Scalar -> {
                 val matches = when (schema.shape) {
                     ConstantShape.INT32 -> value is ConstantValue.Integral && value.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()

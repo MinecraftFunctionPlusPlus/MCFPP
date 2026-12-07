@@ -212,22 +212,11 @@ internal object StorageSnapshots {
      * lists whose mutation contract is known; a read-only view of unknown backing state is rejected.
      */
     private fun checkpointChatArguments(arguments: List<ChatComponent>): () -> Unit {
-        return when (arguments.javaClass.name) {
-            "java.util.ArrayList", "java.util.LinkedList" -> {
-                val saved = arguments.toList()
-                val mutable = arguments as MutableList<ChatComponent>
-                val restore: () -> Unit = { mutable.clear(); mutable.addAll(saved) }
-                restore
-            }
-            "java.util.Arrays\$ArrayList" -> {
-                val saved = arguments.toList()
-                val mutable = arguments as MutableList<ChatComponent>
-                val restore: () -> Unit = { saved.forEachIndexed { index, component -> mutable[index] = component } }
-                restore
-            }
-            "kotlin.collections.EmptyList", "java.util.Collections\$EmptyList",
-            "java.util.Collections\$SingletonList", "java.util.ImmutableCollections\$List12",
-            "java.util.ImmutableCollections\$ListN" -> ({ })
+        val shapes = top.mcfpp.compiler.CompilerCollectionShapes
+        return when (arguments.javaClass) {
+            in shapes.mutableLists -> top.mcfpp.compiler.listRestoration(arguments, arguments.toList())
+            shapes.fixedList -> top.mcfpp.compiler.listRestoration(arguments, arguments.toList(), fixedSize = true)
+            in shapes.immutableLists -> ({ })
             else -> error("Storage journal cannot capture chat argument list " + arguments.javaClass.name)
         }
     }

@@ -105,7 +105,14 @@ internal class CompilerSavepoint private constructor(
         val extraFunction = owner.functions.extraFunction
         val forced = owner.functions.forcedField
         val template = owner.currentTemplate
+        private val narrowing = owner.branchNarrowing
+        private val narrowingFacts = narrowing?.facts.orEmpty()
+        private val conditionWrites = narrowing?.conditionWrites
+        private val savedWrites = conditionWrites?.toSet().orEmpty()
+        private val predicates = narrowing?.predicates
+        private val savedPredicates = predicates?.toMap().orEmpty()
         private val settings = owner.settings.copy()
+        private val entityPools = owner.entityPoolLayouts.toMap()
         private val logger = owner.diagnostics.logger
         private val level = owner.diagnostics.level
 
@@ -115,7 +122,15 @@ internal class CompilerSavepoint private constructor(
             owner.functions.currFunction = function
             owner.functions.forcedField = forced
             owner.currentTemplate = template
+            owner.branchNarrowing = narrowing
+            narrowing?.facts = narrowingFacts
+            narrowing?.conditionWrites = conditionWrites
+            conditionWrites?.apply { clear(); addAll(savedWrites) }
+            narrowing?.predicates = predicates
+            predicates?.apply { clear(); putAll(savedPredicates) }
             owner.settings = settings.copy()
+            owner.entityPoolLayouts.clear()
+            owner.entityPoolLayouts.putAll(entityPools)
             owner.diagnostics.logger = logger
             owner.diagnostics.level = level
         }
@@ -149,10 +164,10 @@ internal class CompilerSavepoint private constructor(
          * Their declaration snapshots retain these roots, including detached later generations.
          */
         private fun checkedDeclarations(additionalRoots: List<Any>): List<Any> {
-            check(additionalRoots.javaClass in rootLists) { "Compiler journal requires an owned declaration root list" }
+            check(additionalRoots.javaClass in CompilerCollectionShapes.lists) { "Compiler journal requires an owned declaration root list" }
             return (additionalRoots as List<*>).map {
                 check(it is Function || it is DataTemplate) { "Compiler journal additional roots must be declarations" }
-                checkNotNull(it)
+                it
             }
         }
 
@@ -163,33 +178,31 @@ internal class CompilerSavepoint private constructor(
             additionalRoots: List<Any>
         ): CompilerSavepoint {
             owner.requireActive()
-            check(domains.javaClass in rootLists) { "Compiler journal requires an owned completion domain list" }
+            check(domains.javaClass in CompilerCollectionShapes.lists) { "Compiler journal requires an owned completion domain list" }
             val checked = (domains as List<*>).map {
                 check(it is DeclarationDomainStamp.CompletionCapability) { "Compiler journal requires completion domain capabilities" }
                 it
             }
             val declarations = checkedDeclarations(additionalRoots)
-            // Validate every domain before collecting any roots or taking compiler savepoints.
-            checked.forEach { it.requireCurrent() }
+            // Enrolling each domain validates its revision before any compiler savepoint is taken.
             val roots = arrayListOf<Any>()
             val seen = identities<Any>()
-            checked.forEach { domain -> domain.enroll { if (seen.add(it)) roots.add(it) } }
+            DeclarationDomainStamp.CompletionCapability.enrollAll(checked) { if (seen.add(it)) roots.add(it) }
             return capture(owner, null, declarations, roots)
         }
 
         fun capture(owner: CompilerState, additionalRoots: List<Any>): CompilerSavepoint =
             capture(owner, null, checkedDeclarations(additionalRoots))
 
-        private val rootLists = setOf<Class<*>>(
-            ArrayList::class.java,
-            java.util.LinkedList::class.java,
-            java.util.Arrays.asList(1, 2).javaClass,
-            emptyList<Any>().javaClass,
-            listOf(1).javaClass,
-            Collections.emptyList<Any>().javaClass,
-            java.util.List.of(1).javaClass,
-            java.util.List.of(1, 2, 3).javaClass
-        )
+        /** Enrollment and validation share a single synchronous operation for a prepared batch. */
+        fun capturePreparedDomains(owner: CompilerState, domains: List<DeclarationDomainStamp>,
+                                   additionalRoots: List<Any>): PreparedDomainCheckpoint {
+            owner.requireActive()
+            val roots = arrayListOf<Any>()
+            val seen = identities<Any>()
+            val capabilities = DeclarationDomainStamp.CompletionCapability.enrollStamps(domains) { if (seen.add(it)) roots.add(it) }
+            return PreparedDomainCheckpoint(capture(owner, null, checkedDeclarations(additionalRoots), roots), capabilities)
+        }
 
         private fun <T : Any> identities(): MutableSet<T> = Collections.newSetFromMap(IdentityHashMap<T, Boolean>())
 
@@ -265,3 +278,6 @@ internal class CompilerSavepoint private constructor(
         }
     }
 }
+
+internal class PreparedDomainCheckpoint(val journal: CompilerSavepoint,
+                                        val capabilities: List<DeclarationDomainStamp.CompletionCapability>)

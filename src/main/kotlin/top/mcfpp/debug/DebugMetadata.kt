@@ -6,6 +6,7 @@ import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.api.resources.PackResources
 import top.mcfpp.command.Command
 import top.mcfpp.io.FunctionInventory
 import top.mcfpp.io.MCFPPFile
@@ -30,6 +31,8 @@ data class DebugPoint(val file: String, val line: Int, val column: Int, val endL
 
 /** Immutable source facts captured before output rendering. No parser objects enter the sidecar. */
 object DebugMetadata {
+    private fun <T> Iterator<T>.nextOrNull(): T? = if (hasNext()) next() else null
+
     fun source(function: Function, context: ParserRuleContext, variables: List<DebugVariable> = emptyList()): DebugPoint? {
         if (!Project.config.debugInfo) return null
         val file = function.declarationFile ?: MCFPPFile.currFile ?: return null
@@ -110,32 +113,41 @@ object DebugMetadata {
         val sources = linkedMapOf<String, String>()
         val functions = linkedMapOf<String, Any>()
         val macroPoints = linkedMapOf<String, DebugPoint>()
+        val macroIds = Project.macroFunction.keys.mapTo(hashSetOf()) { top.mcfpp.command.macroResourceId(it) }
         for (function in FunctionInventory.all()) {
             val id = function.namespaceID.toString()
             val relative = "data/${function.namespaceID.namespace}/function/${function.namespaceID.identifier}.mcfunction"
             val file = pack.resolve(relative)
             if (!Files.isRegularFile(file)) continue
-            val matchesOutput = Files.readString(file).replace("\r\n", "\n").trimEnd() == function.cmdStr.replace("\r\n", "\n").trimEnd()
+            val published = Files.readString(file).replace("\r\n", "\n")
+            val calls = PackResources.functionCalls(published).filter { it.key().kind() == "function" }
+            val macroCalls = calls.filter { it.key().id() in macroIds }.iterator()
+            var macro = macroCalls.nextOrNull()
+            var offset = 0
+            val matchesOutput = published.trimEnd() == function.cmdStr.replace("\r\n", "\n").trimEnd()
             val entries = mutableListOf<Map<String, Any>>()
             var line = 1
             var previous: String? = null
             for (command in function.commands) {
                 if (!matchesOutput) break // A resource override replaced this compiler body during publication.
                 val point = command.debugPoint
-                for (text in command.toString().split('\n')) {
+                for (text in command.toString().lineSequence()) {
                     if (point != null && text.isNotBlank() && !text.trimStart().startsWith('#')) {
                         entries.add(mapOf("line" to line, "entry" to (previous != point.statement), "point" to point))
                         previous = point.statement
                         if (Files.isRegularFile(Path.of(point.file))) sources[point.file] = hash(Path.of(point.file))
-                        Regex("\\bfunction\\s+(mcfpp:dynamic/[a-zA-Z0-9_./-]+)").find(text)?.groupValues?.get(1)?.let { macroPoints[it] = point }
+                    }
+                    offset += text.length + 1
+                    while (macro != null && macro.start() < offset) {
+                        if (point != null) macroPoints[macro.key().id()] = point
+                        macro = macroCalls.nextOrNull()
                     }
                     line++
                 }
             }
             functions[id] = mapOf("file" to relative, "hash" to hash(file), "name" to function.identifier,
-                "entry" to (function.ownerType == Function.Companion.OwnerType.NONE && function.normalParams.isEmpty() && function !is NoStackFunction && function !is InternalFunction),
                 "helper" to (function is NoStackFunction || function is InternalFunction), "locations" to entries,
-                "calls" to Regex("\\bfunction\\s+([a-z0-9_.-]+:[a-zA-Z0-9_./-]+)").findAll(Files.readString(file)).map { it.groupValues[1] }.distinct().toList())
+                "calls" to calls.map { it.key().id() }.distinct())
         }
         for ((id, point) in macroPoints) {
             val relative = "data/mcfpp/function/${id.substringAfter(':')}.mcfunction"
@@ -148,8 +160,9 @@ object DebugMetadata {
         }
         val artifacts = Files.walk(pack).use { paths -> paths.filter { Files.isRegularFile(it) }.sorted().toList()
             .associate { pack.relativize(it).toString().replace('\\', '/') to hash(it) } }
-        val data = mapOf("schema" to 1, "version" to Project.config.version, "pack" to pack.toAbsolutePath().normalize().toString(),
-            "sources" to sources, "functions" to functions, "artifacts" to artifacts)
+        val data = mapOf("schema" to 2, "version" to Project.config.version, "pack" to pack.toAbsolutePath().normalize().toString(),
+            "sources" to sources, "functions" to functions, "artifacts" to artifacts,
+            "entrypoints" to top.mcfpp.io.PackEntrypoints.manualEntries())
         Files.write(output.resolve("mcfpp.debug.json"), JSON.toJSONBytes(data, JSONWriter.Feature.PrettyFormat))
     }
 }

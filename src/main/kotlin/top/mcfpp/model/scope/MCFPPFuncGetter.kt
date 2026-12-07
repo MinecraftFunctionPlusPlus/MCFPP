@@ -1,8 +1,8 @@
 package top.mcfpp.model.scope
 
 import top.mcfpp.core.lang.Var
-import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.Member
+import top.mcfpp.model.MemberLookup
 import top.mcfpp.model.function.Function
 import top.mcfpp.util.LogProcessor
 
@@ -20,34 +20,25 @@ object MCFPPFuncGetter{
      * @param normalArgs 函数的普通参数
      * @return
      */
-    private fun getFunction(
+    fun getFunction(
         curr: Var<*>,
         identifier: String,
         readOnlyArgs: List<Var<*>>,
-        normalArgs: ArrayList<Var<*>>
-    ): Function {
+        normalArgs: List<Var<*>>
+    ): MemberLookup<Function> {
         val func = curr.getMemberFunction(identifier, readOnlyArgs, normalArgs, Member.AccessModifier.PUBLIC)
-        val owner = func.first.parentTemplate()
+        val candidate = func.candidate ?: return func
+        if (func is MemberLookup.Rejected) return func
+        val owner = candidate.parentTemplate()
         val accessible = if (owner != null) {
-            Function.currFunction.accessTo(owner) >= func.first.accessModifier
+            Function.currFunction.accessTo(owner) >= candidate.accessModifier
         } else {
-            func.second
+            func.accessible
         }
         if (!accessible){
             LogProcessor.error("Cannot access member $identifier")
+            return MemberLookup.Inaccessible(candidate)
         }
-        return func.first
-    }
-
-    fun getFunction(
-        selector: CanSelectMember,
-        identifier: String,
-        readOnlyArgs: List<Var<*>>,
-        normalArgs: ArrayList<Var<*>>
-    ): Function {
-        return when(selector){
-            is Var<*> -> getFunction(selector, identifier, readOnlyArgs, normalArgs)
-            else -> throw Exception()
-        }
+        return MemberLookup.Found(candidate)
     }
 }

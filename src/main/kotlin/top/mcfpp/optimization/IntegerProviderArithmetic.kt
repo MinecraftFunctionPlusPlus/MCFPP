@@ -1,6 +1,7 @@
 package top.mcfpp.optimization
 
-/** Native integer providers reject overflow where scoreboard arithmetic wraps. */
+import top.mcfpp.command.MathProvider
+/** Integer provider operators and range facts used to check their input domains. */
 internal object IntegerProviderArithmetic {
     val intRange = Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
     val operations = setOf("+", "-", "*", "/", "%")
@@ -15,7 +16,6 @@ internal object IntegerProviderArithmetic {
         operation: String,
         left: LongRange,
         right: LongRange,
-        leftExcluded: Set<Long> = emptySet(),
         rightExcluded: Set<Long> = emptySet(),
     ): LongRange? {
         val result = when (operation) {
@@ -25,17 +25,32 @@ internal object IntegerProviderArithmetic {
             "/", "%" -> {
                 if (0L in right && 0L !in rightExcluded) return null
                 if (operation == "%") return minOf(0L, right.first + 1)..maxOf(0L, right.last - 1)
-                if (intRange.first in left && intRange.first !in leftExcluded && -1L in right && -1L !in rightExcluded)
-                    return null
                 // An interval with holes still bounds the result, even when zero is excluded.
                 val divisors = listOf(right.first, right.last, -1L, 1L).filter { it in right && it != 0L }
                 if (divisors.isEmpty()) return null
                 val quotients = divisors.flatMap { listOf(Math.floorDiv(left.first, it), Math.floorDiv(left.last, it)) }
-                return quotients.min().coerceIn(intRange)..quotients.max().coerceIn(intRange)
+                quotients.min()..quotients.max()
             }
             else -> return null
         }
-        return result.takeIf { it.first in intRange && it.last in intRange }
+        return result.takeIf { it.first in intRange && it.last in intRange } ?: intRange
+    }
+
+    fun callBounds(provider: MathProvider, arguments: List<LongRange>, excluded: List<Set<Long>>): LongRange? {
+        val left = arguments[0]
+        return when (provider) {
+            MathProvider.MIN_INT -> minOf(left.first, arguments[1].first)..minOf(left.last, arguments[1].last)
+            MathProvider.MAX_INT -> maxOf(left.first, arguments[1].first)..maxOf(left.last, arguments[1].last)
+            MathProvider.ABS_INT -> 0L..intRange.last
+            MathProvider.FLOOR_DIV, MathProvider.FLOOR_MOD -> bounds(
+                if (provider == MathProvider.FLOOR_DIV) "/" else "%", left, arguments[1], excluded[1])
+            MathProvider.POW_INT -> {
+                val exponent = arguments[1]
+                intRange.takeUnless { exponent.first < 0 || 0L in left && 0L in exponent &&
+                    0L !in excluded[0] && 0L !in excluded[1] }
+            }
+            else -> null
+        }
     }
 
     private fun endpoints(left: LongRange, right: LongRange, operation: (Long, Long) -> Long): LongRange {

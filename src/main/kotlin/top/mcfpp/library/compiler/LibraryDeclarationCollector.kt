@@ -84,7 +84,7 @@ internal fun LibraryCaptureState.captureLibrary(): LibraryModel {
     selection.initializers.forEach { function ->
         val source = file(function)
         compounds.unit(source).topStatement()?.statement().orEmpty().mapNotNull { it.fieldDeclaration() }.forEach { declaration ->
-            val value = source.field.vars[declaration.Identifier().text] ?: function.scope.vars[declaration.Identifier().text]
+            val value = source.field.vars[declaration.Identifier().canonicalName] ?: function.scope.vars[declaration.Identifier().canonicalName]
                 ?: unsupported("A top-level source variable has no prepared author model")
             val id = reserve(); register(value, id); globalSites[declaration] = id; globalVariables[value] = id
             valueTypes[id] = value.type
@@ -274,7 +274,7 @@ internal fun LibraryCaptureState.discover(): List<Function> {
     (selection.functions + annotationDeclarationRoots.filterIsInstance<Function>() + compounds.entries.mapNotNull { it.value as? Function }).forEach(::enqueue)
     fun walk(tree: ParseTree, function: Function) {
             if (tree is Parser.FieldDeclarationContext && selection.initializers.any { it === function }) {
-                val value = file(function).field.vars[tree.Identifier().text] ?: function.scope.vars[tree.Identifier().text]
+                val value = file(function).field.vars[tree.Identifier().canonicalName] ?: function.scope.vars[tree.Identifier().canonicalName]
                 if (value != null) compounds.include(value.type, tree.type())
             }
             if (tree is Parser.AnonymousTemplateTypeContext) compounds.anonymous(tree, file(function),
@@ -285,10 +285,13 @@ internal fun LibraryCaptureState.discover(): List<Function> {
                 }
                 type?.let(compounds::include)
             }
-            if (tree is Parser.FunctionCallContext) {
+            // Member candidates are resolved from their receiver during expression capture.
+            // Unqualified lookup here can mistake a method such as pool.init for the pack hook.
+            if (tree is Parser.FunctionCallContext && tree.namespaceID().VecType() == null &&
+                tree.parent.parent !is Parser.SelectorContext) {
                 val id = tree.namespaceID()
-                val available = candidates(function, id.Identifier().text, id.namespacePath()?.text)
-                if (available.isEmpty()) declaredType(function, id.Identifier().text, id.namespacePath()?.text)?.let(compounds::include)
+                val available = candidates(function, id.Identifier().canonicalName, id.namespacePath()?.text)
+                if (available.isEmpty()) declaredType(function, id.Identifier().canonicalName, id.namespacePath()?.text)?.let(compounds::include)
                 available.filterNot { it is top.mcfpp.core.lang.entity.EntityTemplates.SummonFunction }.forEach { candidate ->
                     if (owned(candidate)) enqueue(candidate)
                     else if (candidate !is NativeFunction || !coreNative(candidate)) foreign(candidate)

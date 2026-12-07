@@ -173,11 +173,11 @@ object LibBinReader {
         require(Files.isRegularFile(binary)) { "Library is missing bin.mclib: $directory" }
         require(Files.isRegularFile(module)) { "Library is missing module.json: $directory" }
         val resources = linkedMapOf<String, ByteArray>()
-        val canonicalRoot = Files.isDirectory(directory.resolve("datapack"))
-        Files.walk(directory).use { files ->
+        val datapack = directory.resolve("datapack")
+        if (Files.isDirectory(datapack)) Files.walk(datapack).use { files ->
             files.filter { Files.isRegularFile(it) }.forEach { file ->
                 val relative = directory.relativize(file).joinToString("/")
-                val canonical = resourcePath(relative, allowDirectoryRoot = !canonicalRoot) ?: return@forEach
+                val canonical = resourcePath(relative) ?: return@forEach
                 require(resources.put(canonical, Files.readAllBytes(file)) == null) { "Duplicate library resource: $canonical" }
             }
         }
@@ -196,7 +196,6 @@ object LibBinReader {
         val names = hashSetOf<String>()
         val resources = linkedMapOf<String, ByteArray>()
         val entries = zip.entries().asSequence().toList()
-        val canonicalRoot = entries.any { it.name.startsWith("${prefix}datapack/") }
         for (entry in entries) {
             require(names.add(entry.name)) { "Duplicate library archive entry: ${entry.name}" }
             val segments = entry.name.removeSuffix("/").split('/')
@@ -206,7 +205,7 @@ object LibBinReader {
             if (entry.isDirectory || entry.name == binary.name || entry.name == module.name) continue
             if (!entry.name.startsWith(prefix)) continue
             val relative = entry.name.removePrefix(prefix)
-            val canonical = resourcePath(relative, allowDirectoryRoot = prefix.isNotEmpty() && !canonicalRoot) ?: continue
+            val canonical = resourcePath(relative) ?: continue
             require(resources.put(canonical, zip.getInputStream(entry).use { it.readBytes() }) == null) {
                 "Duplicate normalized library resource: $canonical"
             }
@@ -216,27 +215,22 @@ object LibBinReader {
     }
 
     private fun packedPayload(pack: BuiltinResourcePack, prefix: String, source: String): Payload {
-        val canonicalRoot = pack.names.any { it.startsWith("${prefix}datapack/") }
         val resources = linkedMapOf<String, ByteArray>()
         for (name in pack.names) {
             if (!name.startsWith(prefix)) continue
-            val canonical = resourcePath(name.removePrefix(prefix), allowDirectoryRoot = !canonicalRoot) ?: continue
+            val canonical = resourcePath(name.removePrefix(prefix)) ?: continue
             require(resources.put(canonical, pack.read(name)) == null) { "Duplicate packed library resource: $canonical" }
         }
         return Payload(pack.read("${prefix}bin.mclib"), pack.read("${prefix}module.json"), resources, source = source)
     }
 
-    /** Legacy directory roots are normalized here; published archives already use datapack/. */
-    private fun resourcePath(name: String, allowDirectoryRoot: Boolean = true): String? {
+    private fun resourcePath(name: String): String? {
         val parts = name.split('/')
-        val relevant = parts.firstOrNull() == "datapack" && parts.getOrNull(2) == "data" ||
-            allowDirectoryRoot && parts.getOrNull(1) == "data"
-        if (!relevant) return null
-        require('\\' !in name && ':' !in name && parts.none { it.isEmpty() || it == "." || it == ".." }) {
+        if (parts.firstOrNull() != "datapack" || parts.getOrNull(2) != "data") return null
+        require('\\' !in name && ':' !in name && parts.size >= 4 &&
+            parts.none { it.isEmpty() || it == "." || it == ".." }) {
             "Invalid library resource path: $name"
         }
-        val canonical = if (parts[0] == "datapack") name else "datapack/$name"
-        require(canonical.split('/').size >= 4) { "Invalid library resource path: $name" }
-        return canonical
+        return name
     }
 }

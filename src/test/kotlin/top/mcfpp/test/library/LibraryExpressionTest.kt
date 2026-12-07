@@ -47,7 +47,7 @@ class LibraryExpressionTest {
             }
             return Expression.Lambda(scope(site), DeclarationId(100 + index), params,
                 site.lambdaParameterList() != null, BodyId(200 + index),
-                site.lambdaBody().lambdaTailExpression()?.expression()?.let(capture::expression))
+                top.mcfpp.syntax.LambdaBodySyntax.tail(site.lambdaBody())?.let(capture::expression))
         }
         override fun anonymousType(site: Parser.AnonymousTemplateTypeContext, capture: ExpressionBridge): DeclarationId {
             anonymousCount++
@@ -209,9 +209,8 @@ class LibraryExpressionTest {
         assertIs<TypeSyntax.Void>(function.result)
         assertEquals(FunctionExecution.NORMAL, function.execution)
         assertEquals(2, assertIs<TypeSyntax.Intersection>(capture.type("(Left & Right)")).components.size)
-        val entity = assertIs<TypeSyntax.Entity>(capture.type("entity<2, \"pig\", 'cow'>"))
-        assertEquals(ConstantValue.Integral(2), capture.payload(assertNotNull(entity.limit)))
-        assertEquals(listOf("pig", "cow"), entity.names)
+        val entity = assertIs<TypeSyntax.Name>(capture.type("entity"))
+        assertEquals(capture.builtins["entity"], entity.resolved)
         val anonymous = assertIs<TypeSyntax.AnonymousData>(capture.type("data { var x: int = 1 }"))
         assertEquals(DeclarationId(700), anonymous.declaration)
         assertEquals(1, capture.anonymousCount)
@@ -234,13 +233,11 @@ class LibraryExpressionTest {
     }
 
     @Test
-    fun legacyReferenceArgumentsAreRejectedEvenWhenParserBuildsTheirDiagnosticRule() {
+    fun retiredReferenceArgumentsAreRejectedByTheGrammar() {
         val parser = Parser(CommonTokenStream(mcfppLexer(CharStreams.fromString("take(ref value)")))).apply {
             removeErrorListeners()
         }
-        val source = parser.expression()
+        parser.expression()
         assertTrue(parser.numberOfSyntaxErrors > 0)
-        val failure = assertFailsWith<SyntaxCaptureException> { Capture().bridge.expression(source) }
-        assertEquals("LIB_BODY_UNSUPPORTED", failure.code)
     }
 }

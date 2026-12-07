@@ -144,7 +144,7 @@ class DataTemplateLiteralTest {
                 }
                 func emitCommands() {
                     var slot: Slot = { type: SlotType.weapon_mainhand }
-                    fillOutline({ start: 0 64 0, end: 1 65 1 }, { name: "minecraft:oak_log", properties: { axis: "y" } })
+                    fillOutline({ start: 0 64 0, end: 1 65 1 }, { Name: "minecraft:oak_log", Properties: { axis: "y" } })
                     var replaced = itemReplace(0 70 0, { type: SlotType.weapon_mainhand }, { id: "minecraft:diamond" }, 1)
                     var replacedDynamic = itemReplace(0 70 0, slot, { id: "minecraft:diamond" }, 1)
                 }
@@ -155,7 +155,7 @@ class DataTemplateLiteralTest {
                     display.item = { id: "minecraft:diamond", count: 3, components: {} }
                     display.transform.scale = { x: 2.0, y: 3.0, z: 4.0 }
                     const block = entityByUUID<BlockDisplay>("0-0-0-0-2")
-                    var st: BlockState = { name: "minecraft:stone", properties: {} }
+                    var st: BlockState = { Name: "minecraft:stone", Properties: {} }
                     block.blockState = st
                 }
             """.trimIndent(), version = "26.3")

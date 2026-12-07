@@ -58,7 +58,7 @@ object MapOperations {
     private fun address(value: MCInt) = "${value.name} ${value.sbObject}"
     private fun fail(message: String): Var<*> {
         LogProcessor.error(message)
-        return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+        return UnknownVar(TempPool.getVarIdentify())
     }
 
     fun captureKey(value: MCString): MCString {
@@ -110,7 +110,7 @@ object MapOperations {
     }
 
     fun element(caller: NBTMap, selected: MCString): Var<*> {
-        val list = entries(caller) ?: return UnknownVar().apply { isError = true }
+        val list = entries(caller) ?: return UnknownVar()
         val binding = StorageAccess.ensure(list)
         val name = key(selected)
         val names = keys(list)

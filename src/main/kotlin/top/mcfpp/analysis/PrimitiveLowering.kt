@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
@@ -11,9 +12,11 @@ import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.analysis.lambda.LambdaCaptureScope
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.scope.FileScope
 import top.mcfpp.type.*
 
 internal class PrimitiveLowering(
@@ -34,10 +37,14 @@ internal class PrimitiveLowering(
     val staticFieldOwners = linkedSetOf<DataTemplate>()
     fun location(symbol: Symbol) = Location(Place(symbol.id))
     fun place(symbol: Symbol) = location(symbol).place
+    private val registeredTypes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MCFPPType, Boolean>())
     fun register(type: MCFPPType): MCFPPType {
+        if (types[type.typeId] === type && type in registeredTypes) return type
+        registeredTypes.add(type)
         if (!supportedType(type) && type !== MCFPPPrivateType.Wildcard)
             unsupported(Fallback.UNSUPPORTED_TYPE)
         types[type.typeId] = type
+        (type as? MCFPPLiteralType)?.primitive?.let(::register)
         (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
         (type as? MCFPPUnionType)?.types?.forEach(::register)
         (type as? MCFPPObjectType)?.fields?.forEach { register(it.type) }
@@ -51,7 +58,9 @@ internal class PrimitiveLowering(
             TypeId.Builtin("ImmutableList") -> MCFPPImmutableListType(register(id.arguments.single()))
             TypeId.Builtin("dict") -> MCFPPDictType(register(id.arguments.single()))
             TypeId.Builtin("map") -> MCFPPMapType(register(id.arguments.single()))
+            TypeId.Builtin("NBTView") -> MCFPPNBTViewType(register(id.arguments.single()))
             TypeId.Builtin("NBTRef") -> MCFPPNBTRefType(register(id.arguments.single()))
+            TypeId.Builtin("vector") -> MCFPPType.resolveTypeId(id) ?: unsupported(Fallback.UNSUPPORTED_TYPE)
             else -> unsupported(Fallback.UNSUPPORTED_TYPE)
         }
         is TypeId.Union -> MCFPPUnionType(*id.alternatives.map(::register).toTypedArray())
@@ -66,11 +75,16 @@ internal class PrimitiveLowering(
             syntax.DICT() != null -> MCFPPDictType(element)
             syntax.MAP() != null -> MCFPPMapType(element)
             syntax.IMMUTABLE_LIST() != null -> MCFPPImmutableListType(element)
-            syntax.literalObjectType() != null ||
-                (syntax.className()?.text ?: syntax.Identifier()?.text) in setOf("NBTRef", "ScoreRef") -> try {
+            syntax.literalObjectType() != null || syntax.literalType() != null || syntax.unionType() != null ||
+                !syntax.className()?.nestedClassName().isNullOrEmpty() ||
+                (syntax.className()?.text ?: syntax.Identifier()?.canonicalName) in setOf("NBTRef", "NBTView", "ScoreRef") -> try {
                 TypeSyntaxResolver.resolve(context, object : TypeSyntaxContext() {
-                    override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext) =
-                        function.scope.getType(site.text)
+                    override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext): MCFPPType? {
+                        fun lookup(name: String): MCFPPType? =
+                            (if (namespace == null) function.scope.getType(name) else null)
+                                ?: top.mcfpp.model.scope.GlobalScope.getEnum(namespace, name)?.getType()
+                        return function.scope.getType(site.text) ?: lookup(identifier) ?: enumMember(site, ::lookup)
+                    }
 
                     override fun finishNamed(type: MCFPPType, site: Parser.TypeBodyContext) =
                         type.takeIf { site.readOnlyArgs() == null }
@@ -109,6 +123,15 @@ internal class PrimitiveLowering(
     val runtimeSymbols = hashSetOf<SymbolId>()
     val initialFacts = FlowFacts()
     var knowledge = linkedMapOf<SymbolId, TypeKnowledge>()
+    var narrowedTypes: Map<SymbolId, MCFPPType> = emptyMap()
+    var typePredicateFacts: MutableMap<Parser.FunctionCallContext, ControlFlowNarrowing.Facts<SymbolId>>? = null
+    var narrowingWrites: MutableSet<SymbolId> = hashSetOf()
+    var comparisonOperands: MutableMap<ParserRuleContext, ValueRef>? = null
+
+    fun invalidateNarrowing(id: SymbolId) {
+        if (id in narrowedTypes) narrowedTypes = narrowedTypes - id
+        narrowingWrites.add(id)
+    }
     val origins = mutableMapOf<Int, Place>()
     val locations = mutableMapOf<Int, Location>()
     val sourceTypes = mutableMapOf<Int, TypeId>()
@@ -118,6 +141,8 @@ internal class PrimitiveLowering(
     data class MapDestination(val receiver: Location, val key: ValueRef, val type: TypeId)
     val mapDestinations = mutableMapOf<Int, MapDestination>()
     var expectedLiteral: Pair<Int, MCFPPType>? = null
+    var expectedCallResult: Pair<top.mcfpp.antlr.mcfppParser.FunctionCallContext, MCFPPType>? = null
+    var expectedCollectionResult: Pair<Parser.SelectorContext, MCFPPType>? = null
     fun literalToken(node: ParserRuleContext): Int? = when {
         node is Parser.NbtValueContext && (node.nbtList() != null || node.nbtCompound() != null) -> node.start.tokenIndex
         node is Parser.InlineLambdaContext && TemplateLiteralSupport.ambiguousObjectEntries(node) != null -> node.start.tokenIndex
@@ -178,7 +203,7 @@ internal class PrimitiveLowering(
     fun backingField(site: Parser.VarWithSuffixContext): Var<*>? {
         val field = accessorField ?: return null
         if (!StructuredBindings.isBound(site))
-            return field.takeIf { site.Identifier().text == "field" && "field" !in visible }
+            return field.takeIf { site.Identifier().canonicalName == "field" && "field" !in visible }
         // A projected body carries the backing declaration, whose display name can differ from `field`.
         val binding = StructuredBindings.name(site, function) as? StructuredNameBinding.Value ?: return null
         return field.takeIf { binding.resolve(StructuredBindings.frame(function)) === it }
@@ -249,9 +274,10 @@ internal class PrimitiveLowering(
     }
 
     fun initializers(): List<String> {
-        for ((name, initializer) in initializerFields!!.expressions) {
+        val initializers = requireNotNull(initializerFields)
+        for ((name, initializer) in initializers.expressions) {
             try {
-                val value = boundValue(expression(initializer))
+                val value = boundValue(contextualExpression(initializer, initializers.declared[name]))
                 if (value.type == MCFPPPrivateType.Void.typeId) invalid("A void expression cannot initialize field '$name'")
                 val declaration = fields[name] ?: field(name, register(value.type).typeId).also {
                     inferredFields[name] = types.getValue(it.declaredType)
@@ -277,7 +303,7 @@ internal class PrimitiveLowering(
     fun receiverField(node: Parser.VarWithSelectorContext): ValueRef? {
         if (initializerFields == null && receiver == null) return null
         val selected = receiverSelection(node) ?: return null
-        val name = selected.Identifier().text
+        val name = selected.Identifier().canonicalName
         if (initializerFields == null) {
             val owner = requireNotNull(receiver)
             val type = types.getValue(owner.declaredType) as MCFPPDataTemplateType
@@ -295,11 +321,13 @@ internal class PrimitiveLowering(
     fun jump(block: Block) { if (current.terminator == null) terminate(Terminator.Jump(block.id)) }
     fun finish(): TypedIR {
         if (current.terminator == null) terminate(Terminator.Return(null))
+        val capture = newCaptureEnvironment?.id
+        val parentEnvironment = captureScope?.usesParentEnvironment() == true
         return TypedIR(0, blocks.map { BasicBlock(it.id, markedInstructions(it), it.terminator ?: Terminator.Unreachable) }, runtimeResults.toSet(),
             function.normalParams.filterNot { boundContextParameter(function, it.identifier) ||
                 callbacks[it.identifier]?.hasEnvironment == false }
-                .map { symbols.getValue(it.identifier).id } + listOfNotNull(newCaptureEnvironment?.id),
-            externalRoots = receiver?.let { setOf(it.id) }.orEmpty(),
+                .map { symbols.getValue(it.identifier).id } + listOfNotNull(capture.takeUnless { parentEnvironment }),
+            externalRoots = setOfNotNull(receiver?.id, capture.takeIf { parentEnvironment }),
             declarations = symbols.values.associateBy { it.id }, boundTypes = types.toMap())
     }
 
@@ -353,7 +381,7 @@ internal class PrimitiveLowering(
     }
 
     internal fun declare(context: Parser.FieldDeclarationContext, type: TypeId, compilerOnly: Boolean = false): Symbol {
-        val name = context.Identifier().text
+        val name = context.Identifier().canonicalName
         if (!declaredHere.add(name)) invalid("Duplicate defined variable: $name")
         localNames.add(name)
         val modifier = context.fieldModifier()?.start?.text
@@ -373,7 +401,38 @@ internal class PrimitiveLowering(
         if (value.type == target || target in erased || exploratory && value.type == any) return true
         val expected = types[target] ?: return false
         val actual = types[value.type] ?: return false
-        return (expected is MCFPPObjectType || nominalShape(expected) != null) && TypeRelations.isSubtype(actual, expected)
+        return ((expected is MCFPPObjectType || nominalShape(expected) != null ||
+            expected is MCFPPUnionType || actual is MCFPPLiteralType || actual is MCFPPUnionType) &&
+            TypeRelations.isSubtype(actual, expected)) || matchingLiteral(value, expected) != null
+    }
+
+    internal fun matchingLiteral(value: ValueRef, target: MCFPPType): MCFPPLiteralType? {
+        val actual = types[value.type] ?: return null
+        return TypeCompositions.matchingLiteral(actual, target) { literalEvidence(value) }
+    }
+
+    internal fun literalEvidence(value: ValueRef): CompilerValue? = when (value) {
+        is ValueRef.Constant -> value.value
+        is ValueRef.Result -> accessDeclarations[value.instruction]?.takeUnless { it.mutable }
+            ?.let { macroConstants[it.id] ?: provenConstants[value.instruction] }
+        else -> null
+    }
+
+    internal fun runtimeOperand(value: ValueRef): ValueRef {
+        val base = TypeCompositions.runtimeBase(value.type) ?: return value
+        if (base == value.type) return value
+        register(base)
+        val literal = types[value.type] as? MCFPPLiteralType
+        if (value is ValueRef.Result && literal != null &&
+            accessDeclarations[value.instruction]?.let { !it.mutable && !it.forceRuntime } == true)
+            return ValueRef.Constant(base, literal.widenedValue())
+        if (value is ValueRef.Constant) {
+            return ValueRef.Constant(base, literal?.widenedValue() ?: value.value)
+        }
+        val result = nextResult++
+        if (runtime(value)) runtimeResults.add(result)
+        instructions += Instruction.Convert(result, value, base)
+        return ValueRef.Result(base, result)
     }
 
     fun runtime(value: ValueRef): Boolean = when (value) {
@@ -386,16 +445,18 @@ internal class PrimitiveLowering(
         if (symbol.id in closedEntityLocals) unsupported(Fallback.UNSUPPORTED_TYPE)
         if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL)
         val location = location(symbol)
+        invalidateNarrowing(symbol.id)
         knowledge[symbol.id] = if (value.type in erased) TypeKnowledge.Unknown else TypeKnowledge.Exact(value.type)
         if (symbol.forceRuntime || runtime(value)) runtimeSymbols.add(symbol.id) else runtimeSymbols.remove(symbol.id)
-        instructions += Instruction.Write(location.place, value, location = location, declaration = symbol)
+        instructions += Instruction.Write(location, value, declaration = symbol)
     }
 
-    internal fun read(symbol: Symbol, site: ParserRuleContext? = null): ValueRef {
+    internal fun read(symbol: Symbol, site: ParserRuleContext? = null, writing: Boolean = false): ValueRef {
         closedEntityLocals[symbol.id]?.let { return it }
         if (callbackSlots[symbol.name] === symbol) unsupported(Fallback.LAMBDA_CALL, site)
         borrowedListElements[symbol.id]?.let { return read(it, symbol.declaredType, site) }
-        return read(location(symbol), symbol.declaredType, site).also { value ->
+        val narrowed = narrowedTypes[symbol.id]?.takeUnless { writing }?.typeId
+        return read(location(symbol), symbol.declaredType, site, narrowedType = narrowed).also { value ->
             val result = (value as ValueRef.Result).instruction
             accessDeclarations[result] = symbol
             accessRebindings.add(result)
@@ -403,19 +464,21 @@ internal class PrimitiveLowering(
     }
 
     internal fun read(location: Location, declared: TypeId, site: ParserRuleContext?, token: Int? = site?.start?.tokenIndex,
-                     requiresPresence: Boolean = false): ValueRef {
+                     requiresPresence: Boolean = false, narrowedType: TypeId? = null): ValueRef {
         val place = location.place
         val result = nextResult++
         if (place.root in runtimeSymbols || location.indices.isNotEmpty() || location.keys.values.any { it is ValueRef.Result }) runtimeResults.add(result)
         val actual = token?.let(valueTypes::get) ?: if (place.path.isEmpty()) knowledge[place.root] else null
-        val type = if (declared == any && !exploratory) (actual as? TypeKnowledge.Exact)?.type ?: any else declared
+        val type = narrowedType ?: if (declared == any && !exploratory) (actual as? TypeKnowledge.Exact)?.type ?: any else declared
         register(type)
         if (token != null) valueSites[token] = current.id to result
         origins[result] = place
         locations[result] = location
         sourceTypes[result] = declared
-        token?.let(valueConstants::get)?.let { provenConstants[result] = it }
-        instructions += Instruction.Read(result, place, type, location, requiresPresence)
+        token?.let(valueConstants::get)?.takeIf { value ->
+            (types[narrowedType] as? MCFPPLiteralType)?.matches(value) != false
+        }?.let { provenConstants[result] = it }
+        instructions += Instruction.Read(result, location, type, requiresPresence, narrowed = narrowedType != null && narrowedType != declared)
         return ValueRef.Result(type, result)
     }
 
@@ -426,7 +489,7 @@ internal class PrimitiveLowering(
             val use = top.mcfpp.model.function.StructuredBodyContexts.origin(site)?.nameUse
             if (use is top.mcfpp.library.syntax.NameUse.Local && use.target in semanticLocals) return null
             (StructuredBindings.name(site, function) as? StructuredNameBinding.Frame)?.identifier ?: return null
-        } else site.Identifier().text.takeUnless { it in visible } ?: return null
+        } else site.Identifier().canonicalName.takeUnless { it in visible } ?: return null
         if (name !in readonly) return null
         val variable = function.scope.vars[name] ?: return null
         val type = variable.type
@@ -434,6 +497,29 @@ internal class PrimitiveLowering(
         var value = StorageAccess.snapshot(variable) ?: return null
         while (value is CompilerValue.Typed) value = value.payload
         return ValueRef.Constant(register(type).typeId, value)
+    }
+
+    /** Use the declaration's immutable value, independent of current storage facts. */
+    internal fun fileFloatConstant(name: String, site: Parser.VarWithSuffixContext): ValueRef.Constant? {
+        if (!FloatProviders.enabled || name in localNames || name in function.scope.vars) return null
+        val declaration = if (StructuredBindings.isBound(site)) {
+            val binding = StructuredBindings.name(site, function) as? StructuredNameBinding.Value ?: return null
+            binding.resolve(StructuredBindings.frame(function))
+        } else {
+            val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: function.declarationFile?.field
+            file?.vars?.get(name)
+        }
+        val constant = if (declaration != null) {
+            declaration.takeIf(ConstantBinding::hasLiteralIdentity)
+        } else if (!StructuredBindings.isBound(site)) {
+            top.mcfpp.antlr.EnumEvaluation.current.variable(name, function, constOnly = true)
+        } else null
+        if (constant == null || constant.isError) return null
+        val type = (constant.type as? MCFPPLiteralType)?.primitive ?: constant.type
+        if (type != MCFPPBaseType.Float) return null
+        val snapshot = constant.declarationConstant ?: StorageAccess.snapshot(constant) ?: return null
+        val value = (snapshot as? CompilerValue.Typed)?.payload ?: snapshot
+        return (value as? CompilerValue.FloatBits)?.let { ValueRef.Constant(float, it) }
     }
 
     fun closedCapture(name: String): ValueRef.Constant? {
@@ -446,8 +532,10 @@ internal class PrimitiveLowering(
     internal fun runtimeCapture(name: String, site: Parser.VarWithSuffixContext): ValueRef? {
         val scope = captureScope ?: return null
         val capture = runtimeCaptures[name] ?: scope.runtimeScalarCapture(name) ?: return null
-        val environment = scope.environmentParameterName()?.let(symbols::getValue) ?: newCaptureEnvironment
-            ?: Symbol(declarationIds.getOrPut(Int.MIN_VALUE + 1, SymbolId::fresh), "mcfpp-captures",
+        val parent = scope.parentEnvironmentName()
+        val existing = if (parent == null) scope.environmentParameterName()?.let(symbols::getValue) else null
+        val environment = existing ?: newCaptureEnvironment
+            ?: Symbol(declarationIds.getOrPut(Int.MIN_VALUE + 1, SymbolId::fresh), parent ?: "mcfpp-captures",
                 MCFPPNBTType.NBT.typeId, mutable = true, readonly = true).also {
                 newCaptureEnvironment = it
                 symbols[it.name] = it
@@ -455,7 +543,8 @@ internal class PrimitiveLowering(
                 initializeParameter(place(it), MCFPPNBTType.NBT)
             }
         runtimeCaptures.putIfAbsent(name, capture)
-        val location = location(environment).child(PathSegment.Field(capture.field))
+        runtimeSymbols.add(environment.id)
+        val location = location(environment).child(PathSegment.Field(capture.field)).inFrame(if (parent == null) 0 else 1)
         val type = register(capture.source.type).typeId
         initialFacts.refine(location.place, ValueFacts(TypeKnowledge.Exact(type), ValueKnowledge.Unknown))
         return read(location, type, site)
@@ -475,11 +564,26 @@ internal class PrimitiveLowering(
     }
 
     internal fun promote(value: ValueRef, target: TypeId): ValueRef {
-        if (value.type != int || target != float) return value
+        val literal = types[target]?.let { matchingLiteral(value, it) }
+        if (literal != null && value.type != literal.typeId) {
+            register(literal)
+            return ValueRef.Constant(literal.typeId, literal.widenedValue())
+        }
+        if (target == MCFPPNBTType.NBT.typeId && value.type != target &&
+            types[value.type]?.let { TypeRelations.resolveImplicitConversion(it, MCFPPNBTType.NBT) } != null) {
+            val result = nextResult++
+            if (runtime(value)) runtimeResults.add(result)
+            instructions += Instruction.Convert(result, value, target)
+            return ValueRef.Result(target, result)
+        }
+        val base = TypeCompositions.runtimeBase(value.type)
+        if (base != null && base == target) return runtimeOperand(value)
+        if (base != int || target != float) return value
+        val input = runtimeOperand(value)
         register(MCFPPBaseType.Float)
         val result = nextResult++
-        if (runtime(value)) runtimeResults.add(result)
-        instructions += Instruction.Promote(result, value, float)
+        if (runtime(input)) runtimeResults.add(result)
+        instructions += Instruction.Promote(result, input, float)
         return ValueRef.Result(float, result)
     }
 

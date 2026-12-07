@@ -1,7 +1,6 @@
 package top.mcfpp.optimization.mir
 
 import top.mcfpp.command.FloatProviders
-import top.mcfpp.optimization.IntegerProviderArithmetic
 
 /** Replace private score arithmetic between a proven integer storage read and write. */
 internal object MirStorageIntRmw {
@@ -11,7 +10,7 @@ internal object MirStorageIntRmw {
         for (id in writable) {
             val body = program.bodies[id] ?: continue
             if (body.none { (it.op as? MirInstruction.Execute)?.body is MirInstruction.ScoreGet }) continue
-            val facts = MirStorageFacts(program.bodies, id, id in framed, trackIntegerBounds = true)
+            val facts = MirStorageFacts(program.bodies, id, id in framed, trackScorePresence = true)
             val analysis = program.analysis
             val executable = body.indices.filter { body[it].op !is MirInstruction.Comment }
             val output = body.toMutableList<MirStatement?>()
@@ -51,7 +50,6 @@ internal object MirStorageIntRmw {
         if (get.scale !in setOf(null, "1")) return null
         val source = fixedStorage(get.target) ?: return null
         if (!facts.isPresentInt(get.target)) return null
-        var bounds = facts.intBounds(get.target) ?: return null
         var expression = FloatProviders.storageProvider(source.storage, source.path.renderOperand())
         val occurrences = analysis.exactScoreHolderCounts[temporary.player] ?: return null
         // The provider is left associative, so each arithmetic command adds one level.
@@ -64,18 +62,16 @@ internal object MirStorageIntRmw {
                 is MirInstruction.ScoreAdd -> {
                     if (op.target != temporary || op.delta < 0) return null
                     val delta = op.delta.toLong() * if (op.isRemove) -1 else 1
-                    Update("+", delta.toString(), delta..delta)
+                    Update("+", delta.toString())
                 }
                 is MirInstruction.ScoreOp -> {
                     if (op.target != temporary || op.source.player == temporary.player ||
-                        op.source.isSelectorOrWildcard || "$(" in op.source.render()) return null
+                        op.source.isSelectorOrWildcard || "$(" in op.source.render() || !facts.hasScore(op.source)) return null
                     Update(operations[op.op] ?: return null,
-                        FloatProviders.scoreProvider(op.source.player, op.source.objective),
-                        facts.scoreBounds(op.source) ?: return null)
+                        FloatProviders.scoreProvider(op.source.player, op.source.objective))
                 }
                 else -> return null
             }
-            bounds = IntegerProviderArithmetic.bounds(update.op, bounds, update.bounds) ?: return null
             expression = FloatProviders.arithmeticProvider(expression, update.provider, update.op)
         }
         val save = body[executable[end]].op as? MirInstruction.Execute ?: return null
@@ -86,7 +82,7 @@ internal object MirStorageIntRmw {
             source = DataSource.Compute("integer", expression)))
     }
 
-    private data class Update(val op: String, val provider: String, val bounds: LongRange)
+    private data class Update(val op: String, val provider: String)
     private data class Address(val storage: String, val path: NbtPath)
 
     private fun fixedStorage(location: MirLocation): Address? {

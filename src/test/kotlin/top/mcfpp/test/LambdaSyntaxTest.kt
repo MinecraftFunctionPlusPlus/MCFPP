@@ -92,7 +92,7 @@ class LambdaSyntaxTest {
         assertEquals(listOf("int", "string"), typed.map { assertNotNull(it.type()).text })
         typed.forEach { assertNotNull(it.COLON()) }
         assertNotNull(lambdas[0].ARROW())
-        assertEquals("a", lambdas[0].lambdaBody().lambdaTailExpression()?.text)
+        assertEquals("a", top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[0].lambdaBody())?.text)
 
         val inferred = lambdas[1].lambdaParameterList().lambdaParameter()
         assertEquals(listOf("a", "b"), inferred.map { it.Identifier().text })
@@ -120,16 +120,16 @@ class LambdaSyntaxTest {
         assertEquals(3, lambdas.size)
 
         assertNull(lambdas[0].lambdaParameterList())
-        assertNull(lambdas[0].lambdaBody().lambdaTailExpression())
-        assertEquals(1, lambdas[0].lambdaBody().statement().size)
-        assertEquals("print(\"Hello\")", lambdas[0].lambdaBody().statement().single().text)
+        assertNull(top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[0].lambdaBody()))
+        assertEquals(1, top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[0].lambdaBody()).size)
+        assertEquals("print(\"Hello\")", top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[0].lambdaBody()).single().text)
 
-        assertEquals("1+2", lambdas[1].lambdaBody().lambdaTailExpression()?.text)
+        assertEquals("1+2", top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[1].lambdaBody())?.text)
 
         assertNull(lambdas[2].lambdaParameterList())
-        assertEquals(1, lambdas[2].lambdaBody().statement().size)
-        assertEquals("varx=1", lambdas[2].lambdaBody().statement().single().text)
-        assertEquals("x+1", lambdas[2].lambdaBody().lambdaTailExpression()?.text)
+        assertEquals(1, top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[2].lambdaBody()).size)
+        assertEquals("varx=1", top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[2].lambdaBody()).single().text)
+        assertEquals("x+1", top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[2].lambdaBody())?.text)
     }
 
     @Test
@@ -148,7 +148,7 @@ class LambdaSyntaxTest {
         assertEquals(4, calls.size)
         assertEquals(
             listOf("item+1", "item>0", "sum+item", "value"),
-            calls.map { it.inlineLambda().lambdaBody().lambdaTailExpression()?.text }
+            calls.map { top.mcfpp.syntax.LambdaBodySyntax.tail(it.inlineLambda().lambdaBody())?.text }
         )
 
         // "map" is a keyword, so it arrives through memberKeyword instead of a normal var.
@@ -226,7 +226,7 @@ class LambdaSyntaxTest {
         val parameter = lambda.lambdaParameterList().lambdaParameter().single()
         assertEquals("g", parameter.Identifier().text)
         assertEquals("(int)->int", assertNotNull(parameter.type()).text)
-        assertEquals("g(1)", lambda.lambdaBody().lambdaTailExpression()?.text)
+        assertEquals("g(1)", top.mcfpp.syntax.LambdaBodySyntax.tail(lambda.lambdaBody())?.text)
     }
 
     @Test
@@ -269,15 +269,15 @@ class LambdaSyntaxTest {
         val lambdas = collect(tree, mcfppParser.InlineLambdaContext::class.java)
         assertEquals(4, lambdas.size)
 
-        assertEquals("1+2", lambdas[0].lambdaBody().lambdaTailExpression()?.text)
-        assertNull(lambdas[1].lambdaBody().lambdaTailExpression())
-        assertEquals(1, lambdas[1].lambdaBody().statement().size)
+        assertEquals("1+2", top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[0].lambdaBody())?.text)
+        assertNull(top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[1].lambdaBody()))
+        assertEquals(1, top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[1].lambdaBody()).size)
 
-        assertEquals(1, lambdas[2].lambdaBody().statement().size)
-        assertEquals("x", lambdas[2].lambdaBody().lambdaTailExpression()?.text?.trim())
+        assertEquals(1, top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[2].lambdaBody()).size)
+        assertEquals("x", top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[2].lambdaBody())?.text?.trim())
 
-        assertEquals(2, lambdas[3].lambdaBody().statement().size)
-        assertNull(lambdas[3].lambdaBody().lambdaTailExpression())
+        assertEquals(2, top.mcfpp.syntax.LambdaBodySyntax.statements(lambdas[3].lambdaBody()).size)
+        assertNull(top.mcfpp.syntax.LambdaBodySyntax.tail(lambdas[3].lambdaBody()))
     }
 
     @Test
@@ -302,19 +302,17 @@ class LambdaSyntaxTest {
         emptyBraces.forEach {
             assertEquals("{}", it.text)
             assertNull(it.lambdaParameterList())
-            assertTrue(it.lambdaBody().statement().isEmpty())
-            assertNull(it.lambdaBody().lambdaTailExpression())
+            assertTrue(top.mcfpp.syntax.LambdaBodySyntax.statements(it.lambdaBody()).isEmpty())
+            assertNull(top.mcfpp.syntax.LambdaBodySyntax.tail(it.lambdaBody()))
         }
         assertEquals(3, collect(tree, mcfppParser.NbtCompoundContext::class.java).size)
 
         val branch = collect(tree, mcfppParser.IfStatementContext::class.java).single()
         assertEquals("flag", branch.conditionExpression()?.text)
-        assertNull(branch.expression()) // legacy accessor shim, not a parsed condition
         assertNotNull(branch.block())
 
         val loop = collect(tree, mcfppParser.WhileStatementContext::class.java).single()
         assertEquals("flag", loop.conditionExpression()?.text)
-        assertNull(loop.expression())
         assertNotNull(loop.block())
 
         val targets = collect(tree, mcfppParser.FunctionCallContext::class.java)
@@ -350,11 +348,7 @@ class LambdaSyntaxTest {
     }
 
     @Test
-    fun legacyArrowIsLexedButNoLongerAValidSourceEntry() {
-        val arrow = mcfppLexer(CharStreams.fromString("=>")).allTokens
-            .filter { it.type != Token.EOF }
-        assertEquals(listOf(mcfppLexer.DOUBLE_ARROW), arrow.map { it.type })
-
+    fun retiredArrowIsNotAValidSourceEntry() {
         for (source in listOf(
             "func main(){ repeat(5, (i) => { target(i); }); }",
             "func main(){ var f = () => { return 1; }; }",
@@ -365,14 +359,4 @@ class LambdaSyntaxTest {
         }
     }
 
-    @Test
-    fun legacyArrowRuleRemainsAvailableForMigrationDiagnostics() {
-        val parser = mcfppParser(
-            CommonTokenStream(mcfppLexer(CharStreams.fromString("(i, j) => { target(i, j); }")))
-        )
-        val legacy = parser.legacyLambdaSyntax()
-        assertEquals(0, parser.numberOfSyntaxErrors)
-        assertEquals(listOf("i", "j"), legacy.Identifier().map { it.text })
-        assertEquals("{target(i,j);}", legacy.curlBlock().text)
-    }
 }

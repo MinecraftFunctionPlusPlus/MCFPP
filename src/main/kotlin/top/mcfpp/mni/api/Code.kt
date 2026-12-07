@@ -264,3 +264,9 @@ internal class ImmutableLocal<T>(
     override fun hint(): String = nameHint
     override fun load(): Expr<T> = read
 }
+
+internal fun Ref<*>.symbolLocationOrNull(): NodeLocation? = when (this) {
+    is ImmutableRef<*> -> location
+    is ImmutableLocal<*> -> location
+    is ImmutableMinecraftScoreRef -> null
+}

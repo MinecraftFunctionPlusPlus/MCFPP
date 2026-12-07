@@ -90,14 +90,14 @@ internal class FunctionStateSavepoint private constructor(
                 enqueue(ListRoot(items as MutableList<Any?>))
             }
             fun <K, V> map(items: MutableMap<K, V>) {
-                check(items.javaClass == HashMap::class.java || items.javaClass == LinkedHashMap::class.java) {
+                check(items.javaClass in CompilerCollectionShapes.mutableMaps) {
                     "Function journal cannot capture map ${items.javaClass.name}"
                 }
                 @Suppress("UNCHECKED_CAST")
                 enqueue(MapRoot(items as MutableMap<Any?, Any?>))
             }
             fun <T> set(items: MutableSet<T>) {
-                check(items.javaClass == HashSet::class.java || items.javaClass == LinkedHashSet::class.java) {
+                check(items.javaClass in CompilerCollectionShapes.mutableSets) {
                     "Function journal cannot capture set ${items.javaClass.name}"
                 }
                 @Suppress("UNCHECKED_CAST")
@@ -122,7 +122,7 @@ internal class FunctionStateSavepoint private constructor(
                 enrolled += value
                 when (value) {
                     is Function -> {
-                        check(value.javaClass in supportedFunctions) {
+                        check(value.javaClass in CompilerModelShapes.functions) {
                             "Function journal cannot capture ${value.javaClass.name}"
                         }
                         restores += value.checkpointFunctionState()
@@ -177,24 +177,6 @@ internal class FunctionStateSavepoint private constructor(
                                 val data = value.data
                                 restores += { value.data = data }
                             }
-                            is UnknownFunction -> {
-                                check(
-                                    value.data == null ||
-                                        value.data is String ||
-                                        value.data is Boolean ||
-                                        value.data is Byte ||
-                                        value.data is Short ||
-                                        value.data is Int ||
-                                        value.data is Long ||
-                                        value.data is Float ||
-                                        value.data is Double ||
-                                        value.data is Char
-                                ) {
-                                    "Function journal cannot capture unknown-function payload ${value.data?.javaClass?.name}"
-                                }
-                                val data = value.data
-                                restores += { value.data = data }
-                            }
                         }
                     }
                     is Command -> {
@@ -202,7 +184,7 @@ internal class FunctionStateSavepoint private constructor(
                         value.journalValues().forEach(::enqueue)
                     }
                     is FunctionScope -> {
-                        check(value.javaClass in supportedScopes) {
+                        check(value.javaClass in CompilerModelShapes.functionScopes) {
                             "Function journal cannot capture scope ${value.javaClass.name}"
                         }
                         if (value is top.mcfpp.analysis.lambda.LambdaCaptureScope) {
@@ -228,12 +210,7 @@ internal class FunctionStateSavepoint private constructor(
                         val defaultValue = value.defaultValue
                         val defaultTypes = value.defaultTypes
                         check(
-                            defaultTypes.javaClass in setOf<Class<*>>(java.util.HashMap::class.java, java.util.LinkedHashMap::class.java) ||
-                                defaultTypes.javaClass.name in setOf(
-                                    "kotlin.collections.EmptyMap",
-                                    "java.util.Collections\$EmptyMap",
-                                    "java.util.Collections\$SingletonMap"
-                                )
+                            defaultTypes.javaClass in CompilerCollectionShapes.maps
                         ) {
                             "Function journal cannot capture parameter type map ${defaultTypes.javaClass.name}"
                         }
@@ -273,32 +250,23 @@ internal class FunctionStateSavepoint private constructor(
                     }
                     is Document -> {
                         list(value.tags)
-                        check(value.tags.all { it.javaClass in supportedDocumentTags }) {
+                        check(value.tags.all { it.javaClass in CompilerModelShapes.documentTags }) {
                             "Function journal cannot capture custom document tags"
                         }
                     }
                     is Var<*> -> values += value
                     is StoredData -> stores += value
                     is ListRoot -> {
-                        check(value.items.javaClass == ArrayList::class.java || value.items.javaClass == top.mcfpp.command.CommandList::class.java) {
-                            "Function journal cannot capture list ${value.items.javaClass.name}"
-                        }
                         val saved = value.items.toList()
                         if (value.items !in capturedCollections) restores += listRestoration(value.items, saved)
                         saved.forEach(::follow)
                     }
                     is MapRoot -> {
-                        check(value.items.javaClass == HashMap::class.java || value.items.javaClass == LinkedHashMap::class.java) {
-                            "Function journal cannot capture map ${value.items.javaClass.name}"
-                        }
                         val saved = value.items.entries.map { it.key to it.value }
                         if (value.items !in capturedCollections) restores += mapRestoration(value.items, saved)
                         saved.forEach { (_, entry) -> follow(entry) }
                     }
                     is SetRoot -> {
-                        check(value.items.javaClass == HashSet::class.java || value.items.javaClass == LinkedHashSet::class.java) {
-                            "Function journal cannot capture set ${value.items.javaClass.name}"
-                        }
                         val saved = value.items.toList()
                         if (value.items !in capturedCollections) restores += setRestoration(value.items, saved)
                         saved.forEach(::follow)
@@ -316,26 +284,5 @@ internal class FunctionStateSavepoint private constructor(
         private class MapRoot(val items: MutableMap<Any?, Any?>)
         private class SetRoot(val items: MutableSet<Any?>)
 
-        private val supportedFunctions = setOf<Class<*>>(
-            top.mcfpp.core.lang.entity.EntityTemplates.SummonFunction::class.java,
-            top.mcfpp.core.lang.entity.EntityTemplates.LegacySummonFunction::class.java,
-            Function::class.java, NativeFunction::class.java, GenericFunction::class.java,
-            ExtensionFunction::class.java, GenericExtensionFunction::class.java, InlineFunction::class.java,
-            InternalFunction::class.java, NoStackFunction::class.java, MCFunction::class.java,
-            DataTemplateConstructor::class.java, TypeDataTemplateConstructor::class.java,
-            top.mcfpp.model.function.TemplateFactory::class.java,
-            UnknownFunction::class.java, UnresolvedFunction::class.java, UnresolvedNativeFunction::class.java
-        )
-        private val supportedScopes = setOf<Class<*>>(
-            FunctionScope::class.java, top.mcfpp.analysis.lambda.LambdaCaptureScope::class.java,
-            InternalFunctionScope::class.java,
-            NoStackFunctionScope::class.java
-        )
-        private val supportedDocumentTags = setOf<Class<*>>(
-            SinceTag::class.java, DeprecatedTag::class.java, SeeTag::class.java, VersionTag::class.java,
-            AuthorTag::class.java, BaseTag::class.java, ParamTag::class.java, ReturnTag::class.java,
-            ThrowsTag::class.java, ContextTag::class.java, ReceiverTag::class.java, PropertyTag::class.java,
-            ConstructorTag::class.java, SampleTag::class.java, UnknownTag::class.java
-        )
     }
 }

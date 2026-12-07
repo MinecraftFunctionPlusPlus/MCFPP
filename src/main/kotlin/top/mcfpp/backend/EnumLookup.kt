@@ -1,8 +1,12 @@
 package top.mcfpp.backend
 
 import top.mcfpp.Project
+import top.mcfpp.analysis.EnumField
+import top.mcfpp.analysis.StorageAccess
+import top.mcfpp.analysis.dataConstant
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
+import top.mcfpp.command.FloatProviders
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
@@ -15,10 +19,12 @@ import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.nbt.tags.primitive.*
 import top.mcfpp.optimization.PassIds
+import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.util.TempPool
 
 /** Internal enum storage always contains the declared NBT binding. Only external reads need normalization. */
 internal class EnumLookup(private val emit: (Command) -> Unit = { Function.addCommands(it.buildMacroFunction()) }) {
+
     private fun temporary() = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
     private fun score() = MCInt().run { "$name $sbObject" }
     private val probe by lazy { temporary() }
@@ -98,6 +104,24 @@ internal class EnumLookup(private val emit: (Command) -> Unit = { Function.addCo
         emit(Command("execute unless data").build(source.toCommandPart()).build("run data remove").build(destination.toCommandPart()))
     }
 
+    fun project(enum: Enum, source: NBTPath, destination: NBTPath, field: EnumField) {
+        project(enum, source, destination) { member ->
+            if (field == EnumField.ORDINAL) IntTag(member.value) else StringTag(member.identifier)
+        }
+    }
+
+    /** A legacy float adapter stores a compound while enum identity keeps the original NBT tag. */
+    fun copyData(enum: Enum, source: NBTPath, destination: NBTPath, rawNbt: Boolean, copy: () -> Unit) {
+        if (rawNbt || FloatProviders.enabled) return copy()
+        val projections = enum.members.values.associateWith { member ->
+            val value = member.dataConstant()
+            if (value == null || member.dataType == MCFPPNBTType.NBT) member.data
+            else StorageAccess.snapshotTag(value, types = member.dataValueTypes) ?: member.data
+        }
+        if (projections.all { (member, tag) -> tag == member.data }) return copy()
+        project(enum, source, destination) { projections.getValue(it) }
+    }
+
     fun decode(enum: Enum, source: NBTPath, destination: NBTPath) {
         if (matchScalarSnapshot(enum, source, destination, normalize = true) { it.data }) return
         remove(destination)
@@ -116,7 +140,7 @@ internal class EnumLookup(private val emit: (Command) -> Unit = { Function.addCo
                 // list element then makes the full NBT comparison fail, including on old targets.
                 emit(Commands.dataSetValue(probe, CompoundTag()))
                 val children = expected.value.mapKeys { (key, _) ->
-                    if (key.matches(Regex("[A-Za-z0-9_+-]+"))) key else NbtEncoding.snbt(StringTag(key))
+                    if (key.isSimpleNbtField()) key else NbtEncoding.snbt(StringTag(key))
                 }
                 for (key in children.keys) emit(Commands.dataSetFrom(probe.memberIndex(key), source.memberIndex(key)))
                 requireProbeMatch(source)

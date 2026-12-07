@@ -103,10 +103,10 @@ internal class ListFusionRewrite(private val ir: TypedIR, private val match: Lis
                     if (direct) return@mapIndexedNotNull null
                     val read = i as Instruction.Read
                     return@mapIndexedNotNull read.copy(result = results.getValue(read.result),
-                        place = element!!, location = Location(element))
+                        location = Location(element!!))
                 }
                 val instruction = if (i is Instruction.ListMember && i.argumentPlace == consumer.branch.source)
-                    i.copy(argumentPlace = element) else i
+                    i.copy(action = i.action.rewrite(operand = { it.copy(origin = element) })) else i
                 rewrite.instruction(instruction)
             }
             BasicBlock(ids.getValue(b.id), instructions, rewrite.terminator(b.terminator))
@@ -130,7 +130,7 @@ internal class ListFusionRewrite(private val ir: TypedIR, private val match: Lis
         val replacements = values.mapValues { (result, value) ->
             val place = temporary(value.type, prefix, value)
             val read = freshResult(result)
-            reloads.add(Instruction.Read(read, place, value.type))
+            reloads.add(Instruction.Read(read, Location(place), value.type))
             read
         }
         val rewrite = object : IRTransform() {
@@ -164,7 +164,7 @@ internal class ListFusionRewrite(private val ir: TypedIR, private val match: Lis
         declarations[id] = symbol
         val place = Place(id)
         into.add(Instruction.Declare(symbol))
-        into.add(Instruction.Write(place, value))
+        into.add(Instruction.Write(Location(place), value))
         return place
     }
 }

@@ -87,7 +87,7 @@ class StatementBridge(
     /** Suitable as ExpressionCaptureBindings.lambda's implementation; statements and tail stay distinct. */
     fun lambda(site: Parser.InlineLambdaContext): Expression.Lambda {
         requireValid(site)
-        val bodySite = site.lambdaBody() ?: unsupported("Legacy lambda syntax cannot be exported")
+        val bodySite = site.lambdaBody()
         val outerScope = bindings.scope(site)
         val explicit = site.lambdaParameterList() != null
         val allocation = bindings.reserveLambda(site)
@@ -96,7 +96,7 @@ class StatementBridge(
             allocation.parameters.any { it.declaration == allocation.declaration })
             unsupported("Lambda parameter declarations must have distinct identities")
         if (explicit) {
-            if (allocation.parameters.map { it.name } != sourceParameters.map { it.Identifier().text })
+            if (allocation.parameters.map { it.name } != sourceParameters.map { it.Identifier().canonicalName })
                 unsupported("Lambda allocation did not preserve its explicit parameters")
         } else if (allocation.parameters.size > 1 || allocation.parameters.any { it.name != "it" }) {
             unsupported("An implicit lambda can only allocate the inferred it parameter")
@@ -114,8 +114,8 @@ class StatementBridge(
                 }
                 bindings.completeLambdaParameters(allocation, parameters, explicit)
                 allocation.parameters.forEach { bindings.publishLocal(it.declaration, it.name, site) }
-                val root = blockContents(bodySite.statement(), scope, bodySite)
-                val tail = bodySite.lambdaTailExpression()?.expression()?.let(::expression)
+                val root = blockContents(top.mcfpp.syntax.LambdaBodySyntax.statements(bodySite), scope, bodySite)
+                val tail = top.mcfpp.syntax.LambdaBodySyntax.tail(bodySite)?.let(::expression)
                 LambdaBodyCapture(root, tail, frame.captures.toList())
             }
         } finally {
@@ -145,17 +145,14 @@ class StatementBridge(
             }
             site.ifStatement() != null -> {
                 val condition = site.ifStatement()
-                if (condition.conditionExpression() == null) unsupported("Legacy if syntax cannot be exported")
                 val branches = mutableListOf(ConditionalBranch(expression(condition.conditionExpression()), block(condition.block())))
                 condition.elseIfStatement().forEach { branch ->
-                    if (branch.conditionExpression() == null) unsupported("Legacy else-if syntax cannot be exported")
                     branches += ConditionalBranch(expression(branch.conditionExpression()), block(branch.block()))
                 }
                 Statement.If(scope, branches.toList(), condition.elseStatement()?.let { block(it.block()) })
             }
             site.whileStatement() != null -> {
                 val loop = site.whileStatement()
-                if (loop.conditionExpression() == null) unsupported("Legacy while syntax cannot be exported")
                 Statement.While(scope, expression(loop.conditionExpression()), block(loop.block()))
             }
             site.doWhileStatement() != null -> {
@@ -169,14 +166,14 @@ class StatementBridge(
                 val iterable = expression(loop.expression())
                 val variable = bindings.reserveIterationVariable(loop, iterable)
                 val body = bindings.withScope(loop.block(), null) { bodyScope ->
-                    publish(variable, loop.Identifier().text, loop)
+                    publish(variable, loop.Identifier().canonicalName, loop)
                     blockContents(loop.block(), bodyScope)
                 }
                 Statement.Foreach(scope, variable, iterable, body)
             }
             site.tryStoreStatement() != null -> {
                 val store = site.tryStoreStatement()
-                val destination = bindings.destination(store.Identifier().text, store)
+                val destination = bindings.destination(store.Identifier().canonicalName, store)
                 readName(destination)
                 Statement.TryStore(scope, block(store.block()), destination)
             }
@@ -211,8 +208,8 @@ class StatementBridge(
         val declaredType = site.type()?.let(::type)
         val initializer = site.expression()?.let(::expression)
         if (declaredType == null && initializer == null) unsupported("A local requires a type or initializer")
-        val name = site.Identifier().text
-        bindings.completeLocal(declaration, LocalDeclarationFacts(name, storage, declaredType, initializer))
+        val name = site.Identifier().canonicalName
+        bindings.completeLocal(declaration, LocalDeclarationFacts(name, storage, declaredType, initializer, site.QUEST() != null))
         publish(declaration, name, site)
         return Statement.Local(scope, declaration, initializer)
     }
@@ -279,7 +276,7 @@ class StatementBridge(
             is TypeSyntax.Intersection -> value.components.forEach(::readType)
             is TypeSyntax.Object -> value.fields.forEach { readType(it.type) }
             is TypeSyntax.Function -> { value.contexts.forEach(::readType); value.parameters.forEach(::readType); readType(value.result) }
-            is TypeSyntax.Vector, is TypeSyntax.Entity, is TypeSyntax.AnonymousData, is TypeSyntax.Void -> Unit
+            is TypeSyntax.Literal, is TypeSyntax.Vector, is TypeSyntax.AnonymousData, is TypeSyntax.Void -> Unit
         }
     }
 

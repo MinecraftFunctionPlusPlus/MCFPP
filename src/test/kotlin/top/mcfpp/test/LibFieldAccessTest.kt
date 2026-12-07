@@ -61,7 +61,7 @@ class LibFieldAccessTest {
     private class FreshTypeExpectations(vararg declarations: Pair<TypeId, TypeId>) {
         private val identities = declarations.toMap()
         fun type(source: TypeId): TypeId = identities[source] ?: when (source) {
-            is TypeId.Builtin, is TypeId.Selector -> source
+            is TypeId.Builtin -> source
             is TypeId.Declaration, is TypeId.Opaque -> error("No receiving declaration paired with $source")
             is TypeId.Applied -> TypeId.Applied(type(source.constructor), source.arguments.map(::type))
             is TypeId.Specialized -> TypeId.Specialized(type(source.constructor), source.arguments.map(::snapshot))
@@ -1984,7 +1984,7 @@ class LibFieldAccessTest {
                 val field = actualChild.scope.getVar("value")!!
                 assertEquals(type.typeId, field.type.typeId)
                 assertSame(actualParent, field.declaredParentTemplate)
-                val reader = actualChild.scope.getFunction("read", emptyList(), emptyList())
+                val reader = assertNotNull(actualChild.scope.getFunction("read", emptyList(), emptyList()).candidate)
                 assertTrue(actualChild.scope.functions["read"].orEmpty().isEmpty())
                 assertSame(actualParent, reader.owner)
                 assertEquals(type.typeId, reader.returnType.typeId)
@@ -1996,7 +1996,7 @@ class LibFieldAccessTest {
             assertEquals(shiftValue, assertIs<top.mcfpp.core.lang.MCInt>(shift.scope.getVar("N")).value)
             assertTrue(shift.parent.any { it === offset })
             assertEquals(shiftValue + 1, assertIs<top.mcfpp.core.lang.MCInt>(offset.scope.getVar("N")).value)
-            assertSame(offset, shift.scope.getFunction("number", emptyList(), emptyList()).owner)
+            assertSame(offset, shift.scope.getFunction("number", emptyList(), emptyList()).candidate?.owner)
             return listOf(parent, child, intChild) + orderedParents + orderedChildren + listOf(shift, offset)
         }
         val sourceNamespace = GlobalScope.localNamespaces.getValue("fixture.fields")
@@ -2763,7 +2763,7 @@ class LibFieldAccessTest {
             assertNull(top.mcfpp.analysis.StorageAccess.snapshot(assertNotNull(observe.scope.getVar("encodedObject"))))
             for (type in listOf(MCFPPListType(MCFPPBaseType.Int), top.mcfpp.type.MCFPPDictType(MCFPPBaseType.Int))) {
                 val selected = GlobalScope.getFunction(null, "print", emptyList(), listOf(type.buildUnConcrete("collectionProbe")))
-                assertTrue(assertIs<top.mcfpp.model.function.NativeFunction>(selected).javaMethod.name in setOf("printAny", "printNbt"))
+                assertTrue(assertIs<top.mcfpp.model.function.NativeFunction>(selected.candidate).javaMethod.name in setOf("printAny", "printNbt"))
             }
             val directory = output.resolve("consumer")
             DatapackCreator.createDatapack(directory.toString())
@@ -3089,7 +3089,7 @@ class LibFieldAccessTest {
 
     @Test
     fun nativeCommandsCaptureResultsOnceAcrossLibraryRoundTrip() = withLibrary { output ->
-        val methods = top.mcfpp.mni.minecraft.StdCommands::class.java.declaredMethods.mapNotNull { method ->
+        val methods = Class.forName(top.mcfpp.mni.minecraft.STD_COMMANDS_PROVIDER).declaredMethods.mapNotNull { method ->
             method.getAnnotation(top.mcfpp.annotations.MNIFunction::class.java)?.let { method to it }
         }.filter { it.second.returnType == "mcfpp.minecraft.std:CommandResult" }
         assertEquals(134, methods.size)
@@ -3897,7 +3897,8 @@ class LibFieldAccessTest {
                 val (index, call) = entry
                 assertEquals(1, commands.count { it == commands[index] })
                 val body = functions.getValue(call.groupValues[1])
-                val capture = assertNotNull(body.singleOrNull()?.removePrefix("\$")?.let(scores::matchEntire))
+                val capture = assertNotNull(body.filterNot { it.isBlank() || it.startsWith("#") }
+                    .singleOrNull()?.removePrefix("\$")?.let(scores::matchEntire), body.toString())
                 assertEquals(expected, capture.groupValues[3] to capture.groupValues[4])
                 assertEquals("\$(arg_0)", capture.groupValues[5])
                 outputs.add((capture.groupValues[1] to capture.groupValues[2]) to index)

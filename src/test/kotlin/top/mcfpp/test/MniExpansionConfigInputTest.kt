@@ -195,6 +195,7 @@ class MniExpansionConfigInputTest {
 
     @Test fun actualCompilerInvocationAppliesExplicitCliOptionsOverFileArguments() = isolated { inputs ->
         // Observe the effective invocation before its session restores the caller's settings.
+        val callerErrors = Project.errorCount
         val seen = arrayListOf<ProjectConfig>()
         val seenInline = arrayListOf<Int>()
         val seenLevels = arrayListOf<LogLevel>()
@@ -229,7 +230,7 @@ class MniExpansionConfigInputTest {
         )
         assertEquals(1, seen.size)
         assertEquals(0, seenErrors[0])
-        assertEquals(1, Project.errorCount, "The deliberate startup exception is counted once")
+        assertEquals(callerErrors, Project.errorCount, "The failed compilation owns its diagnostics")
         assertEquals(MacroExpansionConfig(4, 5, false), seen[0].macroExpansion)
         assertEquals(19, seenInline[0])
         assertEquals(LogLevel.DEBUG, seenLevels[0])
@@ -242,7 +243,7 @@ class MniExpansionConfigInputTest {
         assertEquals(0, seenErrors[1])
         assertEquals(MacroExpansionConfig(), seen[1].macroExpansion)
         assertEquals(MacroExpansionConfig(4, 5, false), seen[0].macroExpansion)
-        assertEquals(1, Project.errorCount, "The next invocation starts fresh and counts its own startup exception")
+        assertEquals(callerErrors, Project.errorCount, "The next invocation leaves the caller's diagnostics intact")
     }
 
     @Test fun sequentialConfigReadsDoNotConsumeEarlierCliOrConfigArgs() = isolated { inputs ->

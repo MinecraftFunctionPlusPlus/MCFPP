@@ -6,7 +6,7 @@ import top.mcfpp.ProjectConfig
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.io.MCFPPFile
-import top.mcfpp.mni.annotation.Name
+import top.mcfpp.mni.annotation.From
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.compiler.DeclarationSavepoint
 import top.mcfpp.model.scope.NamespaceSavepoint
@@ -315,11 +315,11 @@ class MniAnnotationDeclarationStateTest {
     }
 
     @Test fun builtinPayloadFieldsAndParentAnnotationsRemainCompatible() = isolated { _ ->
-        val annotation = Name("original")
-        annotation.parents.add(Name("parent"))
+        val annotation = From("original")
+        annotation.parents.add(From("parent"))
         annotation.params.add("int")
         val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(annotation))
-        val field = Name::class.java.getDeclaredField("name").apply { isAccessible = true }
+        val field = From::class.java.getDeclaredField("className").apply { isAccessible = true }
         field.set(annotation, "changed")
         annotation.parents.clear()
         annotation.params.clear()
@@ -330,6 +330,8 @@ class MniAnnotationDeclarationStateTest {
     }
 
     class Generate private constructor(restoring: Boolean) : DataTemplateAnnotation("Generate", "annotation.state") {
+        override fun stateShell() = Generate(true)
+        override fun stateFields() = state(::fieldName, ::applications, ::fail, ::labels, ::second, ::payload)
         constructor() : this(false)
         var fieldName = "made"
         var applications = 0

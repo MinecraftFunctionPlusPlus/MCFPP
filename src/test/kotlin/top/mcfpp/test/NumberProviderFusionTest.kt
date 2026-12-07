@@ -80,6 +80,29 @@ class NumberProviderFusionTest {
         }
     }
 
+    @Test fun easingWithFileConstantReadsTheParameterDirectlyInOneProvider() = isolated {
+        val main = compile("""
+            const BACK_OVERSHOOT: float = 1.70158
+            func backIn(p: float): float { return p * p * (p - BACK_OVERSHOOT * (1.0 - p)) }
+            func shadowed(BACK_OVERSHOOT: float): float { return BACK_OVERSHOOT * BACK_OVERSHOOT }
+            func main(){
+                external progress: float = 0.25
+                var result = backIn(progress)
+                var shadow = shadowed(progress)
+                /data modify storage fixture:fusion result set from storage mcfpp:system stack_frame[0].result
+                /data modify storage fixture:fusion shadow set from storage mcfpp:system stack_frame[0].shadow
+            }
+        """)
+        val backIn = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("backIn").single()
+        val computation = computes(backIn).single()
+        assertTrue(computation.contains(".p"), computation)
+        assertFalse(backIn.commands.analyzeAll().any { "set from storage" in it }, backIn.commands.analyzeAll().toString())
+        val machine = execute(main)
+        val p = 0.25f
+        assertEquals(p * p * (p - 1.70158f * (1f - p)), value(machine, "result"))
+        assertEquals(p * p, value(machine, "shadow"))
+    }
+
     @Test fun sharedResultsRemainMaterialized() = isolated {
         val main = compile("""
             func main(){

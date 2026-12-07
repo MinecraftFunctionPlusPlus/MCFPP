@@ -16,7 +16,6 @@ internal class AutomaticInlining(
     private val analysis: ProgramAnalysis = ProgramAnalysis(graph),
 ) : FunctionPass {
     override val id = PassIds.INLINE
-    override val requires = setOf(AnalysisKind.CALL_GRAPH, AnalysisKind.EFFECTS)
     private companion object {
         private val inlinePrefix = Regex("""^(?:\${'$'}inline_[0-9]+_)+""")
     }
@@ -29,14 +28,15 @@ internal class AutomaticInlining(
         val listTraversals = mutableMapOf<SymbolId, Boolean>()
         fun eligible(body: TypedIR) = body.blocks.none { block -> block.instructions.any {
             it is Instruction.RawCommand && it.effect == Effect.Unknown || it.isContextBoundary() ||
-                it is EntityAddress && it.target is EntityOperand.Borrow || it is Instruction.Call && it.borrowedArguments.isNotEmpty()
+                it is EntityAddress && it.target is EntityOperand.Borrow || it is NbtAddress && it.borrow != null ||
+                    it is Instruction.Call && it.borrowedArguments.isNotEmpty()
         } }
         fun isNativeCommandWrapper(body: TypedIR): Boolean {
             if (body.parameters.isNotEmpty()) return false
             val block = body.blocks.singleOrNull() ?: return false
             val native = block.instructions.filterNot { it is SourceMark }.singleOrNull() as? Instruction.Call ?: return false
             return native.result == null && native.effect == Effect.ReadsRuntime &&
-                context.resolveTarget?.invoke(native.declaration) is NativeFunction
+                context.resolveTarget(native.declaration) is NativeFunction
         }
         fun optimize(input: TypedIR, localContext: PassContext): TypedIR {
             var current = input
@@ -76,7 +76,8 @@ internal class AutomaticInlining(
                         write(Place(parameter), ValueFacts(if (type in setOf(top.mcfpp.type.MCFPPBaseType.Any.typeId,
                             top.mcfpp.type.MCFPPBaseType.Object.typeId)) TypeKnowledge.Unknown else TypeKnowledge.Exact(type), ValueKnowledge.Unknown))
                     } }
-                    optimize(callee, PassContext(localContext.config, initial, localContext.module, trace = localContext.trace))
+                    optimize(callee, PassContext(localContext.config, initial, localContext.module, trace = localContext.trace,
+                        resolveTarget = localContext.resolveTarget, callSummary = localContext.callSummary))
                 }
                 if (size(current) + size(body) > budget) continue
                 val trial = splice(current, call, body)
@@ -112,7 +113,7 @@ internal class AutomaticInlining(
             override fun result(value: Int) = results.getValue(value)
             override fun block(value: Int) = blocks.getValue(value)
         }
-        val returnSymbol = call.returnType?.takeIf { call.result != null }?.let {
+        val returnSymbol = call.returnType.takeIf { call.result != null }?.let {
             Symbol(SymbolId.fresh(), "\$inline_return_${call.result}", it, mutable = true)
         }
         val returnPlace = call.resultPlace ?: returnSymbol?.let { Place(it.id) }
@@ -137,26 +138,26 @@ internal class AutomaticInlining(
         }
         val prelude = callee.parameters.mapIndexed { index, parameter ->
             val symbol = symbols.getValue(parameter)
-            Instruction.Write(Place(symbol.id), call.arguments[index], declaration = symbol)
+            Instruction.Write(Location(Place(symbol.id)), call.arguments[index], declaration = symbol)
         }
         val cloned = callee.blocks.map { original ->
             val instructions = original.instructions.map(rewrite::instruction).toMutableList()
             val exit = original.terminator
             val terminator = if (exit is Terminator.Return) {
-                if (exit.value != null && returnPlace != null) instructions.add(Instruction.Write(returnPlace, rewrite.ref(exit.value)))
+                if (exit.value != null && returnPlace != null) instructions.add(Instruction.Write(Location(returnPlace), rewrite.ref(exit.value)))
                 Terminator.Jump(continuation)
             } else rewrite.terminator(exit)
             BasicBlock(blocks.getValue(original.id), instructions, terminator)
         }
         val resume = buildList {
             prefix.filterIsInstance<SourceMark>().lastOrNull()?.let(::add)
-            captures.forEach { (id, symbol) -> add(Instruction.Read(reloads.getValue(id), Place(symbol.id), symbol.declaredType)) }
-            if (call.result != null) add(Instruction.Read(call.result, returnPlace!!, call.returnType!!))
+            captures.forEach { (id, symbol) -> add(Instruction.Read(reloads.getValue(id), Location(Place(symbol.id)), symbol.declaredType)) }
+            if (call.result != null) add(Instruction.Read(call.result, Location(returnPlace!!), call.returnType))
             addAll(suffix.map(resumeRewrite::instruction))
         }
         return caller.copy(
             blocks = caller.blocks.map { if (it.id == site.id) it.copy(instructions = prefix + captures.map { (id, symbol) ->
-                Instruction.Write(Place(symbol.id), ValueRef.Result(symbol.declaredType, id), declaration = symbol)
+                Instruction.Write(Location(Place(symbol.id)), ValueRef.Result(symbol.declaredType, id), declaration = symbol)
             } + prelude,
                 terminator = Terminator.Jump(blocks.getValue(callee.entry))) else it } + cloned + BasicBlock(continuation, resume, resumeRewrite.terminator(site.terminator)),
             declarations = caller.declarations + symbols.values.associateBy { it.id } +

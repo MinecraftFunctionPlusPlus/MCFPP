@@ -1,0 +1,13 @@
+schema = 1
+name = "entities"
+namespace = "showcase.entities"
+version = "26.3"
+description = "实体模板与上下文"
+sourcePath = "src/main/mcfpp"
+targetPath = "build"
+
+[toolchain]
+version = "java25-v1"
+
+[mni]
+enabled = false

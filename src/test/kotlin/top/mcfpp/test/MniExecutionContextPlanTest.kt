@@ -799,7 +799,7 @@ class MniExecutionContextPlanTest {
         val raw = ImmutableEntityHandle(other.meta(context = missing), missing.executor)
         val failure = assertFailsWith<CodeModelException> { ContextLowerer(other.arena) { PlanScope(0, it, null) }.entity(raw) }
         assertEquals(other.generated, failure.source)
-        assertTrue(failure.message!!.contains("no allocated frame"))
+        assertTrue(failure.message!!.contains("not allocated"))
     }
 
     private fun assertDetached(plan: LoweringPlan) {

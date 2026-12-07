@@ -8,6 +8,7 @@ import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.mni.expand.PreparedMacroParameter
 import top.mcfpp.mni.expand.PreparedMacroType
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.syntax.DeclaredTypeSyntax
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -43,7 +44,12 @@ internal object EditorMacroMembers {
                     val target = destination.resolve(relative)
                     Files.createDirectories(target.parent)
                     Files.copy(path, target, StandardCopyOption.REPLACE_EXISTING)
-                    val receiverParameters = descriptor.genericParameters.filter { identifier.containsMatchIn(receiver, it) }
+                    val receiverNames = buildSet {
+                        DeclaredTypeSyntax.visitTokens(header.type()) { token ->
+                            if (DeclaredTypeSyntax.isUnqualifiedReference(token)) add(token.text)
+                        }
+                    }
+                    val receiverParameters = descriptor.genericParameters.filter { it in receiverNames }
                     linkedMapOf<String, Any>(
                         "caller" to receiver.substringBefore('<').trim(),
                         "receiverType" to receiver,
@@ -84,6 +90,4 @@ internal object EditorMacroMembers {
     }
 
     private fun compact(type: String) = type.filterNot(Char::isWhitespace)
-    private val identifier = Regex("""\b[A-Za-z_]\w*\b""")
-    private fun Regex.containsMatchIn(type: String, name: String) = findAll(type).any { it.value == name }
 }

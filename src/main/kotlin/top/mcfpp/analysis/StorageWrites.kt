@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.lib.stackFrameDepth
 import top.mcfpp.Project
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
@@ -38,6 +39,10 @@ import top.mcfpp.analysis.StorageReads.snapshot
 import top.mcfpp.analysis.StorageTempAllocation.booleanRegister
 import top.mcfpp.analysis.StorageTempAllocation.intRegister
 import top.mcfpp.analysis.StorageTempAllocation.legacyFloatRegisters
+import top.mcfpp.core.lang.entity.EntityDataAddress
+import top.mcfpp.core.lang.ref.ReferenceValues
+import top.mcfpp.optimization.mir.MirInstruction
+import top.mcfpp.optimization.mir.MirLocation
 
 internal object StorageWrites {
     fun writeReceiver(target: Var<*>, source: Var<*>, effect: Effect? = null) {
@@ -98,7 +103,7 @@ internal object StorageWrites {
         EffectAnalysis.recordEffect(effect ?: Effect.Writes(setOf(binding.place), setOf(binding.place)))
     }
 
-    internal fun removeField(property: top.mcfpp.core.lang.PropertyVar) {
+    internal fun removeField(property: PropertyVar) {
         val target = property.field
         val descriptor = MemberDescriptor.of(target, property.property)
         if (!descriptor.backed || !descriptor.optional) {
@@ -127,18 +132,21 @@ internal object StorageWrites {
         return writePayload(target, source)
     }
 
-    fun write(target: Var<*>, source: Var<*>): Var<*> {
-        if (source is OptionalExpression) return write(target, OptionalExpressions.require(source))
-        if (target is top.mcfpp.core.lang.entity.EntityDataAddress) return target.write(source)
-        top.mcfpp.core.lang.entity.EntityDataAddress.selected(source)?.let { return write(target, it.bareRead()) }
-        val referenceBorrows = top.mcfpp.core.lang.ref.ReferenceValues.provenance(source)
+    fun write(target: Var<*>, incoming: Var<*>, scopedEnvironmentMember: Boolean = false): Var<*> {
+        if (incoming.isError) return UnknownVar(target.identifier, target.type)
+        if (incoming is OptionalExpression) return write(target, OptionalExpressions.require(incoming))
+        if (target is EntityDataAddress) return target.write(incoming)
+        EntityDataAddress.selected(incoming)?.let { return write(target, it.bareRead()) }
+        val assignment = StorageWriteContracts.prepare(target, incoming) ?: return UnknownVar(target.identifier, target.type)
+        val referenceBorrows = ReferenceValues.provenance(incoming)
         if (referenceBorrows.isNotEmpty()) {
             val binding = target.storageBinding ?: ensure(target)
             val destination = (target.symbol ?: binding.data.declarations[binding.place])?.contextScope ?: binding.data.contextScope
             try {
                 referenceBorrows.forEach { borrow ->
                     ContextBorrowing.requireUsable(borrow)
-                    if (target.isStatic || target.parent != null || binding.place.path.isNotEmpty() || binding.view != null)
+                    if (target.isStatic || target.parent != null || binding.view != null ||
+                        (binding.place.path.isNotEmpty() && !scopedEnvironmentMember))
                         throw ContextAccessException("Scoped reference values cannot escape into globals, object fields or containers")
                     if (destination == null || !borrow.owner.scope.contains(destination))
                         throw ContextAccessException("Scoped reference value cannot be assigned outside its lexical lifetime")
@@ -147,18 +155,20 @@ internal object StorageWrites {
             } catch (failure: ContextAccessException) { return error(target.type, failure.message.orEmpty()) }
         }
         if (!canWrite(target)) {
-            return UnknownVar(target.identifier).apply { type = target.type; isError = true }
+            return UnknownVar(target.identifier, target.type)
         }
+        val source = assignment.convert()
+        if (source.isError) return UnknownVar(target.identifier, target.type)
         if ((target.isConst || target.symbol?.mutable == false) && target.symbol?.isLiteral != true &&
             !ConstantBinding.requireValue(target.identifier, snapshot(source)))
-            return UnknownVar(target.identifier).apply { type = target.type; isError = true }
+            return UnknownVar(target.identifier, target.type)
         if (source.type == MCFPPPrivateType.Null && !StorageWriteContracts.canRemove(target)) {
             LogProcessor.error("Cannot remove '${target.identifier}': its shared storage contract requires the field")
-            return UnknownVar(target.identifier).apply { type = target.type; isError = true }
+            return UnknownVar(target.identifier, target.type)
         }
-        if (source.type != MCFPPPrivateType.Null) StorageWriteContracts.rejection(target, source)?.let {
+        if (source.type != MCFPPPrivateType.Null) StorageWriteContracts.sharedRejection(target, source)?.let {
             LogProcessor.error("Write through '${target.identifier}' violates shared storage contract '$it' with '${source.type}'")
-            return UnknownVar(target.identifier).apply { type = target.type; isError = true }
+            return UnknownVar(target.identifier, target.type)
         }
         val errors = Project.errorCount
         val result = ContextBorrowing.payload(source)?.let { writeBorrow(target, source, it) } ?: writePayload(target, source)
@@ -216,8 +226,8 @@ internal object StorageWrites {
                 if (operand == null) {
                     binding.data.materialize(binding.place)
                     encodeTo(binding.path, source)
-                } else emit(Command("scoreboard players operation ${layout.player} ${layout.objective} = " +
-                    "${operand.player} ${operand.objective}"))
+                } else emit(Command(MirInstruction.ScoreOp(
+                    MirLocation.Score(layout.player, layout.objective), "=", MirLocation.Score(operand.player, operand.objective))))
                 return true
             }
             is StorageLayout.LegacyFloat -> {
@@ -226,7 +236,8 @@ internal object StorageWrites {
                     binding.data.materialize(binding.place)
                     encodeTo(binding.path, source)
                 } else components.zip(layout.components).forEach { (from, to) ->
-                    emit(Command("scoreboard players operation ${to.player} ${to.objective} = ${from.player} ${from.objective}"))
+                    emit(Command(MirInstruction.ScoreOp(
+                        MirLocation.Score(to.player, to.objective), "=", MirLocation.Score(from.player, from.objective))))
                 }
                 return true
             }
@@ -239,13 +250,13 @@ internal object StorageWrites {
     }
 
     private fun writePayload(target: Var<*>, source: Var<*>): Var<*> {
-        if (source is top.mcfpp.core.lang.bool.PresenceBool) return writePayload(target, source.materializePredicate())
-        if (source.isError) return UnknownVar(target.identifier).apply { type = target.type; isError = true }
+        if (source is top.mcfpp.core.lang.bool.RuntimePredicate) return writePayload(target, source.materializePredicate())
+        if (source.isError) return UnknownVar(target.identifier, target.type)
         val sourcePlace = ensure(source)
         val sourceAccess = accessFacts(source)
         if (sourceAccess?.state != ValueState.INITIALIZED) {
             LogProcessor.error("Cannot assign uninitialized value '${source.identifier}'")
-            return UnknownVar(target.identifier).apply { type = target.type }
+            return UnknownVar(target.identifier, target.type)
         }
         val keepConstantLayout = (target.isConst || target.symbol?.mutable == false) && !target.isStatic && target.parent == null &&
             target.storageBinding?.let { it.place == it.data.root && it.view == null && it.data.layout == StorageLayout.Constant } == true &&
@@ -274,7 +285,7 @@ internal object StorageWrites {
             val entity = entityTarget(sourcePlace) ?: return error(target.type,
                 "Entity target structure is unknown at runtime; cannot copy '${source.identifier}'")
             val expression = top.mcfpp.lib.SelectorExpression.capture(entity, binding.data,
-                actualFrame = top.mcfpp.lib.SelectorExpression.frame(binding.path))
+                actualFrame = binding.path.stackFrameDepth)
                 ?: return error(target.type, "Entity target operands cannot be copied in the current storage layout")
             if (binding.data.layoutAt(binding.place) != StorageLayout.CompilerOnly) {
                 if (binding.view != null) return error(target.type, "A reinterpretation view cannot change its source storage layout")
@@ -289,12 +300,18 @@ internal object StorageWrites {
             return adapter(target.type, target.identifier, binding).apply { setAs(target) }
         }
         val snapshot = top.mcfpp.analysis.StorageAccess.snapshot(source)
+        if (binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly && binding.view == null &&
+            PositionPayload.supportsProjection(target.type) &&
+            PositionPayload.isStored(source)) {
+            val path = if (binding.path.pathList.isEmpty()) top.mcfpp.lib.NBTPath.getNormalStackPath(target) else binding.path
+            binding = PositionPayload.attach(binding, path).also { target.storageBinding = it; target.nbtPath = path }
+        }
         // Keep physical producer evidence without interpreting an unchecked view as its
         // target type. Maps use it to validate their layout; raw NBT preserves its tag.
         val producerSnapshot = if (snapshot == null && !runtimeOnly(sourcePlace)) {
             when {
                 target.type is MCFPPMapType && source.type is MCFPPMapType && !sourcePlace.trustConstants ->
-                    (sourceAccess?.value as? ValueKnowledge.Constant)?.value
+                    (sourceAccess.value as? ValueKnowledge.Constant)?.value
                 target.type == MCFPPNBTType.NBT && source.type == MCFPPNBTType.NBT -> knownRawNbtProducer(source)
                 else -> null
             }
@@ -334,7 +351,9 @@ internal object StorageWrites {
             LogProcessor.error("Compiler-only place requires a complete compile-time value")
             return target.clone().apply { isError = true }
         }
-        if (!static && !hasRuntimeRepresentation(source)) {
+        if (!static && !hasRuntimeRepresentation(source) &&
+            !(PositionPayload.supportsProjection(target.type) && snapshot is CompilerValue.Typed &&
+                PositionPayload.isPosition(snapshot.type) && PositionPayload.encode(snapshot) != null)) {
             LogProcessor.error("Compiler-only value '${actualType(source)}' cannot be written to a runtime place")
             return target.clone().apply { isError = true }
         }
@@ -380,7 +399,7 @@ internal object StorageWrites {
                 return target.clone().apply { isError = true }
         }
         val sourceDescriptor = if (target.type is MCFPPLiteralType) target.type else
-            (sourceAccess?.type as? TypeKnowledge.Exact)?.type?.let(sourcePlace.data.types::get) ?: actualType(source)
+            (sourceAccess.type as? TypeKnowledge.Exact)?.type?.let(sourcePlace.data.types::get) ?: actualType(source)
         val writtenDescriptor = StorageWriteContracts.copiedType(target, sourceDescriptor)
         binding.data.types[writtenDescriptor.typeId] = writtenDescriptor
         val represented = (binding.data.declarations[binding.place]?.declaredType
@@ -410,8 +429,8 @@ internal object StorageWrites {
             else TypeKnowledge.Exact(writtenDescriptor.typeId)
         binding.data.write(binding.place, ValueFacts(writtenType,
             writtenSnapshot?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown,
-            readableLayout = sourceAccess?.readableLayout?.takeIf { !static &&
-                (writtenType as? TypeKnowledge.Exact)?.type == it }, reference = sourceAccess?.reference, presence = Presence.Present))
+            readableLayout = sourceAccess.readableLayout?.takeIf { !static &&
+                (writtenType as? TypeKnowledge.Exact)?.type == it }, reference = sourceAccess.reference, presence = Presence.Present))
         if (target.type is MCFPPFunctionType && candidates[binding.place].isNullOrEmpty())
             binding.data.callableTargets.remove(binding.place)
         for ((place, ids) in candidates)
@@ -440,7 +459,7 @@ internal object StorageWrites {
             binding.data !== sourcePlace.data) {
             target.storageBinding = binding.copy(trustConstants = false,
                 view = ValueRef.TypedView(target.type.typeId,
-                    ValueRef.Read(writtenDescriptor.typeId, binding.place), binding.place))
+                    ValueRef.Read(writtenDescriptor.typeId, binding.place), binding.location))
         }
         return adapter(target.type, target.identifier, binding).apply {
             setAs(target)
@@ -451,9 +470,18 @@ internal object StorageWrites {
         }
     }
 
-    internal fun checkCallWrites(name: String, effect: Effect, values: List<Var<*>>): Boolean {
+    internal fun checkCallWrites(name: String, effect: Effect, values: List<Var<*>>, receiver: Var<*>? = null): Boolean {
         if (effect == Effect.Pure || effect == Effect.ReadsRuntime) return true
         for (value in values) {
+            val existing = value.storageBinding
+            if (effect == Effect.Unknown && existing != null && value.isStatic &&
+                value !== receiver && receiver?.storageBinding?.place?.overlaps(existing.place) != true) {
+                // A declaration constant is fixed by its source declaration. An opaque call
+                // can affect runtime globals, but has no writable reference to this value.
+                val layout = existing.data.layoutAt(existing.place)
+                if (layout == StorageLayout.CompilerOnly || value.declarationConstant != null ||
+                    layout == StorageLayout.Constant && (value.isConst || value.symbol?.mutable == false)) continue
+            }
             val binding = ensure(value)
             registerProtectedMembers(value)
             for ((place, declaration) in binding.data.declarations) {
@@ -461,7 +489,6 @@ internal object StorageWrites {
                 val conflicts = when (effect) {
                     is Effect.Writes -> effect.places.any { it.overlaps(place) }
                     Effect.Unknown -> place.overlaps(binding.place)
-                    else -> false
                 }
                 if (conflicts) {
                     LogProcessor.error("Call '$name' may modify constant '${declaration.name}' through '${value.identifier}'")
@@ -514,8 +541,7 @@ internal object StorageWrites {
     }
 
     fun canWrite(target: Var<*>): Boolean {
-        if (target is top.mcfpp.core.lang.entity.DisplayView) return !target.isConst
-        if (target is top.mcfpp.core.lang.entity.EntityDataAddress) return !target.isConst
+        if (target is EntityDataAddress) return !target.isConst
         val binding = target.storageBinding ?: ensure(target)
         registerProtectedMembers(target)
         StorageWriteContracts.accessRejection(target, write = true)?.let {

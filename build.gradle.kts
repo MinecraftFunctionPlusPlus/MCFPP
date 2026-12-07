@@ -32,9 +32,6 @@ val legacyEditorModules by configurations.creating {
 val apiDocumentation by sourceSets.creating
 
 repositories {
-    mavenLocal {
-        content { includeGroup("moe.afox.mcfpm") }
-    }
     mavenCentral()
     maven("https://jitpack.io")
     maven("https://maven.aliyun.com/nexus/content/groups/public/")
@@ -47,8 +44,6 @@ val log4jVersion = "2.25.3"
 dependencies {
     api(project(":mcfpp-syntax"))
     api(project(":mcfpp-library-model"))
-    legacyEditorModules(project(":mcfpp-syntax"))
-    legacyEditorModules(project(":mcfpp-library-model"))
     legacyEditorModules("top.mcfpp:nbt:1.0")
     add(apiDocumentation.implementationConfigurationName, kotlin("compiler-embeddable"))
     add(apiDocumentation.implementationConfigurationName, "com.alibaba.fastjson2:fastjson2:2.0.28")
@@ -56,7 +51,7 @@ dependencies {
     releaseCompression("org.apache.commons:commons-compress:1.28.0")
     releaseCompression("org.tukaani:xz:1.10")
     // The package-manager SDK is loaded through its Java facade at runtime.
-    val mcfpmVersion = providers.gradleProperty("mcfpm.version").orElse("0.1.0-SNAPSHOT").get()
+    val mcfpmVersion = providers.gradleProperty("mcfpm.version").orElse("0.1.0").get()
     runtimeOnly("moe.afox.mcfpm:core:$mcfpmVersion")
     runtimeOnly("moe.afox.mcfpm:mcfpp-adapter:$mcfpmVersion")
     runtimeOnly("moe.afox.mcfpm:repository-maven:$mcfpmVersion")
@@ -93,6 +88,7 @@ dependencies {
     implementation("info.debatty:java-string-similarity:2.0.0")
     implementation("com.alibaba.fastjson2:fastjson2:2.0.28")
     implementation("info.picocli:picocli:4.7.7")
+    implementation("org.jline:jline:3.30.6")
     implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.debug:0.22.0")
 }
 
@@ -165,7 +161,7 @@ tasks.register<JavaExec>("exportStdlibApiDocs") {
 tasks.shadowJar {
     archiveClassifier.set("") // 生成的jar不带classifier，方便运行
     manifest {
-        attributes("Main-Class" to "top.mcfpp.MCFPPKt", "Implementation-Version" to VERSION)
+        attributes("Main-Class" to "top.mcfpp.MCFPPKt", "Implementation-Version" to VERSION, "Enable-Native-Access" to "ALL-UNNAMED")
     }
     filesMatching("META-INF/services/**") {
         duplicatesStrategy = DuplicatesStrategy.INCLUDE
@@ -179,6 +175,7 @@ tasks.shadowJar {
         exclude(dependency("org.jetbrains.kotlin:kotlin-stdlib.*:.*"))
         // The Java facade is reflected; its SDK and transitive runtime classes are roots.
         exclude(dependency("moe.afox.mcfpm:.*:.*"))
+        exclude(dependency("org.jline:jline:.*"))
     }
 }
 
@@ -267,6 +264,7 @@ tasks.withType<JavaCompile>{
 application {
     applicationName = "mcfpp"
     mainClass.set("top.mcfpp.MCFPPKt")
+    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
     applicationDistribution.from("LICENSE", "INSTALL.md", "RELEASE-NOTES.md")
 }
 
@@ -304,6 +302,16 @@ val exportEditorValueMembers by tasks.registering(JavaExec::class) {
     doFirst {
         args = listOf(destination.get().asFile.absolutePath, kotlinSources.asFile.absolutePath)
     }
+}
+
+tasks.shadowJar {
+    dependsOn(exportEditorValueMembers)
+    from(editorMetadataDir)
+}
+
+tasks.jar {
+    dependsOn(exportEditorValueMembers)
+    from(editorMetadataDir)
 }
 
 val editorRuntimeJar by tasks.registering(Jar::class) {
@@ -409,9 +417,11 @@ val releaseShadowJar by tasks.registering(ShadowJar::class) {
     archiveFileName.set("MCFPP-$VERSION.jar")
     destinationDirectory.set(layout.buildDirectory.dir("release-intermediates/runtime"))
     from(sourceSets.main.get().output)
+    dependsOn(exportEditorValueMembers)
+    from(editorMetadataDir)
     configurations.set(setOf(project.configurations.runtimeClasspath.get()))
     sourceSetsClassesDirs.setFrom(sourceSets.main.get().output.classesDirs.filter { it.isDirectory })
-    manifest { attributes("Main-Class" to "top.mcfpp.MCFPPKt", "Implementation-Version" to VERSION) }
+    manifest { attributes("Main-Class" to "top.mcfpp.MCFPPKt", "Implementation-Version" to VERSION, "Enable-Native-Access" to "ALL-UNNAMED") }
     exclude("META-INF/INDEX.LIST", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA",
         "META-INF/versions/**/module-info.class", "module-info.class")
     filesMatching("META-INF/services/**") { duplicatesStrategy = DuplicatesStrategy.INCLUDE }
@@ -422,7 +432,7 @@ val releaseShadowJar by tasks.registering(ShadowJar::class) {
     apiJars.setFrom(provider {
         project.configurations.runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts.filter {
             val module = it.moduleVersion.id
-            module.group == "org.apache.logging.log4j" || module.group == "moe.afox.mcfpm" ||
+            module.group in setOf("org.apache.logging.log4j", "moe.afox.mcfpm", "org.jline") ||
                 module.group == "org.jetbrains.kotlin" &&
                     (module.name == "kotlin-reflect" || module.name.startsWith("kotlin-stdlib")) ||
                 module.group == "top.mcfpp" && module.name == "nbt"
@@ -485,6 +495,7 @@ val releaseStartScripts by tasks.registering(org.gradle.api.tasks.application.Cr
     dependsOn(releaseJar)
     applicationName = "mcfpp"
     mainClass.set(application.mainClass)
+    defaultJvmOpts = application.applicationDefaultJvmArgs
     classpath = files(releaseRuntime)
     outputDir = layout.buildDirectory.dir("launchers/mcfpp-release").get().asFile
 }
@@ -579,7 +590,7 @@ val nexusSnapshotsRepository = providers.gradleProperty("nexusSnapshotsRepositor
 val nexusRepositoryUrl = provider {
     val repositoryName = if(isSnapshotVersion.get()) nexusSnapshotsRepository.get() else nexusReleasesRepository.get()
     // remove trailing slashes from base URL and append repository path
-    "${nexusBaseUrl.get().replace(Regex("/+$"), "")}/repository/${repositoryName}/"
+    "${nexusBaseUrl.get().trimEnd('/')}/repository/${repositoryName}/"
 }
 
 fun PublishingExtension.configurePublicationRepositories() {

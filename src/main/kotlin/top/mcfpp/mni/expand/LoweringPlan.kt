@@ -206,7 +206,7 @@ internal class PlanLocation(
 }
 
 internal data class PlanParameter(val name: String, val type: PlanType, val mode: ParamMode)
-internal enum class PlanCallKind { ORDINARY, LEGACY_NATIVE, HELPER }
+internal enum class PlanCallKind { ORDINARY, NATIVE, HELPER }
 internal class PlanFunction(
     val key: FunctionKey,
     val name: String,

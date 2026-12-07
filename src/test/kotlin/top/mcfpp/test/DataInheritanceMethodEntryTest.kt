@@ -24,7 +24,8 @@ import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
@@ -165,7 +166,7 @@ class DataInheritanceMethodEntryTest {
             primitive(template("A"))
         )) {
             val call = invoke(value, emptyList())
-            assertIs<UnknownFunction>(call.selected)
+            assertIs<MemberLookup.Missing>(call.lookup)
             assertTrue(call.result.isError)
             assertTrue(call.entry.commands.analyzeAll().none { it.startsWith("function ") })
             execute(call.entry)
@@ -225,14 +226,16 @@ class DataInheritanceMethodEntryTest {
         a.scope.parent.add(b.scope)
         b.scope.parent.add(a.scope)
         val invocation = invoke(primitive(a), emptyList(), "missing")
-        assertIs<UnknownFunction>(invocation.selected)
+        assertIs<MemberLookup.Missing>(invocation.lookup)
         assertTrue(invocation.result.isError)
         assertTrue(invocation.entry.commands.analyzeAll().none { it.startsWith("function ") })
         execute(invocation.entry)
         assertEquals(0, Project.errorCount)
     }
 
-    private data class Invocation(val entry: Function, val selected: Function, val result: Var<*>)
+    private data class Invocation(val entry: Function, val lookup: MemberLookup<Function>, val result: Var<*>) {
+        val selected: Function get() = assertIs<MemberLookup.Found<Function>>(lookup).candidate
+    }
 
     private fun invoke(
         receiver: CanSelectMember,
@@ -242,25 +245,26 @@ class DataInheritanceMethodEntryTest {
     ): Invocation {
         val entry = if (lexicalOwner == null) Function("primitive_entry", "fixture.entry", null)
         else Function("lexical_entry", lexicalOwner, null)
-        lateinit var selected: Function
+        lateinit var lookup: MemberLookup<Function>
         lateinit var result: Var<*>
         entry.runInFunction {
             // Source functions receive this root frame from their entry wrapper.
             Function.addCommand(Commands.stackIn())
             if (lexicalOwner != null && receiver is DataTemplateObject)
                 StorageAccess.initializeTemplateReceiver(receiver)
-            val member = receiver.getMemberFunction(
+            lookup = receiver.getMemberFunction(
                 name,
                 emptyList(),
                 arguments,
                 if (lexicalOwner == null) Member.AccessModifier.PUBLIC else Member.AccessModifier.PRIVATE
             )
-            selected = member.first
-            assertTrue(member.second)
-            result = selected.invoke(arguments, receiver)
+            result = when (val member = lookup) {
+                is MemberLookup.Found -> member.candidate.invoke(arguments, receiver)
+                else -> UnknownVar("return")
+            }
             Function.addCommand(Commands.stackOut())
         }
-        return Invocation(entry, selected, result)
+        return Invocation(entry, lookup, result)
     }
 
     private fun expression(text: String): mcfppParser.ExpressionContext {
@@ -278,7 +282,7 @@ class DataInheritanceMethodEntryTest {
     private fun assertAmbiguousInvocation(receiver: CanSelectMember, arguments: List<Var<*>>, vararg origins: String) {
         val messages = diagnostics {
             val invocation = invoke(receiver, arguments)
-            assertIs<UnknownFunction>(invocation.selected)
+            assertTrue(assertIs<MemberLookup.Ambiguous<Function>>(invocation.lookup).candidates.size > 1)
             assertTrue(invocation.result.isError)
             assertTrue(invocation.entry.commands.analyzeAll().none { it.startsWith("function ") })
             execute(invocation.entry)

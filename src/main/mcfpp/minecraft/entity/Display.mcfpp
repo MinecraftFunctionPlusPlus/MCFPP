@@ -27,3 +27,35 @@ data DisplayQuaternion {
     var z: float = 0.0
     var w: float = 1.0
 }
+
+/// Mutations through this view affect the displayed model's transform.
+abstract data DisplayTransform {
+    var x: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var y: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var z: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var scale: DisplayScale {
+        get = top.mcfpp.mni.minecraft.DisplayTransformData
+        set(value: DisplayVector3) = top.mcfpp.mni.minecraft.DisplayTransformData
+    }
+    var leftRotation: DisplayRotation {
+        get = top.mcfpp.mni.minecraft.DisplayTransformData
+        set(value: DisplayQuaternion) = top.mcfpp.mni.minecraft.DisplayTransformData
+    }
+    var rightRotation: DisplayRotation {
+        get = top.mcfpp.mni.minecraft.DisplayTransformData
+        set(value: DisplayQuaternion) = top.mcfpp.mni.minecraft.DisplayTransformData
+    }
+}
+
+abstract data DisplayScale {
+    var x: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var y: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var z: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+}
+
+abstract data DisplayRotation {
+    var x: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var y: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var z: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+    var w: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayTransformData }
+}

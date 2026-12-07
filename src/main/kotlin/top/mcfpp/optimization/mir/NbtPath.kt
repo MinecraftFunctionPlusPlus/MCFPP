@@ -1,5 +1,6 @@
 package top.mcfpp.optimization.mir
 
+import top.mcfpp.backend.isSimpleNbtField
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.nbt.tags.CompoundTag
 
@@ -94,6 +95,20 @@ data class NbtPath(val rootFilter: CompoundTag? = null, val segments: List<NbtSe
     fun fixedFieldChain(): List<String>? {
         if (rootFilter != null) return null
         return segments.map { (it as? NbtSegment.Field)?.name ?: return null }
+    }
+
+    /** Compound matching is equality for scalar tags. Collection patterns match subsets. */
+    internal fun matchingScalar(value: top.mcfpp.nbt.tags.Tag<*>): NbtPath? {
+        if (value.value !is Number && value.value !is String) return null
+        val field = segments.lastOrNull() as? NbtSegment.Field ?: return null
+        if (rootFilter != null || segments.any { it !is NbtSegment.Field && (it !is NbtSegment.Index || it.index < 0) }) return null
+        val pattern = CompoundTag(field.name to value)
+        val parent = segments.dropLast(1)
+        return when (parent.lastOrNull()) {
+            null -> NbtPath(pattern, emptyList())
+            is NbtSegment.Field -> NbtPath(segments = parent + NbtSegment.Filter(pattern, NbtSegment.Filter.Placement.ATTACHED))
+            else -> null
+        }
     }
 
     fun firstField(): String? =

@@ -8,6 +8,13 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.*
 
+private const val COORDINATE_PART = "[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?"
+private const val VERSION_NUMBER = "(?:0|[1-9][0-9]*)"
+private const val VERSION_LABELS = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*"
+private val publicationCoordinate = Regex("$COORDINATE_PART:$COORDINATE_PART")
+private val publicationVersion = Regex("$VERSION_NUMBER\\.$VERSION_NUMBER\\.$VERSION_NUMBER(?:-$VERSION_LABELS)?(?:\\+$VERSION_LABELS)?")
+private val publicationClassifier = Regex("[a-z0-9][a-z0-9._-]*")
+
 /** Publication identity must agree with the enclosing Mcfpm package manifest. */
 data class LibraryPublicationConfig(
     val coordinate: String,
@@ -15,17 +22,17 @@ data class LibraryPublicationConfig(
     val classifier: String = "mcfpp",
 ) {
     init {
-        require(Regex("[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?:[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?").matches(coordinate)) {
+        require(publicationCoordinate.matches(coordinate)) {
             "library.coordinate: expected lowercase group:name using letters, digits, '.', '_' or '-'"
         }
-        require(Regex("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?").matches(version)) {
+        require(publicationVersion.matches(version)) {
             "library.version: expected a SemVer 2.0 version"
         }
         val prerelease = version.substringBefore('+').substringAfter('-', "")
         require(prerelease.split('.').none { it.length > 1 && it.startsWith('0') && it.all(Char::isDigit) }) {
             "library.version: numeric prerelease identifiers must not contain leading zeroes"
         }
-        require(Regex("[a-z0-9][a-z0-9._-]*").matches(classifier)) {
+        require(publicationClassifier.matches(classifier)) {
             "library.classifier: expected lowercase letters, digits, '.', '_' or '-'"
         }
     }

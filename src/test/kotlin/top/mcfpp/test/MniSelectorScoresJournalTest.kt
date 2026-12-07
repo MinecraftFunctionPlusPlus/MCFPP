@@ -283,7 +283,9 @@ class MniSelectorScoresJournalTest {
 
     @Test fun realSelectorMemberAndIndexAccessKeepTheSelectedCaller() = isolated {
         val selected = selector("selected")
-        val (member, accessible) = selected.getMemberVar("scores", Member.AccessModifier.PUBLIC)
+        val lookup = selected.getMemberVar("scores", Member.AccessModifier.PUBLIC)
+        val member = lookup.candidate
+        val accessible = lookup.accessible
         assertTrue(accessible)
         val scores = assertIs<NBTDictionary>(member)
         assertTrue(MCFPPEntityType.isOwnedScores(scores))
@@ -296,11 +298,13 @@ class MniSelectorScoresJournalTest {
 
     @Test fun actualAllEntityDeclarationPublishesTheSameOwnedScoresAdapter() = isolated {
         val selected = selector("selected")
-        val address = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).first)
+        val address = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).candidate)
         kotlin.test.assertNotSame(selected, address.target)
         assertEquals(StorageAccess.snapshot(selected), StorageAccess.snapshot(address.target))
         assertEquals(selected.entityFacts, assertIs<SelectorVar>(address.target).entityFacts)
-        val declaration = assertIs<MCFPPDataTemplateType>(address.type).template
+        assertIs<top.mcfpp.type.MCFPPNBTViewType>(address.type)
+        assertEquals("EntityData", assertIs<MCFPPDataTemplateType>(address.valueType).template.identifier)
+        val declaration = SelectorVar.declarationData(MCFPPEntityType.NormalSelector)
         val data = DataTemplateObject(declaration, "data")
         assertTrue(SelectorVar.isOwnedDeclaration(declaration))
         val scores = assertIs<NBTDictionary>(declaration.scope.getVar("scores"))

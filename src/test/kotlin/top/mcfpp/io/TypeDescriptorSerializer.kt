@@ -38,6 +38,10 @@ class TypeDescriptorSerializer : Serializer<MCFPPType>() {
                 value.components.forEach { kryo.writeClassAndObject(output, it) }
             }
             MCFPPNeverType -> output.writeByte(11)
+            is MCFPPNBTViewType -> {
+                output.writeByte(12)
+                kryo.writeClassAndObject(output, value.valueType)
+            }
             is MCFPPNBTRefType -> {
                 output.writeByte(7)
                 kryo.writeClassAndObject(output, value.valueType)
@@ -75,7 +79,7 @@ class TypeDescriptorSerializer : Serializer<MCFPPType>() {
             }
             else -> {
                 val id = value.typeId
-                require(id is TypeId.Builtin || id is TypeId.Selector || id is TypeId.Applied) {
+                require(id is TypeId.Builtin || id is TypeId.Applied) {
                     "No declaration descriptor encoding for ${value.javaClass.name}: $id"
                 }
                 output.writeByte(4); identities.write(kryo, output, id)
@@ -186,6 +190,7 @@ class TypeDescriptorSerializer : Serializer<MCFPPType>() {
             else TypeCompositions.intersection(components)
         }
         11 -> MCFPPNeverType
+        12 -> MCFPPNBTViewType(kryo.readClassAndObject(input) as MCFPPType)
         else -> error("Unknown declaration descriptor encoding: $tag")
     }
 }

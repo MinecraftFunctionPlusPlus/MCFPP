@@ -1,9 +1,11 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.misc.Interval
+import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.antlr.MCFPPExprVisitor
@@ -25,7 +27,6 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.MCFPPFunctionType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPPrivateType
-import top.mcfpp.type.TypeRelations
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
 
@@ -40,7 +41,7 @@ internal object LambdaLowering {
         }
         val structured = StructuredLambdaBodies.handle(syntax, caller, bound.resultType != MCFPPPrivateType.Void)
         val context = if (structured != null) null else sourceBody(syntax, bound) ?: return fail("Cannot lower lambda body")
-        val target = Function(TempPool.getFunctionIdentify("lambda"), caller.namespace, context)
+        val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("lambda"), caller, context)
         target.isDerivedImplementation = true
         target.bodyHandle = structured
         target.declarationFile = caller.declarationFile
@@ -51,6 +52,7 @@ internal object LambdaLowering {
         bound.parameters.forEach { target.appendNormalParam(it.type, it.name) }
         installContexts(target, bound.signature)
         target.buildParamVar()
+        target.typePredicate = top.mcfpp.analysis.TypePredicateInference.lambda(caller, syntax, bound)
         if (bound.signature.contexts.isNotEmpty()) captureScope.discover(syntax, bound.parameters.map { it.name }.toSet())
         GlobalScope.getOrCreateNamespace(target.namespace).scope.addFunction(target, false)
         val errors = top.mcfpp.Project.errorCount
@@ -69,7 +71,7 @@ internal object LambdaLowering {
         fun source(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
         val body = buildString {
             append("{\n")
-            syntax.lambdaBody().statement().forEach { append(source(it)); append("\n;\n") }
+            top.mcfpp.syntax.LambdaBodySyntax.statements(syntax.lambdaBody()).forEach { append(source(it)); append("\n;\n") }
             bound.tailExpression?.let {
                 if (bound.resultType != MCFPPPrivateType.Void) append("return ")
                 append(source(it)); append(";\n")
@@ -89,7 +91,7 @@ internal object LambdaLowering {
         val structured = StructuredLambdaBodies.empty(creator)
         val context = if (structured != null) null
             else P(CommonTokenStream(mcfppLexer(CharStreams.fromString("{}", "empty lambda body")))).curlBlock()
-        val target = Function(TempPool.getFunctionIdentify("lambda"), creator.namespace, context).apply {
+        val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("lambda"), creator, context).apply {
             isDerivedImplementation = true
             bodyHandle = structured
             declarationFile = creator.declarationFile
@@ -124,29 +126,31 @@ internal object LambdaLowering {
 
     /** Resolve contextual arguments before lowering each once, in their source order. */
     fun call(name: String, syntax: P.ArgumentsContext?, trailing: P.InlineLambdaContext?, cache: ArrayList<Var<*>>,
-             boundSite: ParserRuleContext? = null): Var<*> {
+             boundSite: ParserRuleContext? = null, member: FunctionValue? = null): Var<*> {
         val spills = StorageAccess.spill(cache)
         val previousSize = cache.size
         try {
             val binding = boundSite?.let { top.mcfpp.analysis.StructuredBindings.name(it, Function.currFunction) }
             val boundCandidates = boundSite?.let { top.mcfpp.analysis.StructuredBindings.functions(it, Function.currFunction) }
-            val local = if (binding != null && binding !is top.mcfpp.analysis.StructuredNameBinding.Functions)
-                top.mcfpp.analysis.StructuredBindings.variable(requireNotNull(boundSite), Function.currFunction) as? FunctionValue
-                else if (binding == null && !name.contains(':')) Function.currFunction.scope.getVar(name) as? FunctionValue else null
+            val local = member ?: callableValue(if (binding != null && binding !is top.mcfpp.analysis.StructuredNameBinding.Functions)
+                top.mcfpp.analysis.StructuredBindings.variable(requireNotNull(boundSite), Function.currFunction)
+                else if (binding == null && !name.contains(':')) Function.currFunction.scope.getVar(name) else null)
             val fixedTarget = local?.let(::targetWithoutEnvironment)
             val callable = local?.let {
                 val loaded = if (fixedTarget == null) StorageAccess.capture(it) else StorageAccess.read(it)
                 if (loaded.isError) return loaded
                 loaded as? FunctionValue ?: return fail("Cannot read callable '$name'")
             }
-            val readonly = syntax?.readOnlyArgs()?.expressionList()?.expression().orEmpty().map {
-                MCFPPReadonlyExprVisitor().visit(it) ?: return fail("Readonly argument is not concrete")
+            val declarations = if (callable == null) boundCandidates
+                ?: LambdaBinding.Environment(caller = Function.currFunction).functions(name) else emptyList()
+            val readonly = syntax?.readOnlyArgs()?.expressionList()?.expression().orEmpty().mapIndexed { index, expression ->
+                val expected = top.mcfpp.model.function.readonlyArgumentType(declarations, index)
+                MCFPPReadonlyExprVisitor(expectedType = expected).visit(expression)
+                    ?: return fail("Readonly argument is not concrete")
             }
             if (callable != null && readonly.isNotEmpty()) return fail("Function values do not accept readonly arguments")
             val nodes = arguments(syntax) + listOfNotNull(trailing)
             val supplied = readonly.map { DeclarationBinding.Bound(it.type, StorageAccess.snapshot(it), descriptors = StorageAccess.boundTypes(it)) }
-            val declarations = if (callable == null) boundCandidates
-                ?: LambdaBinding.Environment(caller = Function.currFunction).functions(name) else emptyList()
             val signatures = declarations.mapNotNull { function ->
                 val parameters = (function as? Generic<*>)?.readOnlyParams ?: (function as? NativeFunction)?.readOnlyParams.orEmpty()
                 val bound = SpecializationPolicy.resolveDeclaredSignature(function, parameters, supplied) ?: return@mapNotNull null
@@ -158,7 +162,7 @@ internal object LambdaLowering {
             val explicit = linkedMapOf<String, Var<*>>()
             val mixed = syntax?.normalArgs()?.callArgumentList()?.callArgument()
             val ordered = mixed?.map { argument ->
-                (if (argument.ASSIGNMENT() != null) argument.Identifier().text else null) to
+                (if (argument.ASSIGNMENT() != null) argument.Identifier().canonicalName else null) to
                     (argument.inlineLambda() ?: argument.expression())
             } ?: arguments(syntax).map { null to it }
             for ((parameterName, node) in ordered + listOfNotNull(trailing?.let { null to it })) {
@@ -174,7 +178,7 @@ internal object LambdaLowering {
                 val index = args.size
                 val targets = if (callable != null) listOfNotNull((callable.type as MCFPPFunctionType).parameters.getOrNull(index))
                     else signatures.filter { (_, types) -> args.indices.all {
-                        TypeRelations.resolveImplicitConversion(args[it].type, types[it]) != null
+                        ParameterMatcher.accepts(args[it], types[it])
                     } }.mapNotNull { it.second.getOrNull(index) }.distinctBy { it.typeId }
                 val ambiguous = node is P.InlineLambdaContext && node !== trailing &&
                     top.mcfpp.analysis.TemplateLiteralSupport.ambiguousObjectEntries(node) != null
@@ -202,12 +206,22 @@ internal object LambdaLowering {
                 args += captured
                 cache += captured
             }
-            if (callable != null) return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) {
-                fixedTarget?.let { top.mcfpp.analysis.ResourceArguments.check(it, args, nodes) }
-                invoke(callable, args, destination = null, fixedTarget = fixedTarget)
+            if (callable != null) {
+                val result = top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) {
+                    fixedTarget?.let { top.mcfpp.analysis.ResourceArguments.check(it, args, nodes) }
+                    invoke(callable, args, destination = null, fixedTarget = fixedTarget)
+                }
+                val site = boundSite?.parent as? P.FunctionCallContext
+                if (!result.isError && trailing == null && site != null && top.mcfpp.antlr.BranchNarrowing.recordsPredicates) {
+                    (fixedTarget ?: callable.knownTarget())?.typePredicate?.let {
+                        top.mcfpp.antlr.BranchNarrowing.recordPredicate(site, it)
+                    }
+                }
+                return result
             }
             val selected = ParameterMatcher.selectDeclaredTypes(declarations,
-                if (boundCandidates != null) declarations.firstOrNull()?.identifier ?: name else name, supplied, args.map { it.type })
+                if (boundCandidates != null) declarations.firstOrNull()?.identifier ?: name else name,
+                supplied, args.map(ParameterMatcher::argumentType), normalConstants = args.map(ConstantBinding::literalSnapshot))
             val target = when (selected) {
                 is ParameterMatcher.TypeSelection.Selected -> selected.function
                 is ParameterMatcher.TypeSelection.Ambiguous -> return fail(ParameterMatcher.ambiguity(name, selected.functions))
@@ -215,11 +229,17 @@ internal object LambdaLowering {
             }
             top.mcfpp.analysis.ResourceArguments.check(target, args, nodes)
             Function.currFunction.recordCall(target)
-            return top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) { when (target) {
+            val result = top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) { when (target) {
                 is Generic<*> -> target.invoke(readonly, args, null)
                 is NativeFunction -> target.invoke(readonly, args, null)
                 else -> target.invoke(args, null)
             } }
+            if (!result.isError && trailing == null && boundSite?.parent is P.FunctionCallContext) {
+                val predicate = selected.signature?.typePredicate
+                if (predicate != null)
+                    top.mcfpp.antlr.BranchNarrowing.recordPredicate(boundSite.parent as P.FunctionCallContext, predicate)
+            }
+            return result
         } catch (failure: DeclarationBinding.Failure) {
             return fail(failure.message ?: "Cannot bind callback arguments")
         } catch (failure: top.mcfpp.core.lang.context.ContextAccessException) {
@@ -228,6 +248,13 @@ internal object LambdaLowering {
             while (cache.size > previousSize) cache.removeAt(cache.lastIndex)
             StorageAccess.restore(spills)
         }
+    }
+
+    internal fun callableValue(value: Var<*>?): FunctionValue? = when (value) {
+        is FunctionValue -> value
+        is top.mcfpp.core.lang.obj.EnumVar -> if (value.enum.dataType is MCFPPFunctionType)
+            value.getMemberVar("data", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate as? FunctionValue else null
+        else -> null
     }
 
     fun reference(name: String, target: MCFPPFunctionType, site: ParserRuleContext): Var<*> {
@@ -261,7 +288,7 @@ internal object LambdaLowering {
     private fun invoke(value: FunctionValue, arguments: List<Var<*>>, destination: NBTPath?, fixedTarget: Function? = null): Var<*> {
         val signature = value.type as MCFPPFunctionType
         if (arguments.size != signature.parameters.size || arguments.indices.any {
-                TypeRelations.resolveImplicitConversion(arguments[it].type, signature.parameters[it]) == null })
+                !ParameterMatcher.accepts(arguments[it], signature.parameters[it]) })
             return fail("Arguments do not match function value '${signature.typeName}'")
         if (fixedTarget != null) return invokeKnown(value, arguments, fixedTarget, destination)
         val targets = value.knownTargets()

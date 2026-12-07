@@ -49,7 +49,7 @@ open class MCInt : MCNumber<Int>, OnScoreboard {
         else (value as? CompilerValue.Integral)?.value?.toInt()
 
     private fun arithmetic(other: Var<*>, operation: String): Var<*> {
-        if (other !is MCInt || other.type != MCFPPBaseType.Int) { LogProcessor.error("Int arithmetic requires int operands"); return UnknownVar(identifier).apply { isError = true } }
+        if (other !is MCInt || other.type != MCFPPBaseType.Int) { LogProcessor.error("Int arithmetic requires int operands"); return UnknownVar(identifier) }
         val a = (StorageAccess.snapshot(this) as? CompilerValue.Typed)?.payload
         val b = (StorageAccess.snapshot(other) as? CompilerValue.Typed)?.payload
         if (symbol?.forceRuntime != true && other.symbol?.forceRuntime != true && a != null && b != null) PrimitiveEvaluation.binary(operation, a, b)?.let { return StorageAccess.literal(type, it) }
@@ -80,7 +80,7 @@ open class MCInt : MCNumber<Int>, OnScoreboard {
     override fun div(a: Var<*>) = arithmetic(a, "/")
     override fun rem(a: Var<*>) = arithmetic(a, "%")
     private fun comparison(other: Var<*>, operation: String): Var<*> {
-        if (other !is MCInt || other.type != MCFPPBaseType.Int) { LogProcessor.error("Int comparison requires int operands"); return UnknownVar(identifier).apply { isError = true } }
+        if (other !is MCInt || other.type != MCFPPBaseType.Int) { LogProcessor.error("Int comparison requires int operands"); return UnknownVar(identifier) }
         val a = (StorageAccess.snapshot(this) as? CompilerValue.Typed)?.payload
         val b = (StorageAccess.snapshot(other) as? CompilerValue.Typed)?.payload
         if (symbol?.forceRuntime != true && other.symbol?.forceRuntime != true && a != null && b != null) PrimitiveEvaluation.binary(operation, a, b)?.let { return StorageAccess.literal(MCFPPBaseType.Bool, it) }
@@ -90,6 +90,8 @@ open class MCInt : MCNumber<Int>, OnScoreboard {
                 ?: immediate(a)?.let { ScoreComparison.againstLiteral(operation, it, literalOnLeft = true) { score(other) } }
         } else null
         val condition = literal ?: ScoreComparison.between(score(this), score(other), operation)
+        if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.CONTROL))
+            return top.mcfpp.core.lang.bool.DirectConditionBool(condition)
         val result = top.mcfpp.core.lang.bool.ScoreBool()
         // A terminal execute condition is legal in Minecraft, but the supported DSB
         // execution path requires an explicit run. Clear every evaluation, including false.
@@ -104,7 +106,7 @@ open class MCInt : MCNumber<Int>, OnScoreboard {
     override fun isEqual(a: Var<*>) = comparison(a, "==")
     override fun isNotEqual(a: Var<*>) = comparison(a, "!=")
     override fun inRange(a: Var<*>): Var<*> {
-        if (a !is RangeVar || !a.isIntRange()) { LogProcessor.error("Int membership requires an int range"); return UnknownVar(identifier).apply { isError = true } }
+        if (a !is RangeVar || !a.isIntRange()) { LogProcessor.error("Int membership requires an int range"); return UnknownVar(identifier) }
         val register = StorageAccess.intRegister(this)
         val result = top.mcfpp.core.lang.bool.ScoreBool()
         Function.addCommands(Command("execute store success score ${result.name} ${result.boolObject} if score ${register.player} ${register.objective} matches").build(a.toCommandPart()).buildMacroFunction())

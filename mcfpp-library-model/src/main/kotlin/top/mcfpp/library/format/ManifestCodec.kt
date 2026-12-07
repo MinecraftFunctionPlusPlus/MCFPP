@@ -30,12 +30,12 @@ object ManifestCodec {
     fun readTarget(reader: LibraryBinaryReader): LibraryTarget = with(reader) { LibraryTarget(string(), u8(), list { string() }) }
 
     fun validate(value: LibraryManifest, compatibility: LibraryCompatibility) {
-        if (value.semantics !in compatibility.semantics)
+        if (value.semantics != LibraryManifest.CURRENT_SEMANTICS)
             problem("LIB_SEMANTICS_UNSUPPORTED", "Unsupported language semantics ${value.semantics}")
-        if (value.runtimeAbi !in compatibility.runtimeAbis)
+        if (value.runtimeAbi != LibraryManifest.CURRENT_RUNTIME_ABI)
             problem("LIB_RUNTIME_ABI", "Unsupported runtime ABI ${value.runtimeAbi}")
         val target = value.target
-        if (target.edition != 1 || target.edition != compatibility.edition ||
+        if (target.edition != 1 ||
             compatibility.minecraftVersion?.let { it != target.minecraftVersion } == true ||
             compatibility.availableCapabilities?.let { !it.containsAll(target.requiredCapabilities) } == true)
             problem("LIB_TARGET", "Library target/capabilities are incompatible: $target")

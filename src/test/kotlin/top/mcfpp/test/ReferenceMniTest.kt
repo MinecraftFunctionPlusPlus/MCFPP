@@ -20,11 +20,50 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
+import top.mcfpp.test.util.compilerDiagnostics
 import top.mcfpp.type.*
 import kotlin.test.*
 import kotlin.test.Test
 
 class ReferenceMniTest {
+    @Test fun tryReadBindsTheConcreteReferenceTypeThroughMni() {
+        MCFPPStringTest.readFromString("""
+            data Example {
+                func tryRead(value: int): int { return value; }
+            }
+            func main() {
+                var value: int = Example().tryRead(1)
+                scoreRef("Alice", "count").tryRead { count ->
+                    /say ${'$'}{count}
+                }
+            }
+        """.trimIndent(), version = "26.3")
+        assertEquals(0, Project.errorCount)
+        val references = listOf(MCFPPScoreRefType, MCFPPNBTRefType(MCFPPBaseType.String))
+        for (reference in references) {
+            val member = assertNotNull(top.mcfpp.mni.ReferenceData.reader(reference, "tryRead"))
+            val callback = assertIs<MCFPPFunctionType>(member.normalParams.single().type)
+            assertEquals(listOf(reference.valueType), callback.parameters)
+            assertEquals(MCFPPPrivateType.Void, callback.result)
+            assertEquals(MCFPPBaseType.Bool, member.returnType)
+        }
+    }
+
+    @Test fun nbtCopyRequiresTheReceiversStoredType() {
+        val diagnostics = compilerDiagnostics {
+            MCFPPStringTest.readFromString("""
+                import mcfpp.lang:*
+                func main() {
+                    const numbers = nbtStorageRef<int>("test:pool", "number")
+                    const strings = nbtStorageRef<string>("test:pool", "string")
+                    numbers.copyFrom(strings)
+                }
+            """.trimIndent(), version = "26.3")
+        }
+        assertTrue(Project.errorCount > 0)
+        assertTrue(diagnostics.any { "copyFrom" in it }, diagnostics.joinToString("\n"))
+    }
+
     @Test fun projectedOrdinaryValueCarriesRuntimeDescriptorAndReferenceEvidence() {
         MCFPPStringTest.readFromString("""
             func relay(value: ScoreRef): ScoreRef { value.set(19); return value; }

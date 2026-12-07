@@ -1,27 +1,21 @@
 @MCFPPEntity
 /// 掉落物的实体数据。继承的字段由各父数据类型提供。
 data ItemData: EntityData {
-    @Name("Age")
     /// 年龄值。
-    var age: short
+    var Age: short
 
-    @Name("Health")
     /// 生命值。
-    var health: short
+    var Health: short
 
-    @Name("Item")
     /// 关联物品的数据。
-    var item: list<ItemData>
+    var Item: list<ItemData>
 
-    @Name("Owner")
     /// 所有者的 UUID。
-    var owner: IntArray
+    var Owner: IntArray
 
-    @Name("PickupDelay")
     /// 恢复物品拾取前的等待时间。
-    var pickupDelay: short
+    var PickupDelay: short
 
-    @Name("Thrower")
     /// 投掷者的 UUID。
-    var thrower: IntArray
+    var Thrower: IntArray
 }

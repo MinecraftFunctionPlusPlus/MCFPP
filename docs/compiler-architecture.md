@@ -7,7 +7,7 @@
 | 入口 | 职责 | 源码阶段遇错策略 |
 | --- | --- | --- |
 | `cli/ProjectCli.kt`、`project/` | 工程命令、配置、依赖准备，调用编译会话 | 由 `LibraryCompilerSession` 执行 |
-| `library/api/LibraryCompilerSession.kt` | 一次编译的独占权、插件、诊断与产物收集、关闭资源 | 出错后停止后续源码阶段 |
+| `library/api/LibraryCompilerSession.kt` | 一次编译的独立状态、插件、诊断与产物收集、关闭资源 | 出错后停止后续源码阶段 |
 | `library/api/PlaygroundCompilerKernel.kt` | 复用内置库基线，为每次请求创建源码与输出目录 | 出错后停止，恢复基线供下次请求使用 |
 | `MCFPP.kt` 中的 `compile(config)` | 直接调用的编译入口 | 继续运行源码阶段，随后检查错误数 |
 

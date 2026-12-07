@@ -9,6 +9,13 @@ import top.mcfpp.analysis.PrimitiveTypes.nbt
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.context.BoundPositionVar
+import top.mcfpp.core.lang.context.ContextAccessException
+import top.mcfpp.core.lang.context.ContextTypes
+import top.mcfpp.core.lang.ref.NbtAddressProjection
+import top.mcfpp.core.lang.ref.NbtHostAddresses
+import top.mcfpp.core.lang.ref.NbtSchemaResolver
+import top.mcfpp.core.lang.ref.ReferenceNbtMutations
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
@@ -32,7 +39,7 @@ internal abstract class PrimitiveCallCommands(
     ): Boolean {
         val result = instruction.result ?: return false
         if (!optimizeCopies || Project.config.debugInfo || resultUses[result] != 1) return false
-        val reference = ValueRef.Result(instruction.returnType!!, result)
+        val reference = ValueRef.Result(instruction.returnType, result)
         return when (val consumer = nextExecutable(block, position)) {
             is Instruction.Binary -> {
                 val destination = scoreDestinations[consumer.result] ?: reusableParameterScores[consumer.result]
@@ -85,7 +92,7 @@ internal abstract class PrimitiveCallCommands(
         instruction.result?.let { result ->
             val returned = returnScore(target)
             val destination = if (resultPlace == null && returned !in saved && mayUseReturnRegister(instruction, block, position, returned))
-                returned else temporary(instruction.returnType!!)
+                returned else temporary(instruction.returnType)
             if (destination != returned) scoreOp(destination, "=", returned)
             results[result] = destination
         }
@@ -135,7 +142,7 @@ internal abstract class PrimitiveCallCommands(
             dataSetFrom(calleeFrame(target).memberIndex("this"), internal("receiver_$id", 1))
         }
         target.normalParams.forEachIndexed { index, parameter ->
-            val destination = calleeFrame(target).memberIndex(parameter.identifier)
+            val destination = calleeFrame(target).fieldIndex(parameter.identifier)
             dataSetFrom(destination, internal("arg_${id}_$index", if (staticTarget == null) 1 else 0))
             physical(target.scope.getVar(parameter.identifier)!!)?.let { score ->
                 loadScore(score, destination)
@@ -162,7 +169,7 @@ internal abstract class PrimitiveCallCommands(
 
     private fun callNative(instruction: Instruction.Call, target: NativeFunction): Boolean {
         val id = callNumber++
-        val reference = instruction.returnType?.let(types::get) as? top.mcfpp.type.MCFPPNBTRefType
+        val reference = types[instruction.returnType] as? top.mcfpp.type.MCFPPNBTRefType
         val invocationTarget = if (reference != null && reference.typeId != target.returnType.typeId) {
             val parameter = target.readOnlyParams.single()
             target.replaceGenericParams(mapOf(parameter.identifier to reference.valueType), preserveReadonlyParameters = true)
@@ -197,13 +204,25 @@ internal abstract class PrimitiveCallCommands(
     }
 
     private fun nativeArgument(type: MCFPPType, value: ValueRef, name: String): Var<*> {
+        (value as? ValueRef.Result)?.instruction?.let(nbtAddresses::get)?.let { return it }
         if (PrimitiveTypes.closedCommandOperand(type)) {
             check(value is ValueRef.Constant) { "A compile-time command operand requires a complete snapshot" }
             return closedCommandValue(type, value, name)
         }
         val adapter = type.buildUnConcrete(TempPool.getVarIdentify()).apply { isTemp = true }
-        val known = constant(value)
-        if (known != null && !runtime(value)) {
+        val constant = constant(value)?.takeUnless { runtime(value) }
+        val known = if (type is MCFPPUnionType && constant != null) {
+            val producer = (constant as? CompilerValue.Typed)?.type ?: (value as? ValueRef.Result)?.let {
+                (facts.values[blockId to it.instruction]?.type as? TypeKnowledge.Exact)?.type
+            } ?: value.type
+            when {
+                producer == type.typeId && constant is CompilerValue.Typed && constant.payload is CompilerValue.Typed -> constant
+                type.types.any { it.typeId == producer } ->
+                    if (constant is CompilerValue.Typed) constant else CompilerValue.Typed(producer, constant)
+                else -> null
+            }
+        } else constant
+        if (known != null) {
             StorageAccess.initializeLiteral(adapter, known, types)
         } else if (!Project.config.debugInfo && (type == MCFPPBaseType.Int || type == MCFPPBaseType.Bool)) {
             val reg = score(value)
@@ -228,13 +247,133 @@ internal abstract class PrimitiveCallCommands(
         return adapter
     }
 
+    private val nbtAddresses = mutableMapOf<Int, Var<*>>()
+
+    protected fun emitNbtAddress(instruction: NbtAddress): Boolean {
+        val errors = Project.errorCount
+        val id = instruction.result
+        val inputs = instruction.inputs.mapIndexed { index, input ->
+            nativeArgument(types.getValue(input.type), input, "nbt_address_${id}_$index")
+        }
+        val result = try {
+            val destination = internal("nbt_address_$id")
+            emitInDestination {
+                val address = when (instruction.operation) {
+                    NbtAddressOperation.BLOCK_AT -> NbtHostAddresses.blockAt(inputs)
+                    NbtAddressOperation.BOUND_BLOCK -> NbtHostAddresses.block(requireNotNull(instruction.borrow)
+                        .adapter("block_position", ContextTypes.Position) as BoundPositionVar)
+                    NbtAddressOperation.DAT -> NbtHostAddresses.view(inputs.single(), instruction.type.valueType, null)
+                    NbtAddressOperation.FIELD -> {
+                        val receiver = inputs.single()
+                        val declaration = requireNotNull(NbtSchemaResolver.field(receiver.type, requireNotNull(instruction.field)))
+                        NbtAddressProjection.field(receiver, declaration)
+                    }
+                    NbtAddressOperation.INDEX -> NbtAddressProjection.index(inputs[0], inputs[1])
+                    NbtAddressOperation.PATH -> NbtAddressProjection.path(inputs[0], instruction.type.valueType, inputs[1])
+                    NbtAddressOperation.VIEW -> NbtAddressProjection.view(inputs.single(), instruction.type.valueType)
+                }
+                if (!address.isError) StorageAccess.encodeTo(destination, address)
+                address
+            }.also { if (!it.isError) nbtResults[id] = destination }
+        } catch (failure: ContextAccessException) {
+            LogProcessor.error(failure.message.orEmpty())
+            return false
+        }
+        if (result.isError || Project.errorCount != errors) return false
+        nbtAddresses[id] = result
+        return true
+    }
+
+    protected fun emitNbtCopy(instruction: NbtCopy): Boolean {
+        val id = callNumber++
+        val type = types.getValue(instruction.destination.type)
+        val destination = nativeArgument(type, instruction.destination, "nbt_copy_target_$id")
+        val source = nativeArgument(type, instruction.source, "nbt_copy_source_$id")
+        val errors = Project.errorCount
+        emitInDestination { ReferenceNbtMutations.copyFrom(destination, source) }
+        constants.clear()
+        return Project.errorCount == errors
+    }
+
     protected fun emitReferenceWrite(instruction: Instruction.ReferenceWrite): Boolean {
         val id = callNumber++
         val type = types.getValue(instruction.reference.type) as top.mcfpp.type.MCFPPReferenceType
         val reference = nativeArgument(type, instruction.reference, "reference_write_$id")
-        val value = nativeArgument(type.valueType, instruction.value, "reference_value_$id")
+        val value = nativeArgument(types.getValue(instruction.value.type), instruction.value, "reference_value_$id")
         val errors = Project.errorCount
         val result = emitInDestination { top.mcfpp.core.lang.ref.ReferenceAccess.set(reference, value) }
+        constants.clear()
+        return !result.isError && Project.errorCount == errors
+    }
+
+    protected fun enumProjection(instruction: Instruction.EnumProjection) {
+        if (!runtime(ValueRef.Result(instruction.type, instruction.result))) return
+        val descriptor = top.mcfpp.type.TypeCompositions.runtimeBase(types.getValue(instruction.value.type)) as top.mcfpp.type.MCFPPEnumType
+        val input = (instruction.value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+            ?: internal("enum_input_${instruction.result}").also { encode(it, instruction.value) }
+        val destination = path(instruction.place)
+        val lookup = EnumLookup(::emit)
+        if (instruction.field == EnumField.DATA)
+            lookup.copyData(descriptor.enum, input, destination, instruction.type == MCFPPNBTType.NBT.typeId) {
+                dataSetFrom(destination, input)
+            }
+        else lookup.project(descriptor.enum, input, destination, instruction.field)
+        nbtResults[instruction.result] = destination
+        initialized.add(instruction.place)
+        materializedPlaces.add(instruction.place)
+    }
+
+    protected fun compareTags(instruction: Instruction.Binary) {
+        val negated = instruction.operation == "!="
+        fun condition(variable: ValueRef, literal: ValueRef): ExecuteClause.IfData? {
+            if (literal.type is TypeId.Union || literal is ValueRef.Result && literal.instruction in backendRuntime) return null
+            val value = constant(literal) ?: return null
+            val tag = StorageAccess.snapshotTag(value, literal.type, types) ?: return null
+            val source = (variable as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+                ?: return null
+            val location = storageLocation(source)?.nbtAddress() ?: return null
+            val path = location.path.matchingScalar(tag) ?: return null
+            return ExecuteClause.IfData(negated, location.target, path)
+        }
+        if (optimizeCopies && !Project.config.debugInfo) {
+            val direct = condition(instruction.left, instruction.right) ?: condition(instruction.right, instruction.left)
+            if (direct != null) {
+                val result = temporary(bool)
+                storeSuccess(result, direct)
+                results[instruction.result] = result
+                return
+            }
+        }
+        val probe = internal("compare_left_${instruction.result}")
+        val other = internal("compare_right_${instruction.result}")
+        encode(probe, instruction.left)
+        encode(other, instruction.right)
+        val changed = temporary(bool)
+        val copy = MirInstruction.DataModify(requireNotNull(storageLocation(probe)), DataModifyMode.SET,
+            source = DataSource.From(requireNotNull(storageLocation(other))))
+        execute(ExecuteClause.StoreScore(StoreKind.SUCCESS, changed.mir), copy)
+        results[instruction.result] = if (instruction.operation == "!=") changed else temporary(bool).also {
+            storeSuccess(it, ExecuteClause.IfScoreMatches(false, changed.mir, "0"))
+        }
+    }
+
+    protected fun emitScoreValue(instruction: Instruction.ScoreValue): Boolean {
+        val reference = (instruction.reference as? ValueRef.Result)?.instruction?.let(entityAddresses::remove)
+            ?: nativeArgument(MCFPPScoreRefType, instruction.reference, "score_read_${callNumber++}")
+        val result = emitInDestination { top.mcfpp.core.lang.ref.ReferenceAccess.scoreValue(reference) }
+        if (result !is top.mcfpp.core.lang.MCInt || result.isError) return false
+        results[instruction.result] = Score(result.name, result.sbObject.toString())
+        return true
+    }
+
+    protected fun emitScoreUpdate(instruction: ScoreUpdate): Boolean {
+        val id = callNumber++
+        val reference = (instruction.reference as? ValueRef.Result)?.instruction?.let(entityAddresses::remove)
+            ?: nativeArgument(MCFPPScoreRefType, instruction.reference, "score_target_$id")
+        val input = (instruction.value as? ValueRef.Result)?.instruction?.let(entityAddresses::remove)
+            ?: nativeArgument(types.getValue(instruction.value.type), instruction.value, "score_operand_$id")
+        val errors = Project.errorCount
+        val result = emitInDestination { top.mcfpp.core.lang.ref.ReferenceAccess.operateScore(reference, input, instruction.operation) }
         constants.clear()
         return !result.isError && Project.errorCount == errors
     }
@@ -311,7 +450,7 @@ internal abstract class PrimitiveCallCommands(
 
     private fun bindCallResult(instruction: Instruction.Call, location: NBTPath) {
         val result = requireNotNull(instruction.result)
-        val returnType = requireNotNull(instruction.returnType)
+        val returnType = instruction.returnType
         if (nbt(returnType)) nbtResults[result] = location
         else results[result] = temporary(returnType).also {
             loadScore(it, location)
@@ -327,31 +466,37 @@ internal abstract class PrimitiveCallCommands(
         }
     }
 
-    protected fun search(instruction: Instruction.ListMember, position: Int) {
-        val type = if (instruction.operation == ListOperation.CONTAINS) bool else int
-        if (instruction.operation.query && !runtime(ValueRef.Result(type, instruction.result!!))) return
+    protected fun search(instruction: Instruction.ListMember, position: Int, action: ListAction.Search) {
+        val type = if (action is ListAction.Contains) bool else int
+        val output = action.output
+        if (output != null && !runtime(ValueRef.Result(type, output.result))) return
         val workspace = internal("list_search_${callNumber++}")
         dataSetValue(workspace, top.mcfpp.nbt.tags.CompoundTag())
         dataSetFrom(workspace.memberIndex("source"), address(instruction.receiver))
-        encode(workspace.memberIndex("needle"), instruction.argument!!)
+        encode(workspace.memberIndex("needle"), action.operand.value)
         val state = typeFacts.beforeWrites.getValue(blockId to position)
-        val needle = (instruction.argument as? ValueRef.Result)?.let { typeFacts.values[blockId to it.instruction]?.type as? TypeKnowledge.Exact }?.type
-            ?: instruction.argument.type
+        val needle = (action.operand.value as? ValueRef.Result)?.let { typeFacts.values[blockId to it.instruction]?.type as? TypeKnowledge.Exact }?.type
+            ?: action.operand.value.type
         val scope = ListFacts.matchScope(state, instruction, needle)
         check(scope != ListMatchScope.Unknown) { "Unbound list comparison reached command generation" }
         val index = ListSearch.find(workspace, (scope as? ListMatchScope.Indices)?.values,
-            instruction.operation == ListOperation.LAST_INDEX_OF, ::emit)
-        if (instruction.operation == ListOperation.REMOVE) {
-            ListSearch.remove(workspace, index, ::emit)
-            emit(Command("execute if score ${ListSearch.key(index)} matches 0.. run")
-                .build(Commands.dataSetFrom(address(instruction.receiver), workspace.memberIndex("output"))))
-        } else if (instruction.operation == ListOperation.CONTAINS) {
-            val result = temporary(bool)
-            scoreSet(result, 0)
-            execute(ExecuteClause.IfScoreMatches(false, MirLocation.Score(index.name, index.sbObject.toString()), "0.."),
-                MirInstruction.ScoreSet(result.mir, 1))
-            results[instruction.result!!] = result
-        } else results[instruction.result!!] = Score(index.name, index.sbObject.toString())
+            action is ListAction.LastIndexOf, ::emit)
+        when (action) {
+            is ListAction.Remove -> {
+                ListSearch.remove(workspace, index, ::emit)
+                emit(Command("execute if score ${ListSearch.key(index)} matches 0.. run")
+                    .build(Commands.dataSetFrom(address(instruction.receiver), workspace.memberIndex("output"))))
+            }
+            is ListAction.Contains -> {
+                val result = temporary(bool)
+                scoreSet(result, 0)
+                execute(ExecuteClause.IfScoreMatches(false, MirLocation.Score(index.name, index.sbObject.toString()), "0.."),
+                    MirInstruction.ScoreSet(result.mir, 1))
+                results[action.output.result] = result
+            }
+            is ListAction.IndexOf -> results[action.output.result] = Score(index.name, index.sbObject.toString())
+            is ListAction.LastIndexOf -> results[action.output.result] = Score(index.name, index.sbObject.toString())
+        }
     }
 
     fun prepareLayout() {
@@ -363,8 +508,8 @@ internal abstract class PrimitiveCallCommands(
         if (reachable.any { block -> block.terminator is Terminator.ScoreBranch ||
                 block.instructions.any {
                     it is Instruction.RawCommand && (it.effect == Effect.Unknown || Project.config.debugInfo) ||
-                        it is Instruction.Call && it.effect == Effect.Unknown || it is Instruction.ReferenceWrite ||
-                        it is Instruction.ReferenceRead || it.isContextBoundary()
+                        it is Instruction.Call && it.effect == Effect.Unknown || it is Instruction.ReferenceWrite || it is NbtCopy ||
+                        it is Instruction.ReferenceRead || it is ScoreUpdate || it.isContextBoundary()
                 } }) {
             // Source commands can observe physical registers.
             storagePlaces.addAll(symbols.values.map { Place(it.id) })

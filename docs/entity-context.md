@@ -47,6 +47,8 @@ func main() {
 
 ## 从乘客示例开始
 
+`EntityRef<Zombie>` 进入 `withEntityCtx` 后，`ctx.executor.dat().Health` 仍指向该僵尸的生命值。把执行者的 `.dat()` 或其中一个字段保存到局部变量，会同时保存执行者身份及其借用作用域。可在内层同步回调中继续使用这个地址。关系入口会切换目标，只有得到新目标种类的证据才能使用其专属字段。
+
 ```mcfpp
 var qwq = @s
 
@@ -99,6 +101,18 @@ var copied = current
 | `ctx.onOrigin/onOwner/onController/onLeasher/onTarget/onAttacker` | `RelationContext` | 访问对应 Minecraft 直接关系，零或一个分支 |
 
 最后一行表示各自独立的方法，例如 `ctx.onOwner { owner -> ... }`。关系可用性按编译目标检查；当前声明的关系要求 Minecraft 1.19.4 或更新的目标。
+
+`ctx.tryFirstPassenger(predicate, action)` 接收两个同步内联 lambda，参数均为 `RelationContext`。它按直接乘客的顺序检查，首个满足谓词的乘客执行一次 `action`，随后返回 `true`。没有匹配时返回 `false`。动作内的 `return` 结束该动作，调用者继续执行。目标版本需要支持函数返回。
+
+```mcfpp
+carrier.withEntityCtx { pool ->
+    pool.tryFirstPassenger({ slot -> !slot.executor.hasTag("occupied") }) { slot ->
+        slot.executor.addTag("occupied")
+    }
+}
+```
+
+编译器可以把当前乘客上的固定标签查询降为原版条件，并用 `return run` 执行首个匹配的动作。带副作用的谓词逐槽运行，命中后结束谓词调用。普通 `onPassengers` 的逐槽条件在本次回调中检查，因此可以读到前一个乘客造成的变化。
 
 完整帧的类型根据声明可证明的执行者能力选择 `ExecutionContext`、`EntityExecutionContext` 或保留关系的 `RelationContext`。上下文只读，入口产生子上下文。普通 lambda 不会因嵌套而自动改变 Minecraft 环境。
 
@@ -154,6 +168,11 @@ entityByName("Alice").withEntityCtx { actor ->
 
 `ctx.pos.offset(x, y, z)` 在绑定空间中增加世界坐标偏移；完整帧的 `ctx.local(left, up, forward)` 使用绑定时的旋转、锚点与执行者计算局部坐标，也可继续调用 `.offset(...)`。这些来源分别记录；更换执行者会影响眼高来源，改变旋转也会影响局部坐标方向，因此相关快照必须在第一次冲突切换之前保存。
 
+`ctx.block` 等同于 `ctx.pos.block`。`ContextPosition.block` 先应用位置变换，再按轴向下取整。
+生成的 `BlockRef` 借用原位置和维度，可以在内层同步使用。
+例如 `ctx.pos.offset(0, -1, 0).block.dat<ChestData>().Items` 访问脚下一格的方块 NBT。
+内容在读写时取得。`tryRead` 正文仍在调用点的空间运行。
+
 ```mcfpp
 func restore(actor: entity, location: ContextPosition) {
     tp(actor, location)
@@ -200,7 +219,7 @@ if (moved.success) {
 实体 NBT 字段和计分板值提供同步 `tryRead` 接口，读取实现及真实标准库导入已通过检查：
 
 ```mcfpp
-var found = target.dat.air.tryRead { air ->
+var found = target.dat().Air.tryRead { air ->
     // air 是本次成功读取的普通 short 值。
 }
 if (!found) {

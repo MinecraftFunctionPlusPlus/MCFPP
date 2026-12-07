@@ -42,36 +42,17 @@ internal object AnnotationMetadataFixtureCodecs {
         override fun loader(provider: PackageKey?) = AnnotationMetadataFixtureCodecs::class.java.classLoader
         override fun provider(owner: Class<*>) = providerPackage
     }
-    private class Codec<A : Annotation>(
-        override val annotationClass: Class<A>, override val constructorParameters: List<String> = emptyList(),
-        private val capture: (A, PortableAnnotationWriter) -> List<StateField>,
-        private val allocate: () -> A, private val restore: (A, PortableAnnotationReader) -> Unit
-    ) : PortableAnnotationCodec<A> {
-        override val schema = "fixture.metadata.${annotationClass.name}"
-        override val version = 1L
-        override fun capture(value: A, writer: PortableAnnotationWriter) = capture.invoke(value, writer)
-        override fun allocateShell(reader: PortableAnnotationReader) = allocate()
-        override fun restore(value: A, reader: PortableAnnotationReader) = restore.invoke(value, reader)
-    }
+    private fun <A : Annotation> codec(type: Class<A>, parameters: List<String> = emptyList(), shell: () -> A) =
+        AnnotationStateCodec(type, "fixture.metadata.${type.name}", constructorParameters = parameters) { shell() }
     @Suppress("UNCHECKED_CAST")
     fun registry(): PortableAnnotationCodecs = PortableAnnotationCodecs.builtins().apply {
-        register(Codec(MetadataMarker::class.java, capture = { value, writer -> writer.fields("values" to value.values) },
-            allocate = ::MetadataMarker, restore = { value, reader -> value.restorePortableValues(reader.list("values") as ArrayList<String>) }), providerPackage, managed)
-        register(Codec(GeneratingAnnotation::class.java, capture = { value, writer -> writer.fields("applications" to value.applications) },
-            allocate = ::GeneratingAnnotation, restore = { value, reader -> value.applications = reader.integer("applications") }), providerPackage, managed)
-        register(Codec(HeaderProbe::class.java, capture = { value, writer -> writer.fields("applications" to value.applications,
-            "environments" to value.environments, "shared" to value.shared, "nested" to value.nested) }, allocate = { HeaderProbe.restoreShell() },
-            restore = { value, reader -> value.restorePortableState(reader.integer("applications"), reader.list("environments") as ArrayList<String>,
-                reader.list("shared") as ArrayList<String>, reader.list("nested") as ArrayList<ArrayList<String>>) }), providerPackage, managed)
-        register(Codec(ParentProbe::class.java, listOf("java.util.ArrayList"),
-            { value, writer -> writer.fields("applications" to value.applications, "shared" to value.shared) }, { ParentProbe.restoreShell() },
-            { value, reader -> value.restorePortableState(reader.integer("applications"), reader.list("shared") as ArrayList<String>) }), providerPackage, managed)
-        register(Codec(BodyProbe::class.java, capture = { value, writer -> writer.fields("applications" to value.applications) },
-            allocate = ::BodyProbe, restore = { value, reader -> value.applications = reader.integer("applications") }), providerPackage, managed)
-        register(Codec(MutableFieldAnnotation::class.java, capture = { value, writer -> writer.fields("values" to value.values) },
-            allocate = ::MutableFieldAnnotation, restore = { value, reader -> value.restorePortableValues(reader.list("values") as ArrayList<String>) }), providerPackage, managed)
-        register(Codec(NonSerializableFieldAnnotation::class.java, capture = { value, writer -> writer.fields("payload" to value.payload) },
-            allocate = ::NonSerializableFieldAnnotation, restore = { _, _ -> error("An unsupported payload must fail before restoration") }), providerPackage, managed)
+        register(codec(MetadataMarker::class.java, shell = ::MetadataMarker), providerPackage, managed)
+        register(codec(GeneratingAnnotation::class.java, shell = ::GeneratingAnnotation), providerPackage, managed)
+        register(codec(HeaderProbe::class.java) { HeaderProbe.restoreShell() }, providerPackage, managed)
+        register(codec(ParentProbe::class.java, listOf("java.util.ArrayList")) { ParentProbe.restoreShell() }, providerPackage, managed)
+        register(codec(BodyProbe::class.java, shell = ::BodyProbe), providerPackage, managed)
+        register(codec(MutableFieldAnnotation::class.java, shell = ::MutableFieldAnnotation), providerPackage, managed)
+        register(codec(NonSerializableFieldAnnotation::class.java, shell = ::NonSerializableFieldAnnotation), providerPackage, managed)
     }
 }
 

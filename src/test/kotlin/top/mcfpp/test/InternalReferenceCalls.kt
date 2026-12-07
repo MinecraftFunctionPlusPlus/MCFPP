@@ -37,7 +37,7 @@ internal object InternalReferenceCalls {
         val normal = syntax.arguments().normalArgs()
         val nodes: List<ParserRuleContext> = normal.callArgumentList()?.callArgument()?.map { it }
             ?: normal.expressionList()?.expression().orEmpty()
-        require(nodes.none { it is P.CallArgumentContext && it.REF() != null }) { "Internal fixtures use explicit position indices, never ref syntax" }
+        require(nodes.none { it is P.CallArgumentContext && it.expression() == null && it.inlineLambda() == null }) { "Internal fixtures require one syntax node per normal argument" }
         val candidates = environment.functions(syntax.namespaceID().text, source).filter {
             it.function.parameters().size == nodes.size && it.readonlyParameters.size == readonly.size
         }

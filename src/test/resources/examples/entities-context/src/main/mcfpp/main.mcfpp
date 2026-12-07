@@ -1,0 +1,46 @@
+import mcfpp.minecraft.entity:*
+import mcfpp.minecraft.std:*
+
+func stoneMarkerData(incoming: nbt): nbt {
+    var defaults: nbt = {block_state: "minecraft:stone", Tags: ["showcase_marker"]}
+    return defaults.merge(incoming)
+}
+
+entity StoneMarker: BlockDisplay {
+    var initialCount: int = 10
+    entity var count: int = initialCount
+    constructor(n: nbt): BlockDisplay(stoneMarkerData(n))
+
+    entity func consume() { this.count -= 1 }
+}
+
+func main() {
+    spawnFromTemplate()
+}
+
+/// 模板默认值、构造函数和 summon 生成类型化的实体引用。
+func spawnFromTemplate() {
+    cleanup()
+    var template = StoneMarker({})
+    template.initialCount = 20
+    var first = template.summon({})
+    var second = template.summon({block_state: "minecraft:granite"})
+    consumeAndReport(first, second)
+}
+
+func consumeAndReport(first: EntityRef<StoneMarker>, second: EntityRef<StoneMarker>) {
+    first.consume()
+    var remaining = first.count
+    var untouched = second.count
+    /data modify storage showcase:entities result set value {remaining:${remaining},untouched:${untouched}}
+    var targets = @e.tag("showcase_marker")
+    targets.forEachAt { ctx ->
+        /tag @s add showcase_visited
+    }
+    print(remaining)
+    print(untouched)
+}
+
+func cleanup() {
+    /kill @e[tag=showcase_marker]
+}

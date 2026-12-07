@@ -19,7 +19,6 @@ import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionTag
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
 import java.util.*
 
@@ -132,12 +131,11 @@ object GlobalScope : FieldContainer, IScope {
             "From" to From::class.java,
             "ConcreteOnly" to ConcreteOnly::class.java,
             "NoInstance" to NoInstance::class.java,
-            "To" to To::class.java,
             "Dynamic" to Dynamic::class.java,
             "MCFPPEntity" to MCFPPEntity::class.java,
-            "Name" to Name::class.java,
             "Tick" to Tick::class.java,
             "Load" to Load::class.java,
+            "Run" to Run::class.java,
             "DataOnly" to DataOnly::class.java
         ).forEach {
             stdNamespaces["mcfpp.lang"]!!.scope.addAnnotation(it.first, it.second)
@@ -176,14 +174,14 @@ object GlobalScope : FieldContainer, IScope {
      * @return 获取的函数。如果有多个相同函数（一般出现在命名空间未填写的情况下），则返回首先找到的那一个
      */
     @JvmStatic
-    fun getFunction(namespace:String?, identifier: String, readOnlyParams: List<Var<*>>, normalParams : List<Var<*>>): Function {
-        return top.mcfpp.model.function.ParameterMatcher.select(getFunctionCandidates(namespace,identifier,MCFPPFile.currFile?.field),
-            identifier,readOnlyParams,normalParams) ?: UnknownFunction(identifier)
-    }
+    fun getFunction(namespace: String?, identifier: String, readOnlyParams: List<Var<*>>, normalParams: List<Var<*>>): top.mcfpp.model.MemberLookup<Function> =
+        top.mcfpp.model.function.ParameterMatcher.memberResult(identifier,
+            top.mcfpp.model.function.ParameterMatcher.selectValues(getFunctionCandidates(namespace, identifier, MCFPPFile.currFile?.field),
+                null, readOnlyParams, normalParams))
 
     fun getFunctionByTypes(namespace: String?, identifier: String, normalParams: List<MCFPPType>,
                            file: FileScope? = MCFPPFile.currFile?.field): top.mcfpp.model.function.ParameterMatcher.TypeSelection {
-        return top.mcfpp.model.function.ParameterMatcher.selectTypes(getFunctionCandidates(namespace,identifier,file),identifier,normalParams)
+        return top.mcfpp.model.function.ParameterMatcher.selectTypes(getFunctionCandidates(namespace,identifier,file), null, normalParams)
     }
 
     fun getFunctionCandidates(namespace: String?, identifier: String, file: FileScope?): List<Function> {
@@ -191,13 +189,17 @@ object GlobalScope : FieldContainer, IScope {
             val accessible = file?.getAccessibleFunctionCandidates(identifier).orEmpty()
             if (accessible.isNotEmpty()) return accessible
             return buildList {
-                for (standard in stdNamespaces.values) addAll(standard.scope.getFunctionCandidates(identifier))
+                for (standard in implicitStandardNamespaces(file)) addAll(standard.scope.getFunctionCandidates(identifier))
             }
         }
-        return localNamespaces[namespace]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
-            ?: libNamespaces[namespace]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
-            ?: stdNamespaces[namespace]?.scope?.getFunctionCandidates(identifier).orEmpty()
+        val canonical = file?.resolveNamespaceAlias(namespace) ?: namespace
+        return localNamespaces[canonical]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
+            ?: libNamespaces[canonical]?.scope?.getFunctionCandidates(identifier)?.takeIf { it.isNotEmpty() }
+            ?: stdNamespaces[canonical]?.scope?.getFunctionCandidates(identifier).orEmpty()
     }
+
+    internal fun implicitStandardNamespaces(file: FileScope?): Collection<Namespace> =
+        if (file == null) stdNamespaces.values else Project.config.stdNamespace.mapNotNull(stdNamespaces::get)
 
     fun getData(namespace: String? = null, identifier: String): DataTemplate? {
         return getTemplate(namespace, identifier)
@@ -226,7 +228,7 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             template = MCFPPFile.currFile?.field?.getAccessibleTemplate(identifier)
             if(template != null) return template
-            for (nsp in stdNamespaces.values){
+            for (nsp in implicitStandardNamespaces(MCFPPFile.currFile?.field)){
                 template = nsp.scope.getTemplate(identifier)
                 if(template != null) return template
             }
@@ -237,8 +239,9 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             val template = MCFPPFile.currFile?.field?.getAccessibleTemplate(namespace, identifier)
             if(template != null) return template
-            return stdNamespaces[namespace]?.scope?.getTemplate(identifier)
-                ?: if (namespace == "mcfpp.minecraft.entity") getUnsolvedImportNamespace(namespace)?.scope?.getTemplate(identifier) else null
+            val canonical = MCFPPFile.currFile?.field?.resolveNamespaceAlias(namespace) ?: namespace
+            return getCanonicalTemplate(canonical, identifier)
+                ?: if (canonical == "mcfpp.minecraft.entity") getUnsolvedImportNamespace(canonical)?.scope?.getTemplate(identifier) else null
         }
     }
 
@@ -270,7 +273,7 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             enum = MCFPPFile.currFile?.field?.getAccessibleEnum(identifier)
             if(enum != null) return enum
-            for (nsp in stdNamespaces.values){
+            for (nsp in implicitStandardNamespaces(MCFPPFile.currFile?.field)){
                 enum = nsp.scope.getEnum(identifier)
                 if(enum != null) return enum
             }
@@ -279,7 +282,8 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             val template = MCFPPFile.currFile?.field?.getAccessibleEnum(namespace, identifier)
             if(template != null) return template
-            return stdNamespaces[namespace]?.scope?.getEnum(identifier)
+            val canonical = MCFPPFile.currFile?.field?.resolveNamespaceAlias(namespace) ?: namespace
+            return getUnsolvedImportNamespace(canonical)?.scope?.getEnum(identifier)
         }
     }
 
@@ -298,7 +302,7 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             obj = MCFPPFile.currFile?.field?.getAccessibleObject(identifier)
             if(obj != null) return obj
-            for (nsp in stdNamespaces.values){
+            for (nsp in implicitStandardNamespaces(MCFPPFile.currFile?.field)){
                 obj = nsp.scope.getObject(identifier)
                 if(obj != null) return obj
             }
@@ -307,7 +311,8 @@ object GlobalScope : FieldContainer, IScope {
             //命名空间为空，从全局寻找
             val template = MCFPPFile.currFile?.field?.getAccessibleObject(namespace, identifier)
             if(template != null) return template
-            return stdNamespaces[namespace]?.scope?.getObject(identifier)
+            val canonical = MCFPPFile.currFile?.field?.resolveNamespaceAlias(namespace) ?: namespace
+            return getUnsolvedImportNamespace(canonical)?.scope?.getObject(identifier)
         }
     }
 

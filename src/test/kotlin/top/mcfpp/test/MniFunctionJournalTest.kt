@@ -49,14 +49,15 @@ class MniFunctionJournalTest {
         val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         assertEquals(1, command.replace("slot" to "after"))
         command.analyze()
-        command.isCompleted = true
+        command.sources = listOf("changed source")
         comment.build("extra")
+        assertEquals("# original extra", comment.toString())
         function.commands = CommandList().apply { add("replacement") }
         before.restore()
         assertSame(commands, function.commands)
         assertSame(command, function.commands[0])
         assertSame(comment, function.commands[1])
-        assertFalse(command.isCompleted)
+        assertTrue(command.sources.isEmpty())
         assertEquals("before tail", command.toString())
         assertEquals(1, command.replace("slot" to "continued"))
         assertEquals("continued tail", command.toString())
@@ -86,27 +87,28 @@ class MniFunctionJournalTest {
         assertEquals("source", value.identifier)
     }
 
-    @Test fun commandTagsAndCompletionStateAreRestoredInPlace() = inFunction { function ->
+    @Test fun commandTagsAndSourceMetadataAreRestoredInPlace() = inFunction { function ->
         val command = Command("say original")
         // Legacy host code can access this private metadata; the production snapshot uses no reflection.
         val field = Command::class.java.getDeclaredField("tags").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         val tags = field.get(command) as MutableList<String>
         tags.add("original")
+        command.sources = listOf("original source")
         function.commands.add(command)
         val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function))
         tags.clear()
         tags.add("prepared")
-        command.isCompleted = true
+        command.sources = listOf("prepared source")
         val after = before.captureCurrent()
         before.restore()
         assertSame(tags, field.get(command))
         assertTrue(command.hasTag("original"))
         assertFalse(command.hasTag("prepared"))
-        assertFalse(command.isCompleted)
+        assertEquals(listOf("original source"), command.sources)
         after.restore()
         assertTrue(command.hasTag("prepared"))
-        assertTrue(command.isCompleted)
+        assertEquals(listOf("prepared source"), command.sources)
         before.restore()
         assertEquals(listOf("original"), tags)
     }
@@ -255,12 +257,12 @@ class MniFunctionJournalTest {
     }
 
     @Test fun nativeMetadataAndReadonlyParameterStateRestoreTogether() = inFunction { _ ->
-        val method = FunctionJournalNative::class.java.getMethod("mutate")
+        val method = FunctionJournalNative::class.java.getMethod("mutate", top.mcfpp.mni.NativeCallContext::class.java)
         val native = NativeFunction("native", javaMethod = method)
         native.appendReadOnlyParam(MCFPPBaseType.Int, "constant")
         val param = native.readOnlyParams.single()
         val before = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(native))
-        native.javaMethod = FunctionJournalNative::class.java.getMethod("other")
+        native.javaMethod = FunctionJournalNative::class.java.getMethod("other", top.mcfpp.mni.NativeCallContext::class.java)
         native.javaMethodName = "other"
         native.caller = MCFPPBaseType.Int
         native.returnsConstWhenArgsConst = true
@@ -320,7 +322,7 @@ class MniFunctionJournalTest {
         function.scope.vars["value"] = value
         val command = Command("before", "slot")
         function.commands.add(command)
-        val native = NativeFunction("mutate", javaMethod = FunctionJournalNative::class.java.getMethod("mutate"))
+        val native = NativeFunction("mutate", javaMethod = FunctionJournalNative::class.java.getMethod("mutate", top.mcfpp.mni.NativeCallContext::class.java))
         FunctionJournalNative.command = command
         FunctionJournalNative.value = alias
         FunctionJournalNative.calls = 0
@@ -483,7 +485,7 @@ class MniFunctionJournalTest {
         function.commands.clear()
         function.scope = object : FunctionScope(null) {}
         assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(function)) }
-        val unknown = UnknownFunction("unknown").apply { data = StringBuilder("mutable") }
+        val unknown = object : UnknownFunction("unknown") { val data = StringBuilder("mutable") }
         assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(unknown)) }
         val custom = object : Function("custom", "test", null) {}
         assertFailsWith<IllegalStateException> { top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(custom)) }
@@ -791,7 +793,7 @@ class MniFunctionJournalTest {
 
     private fun ownedFunctions(function: Function): Pair<DataTemplate, List<Function>> {
         val owner = DataTemplate("Owner", "test")
-        val native = NativeFunction("native_owner", "test", FunctionJournalNative::class.java.getMethod("other"))
+        val native = NativeFunction("native_owner", "test", FunctionJournalNative::class.java.getMethod("other", top.mcfpp.mni.NativeCallContext::class.java))
         val functions = listOf(function, native)
         functions.forEach {
             // The global constructor records NONE; assigning an owner changes only the getter.
@@ -934,11 +936,11 @@ object FunctionJournalNative {
     lateinit var command: Command
     lateinit var value: MCInt
     var calls = 0
-    @JvmStatic fun mutate() {
+    @JvmStatic fun mutate(context: top.mcfpp.mni.NativeCallContext) {
         calls++
         command.replace("slot" to "prepared")
         value.assignedBy(MCInt(17))
         Function.addCommand("# native prepared")
     }
-    @JvmStatic fun other() = Unit
+    @JvmStatic fun other(context: top.mcfpp.mni.NativeCallContext) = Unit
 }

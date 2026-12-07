@@ -68,6 +68,8 @@ private const val GENERATED_MEMBERS = "mni:GeneratedMembers"
 class MniScoreMappingTest {
     /** Legacy field annotation with a real positional string argument. */
     class ScoreFieldAnnotation(private val objective: String) : FieldAnnotation("Score", NAMESPACE) {
+        override fun stateShell() = ScoreFieldAnnotation(objective)
+        override fun stateFields() = state(::objective)
         internal fun portableObjective() = objective
         override fun forField(field: Var<*>) {
             // The processor owns the mapping; the legacy action is deliberately observation-free.

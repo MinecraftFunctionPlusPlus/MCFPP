@@ -34,9 +34,9 @@ internal object MirContextRegionFusion {
         val output = linkedMapOf<String, List<MirStatement>>()
         val active = hashSetOf<String>()
         lateinit var optimize: (String) -> List<MirStatement>
-        fun fuse(op: MirInstruction, macro: Boolean = false): MirInstruction = when (op) {
+        fun fuse(op: MirInstruction, macro: Boolean = false, forked: Boolean = false): MirInstruction = when (op) {
             is MirInstruction.Execute -> {
-                val body = fuse(op.body, macro)
+                val body = fuse(op.body, macro, forked || op.clauses.any(::canFork))
                 when {
                     body is MirInstruction.Execute && body.body != MirInstruction.ConditionResult &&
                         op.clauses.none { it is ExecuteClause.StoreScore || it is ExecuteClause.StoreNbt ||
@@ -54,6 +54,7 @@ internal object MirContextRegionFusion {
                     val body = optimize(region.body).filterNot { it.op is MirInstruction.Comment }
                     val direct = body.singleOrNull()?.op
                     if (!region.localReturn && direct != null && !direct.returns() &&
+                        !(forked && direct is MirInstruction.Execute && direct.clauses.any(::isCondition)) &&
                         (!macro || "$(" !in MirCodec.render(direct))) direct
                     else MirInstruction.Call(region.body)
                 }
@@ -76,6 +77,26 @@ internal object MirContextRegionFusion {
         }
         program.ids.forEach { optimize(it) }
         program.replaceAll(output)
+    }
+
+    private fun canFork(clause: ExecuteClause): Boolean = when (clause) {
+        is ExecuteClause.As -> clause.target.startsWith('@') && !clause.target.startsWith("@s") || "$(" in clause.target
+        is ExecuteClause.OpaqueClause -> when (clause.tokens.firstOrNull()) {
+            "on" -> clause.tokens.getOrNull(1) == "passengers"
+            "at" -> true
+            "positioned", "rotated" -> clause.tokens.getOrNull(1) == "as"
+            else -> false
+        }
+        else -> false
+    }
+
+    // Moving a condition across a function boundary into a fork can evaluate it before earlier
+    // branches mutate the world. Keep each branch's condition at its original evaluation point.
+    private fun isCondition(clause: ExecuteClause): Boolean = when (clause) {
+        is ExecuteClause.IfScoreCompare, is ExecuteClause.IfScoreMatches, is ExecuteClause.IfData,
+        is ExecuteClause.IfPredicate, is ExecuteClause.IfEntity -> true
+        is ExecuteClause.OpaqueClause -> clause.tokens.firstOrNull() in setOf("if", "unless")
+        else -> false
     }
 
     /** Only explicitly marked compiler helpers may disappear. */
@@ -105,6 +126,7 @@ internal object MirContextRegionFusion {
             f.innerFunction.removeAll(removedFunctions)
         }
         val kept = candidates.filterKeys { it in live }
+        val macroIds = top.mcfpp.Project.macroFunction.keys.mapTo(hashSetOf()) { top.mcfpp.command.macroResourceId(it) }
         functions.filterNot { it in removedFunctions }.forEach { f ->
             val visited = hashSetOf<String>()
             fun connect(target: String) {
@@ -113,7 +135,7 @@ internal object MirContextRegionFusion {
                 if (child != null) {
                     if (child !in f.child) f.child.add(child)
                     if (f !in child.parent) child.parent.add(f)
-                } else if (target.startsWith("mcfpp:dynamic/")) calls[target].orEmpty().forEach(::connect)
+                } else if (target in macroIds) calls[target].orEmpty().forEach(::connect)
             }
             calls[f.namespaceID.toString()].orEmpty().forEach(::connect)
         }

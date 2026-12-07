@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.analysis.PrimitiveTypes.any
@@ -7,12 +9,16 @@ import top.mcfpp.analysis.PrimitiveTypes.erased
 import top.mcfpp.analysis.PrimitiveTypes.supportedType
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.antlr.BranchNarrowing
+import top.mcfpp.antlr.singleExpression
 import top.mcfpp.core.lang.context.ContextCallbacks
 import top.mcfpp.mni.annotation.NoInstance
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.GenericFunction
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
+import top.mcfpp.model.function.SpecializationPolicy
+import top.mcfpp.model.function.readonlyArgumentType
 import top.mcfpp.model.function.TemplateFactory
 import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
@@ -45,12 +51,19 @@ internal fun PrimitiveLowering.commandLiteral(syntax: Parser.ValueContext): Valu
 
 internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explicitFactory: DataTemplate? = null, receiver: ValueRef? = null,
                  staticOwner: DataTemplate? = null): ValueRef {
+    val expectedResult = expectedCallResult?.takeIf { it.first === context }?.second
     if (receiver == null && explicitFactory == null && staticOwner == null) collectionCallback(context)?.let { return it }
     val receiverType = receiver?.let { types.getValue(it.type) }
+    if (receiverType is MCFPPVectorType && context.namespaceID().text == "length") {
+        if (vectorArguments(context)?.isNotEmpty() != false) invalid("Vector length() takes no arguments")
+        return vectorOperation("length", listOf(requireNotNull(receiver)))
+    }
+    if (receiver == null && explicitFactory == null && staticOwner == null && context.namespaceID().VecType() != null)
+        return vectorConstructor(context)
     val receiverMembers = when (receiverType) {
         is MCFPPDataTemplateType -> receiverType.template.scope
         is MCFPPEntityType -> receiverType.instanceData.scope
-        is MCFPPReferenceType, MCFPPBaseType.JsonText -> receiverType.instanceData.scope
+        is MCFPPReferenceType, MCFPPBaseType.JsonText, MCFPPBaseType.String -> receiverType.instanceData.scope
         else -> null
     }
     val name = context.namespaceID().text.splitNamespaceID()
@@ -74,24 +87,25 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null)
         namespaceMacro(context)?.let { return it }
     if (explicitFactory == null && receiverType == null && staticOwner == null && boundCandidates == null &&
-        ContextCallbacks.recognizesGlobal(context.namespaceID().text)) {
+        ContextCallbacks.recognizesGlobal(context.namespaceID().lookupName)) {
         if (name.second in visible ||
-            function.scope.vars[name.second]?.type is MCFPPFunctionType ||
-            top.mcfpp.antlr.LegacyReferenceSyntax.argument(context.arguments()) != null)
+            function.scope.vars[name.second]?.type is MCFPPFunctionType)
             unsupported(Fallback.LAMBDA_CALL, context)
         ContextCallbacks.global(context)?.let { return contextRegion(null, it) }
-    }
-    val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
-        if (callback != null) unsupported(Fallback.LAMBDA_CALL, syntax)
-        if (initializerFields != null || receiver != null || explicitFactory != null || staticOwner != null)
-            unsupported(Fallback.GENERIC_CALL, syntax)
-        syntax.expressionList()?.expression().orEmpty().map(::readonlyArgument)
-            .takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
     }
     val file = function.scope.parent.filterIsInstance<FileScope>().firstOrNull() ?: initializerFields?.file
     val functions = boundCandidates ?: staticOwner?.scope?.getFunctionCandidates(name.second, function)?.filter(::staticRoutine)
         ?: receiverMembers?.getFunctionCandidates(name.second)
         ?: GlobalScope.getFunctionCandidates(name.first, name.second, file)
+    val readonlyArgs = context.arguments().readOnlyArgs()?.let { syntax ->
+        if (callback != null) unsupported(Fallback.LAMBDA_CALL, syntax)
+        if (initializerFields != null || receiver != null || explicitFactory != null || staticOwner != null)
+            unsupported(Fallback.GENERIC_CALL, syntax)
+        syntax.expressionList()?.expression().orEmpty().mapIndexed { index, argument ->
+            readonlyArgument(argument, readonlyArgumentType(functions, index))
+        }
+            .takeIf { it.isNotEmpty() } ?: unsupported(Fallback.GENERIC_CALL, syntax)
+    }
     val factoryOwner = if (receiverType != null || staticOwner != null) null else explicitFactory ?: (StructuredBindings.name(context.namespaceID(), function) as? StructuredNameBinding.Type)
         ?.type?.let { it as? MCFPPDataTemplateType }?.template
         ?: if (boundCandidates == null && functions.isEmpty()) GlobalScope.getTemplate(name.first, name.second) else null
@@ -104,6 +118,9 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         context.arguments().normalArgs().callArgumentList() != null)
         unsupported(Fallback.CONTEXT_PARAMETER, context)
     val candidateFunctions = factoryCandidates ?: functions
+    if (readonlyArgs.orEmpty().any { argument -> argument.descriptors.values.any(TypeCompositions::hasLiteralConstraint) } &&
+        candidateFunctions.none(::storageReferenceFactory))
+        unsupported(Fallback.UNSUPPORTED_CALL, context)
     if (receiver == null && readonlyArgs == null && explicitFactory == null && staticOwner == null) {
         scopedCall(context, candidateFunctions)?.let { return it }
     }
@@ -118,18 +135,25 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (rawArgs.any { literalToken(it) != null } && candidateFunctions.any { candidate ->
             candidate.normalParams.any { TemplateLiteralSupport.containsTemplateLiteralTarget(it.type) || it.type is MCFPPUnionType }
         }) unsupported(Fallback.UNSUPPORTED_CALL, context)
-    val hasTeleportCandidate = rawArgs.size == 2 && candidateFunctions.any(::literalTeleport)
+    val hasPositionCandidate = rawArgs.size == 2 && candidateFunctions.any { literalTeleport(it) || blockFactory(it) }
     val args = rawArgs.mapIndexed { index, argument ->
-        if (hasTeleportCandidate && index == 1)
+        if (hasPositionCandidate && index == 1)
             closedCommandLiteral(argument)?.let { return@mapIndexed it }
         val targets = candidateFunctions.filter { candidate ->
             normalCount <= candidate.normalParams.size && candidate.normalParams.drop(normalCount).all { it.hasDefault }
         }.mapNotNull { it.normalParams.getOrNull(index)?.type }.distinctBy { it.typeId }
-        val previous = expectedLiteral
-        expectedLiteral = targets.singleOrNull()?.let { expected -> literalToken(argument)?.let { it to expected } }
-        try { boundValue(expression(argument)) } finally { expectedLiteral = previous }
+        boundValue(contextualExpression(argument, targets.singleOrNull()))
     }.toMutableList()
     if (environment != null) args.add(environment)
+    if (receiverType is MCFPPNBTRefType && name.second == "set" && args.size == 1 &&
+        candidateFunctions.any(::referenceWrite)) {
+        val target = register(receiverType.valueType)
+        val input = args.single()
+        val actual = types[input.type]
+        if (!(exploratory && input.type == any) && actual != null &&
+            TypeRelations.resolveImplicitConversion(actual, target) == null && matchingLiteral(input, target) == null)
+            invalid("Cannot assign '${actual.typeName}' to '${target.typeName}' reference target")
+    }
     fun argumentType(value: ValueRef): MCFPPType {
         val actual = if (exploratory && value.type == any) (value as? ValueRef.Result)?.let { origins[it.instruction] }
             ?.let { (knowledge[it.root] as? TypeKnowledge.Exact)?.type } else null
@@ -137,23 +161,31 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     }
     var provisional = false
     var provisionalType: TypeId? = null
+    val argumentTypes = args.map(::argumentType)
+    val normalConstants = if (candidateFunctions.any { candidate -> candidate.normalParams.any { TypeCompositions.hasLiteralConstraint(it.type) } })
+        args.map(::literalEvidence) else emptyList()
     val selected = when {
         readonlyArgs != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
-            name.second.takeIf { boundCandidates == null }, readonlyArgs, args.map(::argumentType))
+            name.second.takeIf { boundCandidates == null }, readonlyArgs, argumentTypes,
+            normalConstants = normalConstants, expectedResult = expectedResult)
         receiverType != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
             name.second.takeIf { boundCandidates == null }, emptyList(),
-            args.map(::argumentType), receiver = receiverType)
-        factoryCandidates != null -> ParameterMatcher.selectTypes(candidateFunctions,
-            candidateFunctions.firstOrNull()?.identifier ?: name.second, args.map(::argumentType))
+            argumentTypes, receiver = receiverType, normalConstants = normalConstants, expectedResult = expectedResult)
+        factoryCandidates != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
+            candidateFunctions.firstOrNull()?.identifier ?: name.second, emptyList(), argumentTypes, normalConstants = normalConstants)
         staticOwner != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions,
-            name.second.takeIf { boundCandidates == null }, emptyList(), args.map(::argumentType))
-        boundCandidates != null -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, null, emptyList(), args.map(::argumentType))
-        else -> GlobalScope.getFunctionByTypes(name.first, name.second, args.map(::argumentType), file)
+            name.second.takeIf { boundCandidates == null }, emptyList(), argumentTypes,
+            normalConstants = normalConstants, expectedResult = expectedResult)
+        else -> ParameterMatcher.selectDeclaredTypes(candidateFunctions, name.second.takeIf { boundCandidates == null },
+            emptyList(), argumentTypes, normalConstants = normalConstants, expectedResult = expectedResult)
     }
     val target = when (selected) {
         is ParameterMatcher.TypeSelection.Selected -> when (val declaration = selected.function) {
-            is GenericFunction -> if (readonlyArgs == null) declaration else
-                preparedBodies.bind(declaration, readonlyArgs) ?: unsupported(Fallback.GENERIC_CALL, context)
+            is GenericFunction -> {
+                if (receiver != null || staticOwner != null) unsupported(Fallback.GENERIC_CALL, context)
+                val bound = selected.signature?.readonlyValues ?: unsupported(Fallback.GENERIC_CALL, context)
+                preparedBodies.bind(declaration, bound) ?: unsupported(Fallback.GENERIC_CALL, context)
+            }
             is NativeFunction -> declaration
             else -> declaration.also { if (readonlyArgs != null) unsupported(Fallback.GENERIC_CALL, context) }
         }
@@ -198,9 +230,10 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     } else null
     if (initializerFields != null && target is NativeFunction) unsupported(Fallback.NATIVE_FUNCTION, context)
     if (!provisional) recordResourceArguments(target, args, rawArgs)
+    if (blockFactory(target)) return nbtAddress(MCFPPBlockRefType, NbtAddressOperation.BLOCK_AT, args)
     directEntityFactory(target)?.let { return directEntity(target, it, args, context) }
     if (conversion(target)) {
-        val value = args.single()
+        val value = runtimeOperand(args.single())
         val type = register(target.returnType).typeId
         if (!(exploratory && value.type == any) && !NumericConversion.supported(value.type, type))
             invalid("${target.identifier}(${types.getValue(value.type).typeName}) has no runtime implementation for this target")
@@ -209,9 +242,12 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         instructions += Instruction.Convert(result, value, type, place)
         return ValueRef.Result(type, result)
     }
-    val nativeReadonly = if (target is NativeFunction && readonlyArgs != null) {
-        if (target.readOnlyParams.size != readonlyArgs.size) unsupported(Fallback.DEFAULT_ARGUMENT, context)
-        target.readOnlyParams.zip(readonlyArgs).map { (parameter, argument) ->
+    val nativeArguments = if (target is NativeFunction && target.readOnlyParams.isNotEmpty())
+        (selected as? ParameterMatcher.TypeSelection.Selected)?.signature?.readonlyValues
+            ?: unsupported(Fallback.GENERIC_CALL, context)
+    else emptyList()
+    val nativeReadonly = if (target is NativeFunction) {
+        target.readOnlyParams.zip(nativeArguments).map { (parameter, argument) ->
             val constant = argument.constant as CompilerValue.Typed
             if (constant.type != parameter.type.typeId) unsupported(Fallback.GENERIC_CALL, context)
             if (storageReferenceFactory(target) && parameter.type == MCFPPConcreteType.Type)
@@ -223,7 +259,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (receiverType is MCFPPEntityType && (receiver !is ValueRef.Constant || !literalEntityInspection(target)))
         unsupported(Fallback.NATIVE_FUNCTION, context)
     if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId &&
-        !referenceWrite(target) && !literalEntityInspection(target))
+        !referenceWrite(target) && !literalEntityInspection(target) && !runtimeStringMember(target))
         unsupported(Fallback.NATIVE_FUNCTION, context)
     callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
     if (scoreboardObjectiveCommand(target) && !exploratory) for ((index, argument) in args.withIndex()) {
@@ -233,13 +269,19 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
         args[index] = ValueRef.Constant(argument.type, known)
     }
     val returnType = if (storageReferenceFactory(target)) {
-        val argument = readonlyArgs?.singleOrNull() ?: unsupported(Fallback.GENERIC_CALL, context)
+        val argument = nativeArguments.singleOrNull() ?: unsupported(Fallback.GENERIC_CALL, context)
         val value = (argument.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
             ?: unsupported(Fallback.GENERIC_CALL, context)
         val stored = argument.descriptors[value.id] ?: unsupported(Fallback.GENERIC_CALL, context)
         if (!supportedType(stored) || !stored.hasRuntimeRepresentation) unsupported(Fallback.GENERIC_CALL, context)
         MCFPPNBTRefType(stored)
+    } else if (target is NativeFunction) {
+        (selected as? ParameterMatcher.TypeSelection.Selected)?.signature?.returnType ?: target.returnType
     } else target.returnType
+    val predicate = if (target is NativeFunction)
+        (selected as? ParameterMatcher.TypeSelection.Selected)?.signature?.typePredicate ?: target.typePredicate
+    else target.typePredicate
+    if (!provisional) recordTypePredicate(context, predicate, args)
     if (literalTeleport(target)) {
         if (args.size != 2 || args.any { it !is ValueRef.Constant } ||
             types[args[0].type] !is MCFPPEntityType || args[1].type != MCFPPBaseType.Pos3.typeId)
@@ -270,6 +312,17 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     return emitCall(context, target, args, types[type] ?: returnType, effect, provisional, receiver, writeback, nativeReadonly)
 }
 
+internal fun PrimitiveLowering.recordTypePredicate(
+    site: Parser.FunctionCallContext, predicate: top.mcfpp.model.function.FunctionTypePredicate?, args: List<ValueRef>,
+) {
+    val predicates = typePredicateFacts ?: return
+    if (predicate == null || BranchNarrowing.predicateSubject(site, predicate.parameter) == null) return
+    val read = args.getOrNull(predicate.parameter) as? ValueRef.Result ?: return
+    val subject = accessDeclarations[read.instruction] ?: return
+    if (origins[read.instruction] == place(subject))
+        predicates[site] = ControlFlowNarrowing.typePredicate(subject.id, types.getValue(read.type), predicate.target)
+}
+
 internal fun PrimitiveLowering.emitCall(
     context: ParserRuleContext, target: top.mcfpp.model.function.Function, args: List<ValueRef>,
     returnType: MCFPPType, effect: Effect, provisional: Boolean = false, receiver: ValueRef? = null,
@@ -292,11 +345,20 @@ internal fun PrimitiveLowering.emitCall(
         sourceTypes[it] = type
         Place(symbol.id).also { place -> origins[it] = place; locations[it] = Location(place) }
     }
-    instructions += Instruction.Call(result, target.declarationId, args, effect, type,
-        provisional, resultPlace, receiver, writeback, nativeReadonly,
-        scoreReferenceFactory = scoreReferenceFactory(target),
-        nbtStorageReferenceFactory = nbtStorageReferenceFactory(target),
-        borrowedArguments = borrowedArguments)
+    val dispatch = when (referenceFactory(target)) {
+        ReferenceFactory.SCORE -> CallDispatch.ScoreReference
+        ReferenceFactory.NBT_STORAGE -> CallDispatch.StorageReference(nativeReadonly.single())
+        null -> when {
+            receiver != null -> CallDispatch.Instance(receiver, writeback)
+            target is NativeFunction -> CallDispatch.Native(nativeReadonly, borrowedArguments)
+            else -> CallDispatch.Function
+        }
+    }
+    val output = result?.let { CallOutput.Value(it, type, resultPlace) } ?: CallOutput.Discarded(type)
+    instructions += Instruction.Call(output, target.declarationId, args, effect,
+        provisional, dispatch)
+    writeback?.let { invalidateNarrowing(it.root) }
+    if (effect is Effect.Writes) (effect.places + effect.contents).forEach { invalidateNarrowing(it.root) }
     if (effect == Effect.Unknown) knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
     val actual = if (type == any && !exploratory && resultSymbol == null)
         (valueTypes[context.start.tokenIndex] as? TypeKnowledge.Exact)?.type else null
@@ -304,11 +366,15 @@ internal fun PrimitiveLowering.emitCall(
     return ValueRef.Result(type, result ?: -1)
 }
 
-private fun PrimitiveLowering.readonlyArgument(argument: Parser.ExpressionContext): DeclarationBinding.Bound {
-    var node: ParserRuleContext? = argument
-    while (node != null && node !is Parser.PrimaryContext)
-        node = node.children?.singleOrNull() as? ParserRuleContext
-    val atom = node as? Parser.PrimaryContext
+internal fun PrimitiveLowering.readonlyArgument(argument: Parser.ExpressionContext, expected: MCFPPType?): DeclarationBinding.Bound {
+    if (expected == MCFPPConcreteType.Type) {
+        try {
+            DeclarationBinding(function, emptyMap()).readonlyLiteralType(argument, expected)?.let { return it }
+        } catch (_: DeclarationBinding.Failure) {
+            unsupported(Fallback.GENERIC_CALL, argument)
+        }
+    }
+    val atom = singleExpression<Parser.PrimaryContext>(argument)
     val descriptor = atom?.type()?.let(::type) ?: atom?.`var`()?.varWithSuffix()
         ?.takeIf { it.identifierSuffix().isEmpty() }?.let(::readonlyTypeName)
     if (descriptor != null) {
@@ -324,7 +390,7 @@ private fun PrimitiveLowering.readonlyArgument(argument: Parser.ExpressionContex
 }
 
 private fun PrimitiveLowering.readonlyTypeName(site: Parser.VarWithSuffixContext): MCFPPType? {
-    val name = site.Identifier().text
+    val name = site.Identifier().canonicalName
     fun readonly(name: String): MCFPPType? =
         if (name in function.boundReadonlyNames) function.scope.vars[name]?.let(StorageAccess::resolveTypeValue)
         else null

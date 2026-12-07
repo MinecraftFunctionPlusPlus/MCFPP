@@ -120,9 +120,9 @@ class EntityIdentityTest {
         val unknown = SelectorVar(EntitySelector('e'), "unknown")
         assertNull(unknown.entityFacts.knownKinds)
         assertFalse(unknown.entityFacts.selectingSingleEntity)
-        val data = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(unknown.getMemberVar("dat", Member.AccessModifier.PUBLIC).first)
-        assertNotNull(data.getMemberVar("commonField", Member.AccessModifier.PUBLIC).first)
-        assertNull(data.getMemberVar("zombieField", Member.AccessModifier.PUBLIC).first)
+        val data = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(unknown.getMemberVar("dat", Member.AccessModifier.PUBLIC).candidate)
+        assertNotNull(data.getMemberVar("commonField", Member.AccessModifier.PUBLIC).candidate)
+        assertNull(data.getMemberVar("zombieField", Member.AccessModifier.PUBLIC).candidate)
         assertNull(SelectorVar.declarationData(MCFPPEntityType(1, listOf("minecraft:zombie")))
             .scope.getVar("zombieField"))
     }

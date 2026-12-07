@@ -44,30 +44,30 @@ internal object StorageReads {
         }
         if (index is MCString && key == null) {
             LogProcessor.error("Cannot generate dictionary access with an unknown string key: no verified NBT-path escaping backend is available")
-            return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            return UnknownVar(TempPool.getVarIdentify())
         }
         if (index is MCInt && number == null && top.mcfpp.command.TargetCapabilities.forVersion(top.mcfpp.Project.config.version)?.functionMacros != true) {
             LogProcessor.error("Target '${top.mcfpp.Project.config.version}' cannot access a runtime index without function macros")
-            return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            return UnknownVar(TempPool.getVarIdentify())
         }
         if (key?.isEmpty() == true && hasRuntimeRepresentation(container) && top.mcfpp.command.TargetCapabilities
                 .forVersion(top.mcfpp.Project.config.version)?.emptyNbtPathKeys != true) {
             LogProcessor.error("Target '${top.mcfpp.Project.config.version}' cannot traverse an empty NBT path key")
-            return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            return UnknownVar(TempPool.getVarIdentify())
         }
         val root = ensure(container)
         if (root.data.facts.readAccess(root.place, root.data.declarations, root.data.types)?.state != ValueState.INITIALIZED)
             return error(type, "Cannot access an uninitialized collection '${container.identifier}'")
         if (root.data.layout == StorageLayout.CompilerOnly && number == null && key == null) {
             LogProcessor.error("Compiler-only collection access requires a known constant index and element")
-            return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            return UnknownVar(TempPool.getVarIdentify())
         }
         root.data.types[type.typeId] = type
         val size = root.data.facts.length(root.place)
         val normalized = number?.let { if (it < 0) size?.let { size -> size + it } else it }
         if (index is MCInt && normalized != null && size != null && normalized !in 0 until size) {
             LogProcessor.error("Index $number out of bounds for length $size")
-            return UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            return UnknownVar(TempPool.getVarIdentify())
         }
         val place = if (index is MCInt && normalized != null) root.place.index(normalized)
             else if (index is MCString && key != null) root.place.field(key) else root.place.unknownIndex()
@@ -108,6 +108,7 @@ internal object StorageReads {
     internal fun constantLayoutMatches(value: CompilerValue, target: MCFPPType): Boolean {
         if (target in erasedTypes) return true
         if (value is CompilerValue.Typed && value.type == target.typeId) return true
+        if (target is MCFPPVectorType) return closedVector(value, target) != null
         val payload = if (value is CompilerValue.Typed) value.payload else value
         if (payload is CompilerValue.Typed) return constantLayoutMatches(payload, target)
         return when {
@@ -126,10 +127,12 @@ internal object StorageReads {
         if (!binding.trustConstants) return null
         val fact = binding.data.facts.read(binding.place) ?: return null
         if (fact.state != ValueState.INITIALIZED) return null
+        if (type is MCFPPVectorType && binding.view != null) {
+            val value = (fact.value as? ValueKnowledge.Constant)?.value ?: return null
+            return closedVector(value, type)
+        }
         if (type is MCFPPLiteralType && fact.type == TypeKnowledge.Exact(type.primitive.typeId)) {
-            var payload = (fact.value as? ValueKnowledge.Constant)?.value
-            while (payload is CompilerValue.Typed) payload = payload.payload
-            if (payload == type.value) return CompilerValue.Typed(type.typeId, type.value)
+            if (type.matches((fact.value as? ValueKnowledge.Constant)?.value)) return CompilerValue.Typed(type.typeId, type.value)
             if (fact.value == ValueKnowledge.Unknown) {
                 val field = binding.place.path.lastOrNull() as? PathSegment.Field
                 val parent = Place(binding.place.root, binding.place.path.dropLast(1))
@@ -142,10 +145,11 @@ internal object StorageReads {
         }
         val delegated = binding.view != null && (fact.type as? TypeKnowledge.Exact)?.type
             ?.let(binding.data.types::get)?.let { it is MCFPPTypeDataTemplateType && it.typeAs == type } == true
-        val exactLiteral = (fact.type as? TypeKnowledge.Exact)?.type?.let(binding.data.types::get) as? MCFPPLiteralType
-        val primitiveLiteral = exactLiteral?.primitive == type
+        val producer = (fact.type as? TypeKnowledge.Exact)?.type?.let(binding.data.types::get)
+        val exactLiteral = producer as? MCFPPLiteralType
+        val baseView = producer != null && producer != type && TypeCompositions.runtimeBase(producer) == type
         if (type !in erasedTypes && type !is MCFPPUnionType && fact.type != TypeKnowledge.Exact(type.typeId) && !template &&
-            !primitiveLiteral &&
+            !baseView &&
             !delegated && !closedMapEncoding(binding, type) &&
             !(binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly && (fact.type as? TypeKnowledge.Exact)?.type
                 ?.let(binding.data.types::get)?.let { staticLayoutAccessible(it, type) } == true)) return null
@@ -177,6 +181,13 @@ internal object StorageReads {
             represented.type in erasedTypes.map { it.typeId } && represented.payload is CompilerValue.Typed)
             represented = represented.payload
         if (represented is CompilerValue.Typed && represented.type == type.typeId) return represented
+        if (baseView) {
+            var selected = represented
+            while (selected is CompilerValue.Typed && selected.payload is CompilerValue.Typed) selected = selected.payload
+            val literal = exactLiteral ?: (selected as? CompilerValue.Typed)?.type?.let(binding.data.types::get) as? MCFPPLiteralType
+            val payload = literal?.widenedValue() ?: (selected as? CompilerValue.Typed)?.payload ?: selected
+            return CompilerValue.Typed(type.typeId, payload)
+        }
         if (type is MCFPPUnionType && represented is CompilerValue.Typed && type.types.any { it.typeId == represented.type })
             return represented
         if (type is MCFPPDataTemplateType && represented is CompilerValue.Typed &&
@@ -201,8 +212,28 @@ internal object StorageReads {
         return CompilerValue.Typed(type.typeId, payload)
     }
 
+    /** A complete sequence proves the fixed dimension and component encoding. */
+    internal fun closedVector(value: CompilerValue, type: MCFPPVectorType): CompilerValue.Typed? {
+        val sequence = ((value as? CompilerValue.Typed)?.payload ?: value) as? CompilerValue.Sequence ?: return null
+        if (sequence.elements.size != type.dimension) return null
+        val component = type.componentType.typeId
+        val elements = sequence.elements.map { element ->
+            val part = element as? CompilerValue.Typed ?: return null
+            val actual = (MCFPPType.resolveTypeId(part.type) as? MCFPPLiteralType)?.primitive?.typeId ?: part.type
+            if (actual != component) return null
+            val valid = when (val number = part.payload) {
+                is CompilerValue.FloatBits -> type.floating && Float.fromBits(number.bits).isFinite()
+                is CompilerValue.Integral -> !type.floating && number.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+                else -> false
+            }
+            if (!valid) return null
+            CompilerValue.Typed(component, part.payload)
+        }
+        return CompilerValue.Typed(type.typeId, CompilerValue.Sequence(elements))
+    }
+
     fun staticLayoutAccessible(actual: MCFPPType, target: MCFPPType) = target in erasedTypes || actual == target ||
-        actual is MCFPPLiteralType && actual.primitive == target ||
+        TypeCompositions.runtimeBase(actual) == target ||
         actual is MCFPPEntityType && target is MCFPPEntityType ||
         target is MCFPPUnionType && target.types.any { actual.isSubOf(it) } ||
         actual is MCFPPDataTemplateType && target is MCFPPDataTemplateType && actual.isSubOf(target) ||
@@ -223,7 +254,9 @@ internal object StorageReads {
         if (evidence.state != ValueState.INITIALIZED) return null
         val unknown = evidence.type == TypeKnowledge.Unknown || evidence.type is TypeKnowledge.Candidates ||
             (evidence.type as? TypeKnowledge.Exact)?.type in erasedTypes.map { it.typeId }
-        if (!unknown) return null
+        // A guard proves the selected branch's required fields even when the store retains
+        // the declared union layout. Keep that proof local to reads through the narrowed view.
+        if (!unknown && top.mcfpp.antlr.BranchNarrowing.readType(owner) != owner.type) return null
         var type = owner.type
         for (segment in binding.place.path.drop(parent.place.path.size)) {
             type = when (segment) {
@@ -235,6 +268,7 @@ internal object StorageReads {
                 is PathSegment.Index, PathSegment.UnknownIndex -> when (type) {
                     is MCFPPListType -> type.generic.single()
                     is MCFPPImmutableListType -> type.generic.single()
+                    is MCFPPVectorType -> type.componentType
                     else -> return null
                 }
             }
@@ -244,11 +278,11 @@ internal object StorageReads {
 
     fun read(value: Var<*>): Var<*> {
         if (value is OptionalExpression) return OptionalExpressions.require(value)
-        if (value is top.mcfpp.core.lang.bool.PresenceBool) return value
+        if (value is top.mcfpp.core.lang.bool.RuntimePredicate) return value
         if (value.isError) return value
         if (value.storageBinding != null) StorageWriteContracts.accessRejection(value, write = false)?.let {
             LogProcessor.error(it)
-            return UnknownVar(value.identifier).apply { type = value.type; isError = true }
+            return UnknownVar(value.identifier, value.type)
         }
         top.mcfpp.core.lang.entity.EntityDataAddress.selected(value)?.let { return it.bareRead() }
         ContextBorrowing.payload(value)?.let { payload ->
@@ -258,7 +292,7 @@ internal object StorageReads {
         }
         if (value.storageBinding == null && value.isStatic) {
             (value.declaredParentTemplate as? ObjectCompoundData)?.let { owner ->
-                value.nbtPath = owner.nbtPath.memberIndex(value.identifier)
+                value.nbtPath = owner.nbtPath.fieldIndex(value.identifier)
                 bindStaticField(value)
             }
         }
@@ -267,7 +301,7 @@ internal object StorageReads {
         val state = accessFacts(value)?.state
         if (state != ValueState.INITIALIZED) {
             LogProcessor.error("Cannot read uninitialized variable '${value.identifier}'")
-            return UnknownVar(value.identifier).apply { type = value.type; isError = true }
+            return UnknownVar(value.identifier, value.type)
         }
         val version = Function.currFunction to data.versions.version(binding.place)
         if (actualType(value) is MCFPPEntityType && selectorProgram(binding) == null)
@@ -297,7 +331,7 @@ internal object StorageReads {
         }
         val constant = snapshot(value)
         if (constant != null && value.symbol?.forceRuntime != true) {
-            restore(value.type, constant, value.identifier)?.let { re ->
+            restore(value.type, constant, value.identifier, data.types)?.let { re ->
                 re.setAs(value)
                 re.parent = value.parent
                 re.storageReadVersion = version

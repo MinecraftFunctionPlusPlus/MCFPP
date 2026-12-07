@@ -61,3 +61,7 @@ object NbtEncoding {
         else -> Tag.toSNBT(tag)
     }
 }
+
+fun String.isSimpleNbtField(allowDollar: Boolean = false) = isNotEmpty() && all {
+    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" || allowDollar && it == '$'
+}

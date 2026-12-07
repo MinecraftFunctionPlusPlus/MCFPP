@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.Var
@@ -29,7 +31,7 @@ internal object SourceEffects {
                 return false
             if (node is Parser.ValueContext && node.NULL() != null) return false
             if (node is Parser.VarWithSuffixContext &&
-                (node.identifierSuffix().isNotEmpty() || node.Identifier().text !in parameters)) return false
+                (node.identifierSuffix().isNotEmpty() || node.Identifier().canonicalName !in parameters)) return false
             return (0 until node.childCount).all { directValue(node.getChild(it)) }
         }
         val places = linkedSetOf<Place>()
@@ -42,7 +44,7 @@ internal object SourceEffects {
             if (operator.LSQUARE() != null) return emptySet()
             val primary = operator.primary()
             val qualifier = primary.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }
-            val root = qualifier?.Identifier()?.text
+            val root = qualifier?.Identifier()?.canonicalName
                 ?: primary.type()?.text ?: return emptySet()
             val selectors = target.selector()
             val field = if (selectors.isEmpty()) function.scope.getVar(root) else {
@@ -67,7 +69,7 @@ internal object SourceEffects {
                     }
                     if (shadowed) continue
                 }
-                owner.scope.getVar(member.Identifier().text)
+                owner.scope.getVar(member.Identifier().canonicalName)
             } ?: return emptySet()
             if (!field.isStatic || field.isConst) return emptySet()
             val property = field.declaredParentTemplate?.scope?.getProperty(field.identifier)
@@ -98,6 +100,7 @@ internal object SourceEffects {
             active[function] = receiver
             var effect: Effect = Effect.Pure
             val locals = linkedMapOf<String, MCFPPType>()
+            function.normalParams.forEach { locals[it.identifier] = it.type }
             fun observe(next: Effect) { effect = EffectAnalysis.combine(effect, next) }
             fun call(candidates: List<Function>, target: Receiver?) {
                 if (candidates.isEmpty()) observe(Effect.Unknown)
@@ -121,10 +124,10 @@ internal object SourceEffects {
             }
             lateinit var visit: (ParseTree) -> Unit
             fun invocation(context: Parser.FunctionCallContext, base: Receiver?): Receiver? {
-                val name = context.namespaceID().text.substringAfter(':')
+                val name = context.namespaceID().lookupName.substringAfter(':')
                 var candidates = if (base != null) base.type.instanceData.scope.getFunctionCandidates(name)
                     else top.mcfpp.model.scope.GlobalScope.getFunctionCandidates(
-                        context.namespaceID().text.substringBefore(':', "").ifEmpty { null }, name, function.declarationFile?.field)
+                        context.namespaceID().lookupName.substringBefore(':', "").ifEmpty { null }, name, function.declarationFile?.field)
                 var target = base
                 if (name == "new" && base?.type is top.mcfpp.type.MCFPPDataTemplateType) {
                     candidates = (base.type as top.mcfpp.type.MCFPPDataTemplateType).template.factories
@@ -132,7 +135,7 @@ internal object SourceEffects {
                 }
                 if (candidates.isEmpty() && base == null) {
                     val template = top.mcfpp.model.scope.GlobalScope.getTemplate(
-                        context.namespaceID().text.substringBefore(':', "").ifEmpty { null }, name)
+                        context.namespaceID().lookupName.substringBefore(':', "").ifEmpty { null }, name)
                     if (template != null) {
                         val legacy = template.isEntityTemplate || template is top.mcfpp.model.compound.ObjectCompoundData ||
                             template is top.mcfpp.model.compound.TypeDataTemplate
@@ -173,7 +176,7 @@ internal object SourceEffects {
                         type?.let { Receiver(it, null, unknownPlace = true) }
                     }
                     variable?.varWithSuffix() != null -> {
-                        val identifier = variable.varWithSuffix().Identifier().text
+                        val identifier = variable.varWithSuffix().Identifier().canonicalName
                         val value = function.scope.getVar(identifier)
                         val backing = if (identifier == "field") function.accessorField?.let { function.owner?.scope?.getVar(it) } else null
                         if (backing != null) Receiver(backing.type, if (backing.isStatic) StorageAccess.ensure(backing).place
@@ -182,6 +185,7 @@ internal object SourceEffects {
                         else if (value == null) {
                             val objectType = top.mcfpp.model.scope.GlobalScope.getObject(null, identifier)?.getType()
                                 ?: top.mcfpp.model.scope.GlobalScope.getTemplate(null, identifier)?.getType()
+                                ?: top.mcfpp.model.scope.GlobalScope.getEnum(null, identifier)?.getType()
                             if (objectType == null) observe(Effect.Unknown)
                             objectType?.let { Receiver(it, null) }
                         }
@@ -195,7 +199,7 @@ internal object SourceEffects {
                     base = when {
                         part?.functionCall() != null -> invocation(part.functionCall(), base)
                         part?.varWithSuffix() != null -> {
-                            val name = part.varWithSuffix().Identifier().text
+                            val name = part.varWithSuffix().Identifier().canonicalName
                             member(base, name, write && index == selectors.lastIndex, backingOnly && index == selectors.lastIndex)
                         }
                         selector.memberKeyword() != null -> top.mcfpp.antlr.KeywordMemberCalls.call(selector)?.let {
@@ -223,7 +227,7 @@ internal object SourceEffects {
                                 DeclarationBinding(function, locals).expression(it).type
                             }
                         } catch (_: DeclarationBinding.Failure) { null }
-                        locals[node.Identifier().text] = type ?: top.mcfpp.type.MCFPPBaseType.Any
+                        locals[node.Identifier().canonicalName] = type ?: top.mcfpp.type.MCFPPBaseType.Any
                         node.expression()?.let { visit(it) }
                     }
                     is Parser.StatementExpressionContext -> {

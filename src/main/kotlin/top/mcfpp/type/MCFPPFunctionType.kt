@@ -43,14 +43,14 @@ class MCFPPFunctionType(
     override val generic: List<MCFPPType> get() = contexts + parameters + result
 
     override val typeName: String
-        get() = buildString {
-            append(executionCategory.displayPrefix)
-            if (contexts.isNotEmpty()) append("context(${contexts.joinToString(", ") { it.typeName }}) ")
-            append("(")
-            append(parameters.joinToString(", ") { it.typeName })
-            append(") -> ")
-            append(result.typeName)
-        }
+        get() = formatSignature { it.typeName }
+
+    internal fun formatSignature(nameOf: (MCFPPType) -> String): String = buildString {
+        append(executionCategory.displayPrefix)
+        if (contexts.isNotEmpty()) contexts.joinTo(this, ", ", "context(", ") ", transform = nameOf)
+        parameters.joinTo(this, ", ", "(", ") -> ", transform = nameOf)
+        append(nameOf(result))
+    }
 
     override fun toString(): String = typeName
 

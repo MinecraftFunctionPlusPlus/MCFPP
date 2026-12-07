@@ -3,9 +3,10 @@ package top.mcfpp.optimization
 import top.mcfpp.analysis.*
 
 internal fun opaqueToListFusion(i: Instruction): Boolean = when (i) {
-    is Instruction.ReferenceRead, is Instruction.ReferenceWrite, is ContextRegion,
+    is Instruction.ReferenceRead, is Instruction.ReferenceWrite, is NbtCopy, is Instruction.ScoreValue, is ScoreUpdate, is ContextRegion,
     is BorrowedContextCall, is Instruction.StaticWrite -> true
     is EntityAddress -> i.target is EntityOperand.Borrow
+    is NbtAddress -> i.borrow != null
     is Instruction.Call -> i.provisional || i.effect == Effect.Unknown || i.borrowedArguments.isNotEmpty()
     is Instruction.RawCommand -> i.effect == Effect.Unknown || i.borrowedArguments.isNotEmpty()
     else -> false
@@ -102,7 +103,7 @@ internal class ListFusionFootprint {
                 effect?.places?.forEach(::write)
                 effect?.contents?.forEach(::write)
             }
-            is Instruction.RawCommand, is EntityAddress -> runtime = true
+            is Instruction.RawCommand, is EntityAddress, is NbtAddress, is NbtCopy -> runtime = true
             else -> Unit
         }
     }

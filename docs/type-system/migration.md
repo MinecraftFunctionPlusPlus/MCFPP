@@ -35,7 +35,7 @@ external 要求运行时表示，不能将编译器专用载荷强制编码为 N
 
 ## 声明、初始化与调用
 
-公开的 `ref expression` 取地址语法已移除。使用 `ScoreRef`、`NBTRef<T>` 及显式地址工厂；实体的 `target.score[objective]` 和 `target.dat.field` 直接产生引用值。普通参数、返回、data/list 和普通 lambda 捕获复制引用描述，`r = otherRef` 更换描述，`r.set(value)` 写入目标。普通局部变量不开放取地址，旧 `REF int` 也不自动接受 `ScoreRef`。完整的创建、同步读取、上下文借用及迁移示例见 [引用值](./reference-values.md)。
+公开的 `ref expression` 取地址语法已移除。使用 `ScoreRef`、`NBTRef<T>` 及显式地址工厂；实体的 `target.score[objective]` 和 `target.dat().field` 直接产生引用值。普通参数、返回、data/list 和普通 lambda 捕获复制引用描述，`r = otherRef` 更换描述，`r.set(value)` 写入目标。普通局部变量不开放取地址，旧 `REF int` 也不自动接受 `ScoreRef`。完整的创建、同步读取、上下文借用及迁移示例见 [引用值](./reference-values.md)。
 
 字段 RHS 的声明类型来自纯绑定与签名查询，绑定不执行用户函数或工厂。字段初值仅用于生成隐式工厂，显式对象字面量和显式工厂返回之后不再执行隐藏初始化。普通实参的已知值不改变公共参数与返回类型；编译器专用载荷在实际调用中绑定，只有 readonly 泛型实参进入特化键。
 

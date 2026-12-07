@@ -1,3 +1,13 @@
+import mcfpp.minecraft.resource:*
+
+data Counters {
+    var `a.b`: int
+}
+
+func asView(source: NBTRef<Counters>): NBTView<Counters> {
+    return source.view<Counters>()
+}
+
 func main() {
     /data modify storage demo:state counter set value 5
     const counter = nbtStorageRef<int>("demo:state", "counter")
@@ -5,4 +15,14 @@ func main() {
         counter.set(previous + 1)
     }
     print(found)
+    var viewOfCounters = asView(nbtStorageRef<Counters>("demo:state", "nested"))
+    viewOfCounters.`a.b` = 42
+    viewOfCounters.path<int>("other").set(7)
+    const storage = Storage("demo:state")
+    var typed: NBTView<Counters> = storage.dat()
+    typed.`a.b`.set(11)
+    blockAt("minecraft:overworld", 0, 64, 0).dat<Counters>().`a.b`.copyFrom(typed.`a.b`)
+    withPosCtx(0 64 0) { ctx ->
+        ctx.block.dat<Counters>().`a.b`.tryRead { value -> print(value); }
+    }
 }

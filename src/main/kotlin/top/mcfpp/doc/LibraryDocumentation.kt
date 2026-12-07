@@ -79,7 +79,10 @@ internal class LibraryDocumentation(private val model: LibraryModel, private val
             is FunctionDeclaration -> {
                 if (common.name.startsWith("__") && id !in documents) return@mapIndexedNotNull null
                 normal = record.normal.map(::parameter); readonly = record.readonly.map(::parameter)
-                result = type(record.result); receiver = record.receiver?.let(::type)
+                result = record.typePredicate?.let {
+                    "${model.declarations.declaration(record.normal[it.parameter]).common.name} is ${type(it.target)}"
+                } ?: type(record.result)
+                receiver = record.receiver?.let(::type)
                 if (common.flags and DeclarationFlags.FACTORY != 0L) "factory"
                 else when (record.execution) { FunctionExecutionKind.NATIVE -> "native"; FunctionExecutionKind.INLINE -> "inline"; FunctionExecutionKind.COMPILE_TIME -> "const-function"; else -> if (receiver != null) "extension" else "function" }
             }

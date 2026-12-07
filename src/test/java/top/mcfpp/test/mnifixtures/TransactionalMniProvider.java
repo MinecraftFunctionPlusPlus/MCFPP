@@ -11,7 +11,7 @@ import top.mcfpp.model.function.Function;
 import top.mcfpp.model.scope.GlobalScope;
 import top.mcfpp.util.LogProcessor;
 import top.mcfpp.util.TempPool;
-import top.mcfpp.util.ValueWrapper;
+import top.mcfpp.mni.NativeCallContext;
 
 /**
  * Real legacy MNI host used by {@code MniCompilerBridgeIntegrationTest}.
@@ -51,7 +51,7 @@ public final class TransactionalMniProvider {
         diagnosticWrites = 0;
     }
 
-    public static void mutate(ValueWrapper<MCInt> result) {
+    public static void mutate(NativeCallContext context) {
         calls++;
 
         // The generated plan block is the current function. Its first parent is the
@@ -120,6 +120,6 @@ public final class TransactionalMniProvider {
         if (failNext) {
             throw new IllegalStateException("transactional legacy MNI failure");
         }
-        result.set(new MCInt(7, "transactional-result"));
+        context.publishResult(new MCInt(7, "transactional-result"));
     }
 }

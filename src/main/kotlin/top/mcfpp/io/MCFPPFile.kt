@@ -1,5 +1,8 @@
 package top.mcfpp.io
 
+import top.mcfpp.library.syntax.canonicalName
+
+import top.mcfpp.language.VersionPreprocessor
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType.getString
 import com.mojang.brigadier.arguments.StringArgumentType.string
@@ -12,8 +15,11 @@ import top.mcfpp.Project
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.antlr.*
 import top.mcfpp.mni.expand.PreparedNativeDirectory
+import top.mcfpp.library.compiler.FunctionDeclarations
+import top.mcfpp.library.model.ImportRecord
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.DataTemplate
+import top.mcfpp.model.compound.ObjectCompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.FunctionTag
 import top.mcfpp.model.scope.FileScope
@@ -32,9 +38,23 @@ import java.nio.file.attribute.BasicFileAttributes
  */
 class MCFPPFile : File {
 
-    val field: FileScope = FileScope()
+    val field: FileScope = FileScope { sourceImports }
 
     val unsolvedImports = hashMapOf<String, String>()
+
+    private val sourceImports get() = if (this in Project.trees) parsedSourceImports else emptyList()
+    private val parsedSourceImports by lazy {
+        FunctionDeclarations.environment(
+            namespace.identifier, (Project.trees.getValue(this) as mcfppParser.CompilationUnitContext).importDeclaration()
+        ) { emptyList() }.imports
+    }
+
+    private fun declaredImports(): List<ImportRecord> =
+        sourceImports + unsolvedImports.mapNotNull { (namespace, name) ->
+            val member = name.takeUnless { it == "*" }
+            if (sourceImports.any { it.targetNamespace == namespace && it.member == member }) null
+            else ImportRecord(namespace, member, null, null, emptyList())
+        }
 
     /**
      * 此文件对应的命名空间，默认为文件的父目录和源代码目录的相对路径
@@ -46,6 +66,7 @@ class MCFPPFile : File {
     }
 
     var syntaxError = false
+    private var sourceSnapshot: String? = null
 
     internal val documentation by lazy {
         top.mcfpp.doc.SourceDocumentation(this, tree() as mcfppParser.CompilationUnitContext)
@@ -63,6 +84,10 @@ class MCFPPFile : File {
     }
 
     constructor(file: File) : this(file.absolutePath)
+
+    internal constructor(path: Path, source: String) : this(path.toFile()) {
+        sourceSnapshot = source
+    }
 
     /** A loaded declaration has a namespace and imports, but no source file to reopen. */
     internal constructor(namespace: Namespace): super(".") {
@@ -90,7 +115,7 @@ class MCFPPFile : File {
 
     fun token(): CommonTokenStream = Project.tokens.getOrPut(this) {
         val source = try {
-            VersionPreprocessor.process(readText(Charsets.UTF_8), Project.config.version)
+            VersionPreprocessor.process(sourceSnapshot ?: readText(Charsets.UTF_8), Project.config.version)
         } catch (e: VersionPreprocessor.Error) {
             syntaxError = true
             LogProcessor.error("Preprocessor error in $absolutePath:${e.line}: ${e.message}")
@@ -157,36 +182,49 @@ class MCFPPFile : File {
     }
 
     internal fun resolveImports() {
-        for (entry in unsolvedImports) {
-            val importedNamespace = GlobalScope.getUnsolvedImportNamespace(entry.key)
+        for (entry in declaredImports()) {
+            val importedNamespace = GlobalScope.getUnsolvedImportNamespace(entry.targetNamespace)
             if (importedNamespace == null) {
-                LogProcessor.error("Namespace '$entry' not found")
+                LogProcessor.error("Namespace '${entry.targetNamespace}' not found")
                 continue
             }
-            if (entry.value == "*") {
-                field.importedNamespaceField[importedNamespace.identifier] = importedNamespace.scope
+            val member = entry.member
+            if (member == null) {
+                if (entry.alias == null) field.importedNamespaceField[importedNamespace.identifier] = importedNamespace.scope
                 continue
             }
-            val declaredType = importedNamespace.scope.getDeclaredType(entry.value)
-            if (declaredType == null) {
-                if (importedNamespace.macroDeclarations().any { it.identifier == entry.value } ||
-                    PreparedNativeDirectory.current()?.hasMacro(importedNamespace.identifier, entry.value, includeMembers = true) == true ||
-                    hasPendingMemberMacro(importedNamespace, entry.value)) {
-                    field.importField.getOrPut(importedNamespace.identifier) { NamespaceScope(importedNamespace.identifier) }
-                    continue
+            val scope = field.importField.getOrPut(importedNamespace.identifier) { NamespaceScope(importedNamespace.identifier) }
+            val exposed = entry.alias ?: member
+            val declaredType = importedNamespace.scope.getDeclaredType(member) ?: importedNamespace.scope.getObject(member)
+            if (declaredType != null) {
+                if (entry.alias == null) scope.addDeclaredType(declaredType)
+                else {
+                    if (declaredType is DataTemplate && declaredType !is ObjectCompoundData) scope.addTemplate(exposed, declaredType, true)
+                    scope.putResolvedAlias(exposed, declaredType.getType(), true)
                 }
-                LogProcessor.error("Declared type '${entry.key}.${entry.value}' not found")
-                continue
-            }
-            val importScope = field.importField.getOrPut(declaredType.namespace) { NamespaceScope(declaredType.namespace) }
-            val added = importScope.addDeclaredType(declaredType)
-            if (declaredType is DataTemplate) {
-                declaredType.companionObject?.let {
-                    importScope.addObject(it.identifier, it)
+                if (declaredType is DataTemplate && entry.alias == null) {
+                    declaredType.companionObject?.let { scope.addObject(it.identifier, it) }
                 }
+            } else if (importedNamespace.scope.containType(member)) {
+                importedNamespace.scope.getType(member)?.let { scope.putResolvedAlias(exposed, it, true) }
             }
-            if (!added) {
-                LogProcessor.error("Already have import '${declaredType.namespaceID}")
+        }
+    }
+
+    /** Functions in other source files become available once their signatures have been indexed. */
+    internal fun completeFunctionImports() {
+        if (syntaxError) return
+        for (entry in declaredImports()) {
+            val name = entry.member ?: continue
+            val namespace = GlobalScope.getUnsolvedImportNamespace(entry.targetNamespace) ?: continue
+            val candidates = namespace.scope.getFunctionCandidates(name)
+            if (candidates.isNotEmpty()) {
+                field.importField.getValue(namespace.identifier).functions[entry.alias ?: name] = ArrayList(candidates)
+            } else if (!namespace.scope.containType(name) && namespace.scope.getDeclaredType(name) == null &&
+                namespace.macroDeclarations().none { it.identifier == name } &&
+                PreparedNativeDirectory.current()?.hasMacro(namespace.identifier, name, includeMembers = true) != true &&
+                !hasPendingMemberMacro(namespace, name)) {
+                LogProcessor.error("Imported symbol '${entry.targetNamespace}:$name' not found")
             }
         }
     }
@@ -196,7 +234,7 @@ class MCFPPFile : File {
             file.namespace === imported && !file.syntaxError &&
                 (tree as? mcfppParser.CompilationUnitContext)?.typeDeclaration().orEmpty().any { declaration ->
                     val header = declaration.declarations()?.nativeFuncDeclaration()?.receiverNativeFunctionDeclarationPart()
-                    (header?.Identifier() ?: header?.MAP())?.text == name
+                    (header?.Identifier()?.canonicalName ?: header?.MAP()?.text) == name
                 }
         }
 
@@ -257,7 +295,7 @@ class MCFPPFile : File {
             val fileList = ArrayList<Path>()
             val matcher = FileSystems.getDefault().getPathMatcher("glob:*.mcfpp")
 
-            val startPath: Path = Paths.get(inputPath.replaceFirst("[*?].*".toRegex(), ""))
+            val startPath: Path = Paths.get(inputPath.takeWhile { it != '*' && it != '?' })
 
             try {
                 Files.walkFileTree(startPath, object : SimpleFileVisitor<Path>() {

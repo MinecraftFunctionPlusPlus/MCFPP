@@ -1,7 +1,6 @@
 package top.mcfpp.util
 
 import top.mcfpp.nbt.tags.collection.IntArrayTag
-import java.io.*
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.*
@@ -22,10 +21,6 @@ object Utils {
 
     val version: Array<String> get() = top.mcfpp.command.TargetCapabilities.supportedVersions.toTypedArray()
 
-    /** Legacy pack format; modern targets use their min/max format capability instead. */
-    fun getVersion(version: String): Int = top.mcfpp.command.TargetCapabilities.forVersion(version)?.legacyPackFormat
-        ?: throw IllegalArgumentException("Unsupported legacy data pack version: $version")
-
     fun toNBTArrayUUID(uuid: UUID): IntArrayTag {
         val uuidArray = IntArray(4)
         uuidArray[0] = uuid.leastSignificantBits.toInt()
@@ -41,38 +36,6 @@ object Utils {
             (uuidArray[0].toLong() and 0xFFFFFFFFL) or (uuidArray[1].toLong() shl 32),
             (uuidArray[2].toLong() and 0xFFFFFFFFL) or (uuidArray[3].toLong() shl 32)
         )
-    }
-
-    fun<T> toByteArrayString(obj: T): String where T : Serializable{
-        // 创建一个 ObjectOutputStream，将数据序列化为字节数组
-        val byteArrayOutputStream = ByteArrayOutputStream()
-        val objectOutputStream = ObjectOutputStream(byteArrayOutputStream)
-        objectOutputStream.writeObject(obj)
-        objectOutputStream.flush()
-        val bytes = byteArrayOutputStream.toByteArray()
-        objectOutputStream.close()
-        byteArrayOutputStream.close()
-
-        // 将字节数组转换为字符串
-        return bytes.joinToString("") { String.format("%02X", it) }
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    fun<T> fromByteArrayString(str: String): T{
-        // 将字符串转换为字节数组
-        val bytes = ByteArray(str.length / 2)
-        for (i in bytes.indices) {
-            bytes[i] = str.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-
-        // 创建一个 ObjectInputStream，将字节数组反序列化为对象
-        val byteArrayInputStream = ByteArrayInputStream(bytes)
-        val objectInputStream = ObjectInputStream(byteArrayInputStream)
-        val obj = objectInputStream.readObject() as T
-        objectInputStream.close()
-        byteArrayInputStream.close()
-
-        return obj
     }
 
     fun <K, V> LinkedHashMap<K, V>.subMap(fromIndex: Int, toIndex: Int): LinkedHashMap<K, V> {

@@ -51,18 +51,18 @@ open class DataTemplateConstructor(val data: DataTemplate, ctx: CurlBlockContext
     override fun invoke(normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> {
         if (!data.canInstantiate()) {
             if (caller is Var<*>) caller.isError = true
-            return UnknownVar("construction_${data.identifier}").apply { type = data.getType() }
+            return UnknownVar("construction_${data.identifier}", data.getType())
         }
         val errors = Project.errorCount
         if (!hasBody && !needsActualBinding() && !bodyCompiled && !bodyBeingCompiled) compileBody()
         if (Project.errorCount != errors || constructedReceiver?.isError == true) {
             if (caller is Var<*>) caller.isError = true
-            return UnknownVar("construction_${data.identifier}").apply { type = data.getType() }
+            return UnknownVar("construction_${data.identifier}", data.getType())
         }
         val result = super.invoke(normalArgs, caller)
         if (result is UnknownVar || Project.errorCount != errors) {
             if (caller is Var<*>) caller.isError = true
-            return UnknownVar("construction_${data.identifier}").apply { type = data.getType() }
+            return UnknownVar("construction_${data.identifier}", data.getType())
         }
         return if (caller is DataTemplateObject) caller else result
     }
@@ -88,7 +88,7 @@ open class DataTemplateConstructor(val data: DataTemplate, ctx: CurlBlockContext
                     return
                 }
                 for (field in (parent.type as top.mcfpp.type.MCFPPDataTemplateType).instanceFields) {
-                    val member = parent.getMemberVar(field.identifier, Member.AccessModifier.PRIVATE).first ?: continue
+                    val member = parent.getMemberVar(field.identifier, Member.AccessModifier.PRIVATE).candidate ?: continue
                     val value = if (member is top.mcfpp.core.lang.PropertyVar) member.get() else member
                     receiver.initializeDeclaredField(requireNotNull(field.declaredParentTemplate), field.identifier, value)
                 }
@@ -133,7 +133,7 @@ open class DataTemplateConstructor(val data: DataTemplate, ctx: CurlBlockContext
             val value = target.withFieldInitializerOwner(initializerOwner) {
                 val field = data.scope.getVar(name)
                 if (field?.isConst == true) top.mcfpp.analysis.ConstantBinding.restore(field)
-                    ?: UnknownVar(name).apply { isError = true }
+                    ?: UnknownVar(name)
                 else MCFPPExprVisitor().visitExpression(expression, field?.type)
             }
             if (value is UnknownVar || value.isError || Project.errorCount != errors) continue
@@ -148,7 +148,7 @@ open class DataTemplateConstructor(val data: DataTemplate, ctx: CurlBlockContext
                 val declaration = data.deferredFields[name]
                 if (declaration != null && MCFPPFieldVisitor().completeTemplateField(data, declaration, value.type) == null) continue
             }
-            val field = receiver.getMemberVar(name, Member.AccessModifier.PRIVATE).first ?: continue
+            val field = receiver.getMemberVar(name, Member.AccessModifier.PRIVATE).candidate ?: continue
             val assigned = if (field.isConst) StorageAccess.initializeFixedField(
                 (field as? top.mcfpp.core.lang.PropertyVar)?.field ?: field, value) else field.assignedBy(value)
             if (assigned.isError || Project.errorCount != errors) continue
@@ -173,7 +173,7 @@ open class DataTemplateConstructor(val data: DataTemplate, ctx: CurlBlockContext
             val value = target.withFieldInitializerOwner(owner) {
                 val field = owner.scope.getVar(name)
                 if (field?.isConst == true) top.mcfpp.analysis.ConstantBinding.restore(field)
-                    ?: UnknownVar(name).apply { isError = true }
+                    ?: UnknownVar(name)
                 else MCFPPExprVisitor().visitExpression(expression, field?.type)
             }
             if (value is UnknownVar || value.isError || Project.errorCount != errors) continue

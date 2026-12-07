@@ -125,7 +125,7 @@ internal class RuntimeStringConcatenation(
 
     private fun helper(hint: String): Function = helpers.getOrPut(hint) {
         val name = reserveName(hint)
-        val function = NoStackFunction(name.substringAfter(':'), parent).apply {
+        val function = NoStackFunction(name.substringAfter(':'), parent, nestResource = false).apply {
             namespace = name.substringBefore(':')
             bodyCompiled = true
         }

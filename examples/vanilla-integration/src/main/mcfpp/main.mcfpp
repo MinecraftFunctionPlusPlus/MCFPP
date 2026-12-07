@@ -1,4 +1,5 @@
 // Advancement rewards enter through demo:on_use, declared in mcfpp.toml.
+@Run
 func handleUse() {
     print("MCFPP received the vanilla advancement callback.")
     /function demo:effects

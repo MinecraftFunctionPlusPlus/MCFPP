@@ -1,5 +1,6 @@
 package top.mcfpp.antlr
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.Project
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.analysis.CompilerValue
@@ -93,22 +94,33 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
     override fun visitCompilationUnit(ctx: mcfppParser.CompilationUnitContext) {
         super.visitCompilationUnit(ctx)
         rejectProcessors()
+        rejectRunAnnotation()
     }
 
     override fun visitDeclarations(ctx: mcfppParser.DeclarationsContext) {
         if (ctx.annotation() == null && ctx.templateDeclaration() == null &&
             ctx.objectTemplateDeclaration() == null) rejectProcessors()
+        if (ctx.annotation() == null && ctx.functionDeclaration() == null) rejectRunAnnotation()
         super.visitDeclarations(ctx)
     }
 
     override fun visitTemplateMember(ctx: mcfppParser.TemplateMemberContext) {
-        if (ctx.annotation() == null) rejectProcessors()
+        if (ctx.annotation() == null) {
+            rejectProcessors()
+            rejectRunAnnotation()
+        }
         super.visitTemplateMember(ctx)
     }
 
     override fun visitTemplateBody(ctx: mcfppParser.TemplateBodyContext) {
         super.visitTemplateBody(ctx)
         rejectProcessors()
+        rejectRunAnnotation()
+    }
+
+    private fun rejectRunAnnotation() {
+        if (annotationCache.removeIf { it is top.mcfpp.mni.annotation.Run })
+            LogProcessor.error(top.mcfpp.mni.annotation.Run.TARGET_ERROR)
     }
 
     override fun visitParameter(ctx: mcfppParser.ParameterContext) {
@@ -122,7 +134,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
     private fun scanDeferredProcessorPlacements(body: mcfppParser.TemplateBodyContext) {
         for (member in body.templateMemberDeclaration()) {
             val syntax = member.templateMember().annotation() ?: continue
-            val name = syntax.Identifier().text
+            val name = syntax.Identifier().canonicalName
             val selected = visibleAnnotation(name) ?: continue
             val owner = selected.first
             val annotation = selected.second
@@ -159,7 +171,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
 
     override fun visitAnnotation(ctx: mcfppParser.AnnotationContext): Unit = withCompilationContext(ctx) {
         //获取注解
-        val name = ctx.Identifier().text
+        val name = ctx.Identifier().canonicalName
         val selected = visibleAnnotation(name)
         val namespace = selected?.first
         val annotation = selected?.second
@@ -196,7 +208,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
         }
         if(annotation == null){
             //注解不存在
-            LogProcessor.error("Annotation ${ctx.Identifier().text} not found")
+            LogProcessor.error("Annotation ${ctx.Identifier().canonicalName} not found")
             return
         }
         val arguments = if (ctx.annotationArgs() == null) emptyList<CompilerValue>() else try {
@@ -272,7 +284,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
 
     override fun visitObjectTemplateDeclaration(ctx: mcfppParser.ObjectTemplateDeclarationContext): Unit = withCompilationContext(ctx) {
         //注册模板
-        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().text
+        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName
         val namespace1 = GlobalScope.localNamespaces[Project.currNamespace]!!
         val objectTemplate = namespace1.scope.getObject(id)
         if(objectTemplate !is DataTemplate || objectTemplate !is ObjectCompoundData){
@@ -290,8 +302,13 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
         DataTemplate.currTemplate = null
     }
 
+    override fun visitEnumDeclaration(ctx: mcfppParser.EnumDeclarationContext) {
+        Namespace.currNamespaceField.getEnum(ctx.Identifier().canonicalName)?.annotations?.addAll(annotationCache)
+        annotationCache.clear()
+    }
+
     override fun visitFunctionDeclaration(ctx: mcfppParser.FunctionDeclarationContext): Unit = withCompilationContext(ctx) {
-        val name = ctx.functionDeclarationPart().Identifier().text
+        val name = ctx.functionDeclarationPart().Identifier().canonicalName
         val f = GlobalScope.localNamespaces[Project.currNamespace]!!.scope.functions[name]
             ?.firstOrNull { it.ast === ctx.curlBlock() }
         if (f == null) {
@@ -299,6 +316,8 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
             annotationCache.clear()
             return@withCompilationContext
         }
+        if (annotationCache.count { it is top.mcfpp.mni.annotation.Run } > 1)
+            LogProcessor.error("Duplicate @Run annotation")
         annotationCache.forEach {
             it.on(f)
         }
@@ -307,18 +326,18 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
     }
 
     override fun visitTemplateFieldDeclaration(ctx: mcfppParser.TemplateFieldDeclarationContext): Unit = withCompilationContext(ctx) {
-        DataTemplate.currTemplate!!.deferredFields[ctx.Identifier().text]?.let { declaration ->
+        DataTemplate.currTemplate!!.deferredFields[ctx.fieldName]?.let { declaration ->
             declaration.annotations.addAll(annotationCache)
             annotationCache.clear()
             return
         }
         val template = DataTemplate.currTemplate!!
-        val field = template.scope.getVar(ctx.Identifier().text) ?: run {
+        val field = template.scope.getVar(ctx.fieldName) ?: run {
             annotationCache.clear()
             return@withCompilationContext
         }
         if (template !is GenericDataTemplate && template !is ObjectDataTemplate) {
-            template.pendingFieldAnnotations.getOrPut(ctx.Identifier().text) { arrayListOf() }.addAll(annotationCache)
+            template.pendingFieldAnnotations.getOrPut(ctx.fieldName) { arrayListOf() }.addAll(annotationCache)
             annotationCache.clear()
             return@withCompilationContext
         }

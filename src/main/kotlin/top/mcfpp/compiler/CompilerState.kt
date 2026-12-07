@@ -27,6 +27,7 @@ internal class CompilerState {
     val project = Project.State()
     var settings = CompileSettings.State()
     val globalScope = GlobalScope.State()
+    val enumEvaluation = top.mcfpp.antlr.EnumEvaluation()
     var currentFile: MCFPPFile? = null
     var currentTemplate: DataTemplate? = null
     val functions by lazy(LazyThreadSafetyMode.NONE) { Function.State() }
@@ -36,6 +37,7 @@ internal class CompilerState {
     val declarationProcessors = TemplateProcessorRunner.State()
     val expansionEpoch = ExpansionEpoch()
     val macroExpansionCache = MacroExpansionCache()
+    var compileTimeEvaluation: top.mcfpp.compiletime.CompileTimeEvaluation? = null
     var nativeDirectory: PreparedNativeDirectory? = null
     var temporaries = TempPool.State()
     val diagnostics = LogProcessor.State()
@@ -43,7 +45,9 @@ internal class CompilerState {
     val builtins = BuiltinDeclarations()
     val effects = EffectAnalysis.State()
     val expressionReturns = ExpressionReturns.State()
+    var branchNarrowing: top.mcfpp.antlr.BranchNarrowing.Scope? = null
     val scheduler = SchedulerRuntime()
+    val entityPoolLayouts = linkedMapOf<String, String>()
     var mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
     val structuredContexts = IdentityHashMap<ParserRuleContext, ProjectedSyntax>()
 

@@ -9,47 +9,29 @@ abstract class DocumentTag : Serializable {
 
     companion object{
         val knownTags = DocumentationCommentSyntax.TAG_NAMES.toSet()
-        fun parse(input: String): DocumentTag {
-            val pieces = input.removePrefix("@").split(Regex("[ \\t]+"), limit = 2)
-            val part = listOf(pieces[0], pieces.getOrElse(1) { "" })
-            when(part[0]){
-                "since" -> return SinceTag(part[1])
-                "deprecated" -> return DeprecatedTag(part[1])
-                "see" -> return SeeTag(part[1])
-                "version" -> return VersionTag(part[1])
-                "author" -> return AuthorTag(part[1])
-                "base" -> return BaseTag(part[1])
-                "param" -> {
-                    val param = part[1].split(Regex("[ \\t\\n]+"), limit = 2)
-                    if(param.size == 1){
-                        return ParamTag(param[0], "")
-                    }
-                    return ParamTag(param[0], param[1])
-                }
-                "return" -> return ReturnTag(part[1])
-                "throws" -> {
-                    val exception = part[1].split(Regex("[ \\t\\n]+"), limit = 2)
-                    if (exception.size == 1) {
-                        return ThrowsTag(exception[0], "")
-                    }
-                    return ThrowsTag(exception[0], exception[1])
-                }
-                "context" -> {
-                    val context = part[1].split(Regex("[ \\t\\n]+"), limit = 2)
-                    return if(context.size == 1){
-                        ContextTag(context[0], "")
-                    }else{
-                        ContextTag(context[0], context[1])
-                    }
-                }
-                "receiver" -> return ReceiverTag(part[1])
-                "property" -> {
-                    val property = part[1].split(Regex("[ \\t\\n]+"), limit = 2)
-                    return PropertyTag(property[0], property.getOrElse(1) { "" })
-                }
-                "constructor" -> return ConstructorTag(part[1])
-                "sample" -> return SampleTag(part[1])
-                else -> return UnknownTag(part[0], part[1])
+        private val subjectSeparator = Regex("[ \\t\\n]+")
+
+        fun parse(name: String, content: String): DocumentTag {
+            fun withSubject(build: (String, String) -> DocumentTag): DocumentTag {
+                val parts = content.split(subjectSeparator, limit = 2)
+                return build(parts.first(), parts.getOrElse(1) { "" })
+            }
+            return when (name) {
+                "since" -> SinceTag(content)
+                "deprecated" -> DeprecatedTag(content)
+                "see" -> SeeTag(content)
+                "version" -> VersionTag(content)
+                "author" -> AuthorTag(content)
+                "base" -> BaseTag(content)
+                "param" -> withSubject(::ParamTag)
+                "return" -> ReturnTag(content)
+                "throws" -> withSubject(::ThrowsTag)
+                "context" -> withSubject(::ContextTag)
+                "receiver" -> ReceiverTag(content)
+                "property" -> withSubject(::PropertyTag)
+                "constructor" -> ConstructorTag(content)
+                "sample" -> SampleTag(content)
+                else -> UnknownTag(name, content)
             }
         }
     }

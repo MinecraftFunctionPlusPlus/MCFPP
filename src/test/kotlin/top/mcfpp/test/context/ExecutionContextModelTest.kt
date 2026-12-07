@@ -110,10 +110,10 @@ class ExecutionContextModelTest {
             val upcast = assertIs<ExecutionContextVar>(alias.implicitCast(ContextTypes.ExecutionContext))
             assertSame(pos, upcast.context)
             assertEquals(ContextTypes.ExecutionContext, upcast.type)
-            val position = assertIs<BoundPositionVar>(upcast.getMemberVar("pos", Member.AccessModifier.PUBLIC).first)
+            val position = assertIs<BoundPositionVar>(upcast.getMemberVar("pos", Member.AccessModifier.PUBLIC).candidate)
             assertSame(pos.pos, position.binding)
             assertEquals("~ ~ ~", position.toCommandPart().toString())
-            val executor = assertIs<BoundExecutorVar>(source.getMemberVar("executor", Member.AccessModifier.PUBLIC).first)
+            val executor = assertIs<BoundExecutorVar>(source.getMemberVar("executor", Member.AccessModifier.PUBLIC).candidate)
             assertEquals(MCFPPEntityType.NormalSelector, executor.type)
             assertSame(pos.executor, executor.clone().binding)
             assertFailsWith<ContextAccessException> { executor.toEntityTargetCommand() }

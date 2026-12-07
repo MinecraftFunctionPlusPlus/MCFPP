@@ -1,7 +1,7 @@
 package top.mcfpp.optimization.mir
 
 /** Finds functions whose retained references all discard the result. */
-internal class MirUnusedReturns(private val program: LinkedMirProgram) {
+internal class MirUnusedReturns(private val program: LinkedMirProgram, externalEntries: Set<String> = emptySet()) {
     private val observed = mutableSetOf<String>()
 
     init {
@@ -9,14 +9,16 @@ internal class MirUnusedReturns(private val program: LinkedMirProgram) {
         val known = mutableMapOf<String, Int>()
         val forwards = mutableMapOf<String, MutableSet<String>>()
         for ((id, body) in program.bodies) for (statement in body) {
-            val target = resultTarget(statement.op) ?: continue
-            known.merge(target, 1, Int::plus)
-            if (statement.op.returns()) forwards.getOrPut(id, ::mutableSetOf).add(target)
+            val targets = resultTargets(statement.op)
+            for (target in targets) {
+                known.merge(target, 1, Int::plus)
+                if (statement.op.returns()) forwards.getOrPut(id, ::mutableSetOf).add(target)
+            }
         }
         // A returning call transfers its result to its caller even when it exits early.
         // Propagate observation from tags, dynamic references, and execute result consumers.
         val pending = ArrayDeque(program.ids.filter {
-            analysis.mayCallDynamically(it) || known[it] != analysis.functionReferenceCounts[it]
+            it in externalEntries || analysis.mayCallDynamically(it) || known[it] != analysis.functionReferenceCounts[it]
         })
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
@@ -42,7 +44,7 @@ internal class MirUnusedReturns(private val program: LinkedMirProgram) {
     private fun strip(op: MirInstruction, preserveSuccess: Boolean): MirInstruction? = when (op) {
         is MirInstruction.Return -> op.takeIf { preserveSuccess && it.value == 1 }
         is MirInstruction.ReturnRun -> op.body.takeIf { it.hasSingleContext() } ?: op
-        is MirInstruction.Call -> if (op.withClause == null && "$(" !in op.target && !op.target.startsWith('#'))
+        is MirInstruction.Call -> if (resultTargets(op).isNotEmpty())
             op.copy(returning = false) else op
         is MirInstruction.Tellraw -> op.copy(returning = false)
         is MirInstruction.Execute -> if (op.hasSingleContext() && op.clauses.none { it.observesCommandResult() })
@@ -51,11 +53,12 @@ internal class MirUnusedReturns(private val program: LinkedMirProgram) {
         else -> op
     }
 
-    private fun resultTarget(op: MirInstruction): String? = when (op) {
-        is MirInstruction.Call -> op.target.takeIf { MirReferenceCalls.plainCall(op.copy(returning = false)) }?.let(StorageId::normalize)
-        is MirInstruction.Execute -> if (op.clauses.any { it.observesCommandResult() }) null else resultTarget(op.body)
-        is MirInstruction.ReturnRun -> resultTarget(op.body)
-        else -> null
+    private fun resultTargets(op: MirInstruction): Collection<String> = when (op) {
+        is MirInstruction.Call -> op.macroTargets ?: if ("$(" !in op.target && !op.target.startsWith('#'))
+            listOf(StorageId.normalize(op.target)) else emptyList()
+        is MirInstruction.Execute -> if (op.clauses.any { it.observesCommandResult() }) emptyList() else resultTargets(op.body)
+        is MirInstruction.ReturnRun -> resultTargets(op.body)
+        else -> emptyList()
     }
 
     private fun ExecuteClause.observesCommandResult(): Boolean = this is ExecuteClause.StoreScore ||

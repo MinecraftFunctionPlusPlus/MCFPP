@@ -1,11 +1,24 @@
 package top.mcfpp.type
 
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.library.syntax.canonicalLocalName
+import org.antlr.v4.runtime.BaseErrorListener
+import org.antlr.v4.runtime.CharStreams
+import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
+import org.antlr.v4.runtime.RecognitionException
+import org.antlr.v4.runtime.Recognizer
+import org.antlr.v4.runtime.Token
+import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.antlr.EnumEvaluation
 import top.mcfpp.antlr.MCFPPFieldVisitor
 import top.mcfpp.antlr.MCFPPReadonlyExprVisitor
+import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
+import top.mcfpp.library.syntax.ConstantValue
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
@@ -13,7 +26,6 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.model.scope.IScopeWithType
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.StringHelper.splitNamespaceID
 import top.mcfpp.util.TextTranslator
 import top.mcfpp.util.TextTranslator.translate
 
@@ -21,6 +33,18 @@ import top.mcfpp.util.TextTranslator.translate
 internal abstract class TypeSyntaxContext {
     open fun known(body: Parser.TypeBodyContext): MCFPPType? = null
     abstract fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext): MCFPPType?
+
+    protected fun enumMember(site: Parser.TypeBodyContext, qualifier: (String) -> MCFPPType?): MCFPPType? {
+        val path = site.className() ?: return null
+        val name = path.nestedClassName().singleOrNull()?.Identifier()?.canonicalName ?: return null
+        val type = qualifier(path.classWithoutNamespace().Identifier().canonicalName) as? MCFPPEnumType ?: return null
+        return when {
+            site.readOnlyArgs() != null -> invalid(site, "Enum member types do not accept readonly arguments")
+            !EnumEvaluation.current.declaresMember(type.enum, name) ->
+                invalid(site, "Unknown enum member '${type.enum.identifier}.$name'")
+            else -> MCFPPLiteralType(type, CompilerValue.Text(name))
+        }
+    }
 
     open fun specialize(head: GenericDataTemplate, arguments: List<Parser.ExpressionContext>,
                         site: Parser.TypeBodyContext): MCFPPType? =
@@ -59,12 +83,45 @@ internal class TypeSyntaxFailure(site: ParserRuleContext, message: String) : Run
 }
 
 internal object TypeSyntaxResolver {
+    fun parseSyntax(text: String): Parser.TypeContext? {
+        var invalid = false
+        val errors = object : BaseErrorListener() {
+            override fun syntaxError(recognizer: Recognizer<*, *>?, offendingSymbol: Any?, line: Int,
+                                     charPositionInLine: Int, msg: String?, e: RecognitionException?) {
+                invalid = true
+            }
+        }
+        val lexer = mcfppLexer(CharStreams.fromString(text)).apply {
+            removeErrorListeners()
+            addErrorListener(errors)
+        }
+        val tokens = CommonTokenStream(lexer)
+        val parser = Parser(tokens).apply { removeErrorListeners() }
+        val parsed = parser.type()
+        return parsed.takeIf { tokens.LA(1) == Token.EOF && !invalid && parser.numberOfSyntaxErrors == 0 }
+    }
+
     fun resolve(type: Parser.TypeContext, context: TypeSyntaxContext): MCFPPType? = resolve(type.typeBody(), context)
 
     private fun resolve(body: Parser.TypeBodyContext, context: TypeSyntaxContext): MCFPPType? {
-        if (body.ENTITY() != null)
-            return context.invalid(body, "Legacy entity subtype '${body.text}' is no longer supported; use entity and express count/kind constraints on the target value (selector filters or entityByName).")
         context.known(body)?.let { return it }
+        body.literalType()?.let { literal ->
+            val scalar = try {
+                ScalarTypeLiteral.parse(literal)
+            } catch (failure: IllegalArgumentException) {
+                return context.invalid(literal, failure.message ?: "Invalid literal type '${literal.text}'")
+            }
+            val primitive = checkNotNull(MCFPPType.cachedSyntaxType(scalar.primitiveKey))
+            val value = when (val constant = scalar.constant) {
+                is ConstantValue.Integral -> CompilerValue.Integral(constant.value)
+                is ConstantValue.FloatBits -> CompilerValue.FloatBits(constant.bits)
+                is ConstantValue.DoubleBits -> CompilerValue.DoubleBits(constant.bits)
+                is ConstantValue.Bool -> CompilerValue.Bool(constant.value)
+                is ConstantValue.Text -> CompilerValue.Text(constant.value)
+                else -> error("Unexpected scalar literal payload: $constant")
+            }
+            return MCFPPLiteralType(primitive, value)
+        }
         body.normalType()?.let { normal ->
             val builtin = when {
                 normal.OBJECT() != null -> MCFPPBaseType.Object
@@ -112,7 +169,13 @@ internal object TypeSyntaxResolver {
                 return context.invalid(syntax, "Function contexts require named Context types")
             return MCFPPFunctionType(parameters, result, contexts = contexts)
         }
-        body.VecType()?.let { return MCFPPVectorType(it.text.substring(3).toInt()) }
+        body.VecType()?.let {
+            val vector = MCFPPVectorType.fromSpelling(it.text)
+                ?: return context.invalid(body, "Vector dimension must be a positive int")
+            if (vector.floating && !top.mcfpp.command.FloatProviders.enabled)
+                return context.invalid(body, "Floating point vectors require Minecraft 26.3 or later")
+            return vector
+        }
         if (body.LIST() != null || body.IMMUTABLE_LIST() != null || body.DICT() != null || body.MAP() != null) {
             val element = body.type()?.let {
                 resolve(it, context) ?: context.invalid(it, TextTranslator.INVALID_TYPE_ERROR.translate(it.text))
@@ -148,7 +211,7 @@ internal object TypeSyntaxResolver {
         body.literalObjectType()?.let { objectSyntax ->
             val fields = linkedMapOf<String, ObjectFieldContract>()
             for (field in objectSyntax.literalObjectTypeField()) {
-                val name = field.Identifier().text
+                val name = field.Identifier().canonicalName
                 if (name in fields) return context.invalid(field, "Duplicate field '$name' in object type")
                 val type = resolve(field.type(), context) ?: return context.invalid(field, "Unknown field type '${field.type().text}'")
                 fields[name] = ObjectFieldContract(name, type)
@@ -156,15 +219,16 @@ internal object TypeSyntaxResolver {
             return MCFPPObjectType(fields.values)
         }
         body.anonymousTemplateType()?.let { return context.anonymous(it) }
-        val name = body.className()?.text ?: body.Identifier()?.text ?: body.text
-        val (namespace, identifier) = name.splitNamespaceID()
+        val className = body.className()
+        val namespace = className?.namespacePath()?.text
+        val identifier = className?.canonicalLocalName ?: body.Identifier()?.canonicalName ?: body.text
         if (namespace == null && identifier == "ScoreRef") {
             if (body.readOnlyArgs() != null) return context.invalid(body, "ScoreRef does not accept type arguments")
             return MCFPPScoreRefType
         }
-        if (namespace == null && identifier in setOf("NBTRef", "EntityRef")) {
+        if (namespace == null && identifier in setOf("NBTRef", "NBTView", "EntityRef")) {
             val arguments = body.readOnlyArgs()?.expressionList()?.expression().orEmpty()
-            if (arguments.size != 1) return context.invalid(body, "NBTRef requires exactly one stored type argument")
+            if (arguments.size != 1) return context.invalid(body, "$identifier requires exactly one type argument")
             val expression = arguments.single()
             fun originalType(node: org.antlr.v4.runtime.tree.ParseTree): Parser.TypeContext? {
                 if (node is Parser.TypeContext && node.text == expression.text) return node
@@ -173,16 +237,9 @@ internal object TypeSyntaxResolver {
             }
             // Primitive/nested type values already have original type syntax. A named type
             // may parse as an identifier expression, so only that ambiguity needs reparsing.
-            val argument = originalType(expression) ?: run {
-                val tokens = org.antlr.v4.runtime.CommonTokenStream(top.mcfpp.antlr.mcfppLexer(
-                    org.antlr.v4.runtime.CharStreams.fromString(expression.text)))
-                val parser = Parser(tokens).apply { removeErrorListeners() }
-                val parsed = parser.type()
-                if (parser.numberOfSyntaxErrors != 0 || tokens.LA(1) != org.antlr.v4.runtime.Token.EOF)
-                    return context.invalid(body, "NBTRef requires a stored type argument")
-                parsed
-            }
-            val stored = resolve(argument, context) ?: return context.invalid(body, "Unknown NBTRef stored type")
+            val argument = originalType(expression) ?: parseSyntax(expression.text)
+                ?: return context.invalid(body, "$identifier requires a type argument")
+            val stored = resolve(argument, context) ?: return context.invalid(body, "Unknown $identifier type argument")
             if (identifier == "EntityRef") {
                 if (stored is MCFPPGenericParamType) return MCFPPEntityRefType(stored)
                 val entity = stored as? MCFPPDataTemplateType
@@ -191,12 +248,11 @@ internal object TypeSyntaxResolver {
                     return context.invalid(body, "EntityRef requires an entity template type")
                 return MCFPPEntityRefType(entity)
             }
-            return try { MCFPPNBTRefType(stored) } catch (failure: IllegalArgumentException) {
+            return try { if (identifier == "NBTView") MCFPPNBTViewType(stored) else MCFPPNBTRefType(stored) } catch (failure: IllegalArgumentException) {
                 context.invalid(body, failure.message ?: "NBTRef requires a runtime storage type")
             }
         }
         val type = context.named(namespace, identifier, body)
-            ?: (if (namespace == null || namespace == "mcfpp.minecraft.entity") EntityTypes.named(identifier) else null)
             ?: return null
         return context.finishNamed(type, body)
     }
@@ -210,10 +266,13 @@ internal open class LegacyTypeSyntaxContext(
     override fun known(body: Parser.TypeBodyContext): MCFPPType? = MCFPPType.cachedSyntaxType(body.text)
 
     override fun named(namespace: String?, identifier: String, site: Parser.TypeBodyContext): MCFPPType? {
-        if (scope.containType(site.text)) return scope.getType(site.text)
-        val template = GlobalScope.getTemplate(namespace, identifier)
-            ?: (GlobalScope.getObject(namespace, identifier) as? DataTemplate)
-        return template?.getType() ?: GlobalScope.getEnum(namespace, identifier)?.getType()
+        fun lookup(name: String): MCFPPType? {
+            if (namespace == null && scope.containType(name)) return scope.getType(name)
+            val template = GlobalScope.getTemplate(namespace, name)
+                ?: (GlobalScope.getObject(namespace, name) as? DataTemplate)
+            return template?.getType() ?: GlobalScope.getEnum(namespace, name)?.getType()
+        }
+        return lookup(identifier) ?: enumMember(site, ::lookup)
     }
 
     override fun specialize(head: GenericDataTemplate, arguments: List<Parser.ExpressionContext>,

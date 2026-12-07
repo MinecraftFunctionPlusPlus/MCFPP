@@ -1,15 +1,21 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.TempPool
 
-class UnknownVar(identifier: String) : Var<UnknownVar>(identifier) {
+class UnknownVar(identifier: String, type: MCFPPType = MCFPPBaseType.Any) : Var<UnknownVar>(identifier) {
 
-    init { isError = true }
+    init {
+        this.type = type
+        isError = true
+    }
 
     constructor(): this(TempPool.getVarIdentify())
 
@@ -17,7 +23,7 @@ class UnknownVar(identifier: String) : Var<UnknownVar>(identifier) {
         return this
     }
 
-    override fun explicitCast(type: MCFPPType): Var<*> = UnknownVar(identifier).apply { this.type = type }
+    override fun explicitCast(type: MCFPPType): Var<*> = UnknownVar(identifier, type)
 
     override fun canExplicitCast(type: MCFPPType) = true
 
@@ -33,8 +39,8 @@ class UnknownVar(identifier: String) : Var<UnknownVar>(identifier) {
 
     override fun getFromStack() {}
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        return UnknownVar(key) to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
+        return UnknownVar(key) withAccess true
     }
 
     override fun getMemberFunction(
@@ -42,8 +48,8 @@ class UnknownVar(identifier: String) : Var<UnknownVar>(identifier) {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
-        return UnknownFunction("unknown") to true
+    ): MemberLookup<Function> {
+        return MemberLookup.Failed
     }
 
     override fun toNBTVar(): NBTBasedData {

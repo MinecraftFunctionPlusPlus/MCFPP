@@ -53,6 +53,8 @@ internal class BuiltinImportPlan private constructor(
             val keys = linkedMapOf<Int, List<Byte>>()
             val signatures = linkedMapOf<Int, Signature>()
             val functionsByOwner = linkedMapOf<Int, MutableList<Int>>()
+            val lambdaDeclarations = model.syntax.nodes.filterIsInstance<Expression.Lambda>()
+                .mapTo(hashSetOf()) { it.declaration.value.toInt() }
             val bindings = linkedSetOf<NativeBinding>()
             val providers = arrayListOf<Int>()
             val macros = arrayListOf<Int>()
@@ -63,7 +65,7 @@ internal class BuiltinImportPlan private constructor(
                 record.common.key?.let { keys[id] = frozen(TypeTableCodec.declarationKeyBytes(it).toList()) }
                 when (record) {
                     is FunctionDeclaration -> {
-                        functionsByOwner.getOrPut(owners[index]) { arrayListOf() }.add(id)
+                        if (id !in lambdaDeclarations) functionsByOwner.getOrPut(owners[index]) { arrayListOf() }.add(id)
                         signatures[id] = Signature(id, owners[index], frozen(ids(record.readonly)), frozen(ids(record.normal)),
                             frozen((record.readonly + record.normal).map {
                                 ((model.declarations.declaration(it) as ValueDeclaration).type?.value ?: 0).toInt()
@@ -75,13 +77,18 @@ internal class BuiltinImportPlan private constructor(
                     else -> Unit
                 }
             }
-            val completed = model.manifest.dependencies.isEmpty() && model.annotations.all { it.phase == AnnotationPhase.COMPLETED }
+            val pendingAnnotationOwners = records.mapIndexedNotNull { index, record ->
+                if (record.common.annotations.none { model.annotations[(it.value - 1).toInt()].phase == AnnotationPhase.PENDING })
+                    null
+                else if (record is CompoundDeclaration) index + 1 else owners[index].takeIf { it != 0 }
+            }.toSet()
+            val closedLibrary = model.manifest.dependencies.isEmpty()
             val compounds = linkedMapOf<Int, CompoundLayout>()
             records.forEachIndexed { index, record -> if (record is CompoundDeclaration) {
                 val id = index + 1
                 compounds[id] = CompoundLayout(id, frozen(ids(record.members)), frozen(functionsByOwner[id].orEmpty()),
                     frozen(record.parents.map { it.type?.value?.toInt() ?: 0 }), frozen(record.inherited.map { it.field.value.toInt() }),
-                    completed && record.category == CompoundCategory.DATA && record.readonly.isEmpty() && record.parents.all { parent ->
+                    closedLibrary && id !in pendingAnnotationOwners && record.category == CompoundCategory.DATA && record.readonly.isEmpty() && record.parents.all { parent ->
                         val type = parent.type?.let(model.tables::type) as? LibraryType.Declaration
                         val target = (type?.target as? DeclarationReference.Local)?.target?.let(model.declarations::declaration) as? CompoundDeclaration
                         target != null && target.readonly.isEmpty()

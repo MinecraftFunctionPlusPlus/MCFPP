@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
@@ -22,8 +24,12 @@ internal class PrimitiveUnsupported(
     val site: ParserRuleContext? = null,
 ) : RuntimeException(null, null, false, false)
 internal class PrimitiveInvalid(val diagnostic: String, val recoverDeclaration: Boolean = true) : RuntimeException()
+internal data class PrimitiveBindingInputs(val types: Map<Int, TypeKnowledge>, val constants: Map<Int, CompilerValue>,
+                                          val lengths: Map<Int, Int>, val effects: Map<SymbolId, Effect>)
+
 internal data class PreparedPrimitiveBody(val function: Function, val declarations: MutableMap<Int, SymbolId>,
-                            val lowering: PrimitiveLowering, val diagnostics: List<String>)
+                            val lowering: PrimitiveLowering, val diagnostics: List<String>,
+                            val inputs: PrimitiveBindingInputs? = null)
 internal data class PrimitiveGenericBody(val prototype: GenericFunction, val key: SpecializationKey, val function: Function)
 internal data class ReferenceCapture(val name: String, val parameterName: String, val type: MCFPPType)
 internal data class ReferenceCallback(val target: Function, val captures: List<ReferenceCapture>)
@@ -42,7 +48,7 @@ internal class PrimitivePreparedBodies {
                           trailing: Parser.InlineLambdaContext?,
                           outerValues: Map<String, MCFPPType>): ReferenceCallback? {
         try {
-            val call = ReferenceReadCallbacks.selector(site, trailing) ?: return null
+            val call = top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(type, site, trailing) ?: return null
             val syntax = call.lambda()
             if (top.mcfpp.model.function.StructuredBodyContexts.body(syntax) != null) return null
             return referenceCallbacks.getOrPut(creator.declarationId to syntax) {
@@ -52,11 +58,11 @@ internal class PrimitivePreparedBodies {
                 val parameters = binding.parameters.map { it.name }.toSet()
                 val captures = outerValues.filterKeys { it !in parameters && canCapture(syntax.lambdaBody(), it) }
                     .entries.mapIndexed { index, (name, capturedType) ->
-                        if (capturedType !in PrimitiveTypes.scalarFrameArguments) return null
+                        if (!PrimitiveTypes.scalarCallbackCapture(capturedType)) return null
                         ReferenceCapture(name, "mcfpp-capture-$index", capturedType)
                     }
                 val body = ReferenceReadCallbacks.sourceBody(call, binding)
-                val target = Function(top.mcfpp.util.TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, body).apply {
+                val target = top.mcfpp.model.function.OwnedFunction(top.mcfpp.util.TempPool.getFunctionIdentify("reference_read_body"), creator, body).apply {
                     returnType = MCFPPPrivateType.Void
                     // This generated function owns its runtime parameters.
                     isDerivedImplementation = true
@@ -89,8 +95,8 @@ internal class PrimitivePreparedBodies {
             ?.associate { it.name to it.parameterName } ?: collections.captureAliases(function)
 
     private fun canCapture(node: org.antlr.v4.runtime.tree.ParseTree, name: String): Boolean {
-        if (node is Parser.VarWithSuffixContext && node.Identifier().text == name ||
-            node is Parser.FunctionCallContext && node.namespaceID().text == name) return true
+        if (node is Parser.VarWithSuffixContext && node.Identifier().canonicalName == name ||
+            node is Parser.FunctionCallContext && node.namespaceID().lookupName == name) return true
         return (0 until node.childCount).any { canCapture(node.getChild(it), name) }
     }
 
@@ -227,6 +233,8 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
                 (binding.values[result]?.value as? ValueKnowledge.Constant)?.value?.let { site to it }
             }.toMap()
             val valueLengths = draft.valueSites.mapNotNull { (site, result) -> binding.lengths[result]?.let { site to it } }.toMap()
+            val inputs = PrimitiveBindingInputs(valueTypes, valueConstants, valueLengths, effects)
+            if (inputs == entry.inputs) continue
             val bound: PrimitiveLowering
             val diagnostics = try {
                 bound = PrimitiveLowering(entry.function, entry.declarations, preparedBodies, valueTypes, valueConstants, valueLengths,
@@ -238,7 +246,7 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
                 unsupported[id] = failure
                 continue
             }
-            prepared[id] = PreparedPrimitiveBody(entry.function, entry.declarations, bound, diagnostics)
+            prepared[id] = PreparedPrimitiveBody(entry.function, entry.declarations, bound, diagnostics, inputs)
         }
         if (root.declarationId !in prepared) throw unsupported.getValue(root.declarationId)
         prepared.values.toList().flatMap { it.lowering.calls.values }.forEach(::discover)

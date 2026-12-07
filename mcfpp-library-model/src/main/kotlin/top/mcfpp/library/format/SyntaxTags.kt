@@ -28,7 +28,7 @@ object SyntaxTags {
     const val TYPE_APPLY = 0x0202
     const val CONTAINER_TYPE = 0x0203
     const val VECTOR_TYPE = 0x0204
-    const val ENTITY_TYPE = 0x0205
+    const val FLOAT_VECTOR_TYPE = 0x020e
     const val UNION_TYPE = 0x0206
     const val INTERSECTION_TYPE = 0x0207
     const val ANONYMOUS_DATA_TYPE = 0x0208
@@ -36,6 +36,7 @@ object SyntaxTags {
     const val VOID_TYPE = 0x020a
     const val INFERRED_TYPE = 0x020b
     const val OBJECT_TYPE = 0x020c
+    const val LITERAL_TYPE = 0x020d
     const val BLOCK = 0x0301
     const val LOCAL = 0x0302
     const val EVALUATE = 0x0303
@@ -58,5 +59,5 @@ object SyntaxTags {
     const val ANNOTATION_CONSTRUCTION = 0x0404
 
     fun isKnown(tag: Int): Boolean = tag in LITERAL..EARLY_RETURN ||
-        tag in TYPE_NAME..OBJECT_TYPE || tag in BLOCK..CONTEXT_SCOPE || tag in TEMPLATE_BODY..ANNOTATION_CONSTRUCTION
+        tag in TYPE_NAME..VECTOR_TYPE || tag in UNION_TYPE..FLOAT_VECTOR_TYPE || tag in BLOCK..CONTEXT_SCOPE || tag in TEMPLATE_BODY..ANNOTATION_CONSTRUCTION
 }

@@ -15,7 +15,9 @@ import top.mcfpp.optimization.PassIds
 
 /** 根据实际链接到的命令生成运行时依赖的初始化代码，不持有工程或库会话。 */
 internal object RuntimeInitialization {
-    fun linkRuntimeCommands(config: ProjectConfig): String {
+    private val mathResource = Regex("(?<![a-z0-9_.-])math(?:\\.[a-z0-9_-]+)*:[a-z0-9_./-]+")
+
+    fun linkRuntimeCommands(config: ProjectConfig): RuntimeDemand {
         val ticks = FunctionTag.TICK.functions
         val systemTick = Project.mcfppSystemTick
         val index = ticks.indexOfFirst { it === systemTick }
@@ -26,13 +28,13 @@ internal object RuntimeInitialization {
         ticks.removeAt(index)
         val linked = try { DatapackLinker.runtimeCommands() } finally { ticks.add(index, systemTick) }
         if ("mcfpp_gc" in linked || SbObject.MCFPP_POINTER_COUNTER.name in linked)
-            return "$linked\n${systemTick.cmdStr}"
+            return linked.withCommands(systemTick.cmdStr.lines())
         if (!config.behavior.stackLeakCheck) {
             ticks.removeAt(index)
             return linked
         }
 
-        // Leave the legacy function ID available to packs that still schedule GC.
+        // Use a dedicated stack-check tick when garbage collection is unused.
         val scope = GlobalScope.stdNamespaces.getValue("mcfpp").scope
         val recovery = Function("sys.stack_recovery", "mcfpp", null).apply {
             bodyCompiled = true
@@ -54,21 +56,18 @@ internal object RuntimeInitialization {
      * 在调用方的 load 函数上下文中执行。依赖必须先于对象构造器初始化，
      * 因此调用方在这些命令之后追加已编译的初始化函数体。
      */
-    fun emit(config: ProjectConfig, scoreboards: Collection<SbObject>, runtimeCommands: String) {
+    fun emit(config: ProjectConfig, scoreboards: Collection<SbObject>, runtimeCommands: RuntimeDemand) {
         for (list in listOf("frames", "operations")) {
             val path = "storage ${ContextRuntime.STORAGE} $list"
             if ("data modify $path prepend" in runtimeCommands)
                 Function.addCommand("data modify $path set value []")
         }
         // 目标名按完整 token 匹配，避免把名称包含关系误判为运行时依赖。
-        for (scoreboard in scoreboards.filter {
-            Regex("(?<![a-zA-Z0-9_.-])" + Regex.escape(it.name) + "(?![a-zA-Z0-9_.-])")
-                .containsMatchIn(runtimeCommands)
-        }) {
+        for (scoreboard in scoreboards.filter { runtimeCommands.mentionsObjective(it.name) }) {
             Function.addCommand("scoreboard objectives add ${scoreboard.name} ${scoreboard.criterion}")
         }
 
-        if (Regex("(?<![a-z0-9_.-])math(?:\\.[a-z0-9_-]+)*:[a-z0-9_./-]+").containsMatchIn(runtimeCommands)) {
+        if (runtimeCommands.contains(mathResource)) {
             Function.addComment("math:_init", CommentLevel.INFO)
             Function.addCommand("scoreboard objectives add mcfpp_init dummy")
             // math3.1 adds numeric constants. Worlds initialized by the previous library

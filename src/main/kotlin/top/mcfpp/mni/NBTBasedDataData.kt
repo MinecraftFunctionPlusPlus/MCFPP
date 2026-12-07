@@ -1,11 +1,13 @@
 package top.mcfpp.mni
 
 import top.mcfpp.annotations.MNIFunction
+import top.mcfpp.model.function.canHoldCompoundNbt
 
 /** Compound-copy operations and text conversion for NBT values. */
 object NBTBasedDataData {
 
     /** Returns a compound copy with the argument merged over the receiver. */
+    @top.mcfpp.annotations.CompoundNbtOperands
     @top.mcfpp.mni.annotation.NoExternalWrites
     @MNIFunction(caller = "nbt", normalParams = ["nbt"], returnType = "nbt")
     @JvmStatic
@@ -13,7 +15,8 @@ object NBTBasedDataData {
         val base = requireNotNull(receiver)
         for (value in listOf(base, args.single())) {
             val known = top.mcfpp.analysis.StorageAccess.constantEncoding(value)
-            if (known != null && known !is top.mcfpp.nbt.tags.CompoundTag) {
+            if (known != null && known !is top.mcfpp.nbt.tags.CompoundTag ||
+                known == null && !value.type.canHoldCompoundNbt()) {
                 top.mcfpp.util.LogProcessor.error("nbt.merge requires compound NBT values")
                 return@withAdapters
             }

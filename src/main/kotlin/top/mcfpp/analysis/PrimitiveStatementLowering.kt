@@ -1,27 +1,30 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.Project
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.analysis.PrimitiveTypes.any
 import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.types
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.antlr.singleExpression
 import top.mcfpp.command.SourceStatement
 import top.mcfpp.debug.PrimitiveDebugSite
 import top.mcfpp.type.*
 
-private fun PrimitiveLowering.writeOptionalField(target: Parser.VarWithSelectorContext, assignment: Parser.StatementExpressionContext): Boolean {
-    if (assignment.assignmentOperator().text != "=") return false
-    val (base, field) = optionalMember(target, writing = true) ?: return false
-    read(base)
-    val destination = location(base).child(PathSegment.Field(field.name))
+private fun PrimitiveLowering.writeFieldPath(target: Parser.VarWithSelectorContext, assignment: Parser.StatementExpressionContext): Boolean {
+    val path = fieldPath(target, writing = true) ?: return false
+    val field = path.field
+    if (field.optional && assignment.assignmentOperator().text != "=") unsupported(Fallback.OPTIONAL_OPERATOR, assignment)
+    val destination = readFieldParents(path)
     val type = register(field.type).typeId
     val source = assignment.expression()
-    val value = if (singleExpression<Parser.ValueContext>(source)?.NULL() != null)
+    val value = if (field.optional && singleExpression<Parser.ValueContext>(source)?.NULL() != null)
         ValueRef.Constant(type, CompilerValue.NullValue)
-    else assignmentValue(assignment, destination, type, field.name)
-    instructions += Instruction.Write(destination.place, value, location = destination,
-        declaration = base, rebindsDeclaration = false, optionalField = true)
+    else assignmentValue(assignment, destination, type, field.name) ?: return true
+    invalidateNarrowing(destination.place.root)
+    instructions += Instruction.Write(destination, value,
+        declaration = path.base, mode = if (field.optional) WriteMode.OPTIONAL_FIELD else WriteMode.CONTENTS)
     return true
 }
 
@@ -36,7 +39,7 @@ internal fun PrimitiveLowering.statement(context: Parser.StatementContext) {
         diagnostics += invalid.diagnostic
         // A later binding pass may resolve this initializer. Keep its name visible meanwhile.
         context.fieldDeclaration()?.takeIf { invalid.recoverDeclaration }?.let { declaration ->
-            val name = declaration.Identifier().text
+            val name = declaration.Identifier().canonicalName
             if (name !in declaredHere) declare(declaration, declaration.type()?.let(::type)?.typeId ?: any)
         }
     } finally {
@@ -52,18 +55,18 @@ private fun PrimitiveLowering.writeTextStyle(target: Parser.VarWithSelectorConte
     if (assignment.assignmentOperator().text != "=") return false
     val selector = target.selector().singleOrNull()?.takeIf { it.SAFE_DOT() == null && it.EXCL().isEmpty() }
         ?.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return false
-    val style = TextStyle.named(selector.Identifier().text) ?: return false
+    val style = TextStyle.named(selector.Identifier().canonicalName) ?: return false
     val root = target.jvmAccessExpression().propertyOperator().takeIf { it.propertyOperatorExpression().isEmpty() }
         ?.primary()?.`var`()?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() } ?: return false
     val text = MCFPPBaseType.JsonText
-    val symbol = visible[root.Identifier().text]?.takeIf { it.declaredType == text.typeId } ?: return false
+    val symbol = visible[root.Identifier().canonicalName]?.takeIf { it.declaredType == text.typeId } ?: return false
     val builder = text.instanceData.scope.getFunctionCandidates(style.key)
         .filterIsInstance<top.mcfpp.model.function.NativeFunction>().singleOrNull {
             it.javaMethod.declaringClass == top.mcfpp.mni.JsonTextData::class.java &&
                 it.normalParams.singleOrNull()?.type == style.type
         } ?: unsupported(Fallback.MEMBER_ACCESS, selector)
     val receiver = read(symbol, root)
-    val value = assignmentValue(assignment, location(symbol), style.type.typeId, style.key)
+    val value = requireNotNull(assignmentValue(assignment, location(symbol), style.type.typeId, style.key))
     val result = emitCall(selector, builder, listOf(value), text, Effect.ReadsRuntime, receiver = receiver)
     write(symbol, result)
     return true
@@ -101,7 +104,7 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
                     continue
                 }
                 val value = closedCommandLiteral(interpolation.expression())
-                    ?: boundValue(expression(interpolation.expression()))
+                    ?: runtimeOperand(boundValue(expression(interpolation.expression())))
                 if (!PrimitiveTypes.commandArgument(value.type) && !(exploratory && value.type == any) &&
                     !(value is ValueRef.Constant && PrimitiveTypes.closedCommandOperand(types[value.type])))
                     unsupported(Fallback.RAW_COMMAND_INTERPOLATION, interpolation)
@@ -136,15 +139,13 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
         if (modifier == "import") unsupported(Fallback.IMPORTED_LOCAL, declaration)
         val initializer = declaration.expression()
         if (initializer == null) {
-            if (modifier == "const") invalid("Constant '${declaration.Identifier().text}' requires a complete compile-time initializer")
+            if (modifier == "const") invalid("Constant '${declaration.Identifier().canonicalName}' requires a complete compile-time initializer")
             val declared = declaration.type()?.let(::type)?.typeId ?: unsupported(Fallback.UNSUPPORTED_TYPE, declaration)
             declare(declaration, declared)
             return
         }
         val declared = declaration.type()?.let(::type)?.typeId
-        val previous = expectedLiteral
-        expectedLiteral = declared?.let { literalToken(initializer)?.let { token -> token to types.getValue(it) } }
-        val value = try { expression(initializer) } finally { expectedLiteral = previous }
+        val value = contextualExpression(initializer, declared?.let { types.getValue(it) })
         if (value is ValueRef.Constant && types[value.type] is MCFPPEntityType) {
             if (declared != null || modifier == "external" || Project.config.debugInfo)
                 unsupported(Fallback.UNSUPPORTED_TYPE, declaration)
@@ -159,7 +160,11 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
             types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null &&
             types[value.type]?.let(::nominalShape) == null
         ) unsupported(Fallback.UNSUPPORTED_CAST, declaration)
-        val type = declared ?: value.type
+        val descriptor = types[value.type] ?: invalid("A void expression cannot initialize a value")
+        val inferred = if (modifier == "const")
+            literalEvidence(value)?.let { ConstantBinding.literalType(descriptor, it) } ?: descriptor
+        else if (descriptor is MCFPPLiteralType) descriptor.primitive else descriptor
+        val type = declared ?: register(inferred).typeId
         if (type !in types) invalid("A void expression cannot initialize a value")
         val assigned = promote(boundValue(value), type)
         if (modifier == "const" && types[type] is MCFPPReferenceType && runtime(assigned))
@@ -177,25 +182,25 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
             val discarded = expression(assignment.expression())
             val call = instructions.lastOrNull() as? Instruction.Call
             if (discarded is ValueRef.Result && call?.result == discarded.instruction && call.borrowedArguments.isNotEmpty())
-                instructions[instructions.lastIndex] = call.copy(result = null, resultPlace = null)
+                instructions[instructions.lastIndex] = call.copy(output = CallOutput.Discarded(call.returnType))
             return
         }
-        if (writeOptionalField(target, assignment)) return
+        if (writeFieldPath(target, assignment)) return
         if (writeTextStyle(target, assignment)) return
         if (receiver != null) {
             val selected = receiverSelection(target)
             if (selected != null) {
                 if (target.selector().any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() })
                     unsupported(Fallback.MEMBER_ACCESS, selected)
-                val name = selected.Identifier().text
+                val name = selected.Identifier().canonicalName
                 val type = types.getValue(receiver.declaredType) as MCFPPDataTemplateType
                 val field = storedTemplateField(type, name, selected, writing = true)
                 val destination = location(receiver).child(PathSegment.Field(name))
                 val fieldType = register(field.type).typeId
                 if (selected.identifierSuffix().isEmpty()) {
-                    val value = assignmentValue(assignment, destination, fieldType, name)
-                    instructions += Instruction.Write(destination.place, value, location = destination,
-                        declaration = receiver, rebindsDeclaration = false)
+                    val value = assignmentValue(assignment, destination, fieldType, name) ?: return
+                    instructions += Instruction.Write(destination, value,
+                        declaration = receiver, mode = WriteMode.CONTENTS)
                 } else {
                     val base = read(destination, fieldType, selected)
                     writeIndexed(assignment, selected, receiver, base)
@@ -211,15 +216,18 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
         if (backing != null) {
             if (backing.isConst || suffix.identifierSuffix().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, suffix)
             val destination = backingLocation()
-            val value = assignmentValue(assignment, destination, register(backing.type).typeId, "field")
-            instructions += Instruction.Write(destination.place, value, location = destination,
-                declaration = requireNotNull(receiver), rebindsDeclaration = false)
+            val value = assignmentValue(assignment, destination, register(backing.type).typeId, "field") ?: return
+            instructions += Instruction.Write(destination, value,
+                declaration = requireNotNull(receiver), mode = WriteMode.CONTENTS)
             return
         }
-        val symbol = lookup(suffix.Identifier().text, suffix)
-        if (suffix.identifierSuffix().isEmpty())
-            write(symbol, assignmentValue(assignment, location(symbol), symbol.declaredType, symbol.name))
-        else writeIndexed(assignment, suffix, symbol)
+        val symbol = lookup(suffix.Identifier().canonicalName, suffix)
+        if (suffix.identifierSuffix().isEmpty()) {
+            assignmentValue(assignment, location(symbol), symbol.declaredType, symbol.name,
+                narrowedTypes[symbol.id]?.typeId)?.let { write(symbol, it) }
+        } else {
+            writeIndexed(assignment, suffix, symbol)
+        }
         return
     }
     if (context.SEMICOLON() == null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, context)
@@ -256,21 +264,31 @@ private fun PrimitiveLowering.writeIndexed(assignment: Parser.StatementExpressio
     val target = indexed(suffix, writing = true, readFinal = assignment.assignmentOperator().text != "=",
         initialValue = base) as ValueRef.Result
     val location = locations.getValue(target.instruction)
-    val value = assignmentValue(assignment, location, sourceTypes.getValue(target.instruction), suffix.Identifier().text)
+    if (target.type == MCFPPScoreRefType.typeId && assignment.assignmentOperator().text != "=") {
+        updateScore(target, assignment)
+        return
+    }
+    val value = assignmentValue(assignment, location, sourceTypes.getValue(target.instruction), suffix.Identifier().canonicalName) ?: return
+    invalidateNarrowing(location.place.root)
     val map = mapDestinations[target.instruction]
     if (map != null)
-        instructions += Instruction.MapMember(MapOperation.PUT, map.receiver, map.type, map.key, value, declaration = declaration)
-    else instructions += Instruction.Write(location.place, value, parentTypes[target.instruction], location,
-        declaration = declaration, rebindsDeclaration = false)
+        instructions += Instruction.MapMember(MapAction.Put(map.key, value), map.receiver, map.type, declaration)
+    else instructions += Instruction.Write(location, value, parentTypes[target.instruction],
+        declaration = declaration, mode = WriteMode.CONTENTS)
 }
 
 private fun PrimitiveLowering.assignmentValue(
     assignment: Parser.StatementExpressionContext, destination: Location, type: TypeId, name: String,
-): ValueRef {
+    narrowedType: TypeId? = null,
+): ValueRef? {
     val operation = assignment.assignmentOperator().text
     val source = assignment.expression()
-    val value = promote(if (operation == "=") boundValue(expression(source))
-        else binary(operation.dropLast(1), read(destination, type, assignment.varWithSelector()), expression(source)), type)
+    if (operation != "=" && type == MCFPPScoreRefType.typeId) {
+        updateScore(read(destination, type, assignment.varWithSelector()), assignment)
+        return null
+    }
+    val value = promote(if (operation == "=") boundValue(contextualExpression(source, types[type]))
+        else binary(operation.dropLast(1), read(destination, type, assignment.varWithSelector(), narrowedType = narrowedType), expression(source)), type)
     checkOrdinary(value)
     if (!assignable(value, type))
         invalid("Assignment type mismatch for $name")

@@ -10,8 +10,7 @@ open class From(className: String) : DataTemplateAnnotation("From", "mcfpp.lang"
     var className: String = className
         private set
 
-    /** Restores the provider class name from a published library annotation record. */
-    fun restorePortableState(value: String) { className = value }
+    override fun stateFields() = state(::className)
 
     override fun forDataTemplate(data: DataTemplate) {
         try {

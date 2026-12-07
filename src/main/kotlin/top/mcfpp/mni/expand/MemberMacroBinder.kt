@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.lambda.LambdaBinding
 import top.mcfpp.antlr.mcfppParser as P
@@ -130,7 +131,7 @@ internal object MemberMacroBinder {
     ): List<Specialization> {
         val diagnostics = arrayListOf<String>()
         val matches = candidates.mapNotNull { macro ->
-            if (macro.receiverType == null || !callNameMatches(macro, syntax.namespaceID().text)) return@mapNotNull null
+            if (macro.receiverType == null || !callNameMatches(macro, syntax.namespaceID().lookupName)) return@mapNotNull null
             val bindings = linkedMapOf<String, MCFPPType>()
             val patternReceiver = sourceType(macro.receiverType, catalog) ?: return@mapNotNull null
             if (!unify(patternReceiver, receiver, macro.genericTypes.keys, bindings)) return@mapNotNull null
@@ -181,7 +182,7 @@ internal object MemberMacroBinder {
             val concreteResult = SpecializationPolicy.bind(sourceType(macro.returnType, catalog) ?: return@mapNotNull null, bindings)
             if (listOf(concreteReceiver, concreteResult).plus(concreteParameters)
                     .any { containsGeneric(it, macro.genericTypes.keys) }) return@mapNotNull null
-            Specialization(macro, site, syntax.namespaceID().text, concreteReceiver, bindings.toMap(), concreteParameters, concreteResult,
+            Specialization(macro, site, syntax.namespaceID().lookupName, concreteReceiver, bindings.toMap(), concreteParameters, concreteResult,
                 macro.parameters.mapNotNull { callbackShape(it.type(), catalog, bindings) })
         }
         if (matches.isEmpty() && diagnostics.isNotEmpty()) throw SourceBindingFailure(site, diagnostics.first())

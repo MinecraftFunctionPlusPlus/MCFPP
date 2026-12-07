@@ -9,7 +9,8 @@
         <option name="modules">
           <set>
             <option value="$PROJECT_DIR$" />
-            <option value="$PROJECT_DIR$/mcfpp-gradle" />
+            <option value="$PROJECT_DIR$/mcfpp-library-model" />
+            <option value="$PROJECT_DIR$/mcfpp-syntax" />
           </set>
         </option>
       </GradleProjectSettings>

@@ -1,5 +1,8 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.canonicalName
+
+import top.mcfpp.library.syntax.lookupName
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.Project
 import top.mcfpp.analysis.StructuredBindings
@@ -17,8 +20,8 @@ internal object MacroSourceImports {
         return unit.importDeclaration().mapNotNull { declaration ->
             val marker = declaration.AS() ?: return@mapNotNull null
             val imported = declaration.importType()
-            val name = (imported.Identifier() ?: imported.MAP())?.text ?: return@mapNotNull null
-            val alias = declaration.getChild(declaration.children.indexOf(marker) + 1).text
+            val name = imported.Identifier()?.canonicalName ?: imported.MAP()?.text ?: return@mapNotNull null
+            val alias = top.mcfpp.syntax.IdentifierSyntax.canonicalName(declaration.getChild(declaration.children.indexOf(marker) + 1).text)
             Import(imported.namespacePath().text, name, alias)
         }
     }
@@ -37,7 +40,7 @@ internal object MacroSourceImports {
         fun visit(node: ParseTree) {
             if (node is P.FunctionCallContext && node.parent?.parent !is P.SelectorContext &&
                 !StructuredBindings.isBound(node.namespaceID())) {
-                byAlias[node.namespaceID().text]?.let { candidates ->
+                byAlias[node.namespaceID().lookupName]?.let { candidates ->
                     calls[StructuredSourceFacts.span(node, environment.binding.sourceFile)] = candidates
                 }
             }

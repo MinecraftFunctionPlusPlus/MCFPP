@@ -176,6 +176,6 @@ internal object UUIDOperations {
     private fun literal(tag: IntArrayTag) = StorageAccess.literal(MCFPPUUIDType, CompilerValue.Nbt(NbtEncoding.snbt(tag)))
     private fun fail(message: String): Var<*> {
         LogProcessor.error(message)
-        return UnknownVar("uuid").apply { type = MCFPPUUIDType; isError = true }
+        return UnknownVar("uuid", MCFPPUUIDType)
     }
 }

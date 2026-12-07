@@ -1,6 +1,7 @@
 package top.mcfpp.testing
 
 import top.mcfpp.model.annotation.FunctionAnnotation
+import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.util.LogProcessor
@@ -23,4 +24,10 @@ class Disabled() : TestAnnotation("Disabled") {
     var reason: String = "Disabled"
         private set
     constructor(reason: String) : this() { this.reason = reason }
+}
+
+internal fun registerTestAnnotations(namespace: Namespace) {
+    listOf(Test::class.java, BeforeEach::class.java, AfterEach::class.java, Disabled::class.java).forEach {
+        namespace.scope.addAnnotation(it.simpleName, it)
+    }
 }

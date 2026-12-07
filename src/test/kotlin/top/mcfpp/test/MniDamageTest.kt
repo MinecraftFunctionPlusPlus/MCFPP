@@ -35,7 +35,7 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPPrivateType
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -85,9 +85,10 @@ class MniDamageTest {
 
             @JvmStatic
             @MNIFunction(identifier = "effect", normalParams = ["int"], returnType = "int")
-            fun effect(order: MCInt, result: ValueWrapper<MCInt>) {
+            fun effect(context: NativeCallContext) {
+                val order = context.argument(0) as MCInt
                 effects += order.value
-                result.set(MCInt(order.value))
+                context.publishResult(MCInt(order.value))
             }
         }
     }

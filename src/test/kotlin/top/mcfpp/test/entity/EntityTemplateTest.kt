@@ -25,7 +25,7 @@ class EntityTemplateTest {
             func main() {
                 var template = Marker({nested: {keep: 1, replace: 2}, Tags: ["caller"]})
                 var first = template.summon({nested: {replace: 3}})
-                var second = template.summon()
+                var second = template.summon({})
             }
         """.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)
@@ -75,14 +75,14 @@ class EntityTemplateTest {
             func keep(ref: EntityRef<StoneDisplay>): EntityRef<BlockDisplay> { return ref }
             func inherited() {
                 var child = PolishedStoneDisplay({})
-                var ref = child.summon()
+                var ref = child.summon({})
                 keep(ref)
             }
             func main() {
                 var template = StoneDisplay({block_state: {Name: "minecraft:stone"}})
                 template.configure(20)
-                var a = template.summon()
-                var b = template.summon()
+                var a = template.summon({})
+                var b = template.summon({})
                 a.consume()
                 a.sayImStone()
                 tp(a, 1 2 3)
@@ -114,7 +114,7 @@ class EntityTemplateTest {
                 }
             }
             func main() {
-                var first = Marker().summon()
+                var first = Marker().summon({})
                 var second = Marker().summon({Tags: ["other"]})
                 var exported = first.self()
                 exported.fromOther()
@@ -229,7 +229,7 @@ class EntityTemplateTest {
                 MCFPPStringTest.readFromString(declarations + "\n" + """
                     func main() {
                         var template = StoneDisplay({})
-                        var ref = template.summon()
+                        var ref = template.summon({})
                         $invalid
                     }
                 """.trimIndent(), version = "26.3")
@@ -245,9 +245,9 @@ class EntityTemplateTest {
             func main() {
                 var template = StoneDisplay({data: {qwq: 1}})
                 template.initialCount = 20
-                var a = template.summon()
+                var a = template.summon({})
                 template.initialCount = 30
-                var b = template.summon()
+                var b = template.summon({})
                 a.consume()
                 a.sayImStone()
                 var aCount = a.count
@@ -303,7 +303,7 @@ class EntityTemplateTest {
         try {
             MCFPPStringTest.readFromString(declarations + "\n" + """
                 func spawn(n: nbt): EntityRef<StoneDisplay> {
-                    return StoneDisplay(n).summon()
+                    return StoneDisplay(n).summon({})
                 }
             """.trimIndent(), version = "26.3")
             assertEquals(0, Project.errorCount)
@@ -317,7 +317,7 @@ class EntityTemplateTest {
                     var ref = spawn({})
                     ref.consume()
                     var template = PolishedStoneDisplay({})
-                    var another = template.summon()
+                    var another = template.summon({})
                     another.sayImStone()
                 }
             """.trimIndent(), version = "26.3")

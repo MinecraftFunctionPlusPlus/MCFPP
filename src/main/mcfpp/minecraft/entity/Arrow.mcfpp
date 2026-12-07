@@ -25,16 +25,14 @@ data GeneralArrowData{
     /// 拾取规则的数值标记。
     var pickup: byte
 
-    @Name("PierceLevel")
     /// 穿透等级。
-    var pierceLevel: byte
+    var PierceLevel: byte
 
     /// 命中后的抖动计时值。
     var shake: byte
 
-    @Name("SoundEvent")
     /// 关联声音事件的标识符。
-    var soundEvent: string
+    var SoundEvent: string
 
     /// 武器数据。
     var weapon: ItemData

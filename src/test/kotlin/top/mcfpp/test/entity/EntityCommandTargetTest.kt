@@ -21,7 +21,8 @@ import top.mcfpp.mni.minecraft.EntityAttributeData
 import top.mcfpp.mni.minecraft.EntityRideData
 import top.mcfpp.mni.minecraft.EntityTeleportData
 import top.mcfpp.mni.minecraft.PlayerXpData
-import top.mcfpp.mni.minecraft.StdCommands
+import top.mcfpp.mni.minecraft.STD_COMMANDS_PROVIDER
+import top.mcfpp.mni.minecraft.damageFrom
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.primitive.StringTag
@@ -65,7 +66,7 @@ class EntityCommandTargetTest {
         val common = MCFPPEntityType.NormalSelector.instanceData
         assertNotNull(common.scope.getVar("commonField"))
         assertNull(common.scope.getVar("zombieOnly"))
-        val methods = StdCommands::class.java.declaredMethods.mapNotNull {
+        val methods = Class.forName(STD_COMMANDS_PROVIDER).declaredMethods.mapNotNull {
             it.getAnnotation(top.mcfpp.annotations.MNIFunction::class.java)
         }
         assertTrue(methods.flatMap { it.normalParams.toList() }.none { it.contains("entity<") || it.startsWith("Player") })
@@ -148,7 +149,7 @@ class EntityCommandTargetTest {
         val function = Function("damage_targets", namespace.identifier, null)
         namespace.scope.addFunction(function, false)
         function.runInFunction {
-            StdCommands.damageFrom(NativeCallContext(function, null, listOf(
+            damageFrom(NativeCallContext(function, null, listOf(
                 SelectorVar(EntitySelector('a')), MCFloat(1f), SelectorVar(EntitySelector('s')),
                 SelectorVar(EntitySelector('s')), text("fixture:test")
             )))

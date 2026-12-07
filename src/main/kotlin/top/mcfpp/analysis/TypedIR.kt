@@ -1,6 +1,9 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.TypeCompositions
 import top.mcfpp.type.TypeId
+import top.mcfpp.type.TypeRelations
 
 /** Basic blocks and explicit reads/writes, with no dependency on Var implementation classes. */
 data class TypedIR(val entry: Int, val blocks: List<BasicBlock>, val runtimeValues: Set<Int> = emptySet(),
@@ -15,31 +18,69 @@ data class BasicBlock(val id: Int, val instructions: List<Instruction>, val term
 
 internal data class SourceMark(val site: top.mcfpp.debug.PrimitiveDebugSite?, val text: String? = null) : Instruction
 
+enum class ReferenceFactory { SCORE, NBT_STORAGE }
+
+/** The argument layout of a call determines which additional operands it can carry. */
+sealed interface CallDispatch {
+    data object Function : CallDispatch
+    data class Instance(val receiver: ValueRef, val destination: Place? = null) : CallDispatch
+    data class Native(val readonly: List<ValueRef.Constant>, val borrowedArguments: Map<Int, Int>) : CallDispatch
+    data object ScoreReference : CallDispatch
+    data class StorageReference(val storedType: ValueRef.Constant) : CallDispatch
+}
+
+/** A discarded result retains the function's declared return type. */
+sealed interface CallOutput {
+    val type: TypeId
+    data class Discarded(override val type: TypeId = top.mcfpp.type.MCFPPPrivateType.Void.typeId) : CallOutput
+    data class Value(val id: Int, override val type: TypeId, val place: Place? = null) : CallOutput {
+        init { require(type != top.mcfpp.type.MCFPPPrivateType.Void.typeId) }
+    }
+}
+
+enum class WriteMode { REBIND, CONTENTS, OPTIONAL_FIELD }
+
 sealed interface Instruction {
     data class Declare(val symbol: Symbol) : Instruction
-    data class Read(val result: Int, val place: Place, val type: TypeId, val location: Location = Location(place),
-                    val requiresPresence: Boolean = false) : Instruction
+    data class Read(val result: Int, val location: Location, val type: TypeId,
+                    val requiresPresence: Boolean = false, val narrowed: Boolean = false) : Instruction {
+        val place = location.place
+    }
     data class StaticRead(val result: Int, val storage: StorageLayout.Nbt, val type: TypeId, val place: Place) : Instruction
     data class StaticWrite(val storage: StorageLayout.Nbt, val type: TypeId, val value: ValueRef) : Instruction
-    data class Write(val place: Place, val value: ValueRef, val containerType: TypeId? = null, val location: Location = Location(place),
-                     val declaration: Symbol? = null, val rebindsDeclaration: Boolean = true,
-                     val optionalField: Boolean = false) : Instruction {
-        val removesField: Boolean get() = optionalField && (value as? ValueRef.Constant)?.value == CompilerValue.NullValue
+    data class Write(val location: Location, val value: ValueRef, val containerType: TypeId? = null,
+                     val declaration: Symbol? = null, val mode: WriteMode = WriteMode.REBIND) : Instruction {
+        val place = location.place
+        val removesField: Boolean get() = mode == WriteMode.OPTIONAL_FIELD && (value as? ValueRef.Constant)?.value == CompilerValue.NullValue
     }
-    data class CaptureIndex(val result: Int, val value: ValueRef, val container: Location) : Instruction
+    data class CaptureIndex(val result: Int, val value: ValueRef, val container: Location,
+                            val normalizeNegative: Boolean = true) : Instruction
     data class CaptureKey(val result: Int, val value: ValueRef) : Instruction
-    data class MapMember(val operation: MapOperation, val receiver: Location, val type: TypeId,
-                         val key: ValueRef? = null, val argument: ValueRef? = null,
-                         val result: Int? = null, val resultPlace: Place? = null, val declaration: Symbol? = null) : Instruction
+    data class MapMember(val action: MapAction, val receiver: Location, val type: TypeId, val declaration: Symbol? = null) : Instruction {
+        val operation = action.operation
+        val key = action.key
+        val argument = action.argument
+        val result = action.output?.result
+        val resultPlace = action.output?.place
+    }
     data class MapProjection(val result: Int, val place: Place, val receiver: Location,
                              val type: TypeId, val dictionary: Boolean) : Instruction
-    data class ListMember(val operation: ListOperation, val receiver: Location, val type: TypeId,
-                          val argument: ValueRef? = null, val argumentPlace: Place? = null,
-                          val index: ValueRef? = null, val knownIndex: Int? = null,
-                          val result: Int? = null, val resultPlace: Place? = null, val declaration: Symbol? = null) : Instruction
-    data class DictionaryMember(val operation: DictionaryOperation, val receiver: Location, val type: TypeId,
-                                val argument: ValueRef? = null, val key: String? = null,
-                                val result: Int? = null, val resultPlace: Place? = null, val declaration: Symbol? = null) : Instruction {
+    data class ListMember(val action: ListAction, val receiver: Location, val type: TypeId, val declaration: Symbol? = null) : Instruction {
+        val operation = action.operation
+        val argument = action.operand?.value
+        val argumentPlace = action.operand?.origin
+        val index = action.index?.value
+        val knownIndex = action.index?.known
+        val result = action.output?.result
+        val resultPlace = action.output?.place
+    }
+    data class DictionaryMember(val action: DictionaryAction, val receiver: Location, val type: TypeId,
+                                val declaration: Symbol? = null) : Instruction {
+        val operation = action.operation
+        val key = action.key?.known
+        val argument = action.argument
+        val result = action.output?.result
+        val resultPlace = action.output?.place
         val effect: Effect get() = when (operation) {
             DictionaryOperation.CONTAINS_KEY -> Effect.Pure
             DictionaryOperation.REMOVE -> {
@@ -52,7 +93,7 @@ sealed interface Instruction {
     data class Binary(val result: Int, val operation: String, val left: ValueRef, val right: ValueRef, val type: TypeId) : Instruction
     data class Promote(val result: Int, val value: ValueRef, val type: TypeId) : Instruction
     data class Convert(val result: Int, val value: ValueRef, val type: TypeId, val place: Place? = null) : Instruction
-    data class EnumProjection(val result: Int, val value: ValueRef, val field: EnumField, val place: Place) : Instruction
+    data class EnumProjection(val result: Int, val value: ValueRef, val field: EnumField, val type: TypeId, val place: Place) : Instruction
     data class TextStyleRead(val result: Int, val value: ValueRef, val style: TextStyle, val place: Place) : Instruction
     data class Elvis(val result: Int, val source: Place, val alternative: ValueRef.Constant, val place: Place) : Instruction {
         internal fun select(value: CompilerValue?): CompilerValue = when (value) {
@@ -64,17 +105,29 @@ sealed interface Instruction {
     data class View(val result: Int, val value: ValueRef.TypedView) : Instruction
     data class Construct(val result: Int, val place: Place, val type: TypeId, val parts: Map<PathSegment, ValueRef>, val sequence: Boolean) : Instruction
     data class ReferenceWrite(val reference: ValueRef, val value: ValueRef) : Instruction
+    data class ScoreValue(val result: Int, val reference: ValueRef) : Instruction
     data class ReferenceRead(val result: Int, val reference: ValueRef, val callback: SymbolId,
                              val captures: List<ValueRef> = emptyList()) : Instruction
-    data class Call(val result: Int?, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
-                    val returnType: TypeId? = null, val provisional: Boolean = false,
-                    val resultPlace: Place? = null, val receiver: ValueRef? = null,
-                    val receiverDestination: Place? = null,
-                    val nativeReadonly: List<ValueRef.Constant> = emptyList(),
-                    val scoreReferenceFactory: Boolean = false,
-                    val nbtStorageReferenceFactory: Boolean = false,
-                    /** Native parameter index to a capability in the current body's backend bindings. */
-                    val borrowedArguments: Map<Int, Int> = emptyMap()) : Instruction
+    data class Call(val output: CallOutput, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
+                    val provisional: Boolean = false, val dispatch: CallDispatch = CallDispatch.Function) : Instruction {
+        val result = (output as? CallOutput.Value)?.id
+        val returnType = output.type
+        val resultPlace = (output as? CallOutput.Value)?.place
+        val receiver = (dispatch as? CallDispatch.Instance)?.receiver
+        val receiverDestination = (dispatch as? CallDispatch.Instance)?.destination
+        val nativeReadonly = when (dispatch) {
+            is CallDispatch.Native -> dispatch.readonly
+            is CallDispatch.StorageReference -> listOf(dispatch.storedType)
+            else -> emptyList()
+        }
+        val referenceFactory = when (dispatch) {
+            CallDispatch.ScoreReference -> ReferenceFactory.SCORE
+            is CallDispatch.StorageReference -> ReferenceFactory.NBT_STORAGE
+            else -> null
+        }
+        /** Native parameter index to a capability in the current body's backend bindings. */
+        val borrowedArguments = (dispatch as? CallDispatch.Native)?.borrowedArguments.orEmpty()
+    }
     /** Literal text between consecutive source-language arguments. */
     data class RawCommand(val text: List<String>, val arguments: List<ValueRef>,
                           val borrowedArguments: Map<Int, Int> = emptyMap()) : Instruction {
@@ -86,6 +139,9 @@ sealed interface Instruction {
                 ?: if (EffectAnalysis.fixedExternalScoreArgument(text, arguments)) Effect.ReadsRuntime else Effect.Unknown
     }
 }
+internal data class ScoreUpdate(val reference: ValueRef, val value: ValueRef,
+                                val operation: top.mcfpp.command.ScoreOperation) : Instruction
+
 sealed interface Terminator {
     data class Jump(val block: Int) : Terminator
     data class Branch(val condition: ValueRef, val whenTrue: Int, val whenFalse: Int) : Terminator
@@ -116,6 +172,17 @@ sealed interface Effect {
 
 /** Conservative forward fixed point, including backedges and unreachable predecessor filtering. */
 object FlowAnalysis {
+    private fun narrowedRead(read: ValueFacts, type: TypeId, boundTypes: Map<TypeId, MCFPPType>): ValueFacts {
+        val actual = (read.type as? TypeKnowledge.Exact)?.type ?: return read.copy(type = TypeKnowledge.Exact(type))
+        val source = boundTypes[actual]
+        val target = boundTypes.getValue(type)
+        if (actual == type || source != null && TypeRelations.isSubtype(source, target)) return read
+        val known = (read.value as? ValueKnowledge.Constant)?.value
+        val value = if (source != null && known != null && TypeCompositions.matchingLiteral(source, target) { known } != null)
+            read.value else ValueKnowledge.Unknown
+        return read.copy(type = TypeKnowledge.Exact(type), value = value)
+    }
+
     fun allowsWrite(symbol: Symbol, place: Place, before: FlowFacts, contents: Boolean = false): Boolean =
         !symbol.readonly && (symbol.mutable || symbol.isLiteral ||
             !contents && place.path.isEmpty() && before.read(place)?.state == ValueState.UNINITIALIZED)
@@ -136,8 +203,8 @@ object FlowAnalysis {
                 callSummary: (Instruction.Call, List<Snapshot>) -> ReturnTypeAnalysis.Summary = { call, _ -> ReturnTypeAnalysis.unknown(call) },
                 foldIntrinsics: Boolean = true, declarations: Map<SymbolId, Symbol> = emptyMap(),
                 boundTypes: Map<TypeId, top.mcfpp.type.MCFPPType> = ir.boundTypes): Result {
-        require(ir.blocks.map { it.id }.distinct().size == ir.blocks.size)
         val blocks = ir.blocks.associateBy { it.id }
+        require(blocks.size == ir.blocks.size)
         require(ir.entry in blocks)
         val entries = mutableMapOf(ir.entry to initial.fork())
         val exits = mutableMapOf<Int, FlowFacts>()
@@ -209,7 +276,9 @@ object FlowAnalysis {
                         ValueKnowledge.Unknown, state.read(Place(instruction.place.root))?.state ?: ValueState.UNINITIALIZED)
                     val present = !instruction.requiresPresence || state.read(resolved)?.presence == Presence.Present
                     values[instruction.result] = if (read.state == ValueState.INITIALIZED && present) {
-                        if (symbols[instruction.place.root]?.forceRuntime == true && read.reference != null)
+                        // Narrow only the result. Subsequent writes and reads still use the declared place.
+                        if (instruction.narrowed) narrowedRead(read, instruction.type, boundTypes)
+                        else if (symbols[instruction.place.root]?.forceRuntime == true && read.reference != null)
                             read.copy(reference = read.reference.invalidated())
                         else read
                     }
@@ -222,7 +291,7 @@ object FlowAnalysis {
                 is Instruction.Write -> {
                     beforeWrites[id to position] = state.fork()
                     val resolved = MapFacts.resolve(state, instruction.location)
-                    if (!writable(resolved, instruction.declaration, resolved.path.isNotEmpty(), !instruction.rebindsDeclaration)) continue
+                    if (!writable(resolved, instruction.declaration, resolved.path.isNotEmpty(), instruction.mode != WriteMode.REBIND)) continue
                     val source = origin(instruction.value)
                     val frozen = snapshot(instruction.value) ?: source?.let { capture(it) }
                     val incoming = value(instruction.value)
@@ -230,7 +299,7 @@ object FlowAnalysis {
                     state.forgetDescendants(resolved)
                     val stored = when {
                         instruction.removesField -> incoming.copy(value = ValueKnowledge.Unknown, presence = Presence.Absent)
-                        instruction.optionalField -> incoming.copy(presence = Presence.Present)
+                        instruction.mode == WriteMode.OPTIONAL_FIELD -> incoming.copy(presence = Presence.Present)
                         else -> incoming
                     }
                     state.write(resolved, stored)
@@ -283,8 +352,7 @@ object FlowAnalysis {
                     } else if (instruction.operation.search) {
                         val found = ListFacts.find(state, instruction, argument!!)
                         if (instruction.operation == ListOperation.REMOVE) {
-                            if (found != -1) ListFacts.edit(state, instruction.copy(operation = ListOperation.REMOVE_AT,
-                                argument = null, argumentPlace = null, knownIndex = found), null, null, null)
+                            if (found != -1) ListFacts.removeFound(state, instruction, found)
                         } else {
                             val contains = instruction.operation == ListOperation.CONTAINS
                             val type = if (contains) top.mcfpp.type.MCFPPBaseType.Bool.typeId else top.mcfpp.type.MCFPPBaseType.Int.typeId
@@ -365,7 +433,7 @@ object FlowAnalysis {
                         break
                     }
                     val returned = summary.type
-                    val reference = if ((instruction.scoreReferenceFactory || instruction.nbtStorageReferenceFactory) && foldIntrinsics &&
+                    val reference = if (instruction.referenceFactory != null && foldIntrinsics &&
                         instruction.arguments.none { it is ValueRef.Result && it.instruction in ir.runtimeValues }) {
                         fun text(argument: ValueRef): String? {
                             var payload = (value(argument).value as? ValueKnowledge.Constant)?.value
@@ -375,9 +443,10 @@ object FlowAnalysis {
                         val first = text(instruction.arguments[0])
                         val second = text(instruction.arguments[1])
                         if (first != null && second != null) {
-                            if (instruction.scoreReferenceFactory)
-                                top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(first, second)
-                            else top.mcfpp.core.lang.ref.ReferenceValues.storageAddressEvidence(first, second)
+                            when (instruction.referenceFactory) {
+                                ReferenceFactory.SCORE -> top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(first, second)
+                                ReferenceFactory.NBT_STORAGE -> top.mcfpp.core.lang.ref.ReferenceValues.storageAddressEvidence(first, second)
+                            }
                         } else null
                     } else null
                     val resultFact = ValueFacts(returned, ValueKnowledge.Unknown, reference = reference)
@@ -407,12 +476,26 @@ object FlowAnalysis {
                             ?: resultLengths.remove(id to result)
                     }
                 }
-                is Instruction.ReferenceWrite -> {
-                    val descriptor = value(instruction.reference).reference?.staticDescriptor
+                is Instruction.ScoreValue -> values[instruction.result] =
+                    ValueFacts(TypeKnowledge.Exact(PrimitiveTypes.int), ValueKnowledge.Unknown)
+                is Instruction.ReferenceWrite, is ScoreUpdate -> {
+                    val reference = if (instruction is Instruction.ReferenceWrite) instruction.reference
+                        else (instruction as ScoreUpdate).reference
+                    val descriptor = value(reference).reference?.staticDescriptor
                     if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(descriptor)) barrier()
                 }
                 is EntityAddress -> values[instruction.result] =
                     ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown)
+                is NbtAddress -> {
+                    val inherited = instruction.inputs.firstOrNull()?.let { value(it).reference?.borrows }.orEmpty()
+                    val borrows = inherited + listOfNotNull(instruction.borrow)
+                    values[instruction.result] = ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown,
+                        reference = top.mcfpp.core.lang.ref.ReferenceMetadata(borrows = borrows))
+                }
+                is NbtCopy -> {
+                    if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(value(instruction.destination).reference?.staticDescriptor))
+                        barrier()
+                }
                 is ContextRegion, is BorrowedContextCall -> barrier()
                 is Instruction.ReferenceRead -> {
                     barrier()
@@ -449,6 +532,8 @@ object FlowAnalysis {
                     values[instruction.result] = ValueFacts(TypeKnowledge.Exact(instruction.type),
                         constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
                 }
+                is VectorOperation -> values[instruction.result] =
+                    ValueFacts(TypeKnowledge.Exact(instruction.type), ValueKnowledge.Unknown)
                 is NumberProvider -> values[instruction.result] =
                     ValueFacts(TypeKnowledge.Exact(instruction.type), ValueKnowledge.Unknown)
                 is Instruction.Convert -> {
@@ -477,13 +562,19 @@ object FlowAnalysis {
                 is Instruction.StaticWrite -> Unit
                 is Instruction.EnumProjection -> {
                     val input = (value(instruction.value).value as? ValueKnowledge.Constant)?.value
-                    val descriptor = boundTypes[instruction.value.type] as? top.mcfpp.type.MCFPPEnumType
+                    val descriptor = boundTypes[instruction.value.type]?.let(top.mcfpp.type.TypeCompositions::runtimeBase)
+                        as? top.mcfpp.type.MCFPPEnumType
+                    val type = boundTypes.getValue(instruction.type)
                     val constant = if (foldIntrinsics && input != null && descriptor != null)
-                        instruction.field.constant(descriptor, input) else null
-                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.field.type),
+                        instruction.field.constant(descriptor, input, type) else null
+                    val fact = ValueFacts(TypeKnowledge.Exact(instruction.type),
                         constant?.let(ValueKnowledge::Constant) ?: ValueKnowledge.Unknown)
                     values[instruction.result] = fact
+                    state.forgetDescendants(instruction.place)
                     state.write(instruction.place, fact)
+                    if (constant != null) StorageLiterals.seedSnapshot(state, boundTypes, instruction.place, constant)
+                    state.length(instruction.place)?.let { resultLengths[id to instruction.result] = it }
+                        ?: resultLengths.remove(id to instruction.result)
                     origins[instruction.result] = instruction.place
                     snapshots[instruction.result] = capture(instruction.place)
                 }
@@ -500,9 +591,10 @@ object FlowAnalysis {
                 is Instruction.Elvis -> {
                     val field = state.read(instruction.source)
                     val known = (field?.value as? ValueKnowledge.Constant)?.value
-                    val snapshot = (state.read(Place(instruction.source.root))?.value as? ValueKnowledge.Constant)?.value
+                    val parent = Place(instruction.source.root, instruction.source.path.dropLast(1))
+                    val snapshot = (state.read(parent)?.value as? ValueKnowledge.Constant)?.value
                     val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
-                    val name = (instruction.source.path.single() as PathSegment.Field).name
+                    val name = (instruction.source.path.last() as PathSegment.Field).name
                     val constant = if (!foldIntrinsics) null else when {
                         field?.presence == Presence.Absent -> instruction.select(null)
                         known != null -> instruction.select(known)
@@ -536,10 +628,10 @@ object FlowAnalysis {
                 }
                 is Terminator.PresenceBranch -> {
                     val field = state.read(terminator.source)
-                    val root = state.read(Place(terminator.source.root))
-                    val snapshot = (root?.value as? ValueKnowledge.Constant)?.value
+                    val parent = state.read(Place(terminator.source.root, terminator.source.path.dropLast(1)))
+                    val snapshot = (parent?.value as? ValueKnowledge.Constant)?.value
                     val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
-                    val name = (terminator.source.path.single() as? PathSegment.Field)?.name
+                    val name = (terminator.source.path.lastOrNull() as? PathSegment.Field)?.name
                     val constant = (field?.value as? ValueKnowledge.Constant)?.value ?: name?.let { record?.fields?.get(it) }
                     val known = when {
                         !foldIntrinsics || symbols[terminator.source.root]?.forceRuntime == true -> Presence.Unknown

@@ -3,6 +3,7 @@ package top.mcfpp.analysis
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.type.TypeId
+import top.mcfpp.type.TypeCompositions
 
 /** Explicit conversion rules. Long/double reads deliberately have no host-side rounding rule. */
 object NumericConversion {
@@ -32,6 +33,11 @@ object NumericConversion {
     fun fold(source: TypeId, target: TypeId, value: CompilerValue): CompilerValue? {
         if (source == target) return value
         if (target == MCFPPNBTType.NBT.typeId) return CompilerValue.Typed(target, CompilerValue.Typed(source, value))
+        if (TypeCompositions.runtimeBase(source) == target) {
+            var payload = value
+            while (payload is CompilerValue.Typed) payload = payload.payload
+            return payload
+        }
         if (!top.mcfpp.command.FloatProviders.enabled && (source == float || target == float)) return null
         if (value is CompilerValue.Typed) return fold(source, target, value.payload)
         if (source in integers && value is CompilerValue.Integral) return when (target) {

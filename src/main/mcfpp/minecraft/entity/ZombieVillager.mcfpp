@@ -2,22 +2,22 @@
 /// 僵尸村民的实体数据。继承的字段由各父数据类型提供。
 data ZombieVillagerData: EntityData, CreatureData, AIMobData, GeneralZombieData {
     /// 恢复为村民的计时值。
-    @Name("ConversionTime") var conversionTime: int
+    var ConversionTime: int
     /// 触发恢复过程的玩家 UUID。
-    @Name("ConversionPlayer") var conversionPlayer: IntArray
+    var ConversionPlayer: IntArray
 
     /// 可提供的交易。
-    @Name("Offers") var offers: Offers
+    var Offers: Offers
     data Offers {
         /// 配方或交易记录列表。
-        @Name("Recipes") var recipes: list<VillagerRecipe>
+        var Recipes: list<VillagerRecipe>
     }
 
     /// 村民流言记录。
-    @Name("Gossips") var gossips: list<VillagerGossip>
+    var Gossips: list<VillagerGossip>
 
     /// 村民的等级、职业和外观数据。
-    @Name("VillagerData") var villagerData: VillagerDetails
+    var VillagerData: VillagerDetails
     data VillagerDetails {
         /// 等级。
         var level: int
@@ -28,5 +28,5 @@ data ZombieVillagerData: EntityData, CreatureData, AIMobData, GeneralZombieData 
     }
 
     /// 经验值。
-    @Name("Xp") var xp: int
+    var Xp: int
 }

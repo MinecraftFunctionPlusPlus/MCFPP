@@ -58,7 +58,7 @@ class SelectorExpression private constructor(
 
     fun target(types: Map<TypeId, MCFPPType>, binding: StorageBinding? = null): EntityTarget? {
         val direct = directTarget ?: return selector(types, binding)?.let { EntityTarget.Selector(it) }
-        val offset = binding?.let { frame(it.path) - ownerFrame } ?: 0
+        val offset = binding?.let { it.path.stackFrameDepth - ownerFrame } ?: 0
         val text = direct.operand.adapter(types, binding?.data, offset) as? MCString ?: return null
         return when (direct.kind) {
             DirectKind.PLAYER_NAME -> EntityTarget.PlayerName(text)
@@ -68,7 +68,7 @@ class SelectorExpression private constructor(
 
     fun selector(types: Map<TypeId, MCFPPType>, binding: StorageBinding? = null): EntitySelector? {
         val selector = EntitySelector(selectorKind ?: return null)
-        val offset = binding?.let { frame(it.path) - ownerFrame } ?: 0
+        val offset = binding?.let { it.path.stackFrameDepth - ownerFrame } ?: 0
         for (filter in predicates) {
             val operand = filter.operand.adapter(types, binding?.data, offset) ?: return null
             selector.addPredicate(predicate(filter.identifier, filter.reverse, operand) ?: return null)
@@ -140,14 +140,6 @@ class SelectorExpression private constructor(
             }
             return SelectorExpression(selector.selectorType, filters, owner)
         }
-        fun frame(path: NBTPath): Int {
-            val first = path.pathList.firstOrNull() as? MemberPath
-            val member = (first?.value as? MCString)?.takeIf { StorageAccess.snapshot(it) != null }
-            val name = member?.value?.value
-            Regex("stack_frame\\[(\\d+)]").matchEntire(name.orEmpty())?.let { return it.groupValues[1].toInt() }
-            return if (name == "stack_frame") ((path.pathList.getOrNull(1) as? IntPath)?.value as? MCInt)
-                ?.takeIf { StorageAccess.snapshot(it) != null }?.value ?: 0 else 0
-        }
         fun snapshot(selector: EntitySelector, type: TypeId): CompilerValue? {
             val filters = selector.predicates.map { filter ->
                 if (filter is ScoresPredicate) return null
@@ -158,7 +150,7 @@ class SelectorExpression private constructor(
             return SelectorExpression(selector.selectorType, filters).snapshot(type)
         }
         fun restore(snapshot: CompilerValue.Typed): SelectorExpression? {
-            if (snapshot.type != MCFPPEntityType.NormalSelector.typeId && snapshot.type !is TypeId.Selector &&
+            if (snapshot.type != MCFPPEntityType.NormalSelector.typeId &&
                 top.mcfpp.type.EntityTypes.byId(snapshot.type) == null) return null
             val payload = snapshot.payload
             if (payload is CompilerValue.Text) {

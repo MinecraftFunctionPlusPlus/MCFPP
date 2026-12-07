@@ -6,10 +6,11 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Mirrors the compiler's VersionPreprocessor while retaining source offsets for editors. */
+/** Shared version filtering for the compiler and editor, preserving original source offsets. */
 public final class VersionPreprocessor {
     public static final String DEFAULT_VERSION = "1.21.8";
     private static final Pattern DIRECTIVE = Pattern.compile("^[ \\t]*#(if|elif|else|endif)(?=[ \\t\\r]|$)(.*)$", Pattern.DOTALL);
+    private static final Pattern DIRECTIVE_PREFIX = Pattern.compile("[ \\t]*#[A-Za-z]*");
     private static final Pattern CONDITION = Pattern.compile("^MC[ \\t]+(==|!=|<=|>=|<|>)[ \\t]+([0-9]+(?:\\.[0-9]+)+)$");
     private static final Pattern VERSION = Pattern.compile("[0-9]+(?:\\.[0-9]+)+");
 
@@ -61,19 +62,24 @@ public final class VersionPreprocessor {
             start = newline + 1;
         }
         String prefix = source.substring(start, end);
-        return state == State.CODE && prefix.matches("[ \\t]*#[A-Za-z]*")
+        return state == State.CODE && DIRECTIVE_PREFIX.matcher(prefix).matches()
                 ? start + prefix.indexOf('#') : -1;
     }
 
     public static String process(String source, String targetVersion) {
-        return preprocess(source, targetVersion).text();
+        return filter(source, targetVersion, null, null);
     }
 
     public static Result preprocess(String source, String targetVersion) {
-        int[] target = parseVersion(targetVersion, 1);
-        ArrayDeque<Branch> branches = new ArrayDeque<>();
         List<Directive> directives = new ArrayList<>();
         List<InactiveRange> inactiveRanges = new ArrayList<>();
+        String text = filter(source, targetVersion, directives, inactiveRanges);
+        return new Result(text, List.copyOf(directives), List.copyOf(inactiveRanges));
+    }
+
+    private static String filter(String source, String targetVersion, List<Directive> directives, List<InactiveRange> inactiveRanges) {
+        int[] target = parseVersion(targetVersion, 1);
+        ArrayDeque<Branch> branches = new ArrayDeque<>();
         StringBuilder result = new StringBuilder(source.length());
         State state = State.CODE;
         int offset = 0;
@@ -82,9 +88,9 @@ public final class VersionPreprocessor {
             int end = source.indexOf('\n', offset);
             if (end < 0) end = source.length();
             String line = source.substring(offset, end);
-            Matcher match = DIRECTIVE.matcher(line);
+            Matcher match = state == State.CODE && line.indexOf('#') >= 0 ? DIRECTIVE.matcher(line) : null;
             boolean active = branches.isEmpty() || branches.peekLast().active;
-            if (state == State.CODE && match.matches()) {
+            if (match != null && match.matches()) {
                 String name = match.group(1);
                 String argument = match.group(2).trim();
                 boolean nestedInactive = name.equals("if") ? !active
@@ -114,17 +120,17 @@ public final class VersionPreprocessor {
                         branches.removeLast();
                     }
                 }
-                directives.add(new Directive(offset + line.indexOf('#'), end));
+                if (directives != null) directives.add(new Directive(offset + line.indexOf('#'), end));
                 appendBlank(result, line);
                 // Keep nested directives inside an inactive outer branch in the same fold.
-                if (nestedInactive) {
+                if (nestedInactive && inactiveRanges != null) {
                     addInactiveRange(inactiveRanges, offset, end < source.length() ? end + 1 : end);
                 }
             } else {
                 if (active) result.append(line);
                 else {
                     appendBlank(result, line);
-                    addInactiveRange(inactiveRanges, offset, end < source.length() ? end + 1 : end);
+                    if (inactiveRanges != null) addInactiveRange(inactiveRanges, offset, end < source.length() ? end + 1 : end);
                 }
                 state = scanState(line, state);
             }
@@ -133,7 +139,7 @@ public final class VersionPreprocessor {
             lineNumber++;
         }
         if (!branches.isEmpty()) throw new Error(branches.peekLast().startLine, "Missing #endif");
-        return new Result(result.toString(), List.copyOf(directives), List.copyOf(inactiveRanges));
+        return result.toString();
     }
 
     private static void addInactiveRange(List<InactiveRange> ranges, int start, int end) {
@@ -188,11 +194,16 @@ public final class VersionPreprocessor {
                 case CODE -> {
                     if (line.startsWith("\"\"\"", i)) { state = State.MULTILINE_STRING; i += 2; }
                     else if (line.startsWith("//", i)) return State.CODE;
+                    else if (line.charAt(i) == '`') {
+                        int end = line.indexOf('`', i + 1);
+                        if (end < 0) return State.CODE;
+                        i = end;
+                    }
                     else if (line.charAt(i) == '"') state = State.DOUBLE_STRING;
                     else if (line.charAt(i) == '\'') state = State.SINGLE_STRING;
                 }
-                case SINGLE_STRING -> { if (line.charAt(i) == '\'') state = State.CODE; }
-                case DOUBLE_STRING -> { if (line.charAt(i) == '"') state = State.CODE; }
+                case SINGLE_STRING -> { if (line.charAt(i) == '\\') i++; else if (line.charAt(i) == '\'') state = State.CODE; }
+                case DOUBLE_STRING -> { if (line.charAt(i) == '\\') i++; else if (line.charAt(i) == '"') state = State.CODE; }
                 case MULTILINE_STRING -> { if (line.startsWith("\"\"\"", i)) { state = State.CODE; i += 2; } }
             }
         }

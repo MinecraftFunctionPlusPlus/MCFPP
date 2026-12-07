@@ -1,5 +1,8 @@
 package top.mcfpp.doc
 
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.antlr.fieldName
+
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.misc.Interval
 import org.antlr.v4.runtime.tree.ParseTree
@@ -32,9 +35,9 @@ internal class SourceDocumentation(unit: P.CompilationUnitContext, namespace: St
 
     init {
         unit.namespaceDeclaration()?.let { add(it, namespace, "namespace", null, "namespace $namespace", it.doc_comment()) }
-        unit.typealiasDeclaration().forEach { add(it, it.Identifier().text, "typealias", null, "typealias ${text(it.type())} as ${it.Identifier().text}", it.doc_comment()) }
+        unit.typealiasDeclaration().forEach { add(it, it.Identifier().canonicalName, "typealias", null, "typealias ${text(it.type())} as ${it.Identifier().canonicalName}", it.doc_comment()) }
         unit.topStatement()?.statement()?.mapNotNull { it.fieldDeclaration() }?.forEach {
-            add(it, it.Identifier().text, "field", null, text(it).substringAfterLast('\n').substringBefore('=').trim(), it.doc_comment(), access = "private", result = it.type()?.text)
+            add(it, it.Identifier().canonicalName, "field", null, text(it).substringAfterLast('\n').substringBefore('=').trim(), it.doc_comment(), access = "private", result = it.type()?.text)
         }
         var pending: P.Doc_commentContext? = null
         for (wrapper in unit.typeDeclaration()) {
@@ -56,11 +59,11 @@ internal class SourceDocumentation(unit: P.CompilationUnitContext, namespace: St
     }
 
     private fun params(normal: P.NormalParamsContext?) = normal?.parameterList()?.parameter().orEmpty().map {
-        DocumentationParameter(it.Identifier().text, it.type().text, it.value()?.let(::text))
+        DocumentationParameter(it.Identifier().canonicalName, it.type().text, it.value()?.let(::text))
     }
     private fun readonly(head: P.FunctionParamsContext?) = readonly(head?.readOnlyParams())
     private fun readonly(head: P.ReadOnlyParamsContext?) = head?.readOnlyParameterList()?.readOnlyParameter().orEmpty().map {
-        DocumentationParameter(it.Identifier().text, it.type()?.text ?: "type", it.value()?.let(::text))
+        DocumentationParameter(it.Identifier().canonicalName, it.type()?.text ?: "type", it.value()?.let(::text))
     }
 
     private fun declaration(node: ParserRuleContext, owner: String?, access: String, doc: P.Doc_commentContext?) {
@@ -79,41 +82,42 @@ internal class SourceDocumentation(unit: P.CompilationUnitContext, namespace: St
                 is P.CompileTimeFuncDeclarationContext -> "const-function"
                 else -> "function"
             }
-            val item = add(node, head.Identifier().text, kind, owner, text(head), doc, access,
-                params(head.functionParams().normalParams()), readonly(head.functionParams()), head.functionReturnType()?.text ?: "void")
+            val item = add(node, head.Identifier().canonicalName, kind, owner, text(head), doc, access,
+                params(head.functionParams().normalParams()), readonly(head.functionParams()),
+                head.typePredicate()?.let(::text) ?: head.functionReturnType()?.text ?: "void")
             contexts[head] = item
             return
         }
         when (node) {
             is P.TemplateDeclarationContext -> {
                 val compound = node.compoundDeclaration()
-                val name = (node.declarationName() ?: compound.declarationName()).classWithoutNamespace().text
+                val name = (node.declarationName() ?: compound.declarationName()).classWithoutNamespace().canonicalName
                 add(node, name, "data", owner, text(node).substringBefore('{').trim(), doc, access,
                     readonly = readonly((node.declarationName() ?: compound.declarationName()).readOnlyParams()),
                     parents = compound?.extendName().orEmpty().map { it.className().text })
                 members(node.templateBody(), name)
             }
             is P.ObjectTemplateDeclarationContext -> {
-                val name = node.compoundDeclaration().declarationName().classWithoutNamespace().text
+                val name = node.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName
                 add(node, name, "object", owner, text(node).substringBefore('{').trim(), doc, access,
                     readonly = readonly(node.compoundDeclaration().declarationName().readOnlyParams()),
                     parents = node.compoundDeclaration().extendName().map { it.className().text })
                 members(node.templateBody(), name)
             }
             is P.EnumDeclarationContext -> {
-                val name = node.Identifier().text
+                val name = node.Identifier().canonicalName
                 add(node, name, "enum", owner, "enum $name", doc, access)
-                node.enumBody().enumMember().forEach { add(it, it.Identifier().text, "enum-member", name, it.Identifier().text, it.doc_comment()) }
+                node.enumBody().enumMember().forEach { add(it, it.Identifier().canonicalName, "enum-member", name, it.Identifier().canonicalName, it.doc_comment()) }
             }
-            is P.TemplateFieldDeclarationContext -> add(node, node.Identifier().text, "field", owner,
+            is P.TemplateFieldDeclarationContext -> add(node, node.fieldName, "field", owner,
                 text(node).substringBefore('=').substringBefore('{').trim(), doc, access, result = node.templateType()?.text)
             is P.TemplateConstructorDeclarationContext -> add(node, "constructor", "constructor", owner,
                 "constructor${node.normalParams()?.let(::text) ?: "()"}", doc, access, params(node.normalParams()))
             is P.TemplateFactoryDeclarationContext -> add(node, "new", "factory", owner,
                 "new${node.normalParams()?.let(::text) ?: "()"}", doc, access, params(node.normalParams()), result = owner)
-            is P.ExtensionFunctionDeclarationContext -> add(node, node.Identifier().text, "extension", owner,
+            is P.ExtensionFunctionDeclarationContext -> add(node, node.Identifier().canonicalName, "extension", owner,
                 text(node).substringBefore('{').trim(), doc, access, params(node.functionParams().normalParams()), readonly(node.functionParams()),
-                node.functionReturnType()?.text ?: "void", node.type()?.text)
+                node.typePredicate()?.let(::text) ?: node.functionReturnType()?.text ?: "void", node.type()?.text)
             is P.OperationOverrideDeclarationContext -> add(node, "operator ${node.supportOperator().text}", "operator", owner,
                 text(node).substringBefore('{').trim(), doc, access, params(node.functionParams().normalParams()), readonly(node.functionParams()), node.functionReturnType()?.text ?: "void")
             is P.NativeOperationOverrideDeclarationContext -> add(node, "operator ${node.supportOperator().text}", "operator", owner,

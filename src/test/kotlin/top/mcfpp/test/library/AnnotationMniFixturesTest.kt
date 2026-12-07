@@ -25,56 +25,20 @@ class AnnotationMniFixturesTest {
         override val annotationClass = Generate::class.java
         override val schema = "fixture.mni.generate"
         override val version = 1L
-        // Payload has the SDK's finite scalar/CompilerValue/type/annotation/container domain.
-        // Container cells preserve aliases with labels/second and finite cycles.
-        override fun capture(value: Generate, writer: PortableAnnotationWriter): List<StateField> {
-            val seen = IdentityHashMap<Any, Boolean>()
-            fun closed(item: Any?) {
-                when (item) {
-                    null, is String, is Boolean, is Char, is Byte, is Short, is Int, is Long, is Float, is Double,
-                    is CompilerValue, is MCFPPType, is Annotation -> Unit
-                    else -> {
-                        if (item.javaClass !in setOf<Class<*>>(ArrayList::class.java, LinkedHashMap::class.java, LinkedHashSet::class.java))
-                            throw PortableAnnotationException("Generate state requires an explicitly supported value or closed container")
-                        if (seen.put(item, true) != null) return
-                        when (item) {
-                            is List<*> -> item.forEach(::closed)
-                            is Map<*, *> -> item.forEach { (key, value) -> closed(key); closed(value) }
-                            is Set<*> -> item.forEach(::closed)
-                        }
-                    }
-                }
-            }
-            closed(value.labels); closed(value.second); closed(value.payload)
-            return writer.fields("fieldName" to value.fieldName, "applications" to value.applications, "fail" to value.fail,
-                "labels" to value.labels, "second" to value.second, "payload" to value.payload)
-        }
         override fun allocateShell(reader: PortableAnnotationReader) = Generate.restoreShell()
-        @Suppress("UNCHECKED_CAST")
-        override fun restore(value: Generate, reader: PortableAnnotationReader) {
-            value.fieldName = reader.text("fieldName"); value.applications = reader.integer("applications")
-            value.fail = reader.boolean("fail"); value.labels = reader.list("labels") as ArrayList<String>
-            value.second = reader.list("second") as List<String>; value.payload = reader.value("payload")
-        }
     }
     private object ScoreCodec : PortableAnnotationCodec<ScoreFieldAnnotation> {
         override val annotationClass = ScoreFieldAnnotation::class.java
         override val schema = "fixture.mni.score"
         override val version = 1L
         override val constructorParameters = listOf("java.lang.String")
-        override fun capture(value: ScoreFieldAnnotation, writer: PortableAnnotationWriter) = writer.fields("objective" to value.portableObjective())
         override fun allocateShell(reader: PortableAnnotationReader) = ScoreFieldAnnotation(reader.text("objective"))
-        override fun restore(value: ScoreFieldAnnotation, reader: PortableAnnotationReader) {
-            require(value.portableObjective() == reader.text("objective"))
-        }
     }
     private object CompletionCodec : PortableAnnotationCodec<GenerateField> {
         override val annotationClass = GenerateField::class.java
         override val schema = "fixture.mni.completion"
         override val version = 1L
-        override fun capture(value: GenerateField, writer: PortableAnnotationWriter) = emptyList<StateField>()
         override fun allocateShell(reader: PortableAnnotationReader) = GenerateField()
-        override fun restore(value: GenerateField, reader: PortableAnnotationReader) = Unit
     }
 
     private class Capture(private val phaseFor: (Annotation) -> AnnotationPhase) : AnnotationCaptureBindings {

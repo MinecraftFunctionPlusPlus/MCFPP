@@ -16,6 +16,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.primitive.ShortTag
 import top.mcfpp.test.util.*
+import top.mcfpp.type.MCFPPNBTViewType
 import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.type.TypeId
 import top.mcfpp.util.LogProcessor
@@ -25,6 +26,65 @@ import kotlin.test.*
 
 /** Uses the bundled production library, without local replacements or ignoreStdLib. */
 class EntityLibraryTest {
+    @Test fun bundledSchemasAndImportedViewsCompileForBothTargets() = isolated {
+        for (version in listOf("1.21.8", "26.3")) {
+            Project.config.includes = arrayListOf()
+            val declarations = """
+                namespace fixture.entityprojection
+                import mcfpp.minecraft.entity:*
+                func motionY(view: NBTView<EntityData>): NBTRef<double> {
+                    return view.Motion[1]
+                }
+                func atPath<T>(view: NBTView<EntityData>, fieldPath: string): NBTRef<T> {
+                    return view.path<T>(fieldPath)
+                }
+            """.trimIndent()
+            compileAgainstBundledLibrary(declarations, version)
+            val library = Files.createTempDirectory("mcfpp-entity-projection-library-")
+            LibBinWriter.write(library.toString())
+            Project.config.includes = arrayListOf(library.toString())
+            compileAgainstBundledLibrary("""
+                import fixture.entityprojection:*
+                import mcfpp.minecraft.entity:*
+                func main() {
+                    var target = entityByName("Alice")
+                    var uuid: NBTRef<IntArray> = target.dat().UUID
+                    var air: NBTRef<short> = target.dat().Air
+                    var grounded: NBTRef<bool> = target.dat().OnGround
+                    var name: NBTRef<nbt> = target.dat().CustomName
+                    var motion: NBTRef<list<double>> = target.dat().Motion
+                    var localY: NBTRef<double> = motion[1]
+                    var common = target.dat<EntityData>()
+                    var importedY: NBTRef<double> = motionY(common)
+                    var importedAir: NBTRef<short> = atPath<short>(common, "Air")
+                    var zombie = entityByUUID<Zombie>("0-0-0-0-1")
+                    var zombieAir: NBTRef<short> = zombie.dat().Air
+                    var health: NBTRef<float> = zombie.dat().Health
+                    var inWaterTime: NBTRef<int> = zombie.dat().InWaterTime
+                    zombie.withEntityCtx { ctx ->
+                        var boundUUID: NBTRef<IntArray> = ctx.executor.dat().UUID
+                        var boundAir: NBTRef<short> = ctx.executor.dat().Air
+                        var boundHealth: NBTRef<float> = ctx.executor.dat().Health
+                        var boundBaby: NBTRef<bool> = ctx.executor.dat().IsBaby
+                        var boundY: NBTRef<double> = ctx.executor.dat().Motion[1]
+                    }
+                }
+            """.trimIndent(), version)
+            val helper = GlobalScope.libNamespaces.getValue("fixture.entityprojection")
+                .scope.functions.getValue("motionY").single()
+            val view = assertIs<MCFPPNBTViewType>(helper.normalParams.single().type)
+            assertEquals("EntityData", view.valueType.simpleName)
+        }
+    }
+
+    private fun compileAgainstBundledLibrary(source: String, version: String) {
+        val diagnostics = LogProcessor.beginDiagnosticCapture().use { capture ->
+            MCFPPStringTest.readFromString(source, version = version)
+            capture.seal().diagnostics.joinToString("\n") { it.message }
+        }
+        assertEquals(0, Project.errorCount, "$version\n$diagnostics")
+    }
+
     @Test fun displaySubtypesUUIDsAndSchedulerSignaturesSurviveFreshLibraryImport() = isolated {
         MCFPPStringTest.readFromString("""
             namespace fixture.displaylibrary
@@ -69,7 +129,7 @@ class EntityLibraryTest {
             func observeContext(ctx: ExecutionContext) {}
             func inspect(actor: entity) {
                 actor.withEntityCtx { self ->
-                    var airFound = self.executor.dat.air.tryRead { air ->
+                    var airFound = self.executor.dat().Air.tryRead { air ->
                         if (toInt(air) == 5) {
                             /say air-found
                         }
@@ -120,24 +180,20 @@ class EntityLibraryTest {
             assertEquals(ContextTypes.ExecutionContext, observer.normalParams.single().type)
             assertNull((observer.scope.getVar("ctx") as? ScopedContextValue)?.contextScope)
         })
-        assertEquals(0, Project.errorCount, "A fresh compiler session must resolve imported helpers and real EntityData @Name metadata")
+        assertEquals(0, Project.errorCount, "A fresh compiler session must resolve imported helpers and real EntityData fields")
         verifyExecution("imported", "default.test")
     }
 
-    @Test fun legacyEntitySyntaxAndMetadataGiveMigrationDiagnostics() = isolated {
+    @Test fun retiredEntitySyntaxAndMetadataAreRejected() = isolated {
         for (syntax in listOf("entity<1>", "entity<\"minecraft:pig\">", "entity<2,\"minecraft:pig\">")) {
             val messages = LogProcessor.beginDiagnosticCapture().use { capture ->
                 MCFPPStringTest.readFromString("func legacy(target: $syntax) {}", version = "26.3")
                 capture.seal().diagnostics.map { it.message }
             }
             assertTrue(Project.errorCount > 0, syntax)
-            assertTrue(messages.any { "Legacy entity subtype" in it && "use entity" in it }, messages.joinToString("\n"))
+            assertTrue(messages.any { "Syntax Error" in it }, messages.joinToString("\n"))
         }
         val identities = TypeIdentitySerializer()
-        val failure = assertFailsWith<IllegalArgumentException> {
-            identities.write(KryoManager.kryo, Output(128), TypeId.Selector(1, listOf("minecraft:pig"), false))
-        }
-        assertContains(failure.message.orEmpty(), "recompile")
         assertFailsWith<IllegalArgumentException> {
             identities.read(KryoManager.kryo, Input(byteArrayOf(4)), TypeId::class.java)
         }
@@ -146,7 +202,9 @@ class EntityLibraryTest {
     @Test fun liveAddressesAndContextCapabilitiesCannotBeSerialized() = isolated {
         Project.init()
         Function("guards", "fixture.entitylibrary", null).runInFunction {
-            val address = EntityDataAddress.nbt(SelectorVar(EntitySelector('s')), MCFPPNBTType.NBT)
+            val schema = top.mcfpp.model.compound.DataTemplate("Fixture", "fixture.entitylibrary")
+            val address = EntityDataAddress.projected(top.mcfpp.core.lang.ref.NbtHostAddresses.view(
+                SelectorVar(EntitySelector('s')), schema.getType(), null))
             fun rejects(value: Any, message: String) {
                 val failure = assertFails { KryoManager.kryo.writeClassAndObject(Output(1024), value) }
                 assertTrue(generateSequence(failure as Throwable) { it.cause }.any { message in it.message.orEmpty() })

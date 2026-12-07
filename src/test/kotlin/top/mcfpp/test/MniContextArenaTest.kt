@@ -2,6 +2,8 @@ package top.mcfpp.test
 
 import top.mcfpp.mni.api.*
 import top.mcfpp.mni.expand.CodeArena
+import top.mcfpp.mni.expand.importTree
+import top.mcfpp.mni.expand.importChildTree
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

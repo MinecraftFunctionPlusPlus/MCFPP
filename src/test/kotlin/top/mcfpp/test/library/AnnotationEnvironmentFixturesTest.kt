@@ -15,21 +15,14 @@ class AnnotationEnvironmentFixturesTest {
         override val annotationClass = GenerateField::class.java
         override val schema = "fixture.source-environment.generate"
         override val version = 1L
-        // The provider has no instance fields beyond Annotation's shared base state.
         // Its static observation counters belong to the live compiler operation.
-        override fun capture(value: GenerateField, writer: PortableAnnotationWriter) = emptyList<StateField>()
         override fun allocateShell(reader: PortableAnnotationReader) = GenerateField()
-        override fun restore(value: GenerateField, reader: PortableAnnotationReader) = Unit
     }
     private object ParentCodec : PortableAnnotationCodec<CountApplications> {
         override val annotationClass = CountApplications::class.java
         override val schema = "fixture.embedded-parent.counter"
         override val version = 1L
-        override fun capture(value: CountApplications, writer: PortableAnnotationWriter) = writer.fields("applications" to value.applications)
         override fun allocateShell(reader: PortableAnnotationReader) = CountApplications()
-        override fun restore(value: CountApplications, reader: PortableAnnotationReader) {
-            value.applications = reader.integer("applications")
-        }
     }
     companion object {
         private val providerPackage = PackageKey("fixture:environment-codecs", "1")

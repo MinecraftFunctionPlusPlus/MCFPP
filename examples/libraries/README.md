@@ -8,19 +8,19 @@
 
 从 MCFPP 仓库根目录操作，假设相邻目录为 `../Mcfpm`。实际路径不同时自行调整。MCFPP 与 Mcfpm 均使用 JDK 25 构建和运行，设置 `JDK25_HOME` 为该安装目录即可；Mcfpm 发布字节码仍为 Java 17。
 
-MCFPP 的 `runtimeOnly` 依赖需要 SDK 的三个本地产物：`model`、`core` 和 `mcfpp-adapter`。先在 SDK 仓库发布到本地 Maven，并生成 CLI：
+MCFPP 默认依赖 Mcfpm SDK 0.1.0，可从 Nexus 的发布仓库获取。要用相邻仓库的源码构建本地 SDK 和 CLI，可运行以下命令：
 
 ```powershell
 $env:JAVA_HOME = $env:JDK25_HOME
 Push-Location ../Mcfpm
 try {
-    ./gradlew.bat :model:publishToMavenLocal :core:publishToMavenLocal :mcfpp-adapter:publishToMavenLocal :cli:installDist
+    ./gradlew.bat -Pmcfpm.version=0.1.0 :model:publishToMavenLocal :core:publishToMavenLocal :repository-maven:publishToMavenLocal :mcfpp-adapter:publishToMavenLocal :cli:installDist
 } finally { Pop-Location }
 $env:JAVA_HOME = $env:JDK25_HOME
 ./gradlew.bat shadowJar
 ```
 
-两边默认 SDK 版本均为 `0.1.0-SNAPSHOT`。自定义版本时，两边构建命令均传相同的 `-Pmcfpm.version=...`。这里的 `publishToMavenLocal` 写入开发机 Maven 缓存；下面的样例仓库位于工作目录内，流程不调用远程发布任务。
+自定义 SDK 版本时，两边的构建命令均传相同的 `-Pmcfpm.version=...`。这里的 `publishToMavenLocal` 写入开发机 Maven 缓存。下面的样例将库发布到工作目录内的 Maven 仓库。
 
 ## 运行
 

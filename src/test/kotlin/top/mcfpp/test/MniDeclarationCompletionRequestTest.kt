@@ -393,6 +393,8 @@ class MniDeclarationCompletionRequestTest {
     }
 
     class RegisteredEffect : top.mcfpp.model.annotation.Annotation("RegisteredEffect", "completion.original") {
+        override fun stateShell() = RegisteredEffect()
+        override fun stateFields() = state(::applications, ::payload)
         var applications = 0
         var payload: Any = CompilerValue.Typed(MCFPPBaseType.Int.typeId, CompilerValue.Integral(7))
         override fun forDataTemplate(data: DataTemplate) {

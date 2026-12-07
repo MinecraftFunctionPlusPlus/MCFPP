@@ -11,7 +11,7 @@ class TypeDataTemplateConstructor(data: TypeDataTemplate) : DataTemplateConstruc
     override fun invoke(normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> {
         if (!data.canInstantiate()) {
             if (caller is Var<*>) caller.isError = true
-            return UnknownVar("construction_${data.identifier}").apply { type = data.getType() }
+            return UnknownVar("construction_${data.identifier}", data.getType())
         }
         val result = caller as TypeDataTemplateObject
         TypeDataTemplate.defaultConstructor(normalArgs.values.single(), result)

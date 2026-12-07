@@ -18,8 +18,10 @@ import top.mcfpp.model.function.Function
 import kotlin.test.*
 
 class LibraryAnnotationRecipeTest {
-    class Provider(values: ArrayList<*>) : Annotation("Provider", "fixture.recipe") {
-        init { constructed++ }
+    class Provider private constructor(values: ArrayList<*>, restoring: Boolean) : Annotation("Provider", "fixture.recipe") {
+        constructor(values: ArrayList<*>) : this(values, false)
+        override fun stateShell() = Provider(arrayListOf<Any?>(), true)
+        init { if (!restoring) constructed++ }
         override fun forFunction(function: Function) = Unit
         override fun forDataTemplate(data: DataTemplate) = Unit
         override fun forField(field: Var<*>) = Unit

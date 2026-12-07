@@ -1,14 +1,50 @@
 package top.mcfpp.analysis
 
 import org.antlr.v4.runtime.ParserRuleContext
+import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.library.syntax.Expression
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.model.function.*
 import top.mcfpp.nbt.tags.Tag
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.*
 import top.mcfpp.analysis.DeclarationBinding.Bound
 import top.mcfpp.analysis.DeclarationBinding.Failure
+
+/** Unsuffixed decimals denote doubles in type syntax and default to float in value syntax. */
+internal fun contextualDecimalLiteral(syntax: ParseTree, expected: MCFPPType?): Bound? {
+    fun hasDoubleLiteral(type: MCFPPType?): Boolean = when (type) {
+        is MCFPPLiteralType -> type.primitive == MCFPPNBTType.Double
+        is MCFPPUnionType -> type.types.any(::hasDoubleLiteral)
+        else -> false
+    }
+    if (!hasDoubleLiteral(expected)) return null
+
+    var node = syntax
+    var negate = false
+    while (node !is Parser.NbtFloatContext) {
+        node = when {
+            node is Parser.UnaryExpressionContext && node.SUB() != null && !negate -> {
+                negate = true
+                node.unaryExpression()
+            }
+            node is Parser.BucketExpressionContext -> node.expression() ?: return null
+            node.childCount == 1 -> node.getChild(0)
+            else -> return null
+        }
+    }
+    val text = node.text
+    if (text.endsWith('f', ignoreCase = true) || negate && text.startsWith('-')) return null
+    val number = (if (negate) "-$text" else text).toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    val target = checkNotNull(expected)
+    val type = MCFPPNBTType.Double
+    val payload = CompilerValue.DoubleBits(number.toRawBits())
+    if (TypeCompositions.matchingLiteral(type, target) { payload } == null) return null
+    val float = CompilerValue.FloatBits(number.toFloat().toRawBits())
+    if (TypeRelations.resolveImplicitConversion(MCFPPBaseType.Float, target) != null ||
+        TypeCompositions.matchingLiteral(MCFPPBaseType.Float, target) { float } != null) return null
+    return Bound(type, CompilerValue.Typed(type.typeId, payload))
+}
 
 internal fun DeclarationBinding.compoundLiteralImpl(node: ParserRuleContext, expected: MCFPPType?): Bound =
     TemplateLiteralSupport.unwrapNbtLiteral(node)?.let { nbtLiteral(it, expected) }
@@ -31,7 +67,7 @@ internal fun DeclarationBinding.ambiguousObjectLiteralImpl(syntax: Parser.Inline
                 variable(name, expression, ignoreStructured = true) else bind(expression, fieldTarget)
             val bound = if (dictionary != null) {
                 val element = dictionary.generic.single()
-                if (TypeRelations.resolveImplicitConversion(raw.type, element) == null)
+                if (!acceptsLiteralInput(raw, element))
                     throw Failure("Dictionary value for '$name' expects '${element.typeName}', found '${raw.type.typeName}'")
                 constrain(raw, element)
             } else contextualObjectField(raw, fieldTarget)
@@ -106,7 +142,7 @@ internal fun DeclarationBinding.literal(context: Parser.ValueContext, expected: 
     }
     if (context.NULL() != null) return Bound(MCFPPPrivateType.Null, CompilerValue.Typed(MCFPPPrivateType.Null.typeId, CompilerValue.NullValue))
     context.LineString()?.let {
-        val text = (Tag.toNBT(it.text) as StringTag).value
+        val text = ScalarTypeLiteral.decodeString(it.symbol)
         return Bound(MCFPPBaseType.String, CompilerValue.Typed(MCFPPBaseType.String.typeId, CompilerValue.Text(text)))
     }
     context.multiLineStringLiteral()?.let { literal ->
@@ -126,6 +162,7 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
     value.nbtCompound()?.let(TemplateLiteralSupport::compoundEntries)
     StructuredBindings.constant(value, declarationFunction)?.let { return it }
     integralLiteral(value)?.let { return it }
+    contextualDecimalLiteral(value, expected)?.let { return it }
     if (value.nbtCompound() != null) {
         val target = when (expected) {
             is MCFPPUnionType -> TemplateLiteralSupport.resolveCompoundUnionTarget(expected) { candidate ->
@@ -144,7 +181,7 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
             val raw = entry.expression()?.let { bind(it, fieldTarget) } ?: variable(key, entry)
             val constrained = if (expectedDict != null) {
                 val elem = expectedDict.generic.single()
-                if (TypeRelations.resolveImplicitConversion(raw.type, elem) == null)
+                if (!acceptsLiteralInput(raw, elem))
                     throw Failure("Dictionary value for '$key' expects '${elem.typeName}', found '${raw.type.typeName}'")
                 constrain(raw, elem)
             } else contextualObjectField(raw, fieldTarget)
@@ -175,16 +212,21 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
             else -> expected
         }
         val expectedList = target?.takeIf { it is MCFPPListType || it is MCFPPImmutableListType }
-        val elemTarget = (expectedList as? MCFPPTypeWithGeneric)?.generic?.single()
-        val elements = value.nbtList().expression().map { expr ->
+        val vector = top.mcfpp.antlr.vectorRepresentation(target)
+        val expressions = value.nbtList().expression()
+        if (vector != null && expressions.size != vector.dimension)
+            throw Failure("${target?.typeName} requires ${vector.dimension} components")
+        val elemTarget = vector?.componentType ?: (expectedList as? MCFPPTypeWithGeneric)?.generic?.single()
+        val elements = expressions.map { expr ->
             val raw = bind(expr, elemTarget)
             if (elemTarget != null) {
-                if (TypeRelations.resolveImplicitConversion(raw.type, elemTarget) == null)
+                if (!acceptsLiteralInput(raw, elemTarget) && !(vector?.floating == true &&
+                        TypeCompositions.runtimeBase(raw.type) == MCFPPBaseType.Int))
                     throw Failure("List element expects '${elemTarget.typeName}', found '${raw.type.typeName}'")
                 constrain(raw, elemTarget)
             } else raw
         }
-        val type = expectedList ?: MCFPPListType(common(elements))
+        val type = if (vector != null) requireNotNull(target) else expectedList ?: MCFPPListType(common(elements))
         val payload = if (elements.all { it.constant != null })
             CompilerValue.Sequence(elements.map { it.constant!! }) else null
         return Bound(type, payload?.let { CompilerValue.Typed(type.typeId, it) },
@@ -192,8 +234,6 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
             descriptors = elements.flatMap { it.descriptors.entries }.associate { it.key to it.value } +
                 mapOf(type.typeId to type))
     }
-    val elements: List<Bound>? = null
-    val members: List<Pair<String, Bound>>? = null
     val type = when {
         value.nbtBool() != null -> MCFPPBaseType.Bool
         value.nbtInt() != null -> MCFPPBaseType.Int
@@ -203,8 +243,6 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
         value.nbtShort() != null -> MCFPPNBTType.Short
         value.nbtLong() != null -> MCFPPNBTType.Long
         value.LineString() != null -> MCFPPBaseType.String
-        elements != null -> MCFPPListType(common(elements))
-        members != null -> MCFPPDictType(common(members.map { it.second }, MCFPPBaseType.Any))
         value.nbtByteArray() != null -> MCFPPNBTType.ByteArray
         value.nbtIntArray() != null -> MCFPPNBTType.IntArray
         value.nbtLongArray() != null -> MCFPPNBTType.LongArray
@@ -216,13 +254,7 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
         value.nbtByte() != null || value.nbtShort() != null || value.nbtLong() != null -> CompilerValue.Integral(value.text.dropLast(1).toLong())
         value.nbtFloat() != null -> CompilerValue.FloatBits(value.text.trimEnd('f', 'F').toFloat().toRawBits())
         value.nbtDouble() != null -> CompilerValue.DoubleBits(value.text.trimEnd('d', 'D').toDouble().toRawBits())
-        value.LineString() != null -> CompilerValue.Text((Tag.toNBT(value.text) as StringTag).value)
-        elements != null -> {
-            if (elements.all { it.constant != null }) CompilerValue.Sequence(elements.map { it.constant!! }) else null
-        }
-        members != null -> {
-            if (members.all { it.second.constant != null }) CompilerValue.Record(members.associate { it.first to it.second.constant!! }) else null
-        }
+        value.LineString() != null -> CompilerValue.Text(ScalarTypeLiteral.decodeString(value.LineString().symbol))
         value.nbtByteArray() != null || value.nbtIntArray() != null || value.nbtLongArray() != null -> {
             val tag = Tag.toNBT(value.text)
             val elements: List<Long> = when (tag) {
@@ -241,10 +273,7 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
             payload is CompilerValue.FloatBits && !Float.fromBits(payload.bits).isFinite() ||
             payload is CompilerValue.DoubleBits && !Double.fromBits(payload.bits).isFinite()))
         unsupported(value, "Numeric value is outside its finite declared representation")
-    return Bound(type, payload?.let { CompilerValue.Typed(type.typeId, it) },
-        (elements.orEmpty() + members.orEmpty().map { it.second }).flatMap { it.dependencies }.toSet(),
-        descriptors = (elements.orEmpty() + members.orEmpty().map { it.second }).flatMap { it.descriptors.entries }
-            .associate { it.key to it.value })
+    return Bound(type, payload?.let { CompilerValue.Typed(type.typeId, it) })
 }
 
 private fun DeclarationBinding.bindTemplateCompound(compound: Parser.NbtCompoundContext, templateType: MCFPPDataTemplateType): Bound {
@@ -297,13 +326,16 @@ private fun DeclarationBinding.contextualObjectField(bound: Bound, target: MCFPP
 private fun DeclarationBinding.objectFieldValue(bound: Bound): Bound {
     if (bound.type == MCFPPPrivateType.Void) throw Failure("A void expression cannot initialize an object field")
     if (bound.type == MCFPPPrivateType.Null) throw Failure("Object fields cannot contain null; omit an optional field instead")
-    if (bound.type is MCFPPLiteralType || bound.constant == null) return bound
-    if (bound.type !in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float, MCFPPBaseType.Bool, MCFPPBaseType.String)) return bound
-    val literal = MCFPPLiteralType(bound.type, bound.constant)
-    val payload = (bound.constant as? CompilerValue.Typed)?.payload ?: bound.constant
-    return bound.copy(type = literal, constant = CompilerValue.Typed(literal.typeId, payload),
+    if (bound.type is MCFPPLiteralType) return bound
+    val constant = bound.literalConstant ?: return bound
+    val literal = ConstantBinding.literalType(bound.type, constant) ?: return bound
+    return bound.copy(type = literal, constant = CompilerValue.Typed(literal.typeId, literal.value),
         descriptors = bound.descriptors + (literal.typeId to literal) + (bound.type.typeId to bound.type))
 }
+
+private fun acceptsLiteralInput(value: Bound, target: MCFPPType): Boolean =
+    TypeRelations.resolveImplicitConversion(value.type, target) != null ||
+        TypeCompositions.matchingLiteral(value.type, target) { value.literalConstant } != null
 
 private fun DeclarationBinding.common(values: List<Bound>, empty: MCFPPType = MCFPPPrivateType.Wildcard): MCFPPType {
     val types = values.map { it.type }.distinctBy { it.typeId }

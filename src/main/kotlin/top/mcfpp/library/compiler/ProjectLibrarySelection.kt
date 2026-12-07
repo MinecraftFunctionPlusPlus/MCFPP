@@ -43,7 +43,7 @@ internal object ProjectLibrarySelection {
             val unit = Project.trees[source] ?: return@flatMap emptyList()
             extensions(unit).map { declaration -> source.withDeclarationContext {
                 val type = MCFPPType.parseFromContext(declaration.type(), source.field) ?: error("Extension receiver has no prepared author type")
-                type.instanceData.scope.functions[declaration.Identifier().text].orEmpty().single { it.ast === declaration.curlBlock() && !it.actualCallBody }
+                type.instanceData.scope.functions[declaration.Identifier().canonicalName].orEmpty().single { it.ast === declaration.curlBlock() && !it.actualCallBody }
             } }.toList()
         }
         val functions = (declaredFunctions + extensionFunctions).filter {
@@ -67,7 +67,7 @@ internal object ProjectLibrarySelection {
         val enums = namespaces.flatMap { it.scope.enums }.filter { value -> !ownership.isDependencyDeclaration(value) }
         val aliases = sources.flatMap { source ->
             val unit = Project.trees[source] as? top.mcfpp.antlr.mcfppParser.CompilationUnitContext
-            unit?.typealiasDeclaration().orEmpty().map { OwnedLibraryAlias(it.Identifier().text, source) }
+            unit?.typealiasDeclaration().orEmpty().map { OwnedLibraryAlias(it.Identifier().canonicalName, source) }
         }
         val builtinScores = setOf("mcfpp_default", "mcfpp_boolean", "mcfpp_init", "mcfpp_temp", "mcfpp_pointer_counter",
             "mcs_float_sign", "mcs_float_int0", "mcs_float_int1", "mcs_float_exp", "float_sign", "float_int0", "float_int1", "float_exp", "int")
@@ -128,7 +128,7 @@ internal object ExportSourceServices {
             (type as? MCFPPUnionType)?.types?.forEach(::collect)
         }
         listOf("object", "any", "int", "float", "bool", "string", "text", "range", "pos2", "pos3", "nbt", "byte", "short", "long", "double",
-            "ByteArray", "IntArray", "LongArray", "Type", "java", "void", "null", "entity", "UUID", "ScoreRef", "DataObject").forEach { key ->
+            "ByteArray", "IntArray", "LongArray", "Type", "java", "void", "null", "entity", "UUID", "ScoreRef", "BlockRef", "DataObject").forEach { key ->
             LibraryBuiltinTypes.restore(key).also { collect(it); types[key] = it }
         }
         types["type"] = MCFPPConcreteType.Type

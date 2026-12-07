@@ -8,11 +8,11 @@ class MCFPPUnionType private constructor(alternatives: Collection<MCFPPType>, in
 
     var types: Array<MCFPPType> = TypeCompositions.normalizeUnionAlternatives(alternatives, !deferredComposition).toTypedArray()
     init { require(types.isNotEmpty()) { "A union needs at least one alternative" } }
-    override val hasRuntimeRepresentation: Boolean get() = types.all { it.hasRuntimeRepresentation }
+    override val hasRuntimeRepresentation: Boolean get() = RuntimeRepresentation.supports(this)
     override val typeId: TypeId get() = if (types.size == 1) types.single().typeId else TypeId.Union(types.map { it.typeId }.toSet())
 
     override val typeName: String
-        get() = "UnionType(${types.joinToString(", ")})"
+        get() = types.singleOrNull()?.typeName ?: types.joinToString(" | ", "(", ")") { it.typeName }
 
     override fun defaultValue(): Any? {
         return types[0].defaultValue()

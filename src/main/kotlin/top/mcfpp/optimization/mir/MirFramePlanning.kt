@@ -1,5 +1,6 @@
 package top.mcfpp.optimization.mir
 
+import top.mcfpp.backend.isSimpleNbtField
 import com.alibaba.fastjson2.JSON
 import top.mcfpp.CompileSettings
 import top.mcfpp.backend.NbtEncoding
@@ -227,7 +228,7 @@ internal object MirFramePlanning {
     private fun stripIfIsolated(program: LinkedMirProgram, id: String, replacement: List<MirStatement>) {
         val replacements = mapOf(id to replacement)
         val analysis = program.analysis
-        if (analysis.checkFrameIsolation(id, replacements = replacements) ||
+        if (analysis.checkFrameIsolation(id, replacements = replacements, allowContextModifiers = true, allowKnownMacroArguments = true) ||
             analysis.checkFrameIsolation(id, replacements = replacements, allowCalleeUnknown = true))
             program.replace(id, replacement)
     }

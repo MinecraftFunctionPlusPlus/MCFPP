@@ -37,7 +37,11 @@ data class OperatorDeclaration(
 data class EnumDeclaration(override val common: DeclCommon, val members: List<DeclarationId>) : LibraryDeclaration {
     override val tag: Int get() = 8
 }
-data class EnumMemberDeclaration(override val common: DeclCommon, val ordinal: Long, val data: ConstantRef) : LibraryDeclaration {
+data class EnumMemberDeclaration(
+    override val common: DeclCommon, val ordinal: Long, val data: ConstantRef,
+    val dataType: TypeRef? = null, val dataValue: ConstantRef? = null,
+) : LibraryDeclaration {
+    init { require(dataType != null || dataValue == null) }
     override val tag: Int get() = 9
 }
 data class TypeAliasDeclaration(override val common: DeclCommon, val target: TypeRef, val declaredTarget: NodeRef?) : LibraryDeclaration {

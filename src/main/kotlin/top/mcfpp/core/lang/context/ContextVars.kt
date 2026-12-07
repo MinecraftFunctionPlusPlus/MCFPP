@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.entity.EntityTargetAccess
@@ -154,16 +157,17 @@ class ExecutionContextVar(
             ExecutionContextVar(identifier, context, type, encoder).also { it.setAs(this) }
         else super.implicitCast(type)
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        if (ContextTypes.memberType(type, key) == null) return null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
+        if (ContextTypes.memberType(type, key) == null) return null withAccess true
         val bound = requireContext()
         return when (key) {
-            "executor" -> BoundExecutorVar(key, bound.executor, encoder).also { it.parent = this } to true
-            "pos" -> BoundPositionVar(key, bound.pos, encoder).also { it.parent = this } to true
-            "rotation" -> BoundComponentVar(key, bound, ContextTypes.Rotation, encoder).also { it.parent = this } to true
-            "dimension" -> BoundComponentVar(key, bound, ContextTypes.Dimension, encoder).also { it.parent = this } to true
-            "anchor" -> BoundComponentVar(key, bound, ContextTypes.Anchor, encoder).also { it.parent = this } to true
-            else -> null to true
+            "executor" -> BoundExecutorVar(key, bound.executor, encoder).also { it.parent = this } withAccess true
+            "pos" -> BoundPositionVar(key, bound.pos, encoder).also { it.parent = this } withAccess true
+            "block" -> BoundPositionVar("pos", bound.pos, encoder).getMemberVar(key, accessModifier)
+            "rotation" -> BoundComponentVar(key, bound, ContextTypes.Rotation, encoder).also { it.parent = this } withAccess true
+            "dimension" -> BoundComponentVar(key, bound, ContextTypes.Dimension, encoder).also { it.parent = this } withAccess true
+            "anchor" -> BoundComponentVar(key, bound, ContextTypes.Anchor, encoder).also { it.parent = this } withAccess true
+            else -> null withAccess true
         }
     }
 
@@ -204,12 +208,13 @@ class BoundExecutorVar(
 
     override fun toCommandPart(): Command = toEntityTargetCommand()
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> =
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> =
         top.mcfpp.core.lang.entity.EntityMembers.member(this, key, accessModifier)
 
     override fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
-                                   accessModifier: Member.AccessModifier): Pair<top.mcfpp.model.function.Function, Boolean> =
-        top.mcfpp.core.lang.entity.EntityMembers.data(this).getFunction(key, readOnlyArgs, normalArgs, receiver = type) to true
+                                   accessModifier: Member.AccessModifier): MemberLookup<top.mcfpp.model.function.Function> =
+        top.mcfpp.model.function.ParameterMatcher.memberResult(key,
+            top.mcfpp.core.lang.entity.EntityMembers.data(this).resolveFunction(key, readOnlyArgs, normalArgs, receiver = type))
 }
 
 class BoundPositionVar(
@@ -224,6 +229,8 @@ class BoundPositionVar(
     fun bind(binding: BoundPosition, encoder: ContextCommandEncoder? = this.encoder): BoundPositionVar =
         BoundPositionVar(identifier, binding, encoder)
     override fun clone(): BoundPositionVar = BoundPositionVar(identifier, binding, encoder).also { it.setAs(this) }
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> =
+        (if (key == "block") top.mcfpp.core.lang.ref.NbtHostAddresses.block(this) else null) withAccess true
     override fun toCommandPart(): Command = encoder?.position(requireBinding())
         ?: throw ContextAccessException("Bound position requires context command lowering")
 }

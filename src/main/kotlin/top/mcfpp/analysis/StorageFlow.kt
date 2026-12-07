@@ -11,6 +11,7 @@ import top.mcfpp.analysis.StoragePathEncoding.hasRuntimeRepresentation
 import top.mcfpp.analysis.StoragePathEncoding.scoreTag
 import top.mcfpp.analysis.StoragePathEncoding.scoreWriter
 import top.mcfpp.analysis.StorageWrites.materialize
+import top.mcfpp.antlr.BranchNarrowing
 
 internal object StorageFlow {
     internal fun checkpoint(values: Iterable<Var<*>>, stores: Iterable<StoredData> = emptyList()): StorageCheckpoint =
@@ -79,7 +80,12 @@ internal object StorageFlow {
             val previous = header
             header = joinFlow(listOf(entry) + backEdges + listOf(previous))
         } while (header != previous)
-        val exits = breakExits + (naturalExits ?: if (maySkip) listOf(header) else emptyList())
+        // An exit tested before the first iteration still describes later header visits.
+        // Keep the condition's facts, but drop lengths that loop backedges can change.
+        val natural = naturalExits?.map { exit -> exit.mapValues { (data, facts) ->
+            header[data]?.let { joined -> facts.fork().apply { retainLengthsAgreedWith(joined) } } ?: facts
+        } } ?: if (maySkip) listOf(header) else emptyList()
+        val exits = breakExits + natural
         return if (exits.isEmpty()) exitFlow(header) else joinFlow(exits)
     }
 
@@ -130,7 +136,10 @@ internal object StorageFlow {
     fun applyEffect(values: Collection<Var<*>>, effect: Effect) {
         when (effect) {
             Effect.Pure, Effect.ReadsRuntime -> return
-            Effect.Unknown -> barrier(values)
+            Effect.Unknown -> {
+                if (BranchNarrowing.hasFacts) values.forEach { if (it.isStatic) BranchNarrowing.invalidate(it) }
+                barrier(values)
+            }
             is Effect.Writes -> for (data in values.mapNotNull { it.storageBinding?.data }.distinct()) {
                 for (written in effect.places.filter { it.root == data.root.root }) {
                     val readonly = data.declarations.filter { (place, declaration) -> ConstantBinding.protected(declaration, place, data.facts) }.keys
@@ -139,6 +148,7 @@ internal object StorageFlow {
                     } else listOf(written)
                     for (place in affected) {
                         if (readonly.any { it.root == place.root && place.path.take(it.path.size) == it.path }) continue
+                        BranchNarrowing.invalidate(place)
                         data.versions.invalidate(place)
                         for ((child, fact) in data.facts.entries()) {
                             if (!child.overlaps(place) || readonly.any { it.root == child.root && child.path.take(it.path.size) == it.path }) continue

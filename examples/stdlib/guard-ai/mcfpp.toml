@@ -1,0 +1,7 @@
+schema = 1
+name = "guard_ai"
+sourcePath = "src"
+dataPath = "data"
+targetPath = "build"
+namespace = "example.guard_ai"
+version = "26.3"

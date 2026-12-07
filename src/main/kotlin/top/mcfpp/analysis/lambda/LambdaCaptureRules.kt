@@ -12,6 +12,7 @@ import top.mcfpp.core.lang.LambdaCaptureResult
 import top.mcfpp.core.lang.LambdaCaptureRulesAccess
 import top.mcfpp.core.lang.LambdaCopyContract
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.context.ContextBorrowing
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPConcreteType
 import top.mcfpp.type.MCFPPDataTemplateType
@@ -21,6 +22,7 @@ import top.mcfpp.type.MCFPPFunctionType
 import top.mcfpp.type.MCFPPGenericParamType
 import top.mcfpp.type.MCFPPImmutableListType
 import top.mcfpp.type.MCFPPListType
+import top.mcfpp.type.MCFPPLiteralType
 import top.mcfpp.type.MCFPPNBTType
 import top.mcfpp.type.MCFPPNotCompiledGenericType
 import top.mcfpp.type.MCFPPPrivateType
@@ -29,12 +31,6 @@ import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPUnionType
 import top.mcfpp.type.MCFPPVectorType
 import top.mcfpp.type.UnresolvedType
-
-/** Legacy location-only capture requests, without an owned public reference descriptor. */
-enum class LambdaReferenceKind(val displayName: String) {
-    SCORE("ScoreRef"),
-    NBT("NBTRef")
-}
 
 /**
  * Reusable capture capability and creation rules for ordinary synchronous lambdas.
@@ -51,6 +47,7 @@ object LambdaCaptureRules {
      * producer exists, and is rejected otherwise.
      */
     fun contractFor(type: MCFPPType): LambdaCopyContract = when {
+        type is MCFPPLiteralType -> contractFor(type.primitive)
         type == MCFPPBaseType.Int ||
             type == MCFPPBaseType.Bool ||
             type == MCFPPBaseType.Float ||
@@ -124,10 +121,20 @@ object LambdaCaptureRules {
      * integration point can prove it is capturing the declaration selected by lexical lookup
      * rather than a same-named binding from another scope.
      */
-    fun capture(value: Var<*>, expectedSymbol: Symbol? = null): LambdaCaptureResult {
+    fun capture(value: Var<*>, expectedSymbol: Symbol? = null): LambdaCaptureResult =
+        capture(value, expectedSymbol, controlled = false)
+
+    internal fun captureControlled(value: Var<*>, expectedSymbol: Symbol?): LambdaCaptureResult =
+        capture(value, expectedSymbol, controlled = true)
+
+    private fun capture(value: Var<*>, expectedSymbol: Symbol?, controlled: Boolean): LambdaCaptureResult {
         if (value.isError) return reject(LambdaCaptureDiagnosticCode.ERROR_VALUE,
             "Cannot capture erroneous value '${value.identifier}'")
-        top.mcfpp.core.lang.context.ContextBorrowing.escapeDiagnostic(value, "an ordinary closure capture")?.let {
+        val borrowed = ContextBorrowing.provenance(value).isNotEmpty()
+        val borrowIssue = if (controlled && borrowed && StorageAccess.hasRuntimeRepresentation(value))
+            ContextBorrowing.diagnostic(value)
+        else ContextBorrowing.escapeDiagnostic(value, "an ordinary closure capture")
+        borrowIssue?.let {
             return reject(LambdaCaptureDiagnosticCode.NO_COPY_CONTRACT, it)
         }
 
@@ -166,7 +173,7 @@ object LambdaCaptureRules {
             "Cannot capture uninitialized variable '${value.identifier}'"
         )
 
-        val snapshot = StorageAccess.snapshot(value)
+        val snapshot = if (borrowed) null else StorageAccess.snapshot(value)
         if (snapshot != null) {
             val snapshotType = snapshotType(value, snapshot) ?: actual
             val family = contractFor(snapshotType).takeUnless { it == LambdaCopyContract.NOT_COPYABLE }
@@ -207,17 +214,6 @@ object LambdaCaptureRules {
             global = null
         ))
     }
-
-    /**
-     * A name/type pair cannot supply an address descriptor. Public ScoreRef/NBTRef values use
-     * [capture] and its ordinary value-copy contract; this legacy request remains rejected.
-     */
-    fun captureReference(kind: LambdaReferenceKind, name: String, type: MCFPPType): LambdaCaptureResult.Rejected =
-        reject(
-            LambdaCaptureDiagnosticCode.REFERENCE_CAPTURE_DEFERRED,
-            "Cannot capture '$name' by ${kind.displayName}: reference capture is deferred; " +
-                "capture an ordinary value copy instead (type '${type.typeName}')"
-        )
 
     /** Only captured locals are read-only; globals retain their ordinary access semantics. */
     fun writeDiagnostic(capture: LambdaCapture): LambdaCaptureDiagnostic? =

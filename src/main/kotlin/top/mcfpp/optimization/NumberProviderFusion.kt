@@ -11,14 +11,31 @@ import top.mcfpp.type.MCFPPBaseType
  * and expands those definitions at their sole use.
  * Native nested providers propagate non-finite intermediates until the enclosing evaluation.
  */
-internal class NumberProviderFusion : FunctionPass {
+internal class NumberProviderFusion(private val bodies: NumberProviderBodies) : FunctionPass {
     override val id = PassIds.PROVIDERS
+
+    fun shareBeforeInlining(ir: TypedIR, context: PassContext): TypedIR {
+        if (!FloatProviders.enabled || Project.config.debugInfo || !context.config.enabled(id) ||
+            !context.config.enabled(PassIds.COPIES) || !context.config.enabled(PassIds.COMMON, 2) ||
+            ir.blocks.none { it.terminator is Terminator.Branch }) return ir
+        val seen = hashSetOf<SymbolId>()
+        val hasSharedCallee = ir.blocks.asSequence().flatMap { it.instructions.asSequence() }
+            .filterIsInstance<Instruction.Call>().any { it.declaration in context.module && !seen.add(it.declaration) }
+        if (!hasSharedCallee) return ir
+        // A site-by-site inlining decision can obscure one of the two calls.
+        val shared = NumberProviderConditionals(ir, context, bodies).run(sharedReturnsOnly = true)
+        if (shared !== ir) {
+            context.invalidateAnalyses()
+            context.trace("$id: shared calls", ir, shared)
+        }
+        return shared
+    }
 
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         if (!FloatProviders.enabled || !context.config.enabled(id)) return ir
         val optimizeCopies = context.config.enabled(PassIds.COPIES) && !Project.config.debugInfo
-        val rewritten = if (optimizeCopies && ir.blocks.any { it.terminator is Terminator.Branch })
-            NumberProviderConditionals(ir).run() else ir
+        val rewritten = if (optimizeCopies)
+            NumberProviderConditionals(ir, context, bodies).run() else ir
         val simplified = if (rewritten !== ir && context.config.enabled(PassIds.CONTROL))
             ControlFlowSimplification().run(rewritten, context) else rewritten
         val current = if (optimizeCopies) IntegerProviderChains.run(simplified) else simplified

@@ -17,6 +17,8 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Locale
 
+private val invalidCoordinateCharacters = Regex("[^a-z0-9._-]+")
+
 object LibBinWriter {
     fun write(path: String) = write(path, ::publish)
 
@@ -28,7 +30,7 @@ object LibBinWriter {
         if (path == "null") return
         val config = Project.config
         val publication = config.library ?: LibraryPublicationConfig(
-            "local:${config.rootNamespace.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-").trim('.', '_', '-').ifEmpty { "default" }}",
+            "local:${config.rootNamespace.lowercase(Locale.ROOT).replace(invalidCoordinateCharacters, "-").trim('.', '_', '-').ifEmpty { "default" }}",
             "0.0.0",
         )
         val identity = LibraryIdentity(PackageKey(publication.coordinate, publication.version), publication.classifier)

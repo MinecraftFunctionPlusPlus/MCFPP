@@ -39,12 +39,12 @@ class StorageViewTest {
         assertNotEquals(originalBinding.place, aliasBinding.place)
         assertNotEquals(originalBinding.place, StorageAccess.ensure(copy).place)
         assertNotEquals(originalBinding.place, assertNotNull(replacement.storageBinding).place)
-        val member = assertIs<PosDimension>(alias.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        val member = assertIs<PosDimension>(alias.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
         assertSame(alias, member.parent)
         assertEquals("x", member.identifier)
         assertSame(aliasBinding.data, assertNotNull(member.storageBinding).data)
         assertEquals(aliasBinding.place.index(0), assertNotNull(member.storageBinding).place)
-        assertEquals(originalBinding.place.index(0), assertNotNull(position.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).first?.storageBinding).place)
+        assertEquals(originalBinding.place.index(0), assertNotNull(position.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate?.storageBinding).place)
         assertEquals("1 2 3", assertIs<Pos3Var>(StorageAccess.read(position)).toCommandPart().toString())
         assertEquals("9 2 3", assertIs<Pos3Var>(StorageAccess.read(alias)).toCommandPart().toString())
         assertEquals("1 2 3", assertIs<Pos3Var>(StorageAccess.read(copy)).toCommandPart().toString())
@@ -55,7 +55,7 @@ class StorageViewTest {
         val pairAliasBinding = assertNotNull(pairAlias.storageBinding)
         assertNotSame(pairBinding.data, pairAliasBinding.data)
         assertNotEquals(pairBinding.place, pairAliasBinding.place)
-        val z = assertIs<PosDimension>(pairAlias.getMemberVar("z", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        val z = assertIs<PosDimension>(pairAlias.getMemberVar("z", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
         assertSame(pairAlias, z.parent)
         assertEquals("z", z.identifier)
         assertEquals(pairAliasBinding.place.index(1), assertNotNull(z.storageBinding).place)
@@ -64,7 +64,7 @@ class StorageViewTest {
         val unset = assertIs<Pos3Var>(main.scope.getVar("unset"))
         assertEquals(ValueState.UNINITIALIZED, StorageAccess.ensure(unset).data.facts.read(StorageAccess.ensure(unset).place)!!.state)
         assertNull(StorageAccess.snapshot(unset))
-        val unknown = assertNotNull(unset.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        val unknown = assertNotNull(unset.getMemberVar("x", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
         assertNull(StorageAccess.snapshot(unknown))
         assertEquals(StorageLayout.CompilerOnly, assertNotNull(unknown.storageBinding).data.layout)
         assertEquals(assertNotNull(unset.storageBinding).place.index(0), assertNotNull(unknown.storageBinding).place)
@@ -107,7 +107,7 @@ class StorageViewTest {
                 listOf("x", "y", "z")
             }
             for ((index, name) in dimensions.withIndex()) {
-                val member = assertIs<PosDimension>(restored.getMemberVar(name, top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+                val member = assertIs<PosDimension>(restored.getMemberVar(name, top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
                 assertSame(StorageAccess.ensure(restored).data, StorageAccess.ensure(member).data)
                 assertEquals(StorageAccess.ensure(restored).place.index(index), StorageAccess.ensure(member).place)
                 val frozen = assertIs<CompilerValue.Typed>(StorageAccess.snapshot(member))
@@ -184,10 +184,18 @@ class StorageViewTest {
         assertNull(StorageAccess.snapshot(top.mcfpp.core.lang.obj.EnumVar(enum, "unknown")))
     }
 
-    private fun compile(source: String, version: String = "26.3"): Function {
-        MCFPPStringTest.readFromString(source.trimIndent(), version = version)
-        assertEquals(0, Project.errorCount)
-        return GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+    private fun compile(source: String, version: String = "26.3", inspectStorage: Boolean = false): Function {
+        val optimization = Project.config.optimization
+        try {
+            // The storage encoding assertions inspect the actual initialization, including
+            // locals whose lifetime is otherwise eliminated by command cleanup.
+            if (inspectStorage) Project.config.optimization = optimization.copy(level = 0)
+            MCFPPStringTest.readFromString(source.trimIndent(), version = version)
+            assertEquals(0, Project.errorCount)
+            return GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        } finally {
+            Project.config.optimization = optimization
+        }
     }
 
     private fun execute(function: Function, prefix: List<String> = emptyList()): ScoreCommandExecutor =
@@ -202,7 +210,7 @@ class StorageViewTest {
     }
 
     @Test fun aNumericViewInitializerCopiesWithoutNumericConversion() {
-        val function = compile("func main(){ var value = 7; var view = value as float; }")
+        val function = compile("func main(){ var value = 7; var view = value as float; }", inspectStorage = true)
         val view = function.scope.getVar("view")!!
         val original = function.scope.getVar("value")!!.storageBinding!!
         val copied = view.storageBinding!!
@@ -260,7 +268,7 @@ class StorageViewTest {
                 }
             }
             func main(){ var source = {present:4}; var view = source as Target; }
-        """)
+        """, inspectStorage = true)
         val commands = main.commands.analyzeAll().joinToString("\n")
         assertFalse(commands.contains("constructor"), commands)
         assertFalse(commands.contains("missing set"), commands)
@@ -288,7 +296,7 @@ class StorageViewTest {
     }
 
     @Test fun unprovenButAccessibleReinterpretationWarnsAndUsesSourceEncoding() {
-        val main = compile("func main(){ var value = 7; external view = value as bool; external result = view == true; }")
+        val main = compile("func main(){ var value = 7; external view = value as bool; external result = view == true; }", inspectStorage = true)
         assertEquals(1, Project.warningCount)
         val commands = main.commands.analyzeAll().joinToString("\n")
         assertFalse(commands.contains("from_float") || commands.contains("from_int"), commands)

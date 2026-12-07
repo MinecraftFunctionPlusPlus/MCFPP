@@ -65,18 +65,12 @@ internal object UUIDOrigin {
         Function.addCommand(context?.build(tail) ?: tail)
     }
 
-    /** Serialized reference descriptors can still contain legacy UUID text. */
-    fun access(source: NBTPath, operation: (Command) -> Command): Command = access(source, false, operation)
-
-    fun access(source: NBTPath, knownUuidArray: Boolean, operation: (Command) -> Command): Command {
+    fun access(source: NBTPath, operation: (Command) -> Command): Command {
         if (!enabled) return operation(EntityTarget.UUIDText(textAt(source)).toCommandPart())
         val mode = Project.config.behavior.uuidOrigin
         val repair = if (mode == UuidOriginMode.EPHEMERAL) null else repair()
         val owner = Function.currFunction
-        val textBranch = if (knownUuidArray) null else legacyBranch(source, owner, operation)
         return Commands.tempFunction("uuid_access", owner) { accessor ->
-            if (textBranch != null) Function.addCommand(Command("execute unless data").build(source.intIndex(3).toCommandPart())
-                .build("run").build(textBranch))
             if (mode == UuidOriginMode.EPHEMERAL) {
                 ephemeral(source, accessor, operation)
                 return@tempFunction
@@ -98,16 +92,6 @@ internal object UUIDOrigin {
             Function.addCommand(Command("return run execute unless entity $item run").build(recover))
             accessor.recordCall(recovery)
         }.first
-    }
-
-    private fun legacyBranch(source: NBTPath, owner: Function, operation: (Command) -> Command): Command {
-        val text = textAt(source)
-        val legacy = Commands.fakeFunction(owner) { branch ->
-            branch.namespace = owner.namespace
-            returnOperation(operation(EntityTarget.UUIDText(text).toCommandPart()), storedOperand = text)
-        }
-        return legacy.singleOrNull() ?: Command("return run").build(
-            Commands.tempFunction("uuid_legacy_target", owner) { Function.addCommands(legacy) }.first)
     }
 
     private fun ephemeral(source: NBTPath, accessor: Function, operation: (Command) -> Command) {
@@ -138,7 +122,7 @@ internal object UUIDOrigin {
     }
 
     /** A bare command argument still needs UUID text. Defer formatting to this boundary. */
-    fun text(source: NBTPath, knownUuidArray: Boolean = false): MCString {
+    fun text(source: NBTPath): MCString {
         val text = MCString()
         val destination = StorageAccess.ensure(text).path
         if (!enabled) {
@@ -151,12 +135,7 @@ internal object UUIDOrigin {
             val rendered = UUIDOperations.target(uuid).entityTargetOrNull() as EntityTarget.UUIDText
             StorageAccess.encodeTo(destination, rendered.uuid)
         }.first
-        if (knownUuidArray) Function.addCommand(arrayBranch)
-        else {
-            Function.addCommand(Command("execute if data").build(source.intIndex(3).toCommandPart()).build("run").build(arrayBranch))
-            Function.addCommand(Command("execute unless data").build(source.intIndex(3).toCommandPart()).build("run")
-                .build(Commands.dataSetFrom(destination, source)))
-        }
+        Function.addCommand(arrayBranch)
         return StorageAccess.publishNbt(text)
     }
 }

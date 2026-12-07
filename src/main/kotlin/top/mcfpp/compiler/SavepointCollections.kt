@@ -32,3 +32,22 @@ internal fun setRestoration(target: Set<*>, saved: List<Any?>): () -> Unit {
         mutable.addAll(saved)
     }
 }
+
+internal fun primitiveArrayRestoration(target: Any): () -> Unit = when (target) {
+    is ByteArray -> {
+        val saved = target.copyOf()
+        val restore: () -> Unit = { saved.copyInto(target) }
+        restore
+    }
+    is IntArray -> {
+        val saved = target.copyOf()
+        val restore: () -> Unit = { saved.copyInto(target) }
+        restore
+    }
+    is LongArray -> {
+        val saved = target.copyOf()
+        val restore: () -> Unit = { saved.copyInto(target) }
+        restore
+    }
+    else -> error("Unsupported primitive array")
+}

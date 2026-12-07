@@ -407,6 +407,8 @@ class MniHeaderMaterializationTest {
     }
 
     private class Probe : Annotation("Probe", "header.materialization") {
+        override fun stateShell() = Probe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(template: DataTemplate) {
             applications++
@@ -415,6 +417,8 @@ class MniHeaderMaterializationTest {
         override fun forField(field: Var<*>) = Unit
     }
     private class ThrowingProbe : Annotation("ThrowingProbe", "header.materialization") {
+        override fun stateShell() = ThrowingProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(template: DataTemplate) {
             applications++

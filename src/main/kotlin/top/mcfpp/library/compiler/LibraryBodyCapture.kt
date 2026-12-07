@@ -27,7 +27,7 @@ internal fun LibraryCaptureState.capturePreparedBody(function: Function): Statem
     return compounds.accessorExpression(function)?.let { accessor ->
     withScope(accessor.expression, null) { scope ->
         val expression = (accessor.expression as? Parser.JavaReferContext)?.let { reference ->
-            val parts = reference.Identifier().map { it.text }
+            val parts = reference.Identifier().map { it.canonicalName }
             val root = when (parts.first()) {
                 "this" -> Expression.This(scope, owner(reference))
                 "super" -> Expression.Super(scope, owner(reference))
@@ -106,8 +106,10 @@ internal fun LibraryCaptureState.captureCompleteLocal(declaration: DeclarationId
     val node = facts.declaredType?.let { storeNode(declaration, it) }
     val owner = frames.last().owner
     val global = globalSites.values.any { it == declaration }
+    val flags = (if (facts.storage == LocalStorage.CONST) DeclarationFlags.CONST else 0) or
+        (if (facts.nullable) DeclarationFlags.NULLABLE else 0)
     put(declaration, ValueDeclaration(DeclCommon(null, null, facts.name, owner, currentEnvironment,
-        DeclarationAccess.PRIVATE, if (facts.storage == LocalStorage.CONST) DeclarationFlags.CONST else 0),
+        DeclarationAccess.PRIVATE, flags),
         if (global) ValueRole.GLOBAL else ValueRole.LOCAL, when (facts.storage) {
             LocalStorage.VAR -> ValueStorage.VAR; LocalStorage.CONST -> ValueStorage.CONST
             LocalStorage.EXTERNAL -> ValueStorage.EXTERNAL; LocalStorage.IMPORT_VAR -> ValueStorage.IMPORT_VAR
@@ -115,6 +117,13 @@ internal fun LibraryCaptureState.captureCompleteLocal(declaration: DeclarationId
 }
 
 internal fun LibraryCaptureState.captureName(name: String, namespace: String?, role: NameRole, site: ParserRuleContext): NameUse {
+    if (site is Parser.NamespaceIDContext && site.VecType() != null)
+        return NameUse.Lookup(name, null, currentEnvironment, emptyList())
+    if (role == NameRole.TYPE && namespace == null && site is Parser.TypeBodyContext &&
+        name in setOf("NBTRef", "NBTView", "EntityRef", "ScoreRef", "BlockRef")) {
+        // Capture the reserved head even when an open type argument prevents resolution of the application.
+        return NameUse.Lookup(name, null, currentEnvironment, emptyList())
+    }
     if (role == NameRole.TYPE && namespace == null &&
         site is Parser.TypeBodyContext && site.normalType()?.text == name) {
         // Reserved primitive syntax keeps its declared type even when the field's
@@ -166,9 +175,9 @@ internal fun LibraryCaptureState.captureName(name: String, namespace: String?, r
                 macro.namespace == source.namespace.identifier && identifier == name || compounds.unit(source).importDeclaration().any { declaration ->
                     val target = declaration.importType()
                     val identifiers = declaration.Identifier()
-                    val alias = if (declaration.AS() != null) identifiers.first().text else null
+                    val alias = if (declaration.AS() != null) identifiers.first().canonicalName else null
                     declaration.FROM() == null && target.namespacePath().text == macro.namespace &&
-                        ((target.Identifier() ?: target.MAP())?.text
+                        ((target.Identifier()?.canonicalName ?: target.MAP()?.text)
                             ?.let { it == identifier && (alias ?: identifier) == name } ?: (identifier == name))
                 }
             }
@@ -214,9 +223,17 @@ internal fun LibraryCaptureState.knownType(expression: Expression): MCFPPType? =
         val right = knownType(expression.right)
         if (left != null && right != null) top.mcfpp.analysis.OptionalExpressions.resultType(left, right) else null
     } else knownType(expression.left)
-    is Expression.Index -> (knownType(expression.receiver) as? MCFPPTypeWithGeneric)?.generic?.singleOrNull()
+    is Expression.Index -> knownType(expression.receiver)?.let { type ->
+        if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(type))
+            top.mcfpp.core.lang.ref.NbtSchemaResolver.index(type)?.let { MCFPPNBTRefType(it.valueType) }
+        else (type as? MCFPPVectorType)?.componentType ?: (type as? MCFPPTypeWithGeneric)?.generic?.singleOrNull()
+    }
     is Expression.ListValue -> expression.elements.firstOrNull()?.let(::knownType)?.let(::MCFPPListType)
-    is Expression.Member -> knownType(expression.receiver)?.instanceData?.scope?.getVar(expression.name)?.type
+    is Expression.Member -> knownType(expression.receiver)?.let { type ->
+        if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(type))
+            top.mcfpp.core.lang.ref.NbtSchemaResolver.field(type, expression.name)?.let { MCFPPNBTRefType(it.type) }
+        else type.instanceData.scope.getVar(expression.name)?.type
+    }
     is Expression.Call -> {
         val refs = when (val callee = expression.callee) {
             is Expression.Name -> when (val use = callee.use) { is NameUse.Declaration -> listOf(use.target); is NameUse.Lookup -> use.candidates; else -> emptyList() }
@@ -238,6 +255,10 @@ internal fun LibraryCaptureState.knownType(expression: Expression): MCFPPType? =
 
 internal fun LibraryCaptureState.captureMemberCandidates(receiver: Expression, name: String, site: ParserRuleContext): List<DeclarationReference>? {
     val actual = knownType(receiver) ?: return null
+    if (actual is MCFPPVectorType && name == "length") return null
+    // Address projections are rebound from their explicit type argument in the importing body.
+    // Freezing a native candidate here would give later calls the open return type NBTRef<U>.
+    if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(actual) && name in setOf("path", "view")) return null
     if (actual is UnresolvedType || actual is CapturedSourceType || actual is MCFPPGenericParamType || actual == MCFPPBaseType.Any) return null
     val static = receiver is Expression.TypeValue || (receiver as? Expression.Name)?.use.let { use ->
         builtinValueUses.containsKey(use) || ((use as? NameUse.Declaration)?.target as? DeclarationReference.Local)?.target?.let { objectById[it] is CompoundData || objectById[it] is MCFPPType } == true
@@ -315,7 +336,7 @@ internal fun LibraryCaptureState.captureReserveIterationVariable(site: Parser.Fo
         valueTypes[id] = element
         val owner = frames.last().owner
         ordinal(id, owner)
-        put(id, ValueDeclaration(DeclCommon(null, null, site.Identifier().text, owner, currentEnvironment,
+        put(id, ValueDeclaration(DeclCommon(null, null, site.Identifier().canonicalName, owner, currentEnvironment,
             DeclarationAccess.PRIVATE, 0), ValueRole.LOCAL, ValueStorage.VAR, this.type(element, owner, null), null, null, null))
     }
 }
@@ -333,10 +354,10 @@ internal fun LibraryCaptureState.captureReserveLambda(site: Parser.InlineLambdaC
     val body = BodyId(bodySources.size + 1L).also { bodySources.add(null) }
     fun usesIt(tree: ParseTree): Boolean = when {
         tree is Parser.InlineLambdaContext -> false
-        tree is Parser.VarWithSuffixContext && tree.Identifier().text == "it" -> true
+        tree is Parser.VarWithSuffixContext && tree.Identifier().canonicalName == "it" -> true
         else -> (0 until tree.childCount).any { usesIt(tree.getChild(it)) }
     }
-    val names = site.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().text } ?: if (usesIt(site.lambdaBody())) listOf("it") else emptyList()
+    val names = site.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().canonicalName } ?: if (usesIt(site.lambdaBody())) listOf("it") else emptyList()
     return LambdaAllocation(declaration, body, names.map { LambdaParameterSlot(reserve(), it) })
 }
 

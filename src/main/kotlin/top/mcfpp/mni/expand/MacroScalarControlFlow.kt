@@ -3,10 +3,12 @@ package top.mcfpp.mni.expand
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.analysis.BasicBlock
+import top.mcfpp.analysis.CallOutput
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.Effect
 import top.mcfpp.analysis.FlowFacts
 import top.mcfpp.analysis.Instruction
+import top.mcfpp.analysis.Location
 import top.mcfpp.analysis.Place
 import top.mcfpp.analysis.Symbol
 import top.mcfpp.analysis.SymbolId
@@ -100,11 +102,11 @@ internal object MacroScalarControlFlow {
                 val instructions = arrayListOf<Instruction>()
                 fun register(temp: PlanTemp) = registers.getOrPut(temp) { symbol("macro value", type(temp.type)) }
                 fun read(symbol: Symbol): ValueRef.Result = ValueRef.Result(symbol.declaredType, ++result).also {
-                    instructions += Instruction.Read(it.instruction, Place(symbol.id), it.type)
+                    instructions += Instruction.Read(it.instruction, Location(Place(symbol.id)), it.type)
                 }
                 fun input(temp: PlanTemp): ValueRef.Result = read(register(temp))
                 fun store(symbol: Symbol, value: ValueRef) {
-                    instructions += Instruction.Write(Place(symbol.id), value)
+                    instructions += Instruction.Write(Location(Place(symbol.id)), value)
                 }
                 fun binary(operation: String, left: ValueRef, right: ValueRef, resultType: TypeId): ValueRef.Result =
                     ValueRef.Result(resultType, ++result).also {
@@ -159,9 +161,9 @@ internal object MacroScalarControlFlow {
                         if (operation.function.kind == PlanCallKind.HELPER) return null
                         val id = operation.result?.let { ++result }
                         val resultType = operation.result?.let { scalar(it.type) ?: return null }
-                        instructions += Instruction.Call(id, bindings.function(operation.function.key).declarationId,
+                        instructions += Instruction.Call(if (id == null) CallOutput.Discarded() else CallOutput.Value(id, requireNotNull(resultType)), bindings.function(operation.function.key).declarationId,
                             operation.arguments.filterIsInstance<PlanArgument.Value>().map { input(it.value) },
-                            Effect.Unknown, resultType)
+                            Effect.Unknown)
                         if (id != null) store(register(requireNotNull(operation.result)), ValueRef.Result(requireNotNull(resultType), id))
                     }
                     else -> return null

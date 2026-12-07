@@ -16,7 +16,6 @@ import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.MCObject
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
-import top.mcfpp.io.FunctionInventory
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.*
@@ -85,10 +84,10 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcf
         when (instruction) {
             is Instruction.Write -> {
                 check(instruction.place, declaration = instruction.declaration,
-                    rebindsDeclaration = instruction.rebindsDeclaration)
+                    rebindsDeclaration = instruction.mode == WriteMode.REBIND)
                 val symbol = instruction.declaration ?: symbols[instruction.place.root]
                 if (symbol?.mutable == false && lowering.declarationSites.containsKey(symbol.id) &&
-                    instruction.rebindsDeclaration && before.read(instruction.place)?.state == ValueState.UNINITIALIZED) {
+                    instruction.mode == WriteMode.REBIND && before.read(instruction.place)?.state == ValueState.UNINITIALIZED) {
                     val constant = if (lowering.runtime(instruction.value)) null else when (val value = instruction.value) {
                         is ValueRef.Constant -> value.value
                         is ValueRef.Result -> (typeFacts.values[block.id to value.instruction]?.value as? ValueKnowledge.Constant)?.value
@@ -131,7 +130,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcf
     val bindings = PrimitiveBackendBindings(lowering.symbols, lowering.types, lowering.calls,
         lowering.contextBorrows, lowering.contextCallbacks)
     val backend = PrimitiveBackend(function, bindings, optimized, generationFacts, generationTypes, graph) { id ->
-        requireNotNull(module.targets[id] ?: FunctionInventory.boundTarget(id)) { "Missing bound call target $id in '${function.namespaceID}'" }
+        requireNotNull(module.targets[id]) { "Missing bound call target $id in '${function.namespaceID}'" }
     }
     backend.prepareLayout()
     if (valid) function.pendingBackend = { function.runInFunction { backend.generate() } }
@@ -217,6 +216,7 @@ internal fun generatePrimitiveBody(entry: PreparedPrimitiveBody, module: top.mcf
             is ScoreBool -> adapter.name = top.mcfpp.optimization.OptimizationPipeline.scoreName(function, symbol.name, symbol)
         }
         adapter.isConst = !symbol.mutable
+        adapter.nullable = lowering.declarationSites[symbol.id]?.QUEST() != null
         val binding = StorageBinding(data(place), place, backend.address(lowering.location(symbol)))
         adapter.storageBinding = binding
         adapter.nbtPath = if (nbt(symbol.declaredType)) backend.address(lowering.location(symbol)) else NBTPath.getNormalStackPath(adapter)

@@ -16,7 +16,7 @@ internal open class IRTransform {
         is ValueRef.Constant -> value
         is ValueRef.Read -> value.copy(place = place(value.place))
         is ValueRef.Result -> value.copy(instruction = result(value.instruction))
-        is ValueRef.TypedView -> value.copy(source = ref(value.source), place = place(value.place), location = location(value.location))
+        is ValueRef.TypedView -> value.copy(source = ref(value.source), location = location(value.location))
     }
     fun effect(value: Effect): Effect = if (value is Effect.Writes)
         Effect.Writes(value.places.map(::place).toSet(), value.contents.map(::place).toSet()) else value
@@ -25,11 +25,12 @@ internal open class IRTransform {
             site.copy(variables = site.variables.map { it.copy(id = symbol(it.id)) })
         })
         is Instruction.Declare -> i.copy(symbol = declaration(i.symbol))
-        is Instruction.Read -> i.copy(result = result(i.result), place = place(i.place), location = location(i.location))
-        is Instruction.Write -> i.copy(place = place(i.place), value = ref(i.value), location = location(i.location), declaration = i.declaration?.let(::declaration))
+        is Instruction.Read -> i.copy(result = result(i.result), location = location(i.location))
+        is Instruction.Write -> i.copy(value = ref(i.value), location = location(i.location), declaration = i.declaration?.let(::declaration))
         is Instruction.Binary -> i.copy(result = result(i.result), left = ref(i.left), right = ref(i.right))
         is Instruction.Promote -> i.copy(result = result(i.result), value = ref(i.value))
         is NumberProvider -> i.copy(result = result(i.result), inputs = i.inputs.map(::ref))
+        is VectorOperation -> i.copy(result = result(i.result), operands = i.operands.map(::ref))
         is Instruction.Convert -> i.copy(result = result(i.result), value = ref(i.value), place = i.place?.let(::place))
         is Instruction.EnumProjection -> i.copy(result = result(i.result), value = ref(i.value), place = place(i.place))
         is Instruction.StaticRead -> i.copy(result = result(i.result), place = place(i.place))
@@ -40,22 +41,33 @@ internal open class IRTransform {
         is Instruction.Construct -> i.copy(result = result(i.result), place = place(i.place), parts = i.parts.mapValues { ref(it.value) })
         is Instruction.ReferenceWrite -> i.copy(reference = ref(i.reference), value = ref(i.value))
         is Instruction.ReferenceRead -> i.copy(result = result(i.result), reference = ref(i.reference), captures = i.captures.map(::ref))
+        is Instruction.ScoreValue -> i.copy(result = result(i.result), reference = ref(i.reference))
+        is ScoreUpdate -> i.copy(reference = ref(i.reference), value = ref(i.value))
         is EntityAddress -> i.copy(result = result(i.result), objective = i.objective?.let(::ref))
+        is NbtAddress -> i.copy(result = result(i.result), inputs = i.inputs.map(::ref))
+        is NbtCopy -> i.copy(destination = ref(i.destination), source = ref(i.source))
         is ContextRegion, is BorrowedContextCall -> i
-        is Instruction.Call -> i.copy(result = i.result?.let(::result), arguments = i.arguments.map(::ref),
-            effect = effect(i.effect), resultPlace = i.resultPlace?.let(::place), receiver = i.receiver?.let(::ref),
-            receiverDestination = i.receiverDestination?.let(::place))
+        is Instruction.Call -> i.copy(output = when (val output = i.output) {
+            is CallOutput.Discarded -> output
+            is CallOutput.Value -> output.copy(id = result(output.id), place = output.place?.let(::place))
+        }, arguments = i.arguments.map(::ref),
+            effect = effect(i.effect), dispatch = when (val dispatch = i.dispatch) {
+                is CallDispatch.Instance -> dispatch.copy(receiver = ref(dispatch.receiver), destination = dispatch.destination?.let(::place))
+                else -> dispatch
+            })
         is Instruction.CaptureIndex -> i.copy(result = result(i.result), value = ref(i.value), container = location(i.container))
         is Instruction.CaptureKey -> i.copy(result = result(i.result), value = ref(i.value))
         is Instruction.MapProjection -> i.copy(result = result(i.result), place = place(i.place), receiver = location(i.receiver))
-        is Instruction.MapMember -> i.copy(receiver = location(i.receiver), key = i.key?.let(::ref), argument = i.argument?.let(::ref),
-            result = i.result?.let(::result), resultPlace = i.resultPlace?.let(::place), declaration = i.declaration?.let(::declaration))
-        is Instruction.ListMember -> i.copy(receiver = location(i.receiver), argument = i.argument?.let(::ref), argumentPlace = i.argumentPlace?.let(::place),
-            index = i.index?.let(::ref), result = i.result?.let(::result), resultPlace = i.resultPlace?.let(::place), declaration = i.declaration?.let(::declaration))
-        is Instruction.DictionaryMember -> i.copy(receiver = location(i.receiver), argument = i.argument?.let(::ref),
-            result = i.result?.let(::result), resultPlace = i.resultPlace?.let(::place), declaration = i.declaration?.let(::declaration))
+        is Instruction.MapMember -> i.copy(receiver = location(i.receiver), action = i.action.rewrite(::ref, ::collectionOutput),
+            declaration = i.declaration?.let(::declaration))
+        is Instruction.ListMember -> i.copy(receiver = location(i.receiver), action = i.action.rewrite(
+            operand = { it.copy(value = ref(it.value), origin = it.origin?.let(::place)) },
+            index = { it.copy(value = ref(it.value)) }, output = ::collectionOutput), declaration = i.declaration?.let(::declaration))
+        is Instruction.DictionaryMember -> i.copy(receiver = location(i.receiver), action = i.action.rewrite(::ref, ::collectionOutput),
+            declaration = i.declaration?.let(::declaration))
         is Instruction.RawCommand -> i.copy(arguments = i.arguments.map(::ref))
     }
+    private fun collectionOutput(output: CollectionOutput) = output.copy(result = result(output.result), place = place(output.place))
     fun terminator(t: Terminator): Terminator = when (t) {
         is Terminator.Jump -> t.copy(block = block(t.block))
         is Terminator.Branch -> t.copy(condition = ref(t.condition), whenTrue = block(t.whenTrue), whenFalse = block(t.whenFalse))
@@ -66,11 +78,25 @@ internal open class IRTransform {
     }
 }
 
+/** Non-materialized providers must feed the immediately following storage write or return. */
+internal fun BasicBlock.directWriteOrReturnResults(): Map<Int, ValueRef.Result> = buildMap {
+    var previous: Int? = null
+    for (instruction in instructions) {
+        if (instruction is SourceMark) continue
+        val value = (instruction as? Instruction.Write)?.value as? ValueRef.Result
+        if (value != null && value.instruction == previous) put(value.instruction, value)
+        previous = instruction.resultId()
+    }
+    val returned = (terminator as? Terminator.Return)?.value as? ValueRef.Result
+    if (returned != null && returned.instruction == previous) put(returned.instruction, returned)
+}
+
 internal fun Instruction.resultId(): Int? = when (this) {
     is Instruction.Read -> result
     is Instruction.Binary -> result
     is Instruction.Promote -> result
     is NumberProvider -> result
+    is VectorOperation -> result
     is Instruction.Convert -> result
     is Instruction.EnumProjection -> result
     is Instruction.StaticRead -> result
@@ -80,7 +106,9 @@ internal fun Instruction.resultId(): Int? = when (this) {
     is Instruction.Construct -> result
     is Instruction.Call -> result
     is Instruction.ReferenceRead -> result
+    is Instruction.ScoreValue -> result
     is EntityAddress -> result
+    is NbtAddress -> result
     is Instruction.CaptureIndex -> result
     is Instruction.CaptureKey -> result
     is Instruction.MapProjection -> result

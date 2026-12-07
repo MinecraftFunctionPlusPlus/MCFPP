@@ -40,8 +40,8 @@ class MapMemberTest {
         for (name in listOf("size", "isEmpty", "toText")) {
             val declarations = known.type.instanceData.scope.getFunctionCandidates(name)
             val candidates = declarations.joinToString { "${it.identifier}<${(it as? top.mcfpp.model.function.NativeFunction)?.readOnlyParams.orEmpty()}>(${it.normalParams})" }
-            val member = assertIs<top.mcfpp.model.function.NativeFunction>(known.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first, "Known $name; declarations: $candidates")
-            val runtimeMember = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first, "Runtime $name; declarations: $candidates")
+            val member = assertIs<top.mcfpp.model.function.NativeFunction>(known.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate, "Known $name; declarations: $candidates")
+            val runtimeMember = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction(name, emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate, "Runtime $name; declarations: $candidates")
             fun declarationFor(value: NBTMap, resolved: top.mcfpp.model.function.NativeFunction): Function =
                 value.type.instanceData.scope.getFunctionCandidates(name).single { declaration ->
                     val bound = (declaration as? top.mcfpp.model.function.NativeFunction)

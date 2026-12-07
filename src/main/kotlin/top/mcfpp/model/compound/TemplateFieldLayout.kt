@@ -1,5 +1,8 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.model.scope.FieldCandidate
+import top.mcfpp.model.scope.InheritedFields
+import top.mcfpp.model.scope.FieldOrigin
 import top.mcfpp.Project
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
@@ -58,7 +61,7 @@ internal class TemplateFieldLayout(
     private val inheritedAccessorBindings: Map<String, (Function) -> Function>,
 ) {
     private val flattenedParents = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
-    private val inheritedFieldRequirements = linkedMapOf<String, List<CompoundDataScope.FieldOrigin>>()
+    private val inheritedFieldRequirements = linkedMapOf<String, List<FieldOrigin>>()
     private val inheritedLayoutFields = hashSetOf<String>()
     private val restoredInheritedFieldEffects = linkedMapOf<String, CompletedInheritedField>()
     private val appliedInheritedFieldEffects = hashSetOf<String>()
@@ -112,32 +115,34 @@ internal class TemplateFieldLayout(
         val owner = slotOwner ?: owners.singleOrNull() ?: throw InheritedFieldRestoreFailure(
             "accessor '${source.identifier}' has no unique receiving declaration owner $ownerId"
         )
-        val declarations = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-        declarations.addAll(owner.scope.functions.values.flatten())
-        owner.scope.getProperty(name)?.let { property ->
-            when (val accessor = property.accessor) {
-                is FunctionAccessor -> declarations.add(accessor.function)
-                is NativeAccessor -> declarations.add(accessor.function)
-                else -> Unit
-            }
-            when (val mutator = property.mutator) {
-                is FunctionMutator -> declarations.add(mutator.function)
-                is NativeMutator -> declarations.add(mutator.function)
-                else -> Unit
+        val propertyDeclarations = buildList {
+            owner.scope.getProperty(name)?.let { property ->
+                when (val accessor = property.accessor) {
+                    is FunctionAccessor -> add(accessor.function)
+                    is NativeAccessor -> add(accessor.function)
+                    else -> Unit
+                }
+                when (val mutator = property.mutator) {
+                    is FunctionMutator -> add(mutator.function)
+                    is NativeMutator -> add(mutator.function)
+                    else -> Unit
+                }
             }
         }
+        val declarations = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
+        declarations.addAll(owner.scope.functions.values.flatten())
+        declarations.addAll(propertyDeclarations)
         return declarations.filter { candidate ->
             candidate.owner === owner &&
-                ParameterMatcher.sameSignature(bound, candidate) &&
                 candidate.returnType.typeId == bound.returnType.typeId &&
                 candidate.isStatic == bound.isStatic &&
-                (candidate is NativeFunction) == (bound is NativeFunction) &&
-                (
-                    bound !is NativeFunction ||
-                        candidate is NativeFunction &&
+                if (bound is NativeFunction) {
+                    candidate is NativeFunction &&
                         candidate.javaMethod == bound.javaMethod &&
-                        candidate.caller.typeId == bound.caller.typeId
-                    )
+                        candidate.caller.typeId == bound.caller.typeId &&
+                        (ParameterMatcher.sameSignature(bound, candidate) ||
+                            candidate in propertyDeclarations && ParameterMatcher.sameParameterTypes(bound, candidate))
+                } else candidate !is NativeFunction && ParameterMatcher.sameSignature(bound, candidate)
         }.singleOrNull() ?: throw InheritedFieldRestoreFailure(
             "accessor '${source.identifier}' has no unique receiving declaration in $ownerId"
         )
@@ -164,8 +169,8 @@ internal class TemplateFieldLayout(
                 fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID: origin ${effect.origin} differs from ${origin.owner.inheritanceIdentity}")
                 continue
             }
-            val saved = CompoundDataScope.FieldOrigin(origin.owner, effect.field, effect.property)
-            val differences = CompoundDataScope.FieldOrigin(origin.owner, field, scope.getProperty(name)).differences(saved)
+            val saved = FieldOrigin(origin.owner, effect.field, effect.property)
+            val differences = FieldOrigin(origin.owner, field, scope.getProperty(name)).differences(saved)
             if (differences.isNotEmpty()) {
                 fieldLayoutError("Cannot restore inherited field '$name' in $namespaceID from ${effect.origin}: incompatible ${differences.joinToString()}")
                 continue
@@ -186,7 +191,7 @@ internal class TemplateFieldLayout(
                 it.isInherited = true
             }
             if (property == null) scope.removeProperty(name) else scope.putProperty(name, property, true)
-            if (origins.size == 1) scope.fieldOrigins[name] = listOf(CompoundDataScope.FieldOrigin(origin.owner, field, property))
+            if (origins.size == 1) scope.fieldOrigins[name] = listOf(FieldOrigin(origin.owner, field, property))
         }
     }
 
@@ -201,8 +206,8 @@ internal class TemplateFieldLayout(
         else identity.toString()
     }
 
-    private fun validateLocalField(local: Var<*>, origins: List<CompoundDataScope.FieldOrigin>): Unit = with(template) {
-        val declaration = CompoundDataScope.FieldOrigin(this, local, scope.getProperty(local.identifier))
+    private fun validateLocalField(local: Var<*>, origins: List<FieldOrigin>): Unit = with(template) {
+        val declaration = FieldOrigin(this, local, scope.getProperty(local.identifier))
         for (origin in origins) {
             val differences = buildList {
                 if (origin.isStatic != declaration.isStatic) add("static")
@@ -310,7 +315,7 @@ internal class TemplateFieldLayout(
         appliedInheritedFieldEffects.clear()
         inheritedFieldRequirements.clear()
         scope.fieldOrigins.clear()
-        val candidates = linkedMapOf<String, MutableList<CompoundDataScope.FieldOrigin>>()
+        val candidates = linkedMapOf<String, MutableList<FieldOrigin>>()
         for (compoundData in parent.sortedBy { it.inheritanceIdentity.toString() }) {
             val readonlyNames = (compoundData as? CompiledGenericDataTemplate)?.originTemplate
                 ?.readOnlyParams?.map { it.identifier }.orEmpty()
@@ -323,11 +328,11 @@ internal class TemplateFieldLayout(
                 // effective declaration so effects already applied in that parent survive.
                 val origins = savedOrigins?.map { origin ->
                     if (savedOrigins.size == 1 && field != null)
-                        CompoundDataScope.FieldOrigin(origin.owner, field, compoundData.scope.getProperty(name))
+                        FieldOrigin(origin.owner, field, compoundData.scope.getProperty(name))
                     else origin
                 } ?: field?.let {
                     listOf(
-                        CompoundDataScope.FieldOrigin(
+                        FieldOrigin(
                             it.declaredParentTemplate ?: compoundData,
                             it,
                             compoundData.scope.getProperty(name)
@@ -338,11 +343,11 @@ internal class TemplateFieldLayout(
             }
         }
         for ((name, paths) in candidates.toSortedMap()) {
-            val merge = CompoundDataScope.InheritedFields.merge(
+            val merge = InheritedFields.merge(
                 paths.map { origin ->
-                    CompoundDataScope.FieldCandidate(
+                    FieldCandidate(
                         origin.owner.inheritanceIdentity,
-                        CompoundDataScope.InheritedFields.ancestors(origin.owner),
+                        InheritedFields.ancestors(origin.owner),
                         origin.contract,
                         origin
                     )
@@ -360,7 +365,7 @@ internal class TemplateFieldLayout(
             if (local != null || name in deferredFields) {
                 if (local != null) {
                     validateLocalField(local, origins)
-                    scope.fieldOrigins[name] = listOf(CompoundDataScope.FieldOrigin(this, local, scope.getProperty(name)))
+                    scope.fieldOrigins[name] = listOf(FieldOrigin(this, local, scope.getProperty(name)))
                 }
                 continue
             }
@@ -404,13 +409,13 @@ internal class TemplateFieldLayout(
     fun validateAddedField(member: Var<*>) {
         val requirements = inheritedFieldRequirements[member.identifier] ?: return
         validateLocalField(member, requirements)
-        template.scope.fieldOrigins[member.identifier] = listOf(CompoundDataScope.FieldOrigin(template, member, null))
+        template.scope.fieldOrigins[member.identifier] = listOf(FieldOrigin(template, member, null))
     }
 
     fun capture(graph: TemplatePrivateCapture, inheritanceContractDiagnostics: Set<String>) {
         graph.set(flattenedParents, TemplatePrivateCapture.SetRole.PARENTS) { g, value -> g.element(value as CompoundData) }
         graph.stringMap(inheritedFieldRequirements, TemplatePrivateCapture.MapRole.FIELD_REQUIREMENTS) { g, value ->
-            g.list(value as List<*>, TemplatePrivateCapture.ListRole.ORIGINS) { nested, item -> nested.origin(item as CompoundDataScope.FieldOrigin) }
+            g.list(value as List<*>, TemplatePrivateCapture.ListRole.ORIGINS) { nested, item -> nested.origin(item as FieldOrigin) }
         }
         graph.set(inheritedLayoutFields, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }
         graph.set(fieldLayoutDiagnostics, TemplatePrivateCapture.SetRole.STRINGS) { _, value -> check(value is String) }

@@ -20,6 +20,10 @@ import kotlin.test.*
 
 class LibraryAnnotationTest {
     class Probe private constructor(restoring: Boolean, number: Int?, ratio: Float?) : Annotation("Probe", "fixture") {
+        override fun stateShell() = Probe(true, null, null)
+        override fun stateFields() = state(
+            ::counter, ::shared, ::nested, ::map, ::set, ::paramsAlias, ::parentsAlias, ::link, ::target, ::type
+        )
         constructor(number: Int?, ratio: Float?) : this(false, number, ratio)
         init { if (!restoring) constructed++ }
         var counter = number ?: 0
@@ -49,21 +53,7 @@ class LibraryAnnotationTest {
         override val schema = "fixture.probe"
         override val version = 1L
         override val constructorParameters = listOf("java.lang.Integer", "java.lang.Float")
-        override fun capture(value: Probe, writer: PortableAnnotationWriter) = writer.fields(
-            "counter" to value.counter, "shared" to value.shared, "nested" to value.nested, "map" to value.map,
-            "set" to value.set, "paramsAlias" to value.paramsAlias, "parentsAlias" to value.parentsAlias,
-            "link" to value.link, "target" to (value.target?.let(writer::declaration) ?: writer.value(null)), "type" to writer.type(value.type))
         override fun allocateShell(reader: PortableAnnotationReader) = Probe.restoreShell()
-        @Suppress("UNCHECKED_CAST")
-        override fun restore(value: Probe, reader: PortableAnnotationReader) {
-            value.counter = reader.integer("counter")
-            value.shared = reader.list("shared"); value.nested = reader.list("nested")
-            value.map = reader.map("map"); value.set = reader.set("set")
-            value.paramsAlias = reader.list("paramsAlias") as MutableList<String>
-            value.parentsAlias = reader.list("parentsAlias") as MutableList<Annotation>
-            value.link = reader.value("link") as Probe?
-            value.target = reader.value("target"); value.type = reader.value("type") as MCFPPType
-        }
     }
 
     private class Capture(private val pending: Annotation? = null) : AnnotationCaptureBindings {
@@ -207,11 +197,11 @@ class LibraryAnnotationTest {
     @Test
     fun builtinsRetainProviderStateAndOriginalEntityParentsAcrossActualAhBytes() {
         val source = listOf<Annotation>(ConcreteOnly.restorePortable(), DataOnly(), Dynamic(), Load(), Tick(), MCFPPEntity(),
-            NoInstance.restorePortable(), From("example.Source"), To("example.Target"), Name("display", "v2"), Name("without-version"))
-        source[9].recordCompilerArguments(listOf(CompilerValue.Text("display"), CompilerValue.Text("v2")))
+            NoInstance.restorePortable(), From("example.Source"))
+        source.last().recordCompilerArguments(listOf(CompilerValue.Text("example.Source")))
         val capture = Capture()
         PortableAnnotationCodecs.builtins().use { codecs ->
-            assertEquals(10, codecs.bindings().size)
+            assertEquals(source.size, codecs.bindings().size)
             assertTrue(codecs.bindings().none { it.ownerClass.endsWith("WritesReceiver") || it.ownerClass.endsWith("NoExternalWrites") })
             val captured = codecs.capture(source, capture)
             val model = bytes(capture.model(captured))
@@ -221,11 +211,7 @@ class LibraryAnnotationTest {
             assertEquals(1, entity.parents.size)
             assertIs<DataOnly>(entity.parents.single())
             assertEquals("example.Source", (restored.annotation(captured.roots[7]) as From).className)
-            assertEquals("example.Target", (restored.annotation(captured.roots[8]) as To).className)
-            assertEquals("display", (restored.annotation(captured.roots[9]) as Name).name)
-            assertEquals("v2", (restored.annotation(captured.roots[9]) as Name).version)
-            assertNull((restored.annotation(captured.roots[10]) as Name).version)
-            assertEquals(source[9].compilerArguments(), restored.annotation(captured.roots[9]).compilerArguments())
+            assertEquals(source.last().compilerArguments(), restored.annotation(captured.roots.last()).compilerArguments())
         }
     }
 
@@ -292,8 +278,8 @@ class LibraryAnnotationTest {
     }
 
     @Test
-    fun fieldAnnotationCopiesKeepClosedArgumentsWithoutLiveCompilerObjects() {
-        val source = Name("display")
+    fun annotationCopiesKeepClosedArgumentsWithoutLiveCompilerObjects() {
+        val source = From("example.Source")
         val arguments = listOf(
             CompilerValue.Typed(MCFPPBaseType.Int.typeId, CompilerValue.Integral(7)),
             CompilerValue.FloatBits((-0.0f).toRawBits()),
@@ -301,9 +287,9 @@ class LibraryAnnotationTest {
             CompilerValue.Record(mapOf("nested" to CompilerValue.Sequence(listOf(CompilerValue.Text("value")))))
         )
         source.recordCompilerArguments(arguments)
-        val copied = top.mcfpp.model.property.Property.copyAnnotations(listOf(source)).single() as Name
+        val copied = top.mcfpp.model.property.Property.copyAnnotations(listOf(source)).single() as From
         assertNotSame(source, copied)
-        assertEquals("display", copied.name)
+        assertEquals("example.Source", copied.className)
         assertEquals(arguments, copied.compilerArguments())
         copied.recordCompilerArguments(listOf(CompilerValue.Integral(9)))
         assertEquals(arguments, source.compilerArguments())

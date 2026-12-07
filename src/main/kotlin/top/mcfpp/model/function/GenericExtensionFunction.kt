@@ -24,7 +24,7 @@ class GenericExtensionFunction: ExtensionFunction, Generic<ExtensionFunction> {
     constructor(name: String, owner: CompoundData, namespace: String = Project.currNamespace, ctx: mcfppParser.CurlBlockContext):super(name, owner, namespace, ctx)
 
     override fun invoke(readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, caller: CanSelectMember?): Var<*> {
-        return invoke(mapReadonlyArgs(readOnlyArgs), mapNormalArgs(normalArgs), caller)
+        return invoke(inferReadonlyArguments(readOnlyArgs, normalArgs), mapNormalArgs(normalArgs), caller)
     }
 
     private fun invoke(readOnlyArgs: LinkedHashMap<String, Var<*>>, normalArgs: LinkedHashMap<String, Var<*>>, caller: CanSelectMember?): Var<*> {

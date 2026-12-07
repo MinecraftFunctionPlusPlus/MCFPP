@@ -4,6 +4,8 @@ import top.mcfpp.ProjectConfig
 import java.nio.file.Files
 import java.nio.file.Path
 
+private val invalidNamespaceCharacter = Regex("[^a-z0-9_.-]")
+
 /** Shared scaffolding entry point for the CLI and future editor integrations. */
 object ProjectTemplates {
     const val JUNIT = "5.10.1"
@@ -12,7 +14,7 @@ object ProjectTemplates {
         val root = directory.toAbsolutePath().normalize()
         require(!Files.exists(root.resolve("mcfpp.toml"))) { "mcfpp.toml already exists" }
         val name = root.fileName.toString()
-        val namespace = name.lowercase().replace(Regex("[^a-z0-9_.-]"), "_").ifEmpty { "example" }
+        val namespace = name.lowercase().replace(invalidNamespaceCharacter, "_").ifEmpty { "example" }
         val files = linkedMapOf(
             "mcfpp.toml" to toml(linkedMapOf("schema" to 1, "name" to name, "namespace" to namespace,
                 "version" to ProjectConfig.DEFAULT_VERSION, "description" to "A new MCFPP datapack",
@@ -22,7 +24,7 @@ object ProjectTemplates {
             "mcfpp-packages.json" to String(PackageDeclarations(mni = if (mni) listOf(
                 MniDependency("org.junit.jupiter:junit-jupiter:$JUNIT", "testImplementation"),
                 MniDependency("org.junit.platform:junit-platform-launcher:1.10.1", "testRuntimeOnly")) else emptyList()).bytes()),
-            "src/main/mcfpp/main.mcfpp" to if (mni) "func answer(): int = example.mni.Example.answer\n\nfunc main() {\n    print(answer())\n}\n" else "func main() {\n    print(\"Hello MCFPP!\")\n}\n",
+            "src/main/mcfpp/main.mcfpp" to if (mni) "func answer(): int = example.mni.Example.answer\n\n@Run\nfunc main() {\n    print(answer())\n}\n" else "@Run\nfunc main() {\n    print(\"Hello MCFPP!\")\n}\n",
             "README.md" to "# $name\n\nRun `mcfpp build` to compile the datapack.\n" +
                 if (mni) "Write MNI providers in `src/main/kotlin` and run `mcfpp test` for Kotlin tests. Generated Gradle files are in `.mcfpp`.\n" else ""
         )

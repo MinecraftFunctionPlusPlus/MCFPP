@@ -59,6 +59,129 @@ class LinkedFramePlanningTest {
         assertEquals(listOf("return 8"), body("scheduled"))
     }
 
+    @Test fun inlinesPrivateMacroRelaysAndSmallSharedContinuations() {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val fixture = mapOf(
+            "demo:entry" to listOf("function demo:relay", "function demo:join", "function demo:join"),
+            "demo:relay" to listOf("return run function demo:macro with $frame.callable"),
+            "demo:join" to listOf("execute on origin run function demo:write with $frame",
+                "scoreboard players add @s frame 1"),
+            "demo:write" to listOf("\$data modify entity @s \$(path) set from $frame.result"),
+            "demo:macro" to listOf("\$say \$(entryKey)"),
+        )
+        val program = LinkedMirProgram.fromBodies(fixture.mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+        val entry = "demo:entry"
+        val helpers = program.ids - entry
+        val returns = MirUnusedReturns(program, setOf(entry))
+        returns.strip(helpers)
+        MirReferenceCalls.inlineStraightLineCalls(program, program.ids, helpers, returns)
+        assertEquals(listOf("function demo:macro with $frame.callable") + fixture.getValue("demo:join") +
+            fixture.getValue("demo:join"), program.bodies.getValue(entry).map(MirCodec::render))
+    }
+
+    @Test fun forwardsEachInlinedProviderReturnAcrossRepeatedStaticFrames() {
+        val frame = "storage mcfpp:frames scalar"
+        val caller = "storage mcfpp:system stack_frame[0]"
+        val operand = FloatProviders.storageProvider("mcfpp:frames", "scalar.arg")
+        val owner = "demo:main"
+        val code = listOf(
+            "data modify $frame set value {}",
+            "data modify $frame.arg set from $caller.input[0]",
+            """data modify $frame.return set compute default float {type:"minecraft:sin",input:$operand}""",
+            "data modify $caller.first set from $frame.return",
+            "data modify $frame set value {}",
+            "data modify $frame.arg set from $caller.input[1]",
+            """data modify $frame.return set compute default float {type:"minecraft:sin",input:$operand}""",
+            "data modify $caller.output set value []",
+            "data modify $caller.output append from $caller.first",
+            "data modify $caller.output append from $frame.return",
+        )
+        fun rewrite(commands: List<String>): List<String> {
+            val program = LinkedMirProgram.fromBodies(mapOf(owner to commands.map(MirCodec::parse)))
+            MirStaticReturns.run(program, program.ids, mapOf("demo:scalar" to "scalar"))
+            return program.bodies.getValue(owner).map(MirCodec::render)
+        }
+        val optimized = rewrite(code)
+        assertEquals(4, optimized.size)
+        assertTrue(optimized.first().contains(".first set compute default float"))
+        assertTrue(optimized.first().contains("stack_frame[0].input[0]"))
+        assertTrue(optimized.last().contains(".output append compute default float"))
+        assertTrue(optimized.last().contains("stack_frame[0].input[1]"))
+        val observed = code + "data get $frame.return"
+        assertEquals(listOf(optimized.first()) + observed.drop(4), rewrite(observed))
+        val interleaved = code.toMutableList().apply { add(2, "scoreboard players set #unrelated foo 1") }
+        assertEquals(listOf(interleaved[2]) + optimized, rewrite(interleaved))
+        val changed = code.toMutableList().apply { add(3, "data modify $caller.input[0] set value 0f") }
+        assertEquals(changed.take(5) + optimized.drop(1), rewrite(changed))
+    }
+
+    @Test fun forwardsSeveralProviderReadsOfAnInitializedVector() {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val copy = "data modify $frame.temp_27 set from $frame.input"
+        val seed = "data modify $frame.input set value [2f,3f]"
+        fun use(index: Int): String {
+            val provider = FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].temp_27[$index]")
+            return """data modify $frame.result$index set compute default float {type:"minecraft:sin",input:$provider}"""
+        }
+        val commands = listOf(seed, copy, use(0), use(1))
+        fun rewrite(input: List<String>) = MirCopyPropagation.run(input.map(MirCodec::parse)).map(MirCodec::render)
+        assertEquals(listOf(seed, use(0).replace("temp_27", "input"), use(1).replace("temp_27", "input")), rewrite(commands))
+        val note = "scoreboard players set #unrelated foo 1"
+        val sibling = "data modify $frame.input[0] set value 4f"
+        assertEquals(listOf(seed, note, use(0).replace("temp_27", "input"), sibling, use(1).replace("temp_27", "input")),
+            rewrite(listOf(seed, note, copy, use(0), sibling, use(1))))
+        val changed = listOf(seed, copy, use(0), "data modify $frame.input[1] set value 4f", use(1))
+        assertEquals(changed, rewrite(changed))
+    }
+
+    @Test fun macroCompoundObservesTheDeclaredTopLevelKeys() {
+        val frame = "storage mcfpp:system stack_frame[0]"
+        val macros = mapOf(
+            "demo:plain" to listOf("\$say \$(target) \$(other)"),
+            "demo:invalid" to listOf("\$say \$(target.path)"),
+        ).mapValues { (_, commands) -> commands.map(MirCodec::parse) }
+        val analysis = top.mcfpp.optimization.mir.MirAnalysis(macros)
+        fun reads(name: String) = analysis.storageReads(MirCodec.parse("function demo:$name with $frame").op).map { it.render() }.toSet()
+        assertEquals(setOf("$frame.target", "$frame.other"), reads("plain"))
+        assertEquals(setOf(frame), reads("invalid"))
+        assertEquals(setOf(frame), reads("unavailable"))
+    }
+
+    @Test fun forwardsAConditionalReturnOnlyWhenTheCallerTemporaryIsFresh() {
+        val stack = "storage mcfpp:system stack_frame"
+        val peek = "data modify $stack[1].temp_1 set from $stack[0].return"
+        val pop = "data remove $stack[0]"
+        val exit = "data modify $stack[0].result set from $stack[0].temp_1"
+        val callee = "execute if score condition sample matches 1 run data modify $stack[0].return set value 3f"
+        val id = "demo:entry"
+        fun transfer(initial: String, writes: List<String> = listOf(callee)): List<String> {
+            val body = listOf("data modify $stack prepend value $initial", "data modify $stack prepend value {}",
+                "function demo:callee", peek, pop, exit, pop)
+            val program = LinkedMirProgram.fromBodies(mapOf(id to body, "demo:callee" to writes)
+                .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
+            MirFrameReturnCopies.run(program, program.ids, setOf("demo:callee"), emptySet())
+            return program.bodies.getValue(id).map(MirCodec::render)
+        }
+        assertEquals(listOf("data modify $stack[1].result set from $stack[0].return", pop, pop),
+            transfer("{}").takeLast(3))
+        assertEquals(listOf(peek, pop, exit, pop), transfer("{temp_1:8f}").takeLast(4))
+        assertEquals(listOf(peek, pop, exit, pop),
+            transfer("{}", listOf("data modify $stack prepend value {}", callee)).takeLast(4))
+    }
+
+    @Test fun unusedIrSeedIsIndependentOfScratchInAnotherFrame() {
+        val stack = "storage mcfpp:system stack_frame"
+        val seed = "data modify $stack prepend value {\"\$ir\":{}}"
+        val plain = "data modify $stack prepend value {}"
+        val pop = "data remove $stack[0]"
+        val probe = "data get $stack[1].\"\$ir\""
+        val id = "demo:entry"
+        val commands = listOf(seed, seed, probe, pop, pop)
+        val program = LinkedMirProgram.fromBodies(mapOf(id to commands.map(MirCodec::parse)))
+        MirRecordFolding.removeUnusedIrSeeds(program, program.ids)
+        assertEquals(listOf(seed, plain, probe, pop, pop), program.bodies.getValue(id).map(MirCodec::render))
+    }
+
     @Test fun listElementFactsJoinAcrossPrivateCallers() {
         val slot = "storage mcfpp:system stack_frame[0].payload"
         val push = "data modify storage mcfpp:system stack_frame prepend value {}"
@@ -71,7 +194,7 @@ class LinkedFramePlanningTest {
                     """tellraw @a {"type":"score","score":{"name":"temp_1","objective":"mcfpp_default"}}"""),
             ).mapValues { (_, body) -> body.map(MirCodec::parse) })
             val id = "demo:show"
-            val facts = MirStorageFacts.displayEntries(program, setOf("demo:pass", id), emptySet(), listOf(id)).getValue(id)
+            val facts = MirStorageFacts.forEntries(program, setOf("demo:pass", id), emptySet(), listOf(id)).getValue(id)
             MirCopyPropagationScores.forwardIntDisplays(program, id, facts, emptySet())
             return program.bodies.getValue(id).singleOrNull()?.let { "\"plain\":true" in MirCodec.render(it) } == true
         }

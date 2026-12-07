@@ -61,6 +61,7 @@ class MniSourceEnvironmentTest {
     }
 
     class GenerateField : Annotation("GenerateField", "source.refresh") {
+        override fun stateShell() = GenerateField()
         override fun forFunction(function: Function) = error("wrong annotation target")
         override fun forField(field: Var<*>) = error("wrong annotation target")
         override fun forDataTemplate(data: DataTemplate) {

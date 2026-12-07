@@ -344,7 +344,7 @@ class DisplaySchedulerTest {
             label.alignment = TextAlignment.left
             label.shadow = true
             const block = entityByUUID<BlockDisplay>("0-0-0-0-3")
-            var state: BlockState = {name: "minecraft:oak_log", properties: {axis: "x"} as nbt}
+            var state: BlockState = {Name: "minecraft:oak_log", Properties: {axis: "x"} as nbt}
             block.blockState = state
         }
     """.trimIndent(), "26.3") { functions ->
@@ -464,6 +464,44 @@ class DisplaySchedulerTest {
         )
         assertEquals(2, machine.values["first fixture"])
         assertEquals(3, machine.values["second fixture"])
+    }
+
+    @Test fun tickDelayOnlyAffectsTheFirstFrame() {
+        for (version in listOf("1.21.8", "26.3")) fixture("""
+            func register(delay: int, weight: int) {
+                tick(delay) { frame ->
+                    /scoreboard players add dynamic fixture ${'$'}{weight}
+                    return frame < 1
+                }
+            }
+            func main() {
+                tick(0) {
+                    /scoreboard players add zero fixture 1
+                    return false
+                }
+                tick(3, { frame ->
+                    /scoreboard players add literal fixture 1
+                    return frame < 1
+                })
+                register(2, 1)
+                register(0, 10)
+                register(-1, 100)
+            }
+        """.trimIndent(), version) { functions ->
+            val counters = listOf("zero", "literal", "dynamic")
+            val commands = mutableListOf("scoreboard objectives add fixture dummy", "function default:load")
+            commands += counters.map { "scoreboard players set $it fixture 0" }
+            commands += "function default.test:main"
+            for (step in 0..5) {
+                if (step > 0) commands += "function default:__tick"
+                commands += counters.map { "scoreboard players operation ${it}_$step fixture = $it fixture" }
+            }
+            val machine = ScoreCommandExecutor(commands, functions, commandBudget = 50_000)
+            assertEquals(listOf(0, 1, 1, 1, 1, 1), (0..5).map { machine.values["zero_$it fixture"] }, version)
+            assertEquals(listOf(0, 0, 0, 1, 2, 2), (0..5).map { machine.values["literal_$it fixture"] }, version)
+            assertEquals(listOf(0, 10, 21, 22, 22, 22), (0..5).map { machine.values["dynamic_$it fixture"] }, version)
+            assertEquals(1, machine.messages.count { it == "Invalid scheduler delay or interval" }, version)
+        }
     }
 
     private fun fixture(

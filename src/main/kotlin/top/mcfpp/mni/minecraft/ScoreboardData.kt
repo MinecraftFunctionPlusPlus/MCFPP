@@ -11,6 +11,7 @@ import top.mcfpp.util.LogProcessor
 
 /** Objective administration complements the ScoreRef value API. */
 object ScoreboardData {
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(identifier = "addObjective", normalParams = ["string"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun addDummyObjective(context: NativeCallContext) = captureCommandResult(context) { a -> Command("scoreboard objectives add ${word(a[0])} dummy") }
     private fun word(value: Var<*>): String {
@@ -22,6 +23,7 @@ object ScoreboardData {
         }
         return text
     }
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(normalParams = ["string", "string"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun addObjective(context: NativeCallContext) = captureCommandResult(context) { a -> Command("scoreboard objectives add ${word(a[0])} ${word(a[1])}") }
     @JvmStatic @MNIFunction(normalParams = ["string"], returnType = "mcfpp.minecraft.std:CommandResult")

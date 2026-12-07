@@ -35,6 +35,36 @@ mcfpp build
 
 CLI 从当前目录向上查找 `mcfpp.toml`。在其他位置使用 `mcfpp build --project /path/to/project`。
 
+## 在终端查看 .mcfunction
+
+运行 `mcfpp repl` 打开交互会话。输入 MCFPP 后按回车，终端显示编译、优化和链接生成的 Minecraft 命令。上一次成功提交的变量、函数和导入可以继续使用。
+
+```text
+mcfpp> var n = 2
+# repl:main.mcfpp__top__
+# MCFPP function repl:main.mcfpp__top__
+# var n = 2
+data modify storage mcfpp:system file_main.mcfpp__top__ set value {}
+data modify storage mcfpp:system file_main.mcfpp__top__.n set value 2
+mcfpp> print(n + 1)
+# repl:main.mcfpp__top__
+# print(n + 1)
+tellraw @a "3"
+```
+
+Tab 补全关键字、类型、变量、函数、命名空间和已知类型的成员。可以粘贴多行代码，也可以看到 `...>` 后继续输入。↑ 和 `Ctrl+R` 查找历史。`Ctrl+C` 取消正在编辑的片段，`:quit` 或 EOF 退出。历史保存在用户目录的 `.mcfpp/repl.history`。
+
+重新提交会话内同签名的函数会替换原定义。编译有错时继续使用上一版。纯追加显示新增命令，改写已有命令时显示受影响函数的全文。`:show` 列出函数，`:show repl:main.mcfpp__top__` 显示完整文件内容。`:undo` 撤销上一次成功提交，`:reset` 清空会话代码，`:help` 查看可用操作。
+
+```shell
+mcfpp repl --mc-version 1.21.8 -O0
+mcfpp repl --project . --locked --offline
+```
+
+独立模式默认使用编译器的 Minecraft 目标和内置标准库。显式指定 `--project` 时，使用工程的目标版本，并在启动时读取工程源码、准备依赖和本地 MNI。REPL 生成的函数保存在临时目录，退出后清理。新启动的会话会读取工程源码的最新版本。
+
+可以把 UTF-8 源码送入标准输入。重定向时输出为纯文本，生成的函数和说明写入标准输出，诊断写入标准错误。输入结束时若有失败的提交，进程返回非零退出码。
+
 ## 项目配置
 
 ```toml

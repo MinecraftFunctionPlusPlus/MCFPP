@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.model.compound.DataTemplate
@@ -25,8 +26,8 @@ internal object NestedTemplates {
         while (node != null) {
             when (node) {
                 is Parser.TemplateDeclarationContext -> names +=
-                    (node.declarationName() ?: node.compoundDeclaration().declarationName()).classWithoutNamespace().text
-                is Parser.ObjectTemplateDeclarationContext -> names += node.compoundDeclaration().declarationName().classWithoutNamespace().text
+                    (node.declarationName() ?: node.compoundDeclaration().declarationName()).classWithoutNamespace().canonicalName
+                is Parser.ObjectTemplateDeclarationContext -> names += node.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName
             }
             node = node.parent
         }

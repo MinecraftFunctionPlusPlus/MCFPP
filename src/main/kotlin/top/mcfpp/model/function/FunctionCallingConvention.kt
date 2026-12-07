@@ -1,6 +1,7 @@
 package top.mcfpp.model.function
 
 import top.mcfpp.Project
+import top.mcfpp.analysis.PositionPayload
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.command.*
@@ -89,6 +90,8 @@ private fun Function.invokeScalar(arguments: List<Var<*>>, returnDestination: NB
 }
 
 internal fun Function.invokeVariableMember(normalArgs: List<Var<*>>, caller: Var<*>): Var<*> {
+    if (caller is top.mcfpp.core.lang.obj.TypeDataTemplateObject && owner is top.mcfpp.model.compound.TypeDataTemplate)
+        return invokeTemplateMember(normalArgs, caller, null)
     if (isEntityMember) {
         val entity = caller as top.mcfpp.core.lang.entity.EntityRefVar
         val receiver = if (top.mcfpp.backend.UUIDOrigin.enabled && entity.isStableCallOperand()) entity
@@ -144,16 +147,16 @@ private fun Function.canInvokeEntityWithoutFrame(): Boolean {
     return id in MirAnalysis(mapOf(id to body)).frameIndependentCalls()
 }
 
-internal fun Function.invokeTemplateMember(normalArgs: List<Var<*>>, data: DataTemplateObject, boundReceiver: DataTemplateObject?): Var<*> {
+internal fun Function.invokeTemplateMember(normalArgs: List<Var<*>>, data: Var<*>, boundReceiver: DataTemplateObject?): Var<*> {
     top.mcfpp.analysis.StorageAccess.ensure(data)
     val compilerOnly = !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(data) ||
         constructedReceiver?.let { !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(it) } == true
     if (compilerOnly && constructedReceiver == null) {
         LogProcessor.error("Compiler-only receiver methods require an actual bound receiver")
         data.isError = true
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
-    val incoming = constructedReceiver ?: scope.getVar("this") as? DataTemplateObject
+    val incoming = constructedReceiver ?: scope.getVar("this")
     // Equal producer identities also occur in ordinary this-recursion. Only a
     // body explicitly prepared with a relocated receiver can omit frame copy-in.
     val sharedReceiver = boundReceiver != null && incoming?.storageBinding?.let { produced -> data.storageBinding?.let { actual ->
@@ -191,7 +194,7 @@ private fun Function.captureRuntimeReturn(destination: NBTPath? = null): Var<*> 
     if (returnType == top.mcfpp.type.MCFPPPrivateType.Void) return returnVar.clone()
     top.mcfpp.core.lang.context.ContextBorrowing.escapeDiagnostic(returnVar, "a function return")?.let {
         LogProcessor.error(it)
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     val producer = top.mcfpp.analysis.StorageAccess.ensure(returnVar)
     val initialized = producer.data.facts.read(producer.place)?.state == top.mcfpp.analysis.ValueState.INITIALIZED
@@ -201,12 +204,12 @@ private fun Function.captureRuntimeReturn(destination: NBTPath? = null): Var<*> 
         top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(returnVar)
     if (!initialized && !pendingRuntimeReturn) {
         LogProcessor.error("Function '$namespaceID' has no initialized return producer")
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     if (!pendingRuntimeReturn && !hasRuntimePayload(returnVar)) return top.mcfpp.analysis.StorageAccess.capturePayload(
         returnType, returnVar, TempPool.getVarIdentify(), sourceFrameOffset = 0, targetFrame = 1)
         ?.let { top.mcfpp.analysis.StorageAccess.rebasePayload(it, -1) }
-        ?: UnknownVar("return").apply { type = returnType; isError = true }
+        ?: UnknownVar("return", returnType)
     val staticFrame = top.mcfpp.optimization.OptimizationPipeline.staticFrame(this)
     val source = (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex("return")
     if (destination != null) {
@@ -216,7 +219,11 @@ private fun Function.captureRuntimeReturn(destination: NBTPath? = null): Var<*> 
     val result = returnType.buildUnConcrete(TempPool.getVarIdentify(), currFunction).apply { isTemp = true }
     result.nbtPath = NBTPath.stack.intIndex(0).memberIndex(result.identifier)
     result.bindDeclaration()
-    val binding = top.mcfpp.analysis.StorageAccess.ensure(result)
+    val binding = top.mcfpp.analysis.StorageAccess.ensure(result).let { allocated ->
+        if (PositionPayload.supportsProjection(returnType) && PositionPayload.isStored(returnVar))
+            PositionPayload.attach(allocated, result.nbtPath).also { result.storageBinding = it }
+        else allocated
+    }
     // Own the entire returned payload (including any nested closure environments) in
     // the caller before invoke removes the callee frame. This is a value copy, not a
     // pointer into the factory's parameters/locals or its reusable return slot.
@@ -245,7 +252,7 @@ internal fun Function.passFrameArguments(normalArgs: List<Var<*>>) {
         if (typedIR != null && (p.type === MCFPPBaseType.Int && p is MCInt ||
                 p.type === MCFPPBaseType.Bool && p is ScoreBool)) {
             // IR bodies read their fixed parameter registers, as IR callers do.
-            val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex(this.normalParams[i].identifier)
+            val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).fieldIndex(this.normalParams[i].identifier)
             top.mcfpp.analysis.StorageAccess.encodeTo(destination, incoming)
             val score = when (p) {
                 is MCInt -> "${p.name} ${p.sbObject}"
@@ -257,7 +264,7 @@ internal fun Function.passFrameArguments(normalArgs: List<Var<*>>) {
             continue
         }
         if (this.normalParams[i].type.hasRuntimeRepresentation) {
-            val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).memberIndex(this.normalParams[i].identifier)
+            val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).fieldIndex(this.normalParams[i].identifier)
             top.mcfpp.analysis.StoragePathEncoding.encodeTo(destination, incoming, localReference =
                 staticFrame == null && actualCallBody && p.type is MCFPPReferenceType)
             continue

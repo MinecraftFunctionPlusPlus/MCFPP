@@ -1,5 +1,8 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.Project
+import top.mcfpp.command.Command
+import top.mcfpp.command.CommandTag
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.context.ContextAccessException
@@ -7,6 +10,7 @@ import top.mcfpp.core.lang.context.ContextBorrowing
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -193,8 +197,9 @@ internal object StoragePayloads {
     fun capture(value: Var<*>): Var<*> = capture(value, keepIntScore = false)
 
     internal fun capture(value: Var<*>, keepIntScore: Boolean): Var<*> {
+        if (value is top.mcfpp.core.lang.pool.PoolStateValue) return value.snapshot()
         if (value is OptionalExpression) return capture(OptionalExpressions.require(value))
-        if (value is top.mcfpp.core.lang.bool.PresenceBool) return capture(value.materializePredicate())
+        if (value is top.mcfpp.core.lang.bool.RuntimePredicate) return capture(value.materializePredicate())
         if (value.isError) return value
         ContextBorrowing.diagnostic(value)?.let { return error(value.type, it) }
         top.mcfpp.core.lang.entity.EntityDataAddress.selected(value)?.let { return capture(it.bareRead()) }
@@ -206,7 +211,7 @@ internal object StoragePayloads {
         val fact = accessFacts(value)
         if (fact?.state != ValueState.INITIALIZED) {
             LogProcessor.error("Cannot capture uninitialized variable '${value.identifier}'")
-            return UnknownVar(value.identifier).apply { type = value.type; isError = true }
+            return UnknownVar(value.identifier, value.type)
         }
         val score = sourceBinding.data.layout as? StorageLayout.Scoreboard
         if (keepIntScore && value is MCInt && value.type == MCFPPBaseType.Int && score != null &&
@@ -219,10 +224,21 @@ internal object StoragePayloads {
         val loaded = read(value)
         if (loaded.isError) return loaded
         snapshot(loaded)?.let { closed ->
-            return (captureClosed(loaded, closed, TempPool.getVarIdentify())
-                ?: error(loaded.type, "Cannot capture the actual payload through '${loaded.type}'")).apply { isTemp = true }
+            val captured = captureClosed(loaded, closed, TempPool.getVarIdentify())
+                ?: return error(loaded.type, "Cannot capture the actual payload through '${loaded.type}'")
+            return ConstantBinding.preserveLiteralIdentity(captured, loaded).apply { isTemp = true }
         }
-        if (!actualType(loaded).hasRuntimeRepresentation) {
+        if (!Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES) &&
+            loaded is MCInt && loaded.type == MCFPPBaseType.Int && score != null &&
+            sourceBinding.place == sourceBinding.data.root && sourceBinding.location.frameOffset == 0) {
+            // Preserve by-value evaluation while keeping an integer scratch value in its native layout.
+            val owned = MCInt().apply { isTemp = true }
+            val copy = Command("scoreboard players operation ${owned.name} ${owned.sbObject} = ${score.player} ${score.objective}")
+            if (score.player == "@s") copy.tagged(CommandTag.EXECUTOR_SCORE_SNAPSHOT)
+            emit(copy)
+            return StorageTempAllocation.publishScore(owned, StorageLayout.Scoreboard(owned.name, owned.sbObject.name))
+        }
+        if (!actualType(loaded).hasRuntimeRepresentation && !PositionPayload.isStored(loaded)) {
             return capturePayload(loaded.type, loaded, TempPool.getVarIdentify())
                 ?: error(loaded.type, "Cannot capture an incomplete compiler-only payload '${loaded.identifier}'")
         }
@@ -285,7 +301,7 @@ internal object StoragePayloads {
         var payload = when {
             source.type == actual -> closed
             literal != null && literal.primitive.typeId == actual.typeId &&
-                closed == CompilerValue.Typed(literal.typeId, literal.value) -> CompilerValue.Typed(actual.typeId, literal.value)
+                closed == CompilerValue.Typed(literal.typeId, literal.value) -> CompilerValue.Typed(actual.typeId, literal.widenedValue())
             else -> constantFor(actual, ensure(source)) ?: return null
         }
         while (payload is CompilerValue.Typed && payload.type != actual.typeId && payload.payload is CompilerValue.Typed)
@@ -311,6 +327,6 @@ internal object StoragePayloads {
         }
         binding.data.types.putIfAbsent(source.type.typeId, source.type)
         return adapter(source.type, name, binding.copy(view = ValueRef.TypedView(source.type.typeId,
-            ValueRef.Read(actual.typeId, binding.place), binding.place)))
+            ValueRef.Read(actual.typeId, binding.place), binding.location)))
     }
 }

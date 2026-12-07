@@ -1,4 +1,4 @@
-# MCFPP 发布库格式 v1
+# MCFPP 库二进制格式 v6
 
 本规范定义第一版正式发布库格式及其读写契约。早期 Kryo 开发缓存不属于兼容承诺，需要从源码重新导出。编译器接入见 [compiler-bridge.md](compiler-bridge.md)。
 
@@ -6,11 +6,11 @@
 
 发布载荷类型为 `compiler.mcfpp.library`。一个载荷有一个库身份，可以贡献多个语言命名空间。库必须包含普通函数、inline/const 函数、泛型函数、构造器、访问器、默认值、字段初始化器和 lambda 后续分析所需的结构。预生成命令不能替代这些正文。
 
-`formatVersion` 是无符号单调递增整数，首版为 1；它和编译器发行号、语言语义版本、运行时 ABI、Mcfpm adapter ABI 各自独立。writer 默认写当前正式版本。reader 必须先检查版本，再读取任何正文：遇到大于自身上限的版本报 `LIB_FORMAT_NEWER`，要求升级编译器；不得尝试“尽力”读取。未来新版保留历史发布解码器，并把旧模型转换为当前会话模型，保留旧操作的含义。优化器内部修复无需改格式；持久化字段、标识或操作含义发生不兼容变化时升级格式。没有“导出任意旧版本”的接口。
+`formatVersion` 记录二进制容器的布局版本。语言语义版本、运行时 ABI 与 Mcfpm adapter 的请求/结果协议各自独立。writer 写入当前格式，reader 在读取 payload 前校验格式版本，旧库需从源码重新编译，较新的库需要升级编译器。
 
-当前 writer 输出版本 5，reader 接受版本 4–5。版本 5 增加安全选择标记、Elvis、后缀存在断言及表达式提前返回；版本 4 的 Member 恢复为普通选择。开发缓存版本为 89，旧缓存需重新编译。
+当前 writer 和 reader 均使用格式版本 6。
 
-`languageSemantics = "mcfpp.source/1"` 固定本版节点、求值顺序及现有语言行为；`runtimeAbi = "mcfpp.runtime/1"` 固定生成器可复用的运行时约定。具体编译器版本仅是可选调试信息。不得通过改写同一 ABI 字符串的含义来规避版本升级。新编译器可以为旧语义保留兼容适配器；不能适配时必须报明确兼容错误，不能把旧库按新含义编译。
+`languageSemantics = "mcfpp.source/2"` 定义当前节点和求值语义，`runtimeAbi = "mcfpp.runtime/1"` 定义运行时约定。两者由当前编译器统一提供并校验，所有库均使用当前协议。
 
 ## 2. 归档与资源路径
 
@@ -143,7 +143,7 @@ T11 及包含它的 T/C 结构只能从 `ParentRecord.type` 的显式 pending �
 
 恢复 pending 身份须沿 T/C 数据图得到原 TypeId/CompilerValue，不调用 `type(Specialized)`、不材料化模板，也不把 T11 转为 Lookup。读入后仍是 pending；只有正常的显式父绑定阶段才能把它关联到真实声明。它不能用来绕开声明访问控制或从消费方同名 imports 猜归属。
 
-builtin key 使用语言协议名字：`object,int,entity,bool,byte,short,long,float,double,selector,string,text,nbt,Type,any,void,ByteArray,IntArray,LongArray,list,ImmutableList,map,dict,ScoreRef,NBTRef,null,pos2,pos3,coordinate.dimension,java,range,static-member-view,wildcard`，向量为 `vec` 后接正十进制维数；原生构造器为 `constructor:` 后接其已注册的语言 key。映射必须显式：`MCFPPBaseType.Any/Int/String/Float/Bool/JsonText/Range/Pos2/Pos3` 分别映射 `any/int/string/float/bool/text/range/pos2/pos3`；`MCFPPNBTType.NBT/Byte/Short/Long/Double/ByteArray/IntArray/LongArray` 映射同名语言 key（NBT→nbt）；`MCFPPConcreteType.Type/JavaVar` 映射 `Type/java`；`MCFPPPrivateType.StaticMemberViewType/MCFPPCoordinateDimension/Void/Null/Wildcard` 映射 `static-member-view/coordinate.dimension/void/null/wildcard`。这些是 encoder/decoder 的显式映射，不把旧内部 key 原样发到协议。现有 vector 的 `Applied(vector,dimension)` 规范化为 `vecN`，现有 function 的 func/execution/params 包装规范化为 T8。`static-member-view/wildcard` 只可用作内部类型约束，不能因此允许当前语言禁止的普通值使用。其他现有编译器内建 key 必须在正式 v1 冻结前登记并提供映射；不得把无法识别的内部类退化为 any。遇到新 key 应报 `LIB_TYPE_UNSUPPORTED`。语言源码中的类型拼写见 N 类型节点，不要求展示名和 key 相同。
+builtin key 使用语言协议名字：`object,int,entity,bool,byte,short,long,float,double,selector,string,text,nbt,Type,any,void,ByteArray,IntArray,LongArray,list,ImmutableList,map,dict,ScoreRef,NBTRef,null,pos2,pos3,coordinate.dimension,java,range,static-member-view,wildcard`，整数与浮点向量分别编码为 `vecN` 与 `fvecN`，其中 `N` 为正十进制维数；原生构造器为 `constructor:` 后接其已注册的语言 key。映射必须显式：`MCFPPBaseType.Any/Int/String/Float/Bool/JsonText/Range/Pos2/Pos3` 分别映射 `any/int/string/float/bool/text/range/pos2/pos3`；`MCFPPNBTType.NBT/Byte/Short/Long/Double/ByteArray/IntArray/LongArray` 映射同名语言 key（NBT→nbt）；`MCFPPConcreteType.Type/JavaVar` 映射 `Type/java`；`MCFPPPrivateType.StaticMemberViewType/MCFPPCoordinateDimension/Void/Null/Wildcard` 映射 `static-member-view/coordinate.dimension/void/null/wildcard`。这些是 encoder/decoder 的显式映射，不把旧内部 key 原样发到协议。现有 vector 的 `Applied(vector,dimension)` 规范化为 `vecN`，现有 function 的 func/execution/params 包装规范化为 T8。`static-member-view/wildcard` 只可用作内部类型约束，不能因此允许当前语言禁止的普通值使用。其他现有编译器内建 key 必须在正式 v1 冻结前登记并提供映射；不得把无法识别的内部类退化为 any。遇到新 key 应报 `LIB_TYPE_UNSUPPORTED`。语言源码中的类型拼写见 N 类型节点，不要求展示名和 key 相同。
 
 role=3 的 owner 只能是带 NativeBinding 的 native D2；依赖 owner 的声明 key 也必须为 D2，并在完整目录绑定时核对其 native 实体。index 按该受管精确 JVM 方法的 `@MNIFunction.genericType` 数组显式顺序从 0 开始，不按名字排序，不假定语言参数 `p0` 对应某个 genericType 名称。这个类型槽与语言 readonly/normal 形参独立，不增加 D5，也不改变调用 arity；KeyType.Parameter 使用同一 role，当前 native 签名内 ownerDepth=0。若源类型视图实际绑定到语言 readonly Type 参数，仍用 role=1；其余 native 槽才用 role=3。目录绑定分配每个 owner/index 的 fresh 类型视图，并用实际受管方法的 genericType 元数据核对索引；解码阶段不为此加载或执行 host。
 
@@ -224,6 +224,7 @@ Unary operator 允许 `!,-,!!`，其中 `!!` 投影为后缀断言。Binary oper
 | `0x0209` | FunctionType | `parameters:t[], result:t, execution:u8` |
 | `0x020a` | VoidType | 无 |
 | `0x020b` | InferredType | `expression:e` |
+| `0x020e` | FloatVectorType | `dimensions:u32` |
 
 EntityType 的 limit/names 对应当前 grammar 三种 entity 泛型形状，普通 entity 没有这些参数。可空/union 模板字段的 `?` 是字段声明约束，用 D.flags nullable 保存，不能改变普通函数类型的语义。
 

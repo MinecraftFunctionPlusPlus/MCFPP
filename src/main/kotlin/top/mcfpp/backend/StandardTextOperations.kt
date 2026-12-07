@@ -171,9 +171,12 @@ object StandardTextOperations {
     }
 
     fun of(context: NativeCallContext) = context.withArguments { args ->
-        val value = args[0]
+        ofScalar(args[0])?.let(context::publishResult)
+    }
+
+    internal fun ofScalar(value: Var<*>): JsonText? {
         val text = scalarText(StorageAccess.snapshot(value))
-        if (text != null) { context.publishResult(literal(leaf(text))); return@withArguments }
+        if (text != null) return literal(leaf(text))
         val result = empty()
         StorageAccess.materialize(result)
         when (value.type) {
@@ -188,7 +191,7 @@ object StandardTextOperations {
                 val target = TargetCapabilities.forVersion(Project.config.version)
                 if (target == null || target.legacyPackFormat?.let { it < 12 } == true) {
                     LogProcessor.error("Text.of(runtime int) requires Minecraft 1.19.4 or newer; use Text.score for a live score component")
-                    return@withArguments
+                    return null
                 }
                 val scratch = NBTPath.stack.intIndex(0).memberIndex(top.mcfpp.util.TempPool.getVarIdentify())
                 StorageAccess.encodeTo(scratch, value)
@@ -196,7 +199,7 @@ object StandardTextOperations {
             }
             else -> error("Unsupported Text.of type")
         }
-        StorageAccess.publishNbt(result); context.publishResult(result)
+        return StorageAccess.publishNbt(result)
     }
 
     fun component(context: NativeCallContext, kind: String, names: List<String>) = context.withArguments { args ->

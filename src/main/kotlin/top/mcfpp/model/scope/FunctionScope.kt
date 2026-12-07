@@ -1,5 +1,8 @@
 package top.mcfpp.model.scope
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.model.compound.ObjectDataTemplate
@@ -92,28 +95,28 @@ open class FunctionScope : SimpleScopeWithVar, SimpleScopeWithType {
         } else null
     }
 
-    fun getVar(key: String, caller: Function): Pair<Var<*>?, Boolean> {
+    fun getVar(key: String, caller: Function): MemberLookup<Var<*>> {
         val value = getVar(key)
         var source: IScope? = this
         while (source is FunctionScope) {
-            if (source.vars.containsKey(key)) return value to true
+            if (source.vars.containsKey(key)) return value withAccess true
             source = source.parent.firstOrNull()
         }
         if (source is CompoundDataScope) {
-            val declaration = value ?: source.getVar(key) ?: return value to true
+            val declaration = value ?: source.getVar(key) ?: return value withAccess true
             val property = source.getProperty(key)
             val owner = if (property != null) property.declaredParentTemplate else declaration.declaredParentTemplate
             val access = property?.accessModifier ?: declaration.accessModifier
             if (owner != null && owner !is ObjectDataTemplate && !declaration.isStatic) {
                 val receiver = getVar("this")
                 if (receiver != null) {
-                    if (caller.accessTo(owner) < access) return value to false
+                    if (caller.accessTo(owner) < access) return value withAccess false
                     return receiver.getMemberVar(key, caller)
                 }
             }
-            if (value != null && owner != null) return value to (caller.accessTo(owner) >= access)
+            if (value != null && owner != null) return value withAccess (caller.accessTo(owner) >= access)
         }
-        return value to true
+        return value withAccess true
     }
 
     override val allVars: Collection<Var<*>>

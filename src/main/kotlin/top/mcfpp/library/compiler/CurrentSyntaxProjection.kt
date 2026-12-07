@@ -53,7 +53,8 @@ sealed interface ProjectionTemplateDeclaration {
         override val access: ProjectionAccess? = null,
         val contexts: List<ProjectionParameter> = emptyList(),
         val isEntityMember: Boolean = false,
-        val isFactory: Boolean = false
+        val isFactory: Boolean = false,
+        val typePredicate: Pair<String, TypeSyntax>? = null
     ) : ProjectionTemplateDeclaration
     data class Constructor(
         val normal: List<ProjectionParameter>, val body: BodyId, override val access: ProjectionAccess? = null

@@ -1,5 +1,7 @@
 package top.mcfpp.mni.api
 
+import top.mcfpp.type.TypeId
+import top.mcfpp.type.TypeRelationSnapshot
 /** Marks an MCFPP int in generated code. Obtain its type descriptor from [TypeService.intType]. */
 class IntT private constructor()
 /** Marks an MCFPP bool in generated code. */
@@ -213,6 +215,7 @@ internal data class IndexSchema(val element: TypeKey, val writable: Boolean)
 internal enum class ConstantShape { INT32, BOOL, FLOAT32, FLOAT64, STRING, NBT, TYPE, NULL }
 internal sealed interface ConstantSchema {
     data class Scalar(val shape: ConstantShape) : ConstantSchema
+    data class Literal(val value: ConstantValue) : ConstantSchema
     data class Sequence(val element: TypeKey) : ConstantSchema
     class Record(fields: Map<String, TypeKey>) : ConstantSchema {
         val fields: Map<String, TypeKey> = immutableMap(fields)
@@ -261,11 +264,27 @@ internal data class FrozenFieldRecord(
 )
 internal data class FrozenConversionRecord(val from: TypeKey, val to: TypeKey, val kind: ConversionKind)
 
+internal class FrozenTypeRelations(
+    identities: Map<TypeKey, TypeId>,
+    private val snapshot: TypeRelationSnapshot
+) {
+    private val identities = immutableMap(identities)
+    fun isSubtype(from: TypeKey, to: TypeKey): Boolean =
+        identities[from]?.let { source -> identities[to]?.let { snapshot.isSubtype(source, it) } } == true
+    fun conversionRank(from: TypeKey, to: TypeKey): Int? =
+        identities[from]?.let { source -> identities[to]?.let { snapshot.implicit(source, it)?.rank } }
+    fun permits(from: TypeKey, to: TypeKey, kind: ConversionKind): Boolean = when (kind) {
+        ConversionKind.IMPLICIT -> conversionRank(from, to) != null
+        ConversionKind.EXPLICIT -> identities[from]?.let { source -> identities[to]?.let { snapshot.permitsExplicit(source, it) } } == true
+    }
+}
+
 /** Validated as a complete domain before any canonical type/field view is published. */
 internal class FrozenTypeGraph private constructor(
     private val records: Map<TypeKey, FrozenTypeRecord>,
     private val fieldRecords: Map<FieldKey, FrozenFieldRecord>,
-    private val conversions: Set<FrozenConversionRecord>
+    private val conversions: Set<FrozenConversionRecord>,
+    private val relations: FrozenTypeRelations?
 ) {
     private val handles: Map<TypeKey, ImmutableTypeRef<*>> = immutableMap(
         records.mapValues { (_, record) ->
@@ -287,7 +306,10 @@ internal class FrozenTypeGraph private constructor(
     fun fields(key: TypeKey): List<FieldRef<*>> = immutableList(record(key).fields.map(::field))
     fun index(key: TypeKey): IndexSchema? = record(key).index
     fun constantSchema(key: TypeKey): ConstantSchema? = record(key).constant
-    fun permits(from: TypeKey, to: TypeKey, kind: ConversionKind): Boolean = from in records && to in records && (from == to || FrozenConversionRecord(from, to, kind) in conversions)
+    fun isSubtype(from: TypeKey, to: TypeKey): Boolean = from in records && to in records &&
+        (from in record(to).acceptedSources || relations?.isSubtype(from, to) == true)
+    fun permits(from: TypeKey, to: TypeKey, kind: ConversionKind): Boolean = from in records && to in records &&
+        (from == to || FrozenConversionRecord(from, to, kind) in conversions || relations?.permits(from, to, kind) == true)
     fun owns(type: TypeRef<*>): Boolean = type is ImmutableTypeRef<*> && handles[type.key] === type
     internal fun record(key: TypeKey): FrozenTypeRecord = records[key] ?: error("Type is outside this frozen domain: $key")
     internal fun signature(key: TypeKey): InlineSignature<*>? = signatures[key]
@@ -296,7 +318,8 @@ internal class FrozenTypeGraph private constructor(
         fun freeze(
             types: Collection<FrozenTypeRecord>,
             fields: Collection<FrozenFieldRecord> = emptyList(),
-            conversions: Collection<FrozenConversionRecord> = emptyList()
+            conversions: Collection<FrozenConversionRecord> = emptyList(),
+            relations: FrozenTypeRelations? = null
         ): FrozenTypeGraph {
             val typeRecords = types.associateBy { it.key }
             val declarations = fields.associateBy { it.key }
@@ -323,7 +346,7 @@ internal class FrozenTypeGraph private constructor(
                 when (val schema = record.constant) {
                     is ConstantSchema.Sequence -> known(schema.element)
                     is ConstantSchema.Record -> schema.fields.values.forEach(::known)
-                    is ConstantSchema.Scalar, null -> Unit
+                    is ConstantSchema.Scalar, is ConstantSchema.Literal, null -> Unit
                 }
                 record.inlineSignature?.let(::signature)
             }
@@ -336,7 +359,7 @@ internal class FrozenTypeGraph private constructor(
                 known(it.from)
                 known(it.to)
             }
-            return FrozenTypeGraph(immutableMap(typeRecords), immutableMap(declarations), immutableSet(conversions))
+            return FrozenTypeGraph(immutableMap(typeRecords), immutableMap(declarations), immutableSet(conversions), relations)
         }
     }
 }
@@ -395,7 +418,7 @@ internal class ImmutableTypeRef<T>(
         (if (graph == null) other.graph == null else graph === other.graph && graph.owns(this) && graph.owns(other))
     override fun isAssignableFrom(other: TypeRef<*>): Boolean = other is ImmutableTypeRef<*> &&
         if (graph == null) other.graph == null && other.key in acceptedSources
-        else graph.owns(this) && graph.owns(other) && other.key in graph.record(key).acceptedSources
+        else graph.owns(this) && graph.owns(other) && graph.isSubtype(other.key, key)
     override fun fields(): List<FieldRef<*>> = graph?.fields(key) ?: declaredFields
     override fun inlineSignature(): InlineSignature<*>? = graph?.signature(key) ?: callbackSignature
     override fun equals(other: Any?): Boolean = other is TypeRef<*> && sameType(other)

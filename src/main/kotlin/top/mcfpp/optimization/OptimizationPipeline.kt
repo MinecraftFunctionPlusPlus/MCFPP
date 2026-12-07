@@ -33,7 +33,8 @@ internal object OptimizationPipeline {
         // Bound context parameters use the existing callback frame without a runtime slot.
         val stackFrames = functions.filter { function ->
             val body = graph[function.declarationId] ?: return@filter false
-            body.parameters.size != function.normalParams.size
+            body.parameters.size != function.normalParams.size ||
+                (function.scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)?.usesParentEnvironment() == true
         }.mapTo(hashSetOf()) { it.declarationId }
         val scalar = graph.filter { (id, ir) -> id !in stackFrames && analysis.effects[id]?.unknown == false &&
             (id !in analysis.recursive || !Project.config.debugInfo && ir.externalRoots.isEmpty()) &&
@@ -101,6 +102,8 @@ internal object OptimizationPipeline {
     ) {
         val program by lazy { ProgramAnalysis(graph) }
         val estimator by lazy { TypedMinecraftCost(graph, targets) }
+        val providerBodies by lazy { NumberProviderBodies() }
+        val functionNames by lazy { targets.mapValues { it.value.namespaceID.toString() } }
     }
 
     fun optimize(function: Function, ir: TypedIR, initial: FlowFacts,
@@ -108,32 +111,30 @@ internal object OptimizationPipeline {
         val config = Project.config.optimization.let {
             if (top.mcfpp.CompileSettings.foldIRConstants) it else it.copy(disabledPasses = it.disabledPasses + PassIds.CONSTANTS)
         }
-        val analyses = AnalysisManager()
         val names = if (Project.config.irOutputPath == null) emptyMap() else
-            FunctionInventory.all().associate { it.declarationId to it.namespaceID.toString() }
+            shared.functionNames
         val module = shared.graph
-        val context = PassContext(config, initial, module, analyses, trace = { id, before, after ->
+        val context = PassContext(config, initial, module, trace = { id, before, after ->
             if (Project.config.irOutputPath != null) function.optimizationTrace += buildString {
                 appendLine("pass $id | changed=${before != after}")
                 appendLine("before\n${IrTextDump.render(before, names)}")
                 appendLine("after\n${IrTextDump.render(after, names)}")
             }
-        }).apply {
-            callSummary = shared.summarize
-            resolveTarget = shared.targets::get
-        }
+        }, resolveTarget = shared.targets::get, callSummary = shared.summarize)
         val inline = config.enabled(PassIds.INLINE, 2)
         val passes = scalarPasses(observable)
         val foldClosedCalls = inline && canEvaluateConstantCalls(config)
         val manager = PassManager(passes)
+        val providers = NumberProviderFusion(shared.providerBodies)
         // A closed record call can be evaluated before inlining gives its parameters runtime storage.
         var result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls(beforeInlining = true)).simplify(ir, context)
             else manager.simplify(ir, context)
         if (inline) {
+            result = providers.shareBeforeInlining(result, context)
             val pass = AutomaticInlining(module, observable, shared.estimator, names, shared.program)
             val before = result
             result = pass.run(result, context)
-            if (result != before) context.analyses.invalidate(pass.invalidates)
+            if (result != before) context.invalidateAnalyses()
             context.trace(pass.id, before, result)
             result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls()).simplify(result, context)
                 else manager.simplify(result, context)
@@ -150,8 +151,8 @@ internal object OptimizationPipeline {
                 result = manager.simplify(next, context)
             }
         }
-        // Provider selection must see the final use counts and cannot precede inlining or fusion.
-        result = PassManager(listOf(NumberProviderFusion())).run(result, context)
+        // Ordinary provider selection uses the final arithmetic and value-use counts.
+        result = PassManager(listOf(providers)).run(result, context)
         IRVerifier.verify(result)
         function.optimizedIR = result
         return result
@@ -166,18 +167,23 @@ internal object OptimizationPipeline {
             // may have cloned a forward target before its diagnostic was published; inspect the
             // semantic call graph so that this cannot lower an invalid body into its callers.
             val invalid = functions.filter { it.backendValid == false }.mapTo(hashSetOf()) { it.declarationId }
-            if (invalid.isNotEmpty()) do {
-                var changed = false
-                for (function in functions) if (function.declarationId !in invalid && function.typedIR?.blocks?.any { block ->
-                    block.instructions.any {
-                        when (it) {
-                            is Instruction.Call -> it.declaration in invalid
-                            is Instruction.ReferenceRead -> it.callback in invalid
-                            else -> false
+            if (invalid.isNotEmpty()) {
+                val callers = hashMapOf<SymbolId, MutableSet<SymbolId>>()
+                for (function in functions) for (block in function.typedIR?.blocks.orEmpty()) {
+                    for (instruction in block.instructions) {
+                        val callee = when (instruction) {
+                            is Instruction.Call -> instruction.declaration
+                            is Instruction.ReferenceRead -> instruction.callback
+                            else -> continue
                         }
+                        callers.getOrPut(callee, ::hashSetOf).add(function.declarationId)
                     }
-                } == true) changed = invalid.add(function.declarationId) || changed
-            } while (changed)
+                }
+                val pendingInvalid = ArrayDeque(invalid)
+                while (pendingInvalid.isNotEmpty()) for (caller in callers[pendingInvalid.removeFirst()].orEmpty()) {
+                    if (invalid.add(caller)) pendingInvalid.addLast(caller)
+                }
+            }
             pending.forEach { function ->
                 val generate = function.pendingBackend!!
                 function.pendingBackend = null
@@ -207,7 +213,7 @@ internal object OptimizationPipeline {
         val frames = config.enabled(PassIds.FRAMES)
         val hasResults = dead && functions.any { it.nativeResultSlots.isNotEmpty() }
         if (!cleanup && !contexts && !hasResults) return
-        val macros = Project.macroFunction.keys.associateWith { "mcfpp:dynamic/$it" }
+        val macros = Project.macroFunction.keys.associateWith { top.mcfpp.command.macroResourceId(it) }
         val macroIds = macros.values.toSet()
         val program = LinkedMirProgram.fromResources(buildMap {
             functions.forEach { put(LinkedMirProgram.functionPath(it.namespaceID.toString()), lowering.function(it)) }
@@ -222,6 +228,7 @@ internal object OptimizationPipeline {
             }
         }
         val traceInput = if (Project.config.irOutputPath != null) program.bodies.toMap() else emptyMap()
+        if (contexts && config.enabled(PassIds.COPIES)) MirBranchConditions.run(program, functions)
         if (contexts) MirContextRegionFusion.run(functions, program, frames)
         fun macroText() = macroIds.map { id ->
             (program.resource(LinkedMirProgram.functionPath(id)) as LinkedMirProgram.Resource.FunctionBody).render()
@@ -305,7 +312,7 @@ internal object OptimizationPipeline {
             if (function.returnType != MCFPPBaseType.Float || function.backendValid != true) continue
             val frame = staticFrame(function) ?: continue
             val storage = (frame.source as StorageSource).storage
-            val path = NbtPathParser.parse(frame.pathToCommandPart().toString()) ?: continue
+            val path = frame.toMirPath() ?: continue
             put(function.namespaceID.toString(), MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(storage)), path))
         }
     }
@@ -316,6 +323,7 @@ internal class TypedMinecraftCost(
     private val functions: Map<SymbolId, TypedIR>,
     private val targets: Map<SymbolId, Function> = emptyMap(),
 ) : InlineCostEstimator {
+    private val parsedCommands = hashMapOf<String, MirInstruction>()
     private val calls = functions.mapValues { (_, body) -> body.blocks.flatMap { block ->
         block.instructions.filterIsInstance<Instruction.Call>().map { it.declaration }
     } }
@@ -332,7 +340,7 @@ internal class TypedMinecraftCost(
             } }
             fun ordinary(weight: Double = model.command, count: Int = 1) =
                 count * (weight + if (macroFunction) model.macroFunctionCommand else 0.0)
-            fun command(text: String) = estimator.cost(MirCodec.parse(text).op) +
+            fun command(text: String) = estimator.cost(parsedCommands.getOrPut(text) { MirCodec.parse(text).op }) +
                 if (macroFunction && !text.trimStart().startsWith('$')) model.macroFunctionCommand else 0.0
             fun instruction(i: Instruction): Double = when (i) {
             is Instruction.Declare, is SourceMark -> 0.0
@@ -340,7 +348,7 @@ internal class TypedMinecraftCost(
             is Instruction.Write -> if (i.value.type in setOf(MCFPPBaseType.Int.typeId, MCFPPBaseType.Bool.typeId)) ordinary() else ordinary(model.storage)
             is Instruction.Binary -> ordinary(count = if (i.operation in setOf("+", "-", "*", "&&")) 2 else 3)
             is Instruction.EnumProjection -> {
-                val descriptor = body.boundTypes[i.value.type] as top.mcfpp.type.MCFPPEnumType
+                val descriptor = top.mcfpp.type.TypeCompositions.runtimeBase(body.boundTypes.getValue(i.value.type)) as top.mcfpp.type.MCFPPEnumType
                 val commands = if (i.field == EnumField.DATA) 1 else 2 + 3 * descriptor.enum.members.size
                 ordinary(model.storage, commands)
             }

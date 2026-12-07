@@ -14,11 +14,11 @@ import top.mcfpp.util.TempPool
 /** Fixed-dimensional typed access; components belong to its parent's Place. */
 class VectorVar : Var<VectorVar>, Indexable {
     val dimension: Int
-    constructor(dimension: Int, identifier: String = TempPool.getVarIdentify()) : super(identifier) {
-        require(dimension > 0) { "Vector dimension must be positive" }
-        this.dimension = dimension
-        type = MCFPPVectorType(dimension)
+    constructor(vector: MCFPPVectorType, identifier: String = TempPool.getVarIdentify()) : super(identifier) {
+        dimension = vector.dimension
+        type = vector
     }
+    constructor(dimension: Int, identifier: String = TempPool.getVarIdentify()) : this(MCFPPVectorType(dimension), identifier)
     constructor(dimension: Int, container: FieldContainer, identifier: String = TempPool.getVarIdentify()) : this(dimension, identifier)
     constructor(values: Array<Int>, identifier: String = TempPool.getVarIdentify()) : this(values.size, identifier) {
         StorageAccess.initializeLiteral(this, CompilerValue.Sequence(values.map {
@@ -36,11 +36,13 @@ class VectorVar : Var<VectorVar>, Indexable {
         var closed = StorageAccess.snapshot(index)
         while (closed is CompilerValue.Typed) closed = closed.payload
         val offset = (closed as? CompilerValue.Integral)?.value
-        val element = if (index.type == MCFPPBaseType.Int && offset != null && offset in 0L until dimension.toLong()) {
-            StorageAccess.element(this, index, MCFPPBaseType.Int)
+        val modern = top.mcfpp.command.FloatProviders.enabled
+        val range = (if (modern) -dimension.toLong() else 0L) until dimension.toLong()
+        val element = if (index is MCInt && (offset?.let { it in range } ?: modern)) {
+            StorageAccess.element(this, index, (type as MCFPPVectorType).componentType)
         } else {
-            LogProcessor.error("Vector index requires a complete int within its declared dimension")
-            UnknownVar("${identifier}_index").apply { isError = true }
+            LogProcessor.error("Vector index requires an int within its declared dimension")
+            UnknownVar("${identifier}_index")
         }
         return PropertyVar(Property.buildSimpleProperty(element), element, this)
     }

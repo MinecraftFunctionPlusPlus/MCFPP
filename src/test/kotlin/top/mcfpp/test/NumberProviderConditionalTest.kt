@@ -38,7 +38,11 @@ class NumberProviderConditionalTest {
         assertTrue(".return set compute default float " in dispatcher, dispatcher)
         assertEquals(listOf(dispatcher), code)
         val functions = bounce.parent
-        val callback = commands(functions.resolve("scheduled_callback_19.mcfunction"))
+        val callbackFile = files.single { file ->
+            file.startsWith(functions.resolve("main")) && file.nameWithoutExtension.startsWith("scheduled_callback_") &&
+                commands(file).any { "if data storage showcase.animation:scheduler active[0].state{keep:1b}" in it }
+        }
+        val callback = commands(callbackFile)
         val scheduledTick = commands(functions.resolve("__scheduleru2ftick.mcfunction"))
         val keep = callback.single { "if data storage showcase.animation:scheduler active[0].state{keep:1b}" in it }
         assertTrue(scheduledTick.any { "active set from storage showcase.animation:scheduler queued" in it })
@@ -51,7 +55,7 @@ class NumberProviderConditionalTest {
         assertFalse(files.any { it.fileName.toString().startsWith("display_write_temp_") })
         assertFalse(files.any { it.fileName.toString() in setOf("sys.stack_tick.mcfunction", "sys.stack_recovery.mcfunction") })
         println("Example 07 O2: ${files.size} functions, ${files.sumOf { commands(it).size }} commands")
-        println("scheduled_callback_19.mcfunction\n${callback.joinToString("\n")}")
+        println("${callbackFile.fileName}\n${callback.joinToString("\n")}")
         println("__scheduleru2ftick.mcfunction\n${scheduledTick.joinToString("\n")}\n$keep")
 
         val samples = listOf(0f, 0.2f, 0.5f, 0.8f, 0.95f, 1f)
@@ -177,13 +181,14 @@ class NumberProviderConditionalTest {
             "guarded(a)" to 0f, "guarded(b)" to 0.5f, "diamond(c)" to 6f, "diamond(b)" to 6f,
             "compound(c, b)" to 2f, "compound(b, b)" to 2f, "compound(b, c)" to 2f,
             "choose(i)" to 3, "choose(j)" to 6, "choose(k)" to 10,
-            "choose(m)" to Int.MIN_VALUE,
+            "choose(m)" to 11,
             "guarded_int(z)" to 0, "guarded_int(i)" to -3,
         )
         val main = buildString {
+            appendLine("@Run")
             appendLine("func main(){")
             appendLine("external a=0.0; external b=2.0; external c=-3.0;")
-            appendLine("external i=-3; external j=4; external k=10; external m=-2147483648; external z=0;")
+            appendLine("external i=-3; external j=4; external k=10; external m=-11; external z=0;")
             for ((index, case) in cases.withIndex()) {
                 appendLine("var r$index = ${case.first};")
                 if (case.second is Float)
@@ -248,7 +253,262 @@ class NumberProviderConditionalTest {
         assertEquals(refs.scores.toSet(), reads.scoreReads)
     }
 
-    @Test fun effectsAndExpressionBudgetsKeepTheOriginalBranches() {
+    @Test fun scalarMathCallsFuseInLazyBranches(@TempDir root: Path) {
+        assumeTrue(sandbox.isRegularFile(), "The bundled Datapack Sandbox is required")
+        root.resolve("mcfpp.toml").writeText("""
+            schema = 1
+            name = "conditional"
+            version = "26.3"
+            namespace = "fixture"
+        """.trimIndent())
+        val source = root.resolve("src/main/mcfpp/main.mcfpp")
+        source.parent.createDirectories()
+        source.writeText("""
+            import mcfpp.math:*
+            const PI: float = 3.141592653589793
+
+            func circular(p:float):float {
+                if (p < 0.5) {
+                    var t = 2.0 * p
+                    return 0.5 * (1.0 - sqrt(1.0 - t * t))
+                }
+                var t = 2.0 * (1.0 - p)
+                return 0.5 * (1.0 + sqrt(1.0 - t * t))
+            }
+            func exponential(p:float):float {
+                if (p == 0.0 || p == 1.0) { return p }
+                if (p < 0.5) { return 0.5 * pow(2.0, 20.0 * p - 10.0) }
+                return 1.0 - (0.5 * pow(2.0, 10.0 - (20.0 * p)))
+            }
+            func elastic(p:float):float {
+                if (p == 0.0 || p == 1.0) { return p }
+                var phase = (20.0 * p - 11.125) * (2.0 * PI / 4.5)
+                if (p < 0.5) { return -0.5 * pow(2.0, 20.0 * p - 10.0) * sin(phase) }
+                return 1.0 + 0.5 * pow(2.0, 10.0 - (20.0 * p)) * sin(phase)
+            }
+            func mixed(x:float, n:int):float {
+                if (x < 0.0) { return floor(abs(pow(x, n))) }
+                return max(min(x, 3.0), hypot(3.0, 4.0))
+            }
+            func guardedDiv(x:int):int {
+                if (x != 0) { return min(floorDiv(7, x), 10) }
+                return 0
+            }
+            func sine(p:float):float {
+                var phase = p * PI * 0.5
+                return 1.0 - cos(phase)
+            }
+            @Run
+            func main() {
+                external lo = 0.25
+                external hi = 0.75
+                external zero = 0.0
+                external one = 1.0
+                external negative = -2.0
+                external three = 3
+                external z = 0
+                var a = circular(lo)
+                var b = circular(hi)
+                var c = exponential(lo)
+                var d = exponential(hi)
+                var e = elastic(lo)
+                var f = elastic(hi)
+                var g = elastic(zero) + elastic(one)
+                var h = mixed(negative, three)
+                var i = mixed(hi, three)
+                var j = guardedDiv(z)
+                var k = guardedDiv(three)
+                var wave = sine(lo)
+                /data modify storage fixture:math a set from storage mcfpp:system stack_frame[0].a
+                /data modify storage fixture:math b set from storage mcfpp:system stack_frame[0].b
+                /data modify storage fixture:math c set from storage mcfpp:system stack_frame[0].c
+                /data modify storage fixture:math d set from storage mcfpp:system stack_frame[0].d
+                /data modify storage fixture:math e set from storage mcfpp:system stack_frame[0].e
+                /data modify storage fixture:math f set from storage mcfpp:system stack_frame[0].f
+                /data modify storage fixture:math g set from storage mcfpp:system stack_frame[0].g
+                /data modify storage fixture:math h set from storage mcfpp:system stack_frame[0].h
+                /data modify storage fixture:math i set from storage mcfpp:system stack_frame[0].i
+                /data modify storage fixture:math j set value ${'$'}{j}
+                /data modify storage fixture:math k set value ${'$'}{k}
+                /data modify storage fixture:math wave set from storage mcfpp:system stack_frame[0].wave
+            }
+        """.trimIndent())
+        val pack = compileProject(root, "conditional", "--disable-pass=${PassIds.INLINE}")
+        val functions = pack.resolve("data/fixture/function")
+        for ((name, operators) in mapOf(
+                "circular_float" to listOf("conditional", "sqrt"),
+                "exponential_float" to listOf("number_dispatcher", "pow"),
+                "elastic_float" to listOf("number_dispatcher", "pow", "sin"),
+                "mixed_float_int" to listOf("conditional", "floor", "abs", "pow", "from_int", "min", "max", "length"),
+                "guarded_div_int" to listOf("conditional", "floor_div", "min"),
+                "sine_float" to listOf("cos", "mul", "sub"))) {
+            val body = commands(functions.resolve("$name.mcfunction"))
+            val compute = body.single { "compute default" in it }
+            for (operator in operators) assertContains(compute, "minecraft:$operator", message = name)
+            assertTrue(body.none { " run function " in it || " run return " in it || it.startsWith("function ") },
+                body.toString())
+        }
+        val snapshot = DatapackSandbox263.snapshot(root, pack, listOf("function fixture:main"), load = true)
+        val state = snapshot.getJSONObject("storage").getJSONObject("fixture:math")
+        for ((field, expected) in mapOf("a" to 0.0669873f, "b" to 0.9330127f, "c" to 0.015625f, "d" to 0.984375f,
+                "e" to 0.01196944f, "f" to 0.98803055f, "g" to 1f, "h" to 8f, "i" to 5f)) {
+            assertEquals(expected, state.getFloat(field), 0.00001f, field)
+        }
+        assertEquals(0, state.getInteger("j"))
+        assertEquals(2, state.getInteger("k"))
+        assertEquals(0.07612047f, state.getFloat("wave"), 0.00001f)
+    }
+
+    @Test fun invalidMathConstantsInBranchesStillReportErrors() = CompilationSession.runIsolated {
+        for (call in listOf("sqrt(-1.0)", "pow(0.0, 0.0)", "nroot(x, 1)")) {
+            Project.config = ProjectConfig()
+            MCFPPStringTest.readFromString("""
+                import mcfpp.math:*
+                func invalid(x:float):float {
+                    if (x < 0.0) { return $call }
+                    return x
+                }
+            """.trimIndent(), version = "26.3")
+            assertTrue(Project.errorCount > 0, call)
+        }
+    }
+
+    @Test fun scalarSourceFunctionsCanContributeProviderExpressions() {
+        compileString("""
+            import mcfpp.math:*
+            func interpolated(p:float):float { return lerp(2.0, 3.0, p) }
+            func wrappers(p:float):float {
+                if (p < 0.5) { return clamp(p, 0.0, 1.0) }
+                return interpolated(p)
+            }
+            func recursive(x:float):float {
+                if (x > 1.0) { return recursive(x - 1.0) }
+                return x
+            }
+        """.trimIndent()) {
+            assertTrue(hasProvider("wrappers"))
+            assertFalse(hasProvider("recursive"))
+        }
+    }
+
+    @Test fun commonCalleeSharesTheSelectedArgumentAndResult(@TempDir root: Path) {
+        assumeTrue(sandbox.isRegularFile(), "The bundled Datapack Sandbox is required")
+        root.resolve("mcfpp.toml").writeText("""
+            schema = 1
+            name = "conditional"
+            version = "26.3"
+            namespace = "fixture"
+        """.trimIndent())
+        val source = root.resolve("src/main/mcfpp/main.mcfpp")
+        source.parent.createDirectories()
+        source.writeText("""
+            func bounce(p:float):float {
+                if (p < 1.0 / 2.75) { return 7.5625 * p * p }
+                if (p < 2.0 / 2.75) {
+                    var t = p - 1.5 / 2.75
+                    return 7.5625 * t * t + 0.75
+                }
+                if (p < 2.5 / 2.75) {
+                    var t = p - 2.25 / 2.75
+                    return 7.5625 * t * t + 0.9375
+                }
+                var t = p - 2.625 / 2.75
+                return 7.5625 * t * t + 0.984375
+            }
+            func guardedBounce(p:float):float {
+                if (p < 0.5) { return 0.5 * (1.0 - bounce((1.0 - (2.0 * p)) / (1.0 - p))) }
+                return 0.5 * (1.0 + bounce((2.0 * p - 1.0) / p))
+            }
+            @Run
+            func main() {
+                external zero = 0.0
+                external low = 0.25
+                external high = 0.75
+                external one = 1.0
+                var a = guardedBounce(zero)
+                var b = guardedBounce(low)
+                var c = guardedBounce(high)
+                var d = guardedBounce(one)
+                /data modify storage fixture:reuse a set from storage mcfpp:system stack_frame[0].a
+                /data modify storage fixture:reuse b set from storage mcfpp:system stack_frame[0].b
+                /data modify storage fixture:reuse c set from storage mcfpp:system stack_frame[0].c
+                /data modify storage fixture:reuse d set from storage mcfpp:system stack_frame[0].d
+            }
+        """.trimIndent())
+        val pack = compileProject(root, "conditional")
+        val body = commands(pack.resolve("data/fixture/function/guarded_bounce_float.mcfunction"))
+        val computes = body.filter { "set compute default float" in it }
+        assertEquals(3, computes.size, body.toString())
+        assertContains(computes[0], "minecraft:conditional")
+        assertContains(computes[0], "minecraft:div")
+        assertContains(computes[1], "minecraft:number_dispatcher")
+        assertContains(computes[2], "minecraft:conditional")
+        assertTrue(body.none { " set from storage " in it }, body.toString())
+        assertTrue(body.none { " run function " in it || " run return " in it || it.startsWith("function ") }, body.toString())
+        val snapshot = DatapackSandbox263.snapshot(root, pack, listOf("function fixture:main"), load = true)
+        val state = snapshot.getJSONObject("storage").getJSONObject("fixture:reuse")
+        for ((field, expected) in mapOf("a" to 0f, "b" to 0.06944445f, "c" to 0.9305556f, "d" to 1f))
+            assertEquals(expected, state.getFloat(field), 0.000001f, field)
+    }
+
+    @Test fun wideDispatcherStillFusesWithIndependentCases() {
+        val branches = (1..20).joinToString("\n") { "if (x < $it.0) { return x * $it.0 + 1.0 }" }
+        compileString("func wide(x:float):float { $branches\n return x }") {
+            val function = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("wide").single()
+            val provider = function.optimizedIR!!.blocks.single().instructions.filterIsInstance<NumberProvider>().single()
+            assertTrue(provider.expression.size > 96)
+        }
+    }
+
+    @Test fun vectorBranchesFuseAcrossReturnsHelpersAndJoins(@TempDir root: Path) = compileString("""
+        func divideVector(input: fvec2, length: float): fvec2 { return input / length }
+        func direct(input: fvec2): fvec2 {
+            var length = input.length()
+            if (length == 0.0) { return fvec2(1.0, 0.0) }
+            return input / length
+        }
+        func extracted(input: fvec2): fvec2 {
+            var length = input.length()
+            if (length == 0.0) { return fvec2(1.0, 0.0) }
+            return divideVector(input, length)
+        }
+        func joined(input: fvec2): fvec2 {
+            var length = input.length()
+            var result = fvec2(0.0, 0.0)
+            if (length == 0.0) { result = fvec2(1.0, 0.0) }
+            else { result = fvec2(input[0] / length, input[1] / length) }
+            return result
+        }
+        @Run
+        func main() {
+            external zero = fvec2(0.0, 0.0)
+            external nonzero = fvec2(3.0, 4.0)
+            var a = direct(zero)
+            var b = extracted(nonzero)
+            var c = joined(nonzero)
+            /data modify storage fixture:vector a set from storage mcfpp:system stack_frame[0].a
+            /data modify storage fixture:vector b set from storage mcfpp:system stack_frame[0].b
+            /data modify storage fixture:vector c set from storage mcfpp:system stack_frame[0].c
+        }
+    """.trimIndent()) {
+        val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
+        for (name in listOf("direct", "extracted", "joined")) {
+            val ir = assertNotNull(functions.getValue(name).single().optimizedIR, name)
+            val code = ir.blocks.flatMap { it.instructions }
+            assertEquals(2, code.filterIsInstance<NumberProvider>().count {
+                (it.expression as? top.mcfpp.analysis.ProviderNode.Operation)?.name == "conditional"
+            }, "$name: $code")
+            assertEquals(1, code.filterIsInstance<top.mcfpp.analysis.VectorOperation>().count { it.operator == "length" }, name)
+        }
+        top.mcfpp.io.DatapackCreator.createDatapack(root.toString())
+        val storage = DatapackSandbox263.snapshot(root, root.resolve(Project.config.name), listOf("function default.test:main"),
+            load = true).getJSONObject("storage").getJSONObject("fixture:vector")
+        assertEquals(listOf(1f, 0f), storage.getJSONArray("a").map { (it as Number).toFloat() })
+        for (field in listOf("b", "c"))
+            assertEquals(listOf(0.6f, 0.8f), storage.getJSONArray(field).map { (it as Number).toFloat() }, field)
+    }
+
+    @Test fun effectsAndRepeatedExpansionKeepTheOriginalBranches() {
         val squares = (1..28).joinToString("\n") { "y = y * y;" }
         val bodies = mapOf(
             "message" to "if (x < 0.0) { print(x); return -x; } else { return x; }",

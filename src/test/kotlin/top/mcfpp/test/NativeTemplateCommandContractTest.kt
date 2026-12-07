@@ -25,7 +25,6 @@ import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.mni.annotation.NoExternalWrites
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
 import top.mcfpp.test.util.MCFPPStringTest
 import top.mcfpp.test.util.ScoreCommandExecutor
 import java.nio.file.Files
@@ -75,16 +74,16 @@ class NativeTemplateCommandContractTest {
             template.injectedBy(NativeRegistrationContractHelper::class.java)
             val diagnostics = captured.joinToString("\n")
             assertEquals(errors + 3, Project.errorCount, diagnostics)
-            assertEquals(2, Regex("must use NativeCallContext").findAll(diagnostics).count(), diagnostics)
+            assertEquals(3, Regex("must use NativeCallContext").findAll(diagnostics).count(), diagnostics)
             assertFalse(template.scope.functions.containsKey("wrongSignature"))
-            assertTrue(diagnostics.contains("must use Var wrappers"), diagnostics)
+            assertTrue(diagnostics.contains("Method wrongSignature"), diagnostics)
             for (name in listOf("legacyUnary", "legacyBinary")) {
                 val diagnostic = "Method $name in class top.mcfpp.test.NativeRegistrationContractHelper must use NativeCallContext"
                 assertEquals(1, Regex(Regex.escape(diagnostic)).findAll(diagnostics).count(), diagnostics)
                 assertFalse(template.scope.functions.containsKey(name), name)
             }
-            assertNull(template.getOperator("!", null))
-            assertNull(template.getOperator("+", MCFPPBaseType.Int))
+            assertEquals(top.mcfpp.model.MemberLookup.Missing, template.getOperator("!", null))
+            assertEquals(top.mcfpp.model.MemberLookup.Missing, template.getOperator("+", MCFPPBaseType.Int))
             val registered = assertIs<NativeFunction>(template.scope.functions.getValue("valid").single())
             assertEquals(NativeRegistrationContractHelper::class.java.getMethod("valid", NativeCallContext::class.java), registered.javaMethod)
             assertSame(template, registered.owner)
@@ -112,7 +111,7 @@ class NativeTemplateCommandContractTest {
             assertEquals(0, Project.errorCount, declarationDiagnostics)
             val functions = GlobalScope.localNamespaces.getValue("default.test").scope.functions
             val acceptedLegacy = assertIs<NativeFunction>(functions.getValue("acceptedLegacy").single())
-            assertTrue(acceptedLegacy.javaMethod.parameterTypes.isEmpty())
+            assertContentEquals(arrayOf<Class<*>>(NativeCallContext::class.java), acceptedLegacy.javaMethod.parameterTypes)
             val accepted = assertIs<NativeFunction>(functions.getValue("accepted").single())
             assertTrue(java.lang.reflect.Modifier.isStatic(accepted.javaMethod.modifiers))
             assertContentEquals(arrayOf<Class<*>>(NativeCallContext::class.java), accepted.javaMethod.parameterTypes)
@@ -137,7 +136,7 @@ class NativeTemplateCommandContractTest {
             """.trimIndent())
             val rejectedDiagnostics = captured.joinToString("\n")
             assertEquals(1, Project.errorCount, rejectedDiagnostics)
-            assertTrue(rejectedDiagnostics.contains("must use Var wrappers"), rejectedDiagnostics)
+            assertTrue(rejectedDiagnostics.contains("must use NativeCallContext"), rejectedDiagnostics)
             assertFalse(GlobalScope.localNamespaces.getValue("default.test").scope.functions.containsKey("rejected"))
         } finally {
             logger.removeAppender(appender)
@@ -488,9 +487,9 @@ class NativeTemplateCommandContractTest {
 }
 
 object NativeRegistrationContractHelper {
-    @JvmStatic @NoExternalWrites @MNIFunction fun legacyFree() {}
+    @JvmStatic @NoExternalWrites @MNIFunction fun legacyFree(context: NativeCallContext) {}
     @JvmStatic @NoExternalWrites @MNIFunction(returnType = "int")
-    fun legacyResult(result: ValueWrapper<MCInt>) { result.set(MCInt(7)) }
+    fun legacyResult(context: NativeCallContext) { context.publishResult(MCInt(7)) }
 
     @JvmStatic @MNIFunction(normalParams = ["string"])
     fun wrongSignature(@Suppress("UNUSED_PARAMETER") value: String) {

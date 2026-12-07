@@ -1,17 +1,19 @@
 package top.mcfpp.model.scope
 
 import top.mcfpp.core.lang.Var
+import top.mcfpp.library.model.ImportRecord
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPTypeAliasType
 import top.mcfpp.util.LogProcessor
 
-class FileScope: SimpleLibScope(){
+class FileScope(private val sourceImports: () -> List<ImportRecord> = { emptyList() }): SimpleLibScope(){
+
+    internal fun declaredSourceImports(): List<ImportRecord> = sourceImports()
 
     /**
      * 此文件所在的命名空间。文件域可以访问到整个命名空间中的内容
@@ -118,9 +120,14 @@ class FileScope: SimpleLibScope(){
 
     private fun accessibleScopes(): List<NamespaceScope> = resolvedScopes().scopes
 
-    private fun qualifiedScopes(namespace: String): List<NamespaceScope> =
-        if (namespaceField.identifier == namespace) declarations(namespaceField)
-        else importedNamespaceField[namespace]?.let(::declarations).orEmpty() + listOfNotNull(importField[namespace])
+    internal fun resolveNamespaceAlias(namespace: String): String =
+        sourceImports().firstOrNull { it.member == null && it.alias == namespace }?.targetNamespace ?: namespace
+
+    private fun qualifiedScopes(namespace: String): List<NamespaceScope> {
+        if (namespaceField.identifier == namespace) return declarations(namespaceField)
+        val canonical = resolveNamespaceAlias(namespace)
+        return importedNamespaceField[namespace]?.let(::declarations).orEmpty() + listOfNotNull(importField[canonical])
+    }
 
     fun getAccessibleTemplate(identifier: String): DataTemplate? {
         return accessibleScopes().firstNotNullOfOrNull { nestedTemplate(it, identifier) }
@@ -166,9 +173,8 @@ class FileScope: SimpleLibScope(){
         return qualifiedScopes(namespace).firstNotNullOfOrNull { it.getObject(identifier) }
     }
 
-    fun getAccessibleFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function {
+    fun getAccessibleFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): top.mcfpp.model.MemberLookup<Function> {
         return top.mcfpp.model.function.ParameterMatcher.select(getAccessibleFunctionCandidates(key), key, readOnlyArgs, normalArgs)
-            ?: UnknownFunction(key)
     }
 
     fun getAccessibleFunctionByTypes(key: String, normalArgs: List<MCFPPType>): top.mcfpp.model.function.ParameterMatcher.TypeSelection {
@@ -186,11 +192,11 @@ class FileScope: SimpleLibScope(){
         }
     }
 
-     fun getAccessibleFunction(namespace:String, key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function {
+     fun getAccessibleFunction(namespace:String, key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): top.mcfpp.model.MemberLookup<Function> {
          val candidates=qualifiedScopes(namespace).firstNotNullOfOrNull { scope ->
              scope.getFunctionCandidates(key).takeIf { it.isNotEmpty() }
          }.orEmpty()
-         return top.mcfpp.model.function.ParameterMatcher.select(candidates,key,readOnlyArgs,normalArgs) ?: UnknownFunction(key)
+         return top.mcfpp.model.function.ParameterMatcher.select(candidates,key,readOnlyArgs,normalArgs)
     }
 
     override fun getType(key: String): MCFPPType? {

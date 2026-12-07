@@ -5,6 +5,7 @@ import top.mcfpp.analysis.*
 import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
+import top.mcfpp.command.ScoreOperation
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.Void
 import top.mcfpp.core.lang.bool.ScoreBool
@@ -109,6 +110,36 @@ class ReferenceAccessTest {
         assertEquals(0, Project.errorCount)
     }
 
+    @Test fun scoreCallbackResultsUseRegistersAndKeepPresenceSeparateFromZero() = fixture { function ->
+        val holder = ReferenceValues.create(MCFPPScoreRefType, ReferenceKind.SCORE_HOLDER,
+            mapOf("holder" to text("#points"), "objective" to text("hp")))
+        val dynamic = unknown(holder, "dynamic")
+        val fixedValue = MCInt("fixed_result")
+        val dynamicValue = MCInt("dynamic_result")
+        val missingValue = MCInt("missing_result")
+        val fixedFound = ScoreBool("fixed_found")
+        val dynamicFound = ScoreBool("dynamic_found")
+        val missing = ScoreBool("missing_found")
+
+        Function.addCommand("scoreboard players set #points hp 0")
+        ReferenceAccess.readForCallback(holder, fixedValue, fixedFound, forwardFixedScore = false)
+        ReferenceAccess.readForCallback(dynamic, dynamicValue, dynamicFound, forwardFixedScore = false)
+        Function.addCommand("scoreboard players reset #points hp")
+        Function.addCommand("scoreboard players set ${missingValue.name} ${missingValue.sbObject} 99")
+        ReferenceAccess.readForCallback(dynamic, missingValue, missing, forwardFixedScore = false)
+
+        val machine = execute(function)
+        for ((value, found) in listOf(fixedValue to fixedFound, dynamicValue to dynamicFound)) {
+            val result = assertIs<StorageLayout.Scoreboard>(StorageAccess.ensure(value).data.layout)
+            assertEquals(0, machine.score(result.player, result.objective))
+            assertEquals(1, machine.score(found.name, found.boolObject.toString()))
+            assertFailsWith<IllegalStateException> { machine.readStorage("mcfpp:system", path(value)) }
+        }
+        assertEquals(0, machine.score(missing.name, missing.boolObject.toString()))
+        assertFailsWith<IllegalStateException> { machine.score(missingValue.name, missingValue.sbObject.toString()) }
+        assertFailsWith<IllegalStateException> { machine.readStorage("mcfpp:system", "reference_access") }
+    }
+
     @Test fun writeChecksPointeeTypesAndRejectsNestedBorrowedDescriptorsEscapingToExternalNbt() = fixture {
         val reference = ReferenceValues.create(MCFPPScoreRefType, ReferenceKind.SCORE_HOLDER,
             mapOf("holder" to text("#fixed"), "objective" to text("hp")))
@@ -133,6 +164,29 @@ class ReferenceAccessTest {
             }
         }
         assertEquals(2, Project.errorCount)
+    }
+
+    @Test fun unknownScoreOperationsPreserveSelectionOrderAndDoNotReadScores() = fixture { function ->
+        val holder = unknown(ReferenceValues.create(MCFPPScoreRefType, ReferenceKind.SCORE_HOLDER,
+            mapOf("holder" to text("#points"), "objective" to text("hp"))), "runtime_holder")
+        val players = unknown(ReferenceValues.create(MCFPPScoreRefType, ReferenceKind.SCORE_ENTITY,
+            mapOf("objective" to text("points")), SelectorVar(EntitySelector('a'))), "runtime_players")
+        Function.addCommand("scoreboard players set #points hp 9")
+        Function.addCommand("scoreboard players set Alice points 2")
+        Function.addCommand("scoreboard players set Bob points 5")
+
+        assertSame(Void, ReferenceAccess.operateScore(holder, players, ScoreOperation.SWAP))
+        assertSame(Void, ReferenceAccess.operateScore(players, MCInt(2), ScoreOperation.MULTIPLY))
+        Function.addCommand("scoreboard players set Alice points 0")
+        assertSame(Void, ReferenceAccess.operateScore(holder, players, ScoreOperation.DIVIDE))
+
+        val machine = execute(function)
+        assertEquals(5, machine.score("#points", "hp"))
+        assertEquals(0, machine.score("Alice", "points"))
+        assertEquals(4, machine.score("Bob", "points"))
+        assertEquals(1, machine.executed.count { it.startsWith("scoreboard players operation #points hp /=") })
+        assertFalse(machine.executed.any { "scoreboard players get" in it })
+        assertFailsWith<IllegalStateException> { machine.readStorage("mcfpp:system", "reference_access") }
     }
 
     private fun fixture(body: (Function) -> Unit) {
@@ -168,7 +222,7 @@ class ReferenceAccessTest {
             .associate { it.namespaceID.toString() to it.commands.flatMap { command -> command.analyze().lines() } }
         val alice = ContextEntity("Alice", "minecraft:player", position = ContextPosition(0.0, 64.0, 0.0),
             rotation = ContextRotation(0.0, 0.0), nbt = mapOf("Air" to ShortTag(9)))
-        val bob = alice.copy(name = "Bob")
+        val bob = alice.copy(name = "Bob", uuid = java.util.UUID.nameUUIDFromBytes("Bob".toByteArray()))
         return ContextCommandExecutor(function.commands.map { it.analyze() }, functions, listOf(alice, bob), alice,
             macros = Project.macroFunction.toMap(), worldInDimension = { dimension, x, y, z ->
                 if (dimension == "minecraft:the_nether" && x == 1 && y == 64 && z == 2)

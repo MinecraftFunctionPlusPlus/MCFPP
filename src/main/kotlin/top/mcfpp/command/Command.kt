@@ -10,10 +10,15 @@ import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.util.TempPool
 import top.mcfpp.nbt.tags.CompoundTag
+import top.mcfpp.optimization.mir.MirCodec
+import top.mcfpp.optimization.mir.MirInstruction
+import top.mcfpp.optimization.mir.MirStatement
 import java.io.Serializable
 import java.util.*
 
-internal enum class CommandTag { SCORE_LITERAL_ASSIGNMENT, REFERENCE_DESCRIPTOR_ASSIGNMENT, MACRO_ARGUMENT_CAPTURE }
+internal enum class CommandTag {
+    SCORE_LITERAL_ASSIGNMENT, REFERENCE_DESCRIPTOR_ASSIGNMENT, MACRO_ARGUMENT_CAPTURE, EXECUTOR_SCORE_SNAPSHOT,
+}
 
 /**
  * 一条命令。在MCFPP编译过程中，一条命令可能会被分为多个命令片段，由接口`ICommandPart`实现。一个`Command`对象可以包含多个`CommandPart`对象。命令中的片段可以被字符串标签标记，从而能够对命令的某些片段进行替换操作。
@@ -22,7 +27,7 @@ internal enum class CommandTag { SCORE_LITERAL_ASSIGNMENT, REFERENCE_DESCRIPTOR_
  *
  * 对于宏命令而言，可以使用成员方法`buildMacro(id: Var<*>)`来构建一个宏命令，其中`id`代表的变量就是要传递给宏的变量。随后，构建出的宏命令需要再使用`buildMacroFunction`方法将宏命令转换为宏函数来调用，从而提高宏命令的效率。此方法将会返回一个新的`Command`对象，即调用此宏函数的命令。
  *
- * 要替换命令中的一些片段，可以使用成员方法`replace(pointID: String, target: String)`或者`replace(pointID: String, target: Command)`。它将会把标记为`pointID`的片段替换为`target`。
+ * 使用 `replace("pointID" to "target")` 替换指定替换点的文本。
  *
  * @constructor Create empty Command
  *
@@ -33,11 +38,12 @@ open class Command: Serializable {
     var debugPoint: top.mcfpp.debug.DebugPoint? = null
     var debugPointCaptured: Boolean = false
     internal var sources: List<String> = emptyList()
+    @Transient private var mirStatement: MirStatement? = null
 
     /**
      * 命令片段的列表
      */
-    protected val commandParts = ArrayList<ICommandPart>()
+    private val commandParts = ArrayList<ICommandPart>()
 
     /**
      * 命令的标签列表
@@ -48,11 +54,6 @@ open class Command: Serializable {
      * 可替换位点。键是位点的id，值是这个位点在commandStringList中的位置
      */
     private val replacePoint = HashMap<String,Int>()
-
-    /**
-     * 这个命令是否已经构建完成。若已经完成，则无法再向这个命令中添加新的命令片段，也不能再替换命令片段
-     */
-    var isCompleted = false
 
     /**
      * 只读。这个命令是否是一个宏命令
@@ -69,6 +70,31 @@ open class Command: Serializable {
      */
     constructor(command: String){
         commandParts.add(CommandPart(command))
+    }
+
+    internal constructor(instruction: MirInstruction) : this(MirStatement(instruction))
+
+    internal constructor(statement: MirStatement) : this(MirCodec.render(statement)) {
+        statement.tags.forEach(::tagged)
+        sources = statement.sources
+        mirStatement = statement
+    }
+
+    internal fun toMirStatement(): MirStatement {
+        val commandTags = CommandTag.entries.filterTo(mutableSetOf(), ::hasTag)
+        val previous = mirStatement
+        if (previous != null) {
+            if (previous.tags == commandTags && previous.sources == sources) return previous
+            val updated = previous.originalLine?.let {
+                MirStatement(previous.op, commandTags, it, previous.comment, sources)
+            } ?: previous.copy(tags = commandTags, sources = sources)
+            mirStatement = updated
+            return updated
+        }
+        return MirCodec.parse(analyze(), commandTags, this as? Comment, sources).also {
+            // Custom command subclasses can supply their own rendering.
+            if (javaClass == Command::class.java || this is Comment) mirStatement = it
+        }
     }
 
     /**
@@ -102,6 +128,7 @@ open class Command: Serializable {
      * @return
      */
     open fun analyze(): String{
+        if (replacePoint.isEmpty()) (commandParts.singleOrNull() as? CommandPart)?.let { return it.command }
         if(isMacro){
             throw CommandException("Try to analyze a macro command")
         }
@@ -125,24 +152,8 @@ open class Command: Serializable {
      */
     private fun replace(pointID: String, target: String): Boolean{
         val point = replacePoint[pointID] ?: return false
+        mirStatement = null
         commandParts[point] = CommandPart(target)
-        return true
-    }
-
-    /**
-     * 替换目标位点中的字符串
-     *
-     * @param pointID 位点的ID
-     * @param target 目标命令
-     *
-     * @return 如果没有可以替换的位点，则返回false
-     */
-    private fun replace(pointID: String, target: Command): Boolean{
-        val point = replacePoint[pointID] ?: return false
-        commandParts.removeAt(point)
-        for (c in target.commandParts.withIndex()){
-            commandParts.add(point + c.index, c.value)
-        }
         return true
     }
 
@@ -174,11 +185,7 @@ open class Command: Serializable {
      * @param withBlank 是否在插入的命令和原命令之间加一个空格
      */
     fun prepend(command: String, withBlank: Boolean = true){
-        if(isCompleted){
-            throw CommandException("Try to prepend argument to a completed command")
-        }
-        if(withBlank && commandParts.isNotEmpty()) commandParts.add(0,CommandPart(" "))
-        commandParts.add(0, CommandPart(command))
+        prependParts(listOf(CommandPart(command)), emptyMap(), withBlank)
     }
 
     /**
@@ -188,14 +195,17 @@ open class Command: Serializable {
      * @param withBlank 是否在插入的命令和原命令之间加一个空格
      */
     fun prepend(command: Command, withBlank: Boolean = true){
-        if(isCompleted){
-            throw CommandException("Try to prepend argument to a completed command")
-        }
-        for (c in command.commandParts){
-            commandParts.add(0,c)
-        }
-        if(withBlank && commandParts.isNotEmpty()) commandParts.add(0,CommandPart(" "))
-        replacePoint.putAll(command.replacePoint)
+        prependParts(command.commandParts.toList(), command.replacePoint.toMap(), withBlank)
+    }
+
+    private fun prependParts(parts: List<ICommandPart>, points: Map<String, Int>, withBlank: Boolean) {
+        mirStatement = null
+        val gap = withBlank && parts.isNotEmpty() && commandParts.isNotEmpty()
+        val added = parts.size + if (gap) 1 else 0
+        replacePoint.replaceAll { _, index -> index + added }
+        if (gap) commandParts.add(0, CommandPart(" "))
+        commandParts.addAll(0, parts)
+        replacePoint.putAll(points)
     }
 
     /**
@@ -207,6 +217,7 @@ open class Command: Serializable {
      * @return 构建后的命令
      */
     fun build(command: String, withBlank: Boolean) : Command{
+        mirStatement = null
         if(withBlank && commandParts.isNotEmpty()) commandParts.add(CommandPart(" "))
         commandParts.add(CommandPart(command))
         return this
@@ -220,6 +231,7 @@ open class Command: Serializable {
      * @return 构建后的命令
      */
     fun build(command: Command, withBlank: Boolean): Command{
+        mirStatement = null
         if(withBlank && commandParts.isNotEmpty()) commandParts.add(CommandPart(" "))
         for (kv in command.replacePoint){
             replacePoint[kv.key] = kv.value + commandParts.size
@@ -237,6 +249,7 @@ open class Command: Serializable {
      * @return 构建后的命令
      */
     fun build(command: String, pointID: String, withBlank: Boolean) : Command{
+        mirStatement = null
         if(withBlank && commandParts.isNotEmpty()) commandParts.add(CommandPart(" "))
         replacePoint[pointID] = commandParts.size
         commandParts.add(CommandPart(command))
@@ -250,18 +263,12 @@ open class Command: Serializable {
      * 插入的命令片段的值为空字符串，替换位点的id为宏参数
      */
     fun buildMacro(v: Var<*>, withBlank: Boolean): Command {
+        mirStatement = null
         if(withBlank && commandParts.isNotEmpty()) commandParts.add(CommandPart(" "))
         commandParts.add(MacroPart(v))
         return this
     }
     fun buildMacro(v: Var<*>) : Command = buildMacro(v,true)
-
-    /** Kept for MNI source compatibility. Runtime command text is supplied by the developer. */
-    @Suppress("UNUSED_PARAMETER")
-    fun selectorStringGuard(value: Var<*>, word: Boolean): Command = this
-
-    @Suppress("UNUSED_PARAMETER")
-    fun entityTargetStringGuard(value: Var<*>, kind: top.mcfpp.lib.SelectorExpression.DirectKind): Command = this
 
     /**
      * 将此命令以宏命令的方式调用。自动确定宏参数的路径。
@@ -281,13 +288,13 @@ open class Command: Serializable {
                 body.append("$(").append(slot).append(")")
             } else body.append(part)
         }
-        Project.macroFunction[f] = body.toString()
+        val resource = publishOwnedMacro(f, body.toString())
         val re = Commands.fakeFunction(Function.nullFunction) {
             Function.addCommand(Commands.dataSetValue(argumentPath, CompoundTag()))
             variables.forEach { StorageAccess.encodeTo(argumentPath.memberIndex(slots[it]!!), it) }
         }.toMutableList()
         re.drop(1).forEach { it.tagged(CommandTag.MACRO_ARGUMENT_CAPTURE) }
-        val call = Command.build("function mcfpp:dynamic/$f with").build(argumentPath.toCommandPart())
+        val call = Command.build("function $resource with").build(argumentPath.toCommandPart())
         re.add(call)
         return re.toTypedArray()
     }
@@ -300,8 +307,10 @@ open class Command: Serializable {
      */
     fun buildMacroFunction(nbtPath: NBTPath): Command{
         if(!isMacro) return this
-        val f = UUID.randomUUID().toString()
-        Project.macroFunction[f] = "$$this"
+        val body = "$$this"
+        // The invocation supplies its own arguments, so identical templates can share a stable ID.
+        val f = UUID.nameUUIDFromBytes(body.toByteArray(Charsets.UTF_8)).toString()
+        Project.macroFunction[f] = body
         return Command.build("function mcfpp:dynamic/$f with").build(nbtPath.toCommandPart())
     }
 
@@ -321,8 +330,8 @@ open class Command: Serializable {
         val body = commandParts.joinToString("", prefix = "$") { part ->
             if (part is MacroPart) "\$($key)" else part.toString()
         }
-        Project.macroFunction[name] = body
-        return Command("function mcfpp:dynamic/$name with").build(parent.toCommandPart())
+        val resource = publishOwnedMacro(name, body)
+        return Command("function $resource with").build(parent.toCommandPart())
     }
 
     fun buildAll(vararg parts: Any?): Command {
@@ -332,7 +341,7 @@ open class Command: Serializable {
                 is Var<*> -> build(part.toCommandPart())
                 is Command -> build(part)
                 is NBTPath -> build(part.toCommandPart())
-                else -> build(parts.toString())
+                else -> build(part.toString())
             }
         }
         return this
@@ -362,41 +371,26 @@ open class Command: Serializable {
         c.commandParts.addAll(commandParts)
         c.replacePoint.putAll(replacePoint)
         c.sources = sources
+        c.mirStatement = mirStatement?.takeIf { it.comment == null }
         return c
     }
 
-    /** Compiler savepoint; unlike clone(), this preserves shared part identities and their state. */
+    /** Compiler savepoint; parts are immutable and shared safely between command builders. */
     internal fun checkpointCommandState(): () -> Unit {
         check(javaClass == Command::class.java || javaClass == Comment::class.java) {
             "Command journal cannot capture ${javaClass.name}"
         }
         val parts = commandParts.toList()
-        val partRestores: List<() -> Unit> = parts.map { part ->
-            when (part) {
-                is CommandPart -> {
-                    val text = part.command
-                    val restore: () -> Unit = { part.command = text }
-                    restore
-                }
-                is MacroPart -> {
-                    val value = part.v
-                    val restore: () -> Unit = { part.v = value }
-                    restore
-                }
-                else -> error("Command journal cannot capture part ${part.javaClass.name}")
-            }
-        }
         val savedTags = tags.toList()
         val points = HashMap(replacePoint)
-        val completed = isCompleted
         val savedSources = sources
+        val savedMir = mirStatement
         return {
-            partRestores.forEach { it() }
             commandParts.clear(); commandParts.addAll(parts)
             tags.clear(); tags.addAll(savedTags)
             replacePoint.clear(); replacePoint.putAll(points)
-            isCompleted = completed
             sources = savedSources
+            mirStatement = savedMir
         }
     }
 
@@ -407,8 +401,19 @@ open class Command: Serializable {
         }
     }
 
+    internal fun preparationFacts(identity: (Any?) -> Any?): List<Any?> = listOf(
+        commandParts.map { part ->
+            when (part) {
+                is CommandPart -> listOf("text", part.command)
+                is MacroPart -> listOf("macro", identity(part.v))
+            }
+        }, replacePoint.entries.sortedBy { it.key }.map { listOf(it.key, it.value) }, tags.toList(), sources.toList()
+    )
+
     fun removeLast(): Command {
+        mirStatement = null
         commandParts.removeLast()
+        replacePoint.entries.removeIf { it.value >= commandParts.size }
         return this
     }
 
@@ -437,32 +442,20 @@ open class Command: Serializable {
             return Command(command, pointID)
         }
 
-        fun buildAll(vararg parts: Any?): Command {
-            val c = Command()
-            for (part in parts){
-                when (part) {
-                    null -> c.build("null")
-                    is Var<*> -> c.build(part.toCommandPart())
-                    is Command -> c.build(part)
-                    is NBTPath -> c.build(part.toCommandPart())
-                    else -> c.build(part.toString())
-                }
-            }
-            return c
-        }
+        fun buildAll(vararg parts: Any?): Command = Command().buildAll(*parts)
     }
 
     /**
      * 表示一个命令片段，作为命令的一部分。一个命令对象中包含数个命令片段。
      */
-    protected interface ICommandPart: Serializable
+    private sealed interface ICommandPart: Serializable
 
     /**
      * 一个普通的命令片段，由一个固定的字符串构成
      *
      * @param command 命令片段的字符串
      */
-    private data class CommandPart(var command: String): ICommandPart{
+    private data class CommandPart(val command: String): ICommandPart{
         override fun toString(): String {
             return command
         }
@@ -473,7 +466,7 @@ open class Command: Serializable {
      *
      * @param v 宏命令片段的变量
      */
-    private data class MacroPart(var v: Var<*>): ICommandPart{
+    private data class MacroPart(val v: Var<*>): ICommandPart{
         override fun toString(): String {
             return "$(${v.identifier})"
         }

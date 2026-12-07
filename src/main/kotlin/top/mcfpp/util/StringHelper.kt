@@ -1,13 +1,6 @@
 package top.mcfpp.util
 
-import top.mcfpp.lib.NamespaceID
-
 object StringHelper {
-
-    @JvmStatic
-    fun Char.isLegal(): Boolean {
-        return isLowerCase() || isDigit() || arrayOf('_','-','/','.').contains(this)
-    }
 
     @JvmStatic
     fun String.toCamelCase(capitalizeFirstLetter: Boolean = false): String {
@@ -22,15 +15,20 @@ object StringHelper {
     @JvmStatic
     fun String.toSnakeCase(): String {
         return buildString(length + 4) {
-            for ((index, char) in this@toSnakeCase.withIndex()) {
+            var index = 0
+            while (index < this@toSnakeCase.length) {
+                val code = this@toSnakeCase.codePointAt(index)
+                val char = this@toSnakeCase[index]
                 when {
-                    char.isLowerCase() || char.isDigit() || char in "_-." -> append(char)
-                    char.isUpperCase() -> {
+                    code > 127 -> append("-u").append(code.toString(16)).append('-')
+                    char in 'A'..'Z' -> {
                         if (index > 0) append('_')
-                        append(char.lowercase())
+                        append(char.lowercaseChar())
                     }
-                    else -> append("u${char.code.toString(16)}")
+                    char in 'a'..'z' || char in '0'..'9' || char in "_-." -> append(char)
+                    else -> append('u').append(code.toString(16))
                 }
+                index += Character.charCount(code)
             }
         }
     }
@@ -41,18 +39,14 @@ object StringHelper {
     }
 
     @JvmStatic
-    fun String.splitNamespaceID(): Pair<String?, String>{
-        val s = this.split(":")
-        if(s.size == 1){
-            return Pair(null, s[0])
+    fun String.splitNamespaceID(): Pair<String?, String> {
+        var escaped = false
+        val separator = indexOfFirst {
+            if (it == '`') escaped = !escaped
+            it == ':' && !escaped
         }
-        return Pair(s[0], s[1])
-    }
-
-    @JvmStatic
-    fun String.toNamespaceID(): NamespaceID{
-        val qwq = splitNamespaceID()
-        return NamespaceID(qwq.first, qwq.second)
+        val sourceName = if (separator < 0) this else substring(separator + 1)
+        return (if (separator < 0) null else substring(0, separator)) to top.mcfpp.syntax.IdentifierSyntax.canonicalName(sourceName)
     }
 
     @JvmStatic

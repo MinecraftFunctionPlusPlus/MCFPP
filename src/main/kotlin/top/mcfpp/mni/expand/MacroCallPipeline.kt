@@ -1,5 +1,7 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
 import top.mcfpp.core.lang.UnknownVar
@@ -17,6 +19,7 @@ import top.mcfpp.analysis.StructuredNameBinding
 import top.mcfpp.analysis.PreparationDiagnostic
 import top.mcfpp.analysis.PreparationFactCode
 import top.mcfpp.analysis.PreparationFactFailure
+import top.mcfpp.antlr.BranchNarrowing
 import org.antlr.v4.runtime.tree.ParseTree
 
 /** Bound D11 tokens resolve only inside their original prepared unit directory. */
@@ -153,7 +156,7 @@ internal object MacroCallPipeline {
 
     fun isPotentialMember(call: P.FunctionCallContext, caller: Function, receiver: top.mcfpp.type.MCFPPType? = null): Boolean {
         if (call.namespaceID().namespacePath() != null) return false
-        val name = call.namespaceID().text
+        val name = call.namespaceID().lookupName
         val directory = PreparedNativeDirectory.current()
         return visibleNamespaces(caller).any { namespace ->
             (namespace.macroDeclarations() + directory?.memberMacros(namespace.identifier).orEmpty()).any { macro ->
@@ -168,13 +171,14 @@ internal object MacroCallPipeline {
     /** Intercept a receiver macro before the eager visitor evaluates its ordinary arguments. */
     fun visitMemberCall(selector: P.SelectorContext, receiver: Var<*>, cache: ArrayList<Var<*>>,
                         trailing: P.InlineLambdaContext? = selector.inlineLambda(),
-                        caller: Function = Function.currFunction): Var<*>? {
+                        caller: Function = Function.currFunction,
+                        expectedResult: top.mcfpp.type.MCFPPType? = null): Var<*>? {
         val syntax = MemberMacroSyntax.selection(selector, trailing) ?: return null
         val call = syntax.selector().last().`var`().functionCall()
         if (!isPotentialMember(call, caller, receiver.type)) return null
-        if (trailing == null) {
+        if (trailing == null || call.namespaceID().lookupName == "filter") {
             val binding = top.mcfpp.analysis.DeclarationBinding(caller, emptyMap())
-            val contextual = try { CollectionRuntimeCall.contextual(receiver.type, call, binding) }
+            val contextual = try { CollectionRuntimeCall.contextual(receiver.type, call, binding, trailing, expectedResult) }
                 catch (failure: top.mcfpp.analysis.DeclarationBinding.Failure) { return failed(failure.message.orEmpty()) }
             contextual?.let { (arguments, plan) ->
                 return top.mcfpp.analysis.lambda.LambdaCollections.invoke(receiver, arguments, cache, plan)
@@ -205,9 +209,32 @@ internal object MacroCallPipeline {
             val budget = Project.macroExpansionBudget()
             val before = CompilationSession.currentState.checkpoint()
             var result: Var<*>? = null
+            var references: List<Var<*>> = emptyList()
+            var narrowedVersions: List<Pair<Var<*>, Long>> = emptyList()
             before.commitCumulative { enclosing ->
                 prepareCaptures(call, caller)
-                result = MacroCallSession.forLegacy(site, caller, budget, enclosing, runtime, prepare)
+                result = MacroCallSession.forLegacy(site, caller, budget, enclosing, runtime) {
+                    prepare().also { prepared ->
+                        if (prepared is CompilerCallPreparationResult.Ready) {
+                            references = prepared.call.arguments.mapNotNull { argument ->
+                                val root = (argument as? BoundCallArgument.Reference)?.location?.root
+                                root?.let { prepared.environment.compilerSymbols[it.symbol] }
+                            }
+                            if (BranchNarrowing.hasFacts) {
+                                narrowedVersions = prepared.environment.compilerSymbols.values.mapNotNull { variable ->
+                                    if (BranchNarrowing.readType(variable) == null) null
+                                    else storageVersion(variable)?.let { variable to it }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (result?.isError == false) {
+                references.forEach(BranchNarrowing::invalidate)
+                for ((variable, version) in narrowedVersions) {
+                    if (storageVersion(variable) != version) BranchNarrowing.invalidate(variable)
+                }
             }
             result
         } catch (failure: MacroCallSession.Rejected) {
@@ -215,6 +242,10 @@ internal object MacroCallPipeline {
         } catch (failure: Throwable) {
             unexpected(call, caller, failure)
         }
+    }
+
+    private fun storageVersion(variable: Var<*>): Long? = variable.storageBinding?.let {
+        it.data.versions.version(it.place)
     }
 
     /** Resolve incoming closure aliases before freezing source locations; arguments remain unevaluated. */
@@ -227,7 +258,7 @@ internal object MacroCallPipeline {
             if (node is P.InlineLambdaContext) return
             if (node is P.VarWithSuffixContext && node.parent?.parent !is P.SelectorContext) {
                 if (StructuredBindings.isBound(node)) StructuredBindings.variable(node, caller)
-                else caller.scope.getVar(node.Identifier().text)
+                else caller.scope.getVar(node.Identifier().canonicalName)
             }
             for (index in 0 until node.childCount) visit(node.getChild(index))
         }
@@ -288,14 +319,14 @@ internal object MacroCallPipeline {
         LogProcessor.debug("Macro call internal failure:\n${failure.stackTraceToString()}")
         val source = caller.namespace
         return failed(
-            "Macro call '${syntax.namespaceID().text}' in '$source' failed: " +
+            "Macro call '${syntax.namespaceID().lookupName}' in '$source' failed: " +
                 (failure.message ?: failure.javaClass.simpleName)
         )
     }
 
     private fun failed(message: String): Var<*> {
         LogProcessor.error(message)
-        return UnknownVar("error_macro").apply { isError = true }
+        return UnknownVar("error_macro")
     }
 
     /**

@@ -33,13 +33,38 @@ options {
     tokenVocab = mcfppLexer;
 }
 
-// Compatibility-only token. The lexer never emits it; the shim alternatives
-// below exist solely to keep the generated accessor surface usable by the
-// existing read-only consumers while they migrate to the new rules.
-tokens { LEGACY_ACCESSOR_SHIM }
-
 @members {
 private boolean editorRecovery;
+
+// Scalar spellings are values in ordinary expressions. A readonly argument
+// with a `type` formal can resolve the same spelling as a type in the binder.
+private boolean startsNonLiteralType() {
+    switch (_input.LA(1)) {
+        case LineString: case TRUE: case FALSE: case SUB: case LCURL:
+        case NBTByte: case NBTShort: case NBTInt: case NBTLong: case NBTFloat: case NBTDouble:
+            return false;
+        case Identifier:
+            int end = 2;
+            // Qualified types use namespaceSegment, which also admits the entity keyword.
+            while (_input.LA(end) == DOT && (_input.LA(end + 1) == Identifier || _input.LA(end + 1) == ENTITY)) end += 2;
+            // A bare or dotted name is resolved as a value or type by the binder.
+            return _input.LA(end) == COLON || _input.LA(end) == LANGLE;
+        case LPAREN:
+            int depth = 1;
+            int offset = 2;
+            while (depth > 0) {
+                int next = _input.LA(offset++);
+                if (next == Token.EOF) return false;
+                if (next == LPAREN) depth++;
+                if (next == RPAREN) depth--;
+                if (depth == 1 && next == UNION) return true;
+            }
+            while (_input.LA(offset) == NL) offset++;
+            return _input.LA(offset) == ARROW;
+        default:
+            return true;
+    }
+}
 
 /** Keep enclosing declarations available while a source buffer is being edited. */
 public void enableEditorRecovery() {
@@ -77,6 +102,32 @@ private boolean startsSignedNumericRange() {
         number == NBTLong || number == NBTFloat || number == NBTDouble;
 }
 
+// A signed first coordinate belongs to a complete position literal. Requiring
+// all three axes keeps unary minus and ordinary subtraction unambiguous.
+private boolean startsSignedPosition() {
+    if (_input.LA(1) != SUB || !coordinateNumber(_input.LA(2))) return false;
+    int at = 3;
+    for (int axis = 1; axis < 3; axis++) {
+        Token previous = _input.LT(at - 1);
+        Token first = _input.LT(at);
+        if (first.getLine() != previous.getLine() || first.getStartIndex() <= previous.getStopIndex() + 1)
+            return false;
+        if (first.getType() == SUB) {
+            Token number = _input.LT(++at);
+            if (!coordinateNumber(number.getType()) || number.getStartIndex() != first.getStopIndex() + 1)
+                return false;
+        } else if (!coordinateNumber(first.getType()) && first.getType() != RelativeValue) {
+            return false;
+        }
+        at++;
+    }
+    return true;
+}
+
+private boolean coordinateNumber(int token) {
+    return token == NBTInt || token == NBTFloat || token == NBTDouble;
+}
+
 private boolean endsReadonlyCallArguments() {
     if (_input.LA(1) != RANGLE) return false;
     int offset = 2;
@@ -112,7 +163,7 @@ compilationUnit
         (separator* importDeclaration (separator | EOF))*
         (separator* typealiasDeclaration (separator | EOF))*
         (separator* topStatement)?
-        (separator* typeDeclaration (separator | EOF))*
+        (separator* typeDeclaration (separator | EOF) (separator* misplacedTopStatement)?)*
         separator* EOF
     ;
 
@@ -122,6 +173,11 @@ separator
 
 topStatement
     : (statement (separator | EOF))+
+    ;
+
+misplacedTopStatement
+    : body=topStatement
+      {notifyErrorListeners($body.start, "Move these top-level statements above the first function or type declaration, after the file header.", null);}
     ;
 
 //命名空间声明
@@ -134,7 +190,13 @@ importDeclaration
     ;
 
 importType
-    :   namespacePath COLON ((Identifier | MAP) nestedClassName* | MULT)
+    :   namespacePath (
+            COLON ((Identifier | MAP) nestedClassName* | MULT
+                | {editorRecovery && editorBoundary(_input.LA(1))}?
+                  {notifyErrorListeners(_input.LT(-1), "Expected a symbol name or '*' after ':' in the import.", null);})
+        |   {editorRecovery && editorBoundary(_input.LA(1))}?
+            {notifyErrorListeners(_input.LT(-1), "Expected ':Name' or ':*' after the namespace in the import.", null);}
+        )
     ;
 
 typealiasDeclaration
@@ -199,7 +261,7 @@ getter
 
 setter
     :   SET NL* curlBlock
-    |   SET NL* ASSIGNMENT javaRefer
+    |   SET NL* (LPAREN NL* Identifier NL* COLON NL* type NL* RPAREN NL*)? ASSIGNMENT NL* javaRefer
     |   SET NL* ASSIGNMENT expression
     |   SET
     ;
@@ -242,7 +304,11 @@ templateMember
     ;
 
 functionDeclarationPart
-    :   contextParameters? NL* FUNCTION NL* Identifier NL* functionParams (NL* COLON NL* functionReturnType)?
+    :   contextParameters? NL* FUNCTION NL* Identifier NL* functionParams (NL* COLON NL* (functionReturnType | typePredicate))?
+    ;
+
+typePredicate
+    :   Identifier NL* IS NL* type
     ;
 
 contextParameters
@@ -258,7 +324,7 @@ templateFunctionDeclaration
     ;
 
 templateFieldDeclaration
-    :   ENTITY? NL* (VAR | CONST) NL* Identifier NL* (COLON NL* templateType)? (NL* ASSIGNMENT expression)? NL* accessor?
+    :   ENTITY? NL* (VAR | CONST) NL* (Identifier | JTEXT) NL* (COLON NL* templateType)? (NL* ASSIGNMENT expression)? NL* accessor?
     ;
 
 templateType
@@ -295,7 +361,7 @@ functionDeclaration
     ;
 
 extensionFunctionDeclaration
-    :   contextParameters? NL* FUNCTION NL* (type DOT)? Identifier functionParams (NL* COLON NL* functionReturnType)? NL* curlBlock
+    :   contextParameters? NL* FUNCTION NL* type DOT Identifier functionParams (NL* COLON NL* (functionReturnType | typePredicate))? NL* curlBlock
     ;
 
 //枚举
@@ -304,16 +370,17 @@ enumDeclaration
     ;
 
 enumBody
-    :   LCURL NL* enumMember (NL* COMMA NL* enumMember)* NL* RCURL
+    :   LCURL NL* (enumMember ((NL+ | NL* COMMA NL*) enumMember)* (NL* COMMA)? NL*)? RCURL
     ;
 
 enumMember
-    :   doc_comment? NL* Identifier NL* (ASSIGNMENT NL* nbtValue)?
+    :   doc_comment? NL* Identifier (NL* ASSIGNMENT NL* expression)?
     ;
 
 
 namespaceID
     : (namespacePath COLON)? (Identifier | MAP)
+    | VecType
     ;
 
 namespacePath
@@ -359,7 +426,7 @@ templateFactoryDeclaration
 
 //变量声明
 fieldDeclaration
-    :   doc_comment? NL* (VAR | fieldModifier) NL* Identifier NL* (COLON NL* type)? NL* (ASSIGNMENT NL* expression)?
+    :   doc_comment? NL* (VAR | fieldModifier) NL* Identifier NL* (COLON NL* type QUEST?)? NL* (ASSIGNMENT NL* expression)?
     ;
 
 fieldModifier : CONST | EXTERNAL | IMPORT NL* VAR;
@@ -408,7 +475,6 @@ assignmentOperator
 expression
     :   lambdaCallExpression
     |   commonBinaryOperatorExpression
-    |   primary
     ;
 
 // A trailing lambda belongs to the call it follows. Conditions use
@@ -422,7 +488,6 @@ lambdaCallExpression
 
 conditionExpression
     :   commonBinaryOperatorExpression
-    |   primary
     ;
 
 //其他运算符
@@ -480,7 +545,7 @@ castExpression
 
 //一元表达式
 unaryExpression
-    :   {!startsSignedNumericRange()}? (EXCL | SUB) NL* unaryExpression
+    :   {!startsSignedNumericRange() && !startsSignedPosition()}? (EXCL | SUB) NL* unaryExpression
     |   rightVarExpression
     ;
 
@@ -515,7 +580,7 @@ primary
     |   var
     |   THIS
     |   SUPER
-    |   type
+    |   {startsNonLiteralType()}? type
     |   {editorRecovery}? partial=(IN | OUT)
         {notifyErrorListeners($partial, "Expected an expression", null);}
     ;
@@ -543,11 +608,13 @@ identifierSuffix
     ;
 
 selector
-    :   (DOT | SAFE_DOT) NL* var (NL* inlineLambda)?
-    |   (DOT | SAFE_DOT) NL* memberKeyword NL* arguments? (NL* inlineLambda)?
+    :   dot=(DOT | SAFE_DOT)
+        (   var (NL* inlineLambda)?
+        |   memberKeyword arguments? (NL* inlineLambda)?
+        |   {editorRecovery && editorBoundary(_input.LA(1))}?
+            {notifyErrorListeners($dot, "Expected a member name", null);}
+        )
     |   EXCL EXCL (NL* identifierSuffix)*
-    |   {editorRecovery && editorBoundary(_input.LA(2))}? dot=(DOT | SAFE_DOT)
-        {notifyErrorListeners($dot, "Expected a member name", null);}
     ;
 
 // Type/accessor keywords can also name ordinary member calls.
@@ -581,9 +648,7 @@ callArgumentList
     ;
 
 callArgument
-    // Retain the old node only for located migration errors, including old cached ASTs.
-    :   legacy=REF NL* expression {notifyErrorListeners($legacy, "Legacy 'ref expression' is no longer supported; create ScoreRef or NBTRef<T> from an explicit Minecraft address and pass it as an ordinary value.", null);}
-    |   inlineLambda
+    :   inlineLambda
     |   Identifier NL* ASSIGNMENT NL* expression
     |   expression
     ;
@@ -593,16 +658,6 @@ callArgument
 // semicolon-terminated statement.
 inlineLambda
     :   LCURL NL* (lambdaParameterList NL* ARROW NL*)? lambdaBody NL* RCURL
-    |   LEGACY_ACCESSOR_SHIM Identifier+ curlBlock
-    ;
-
-// Diagnostic-only entry point. It is intentionally not reachable from
-// compilationUnit, so (args) => { ... } is not valid source. Migration code can
-// probe this rule after a source parse failure at DOUBLE_ARROW to report the
-// precise old callback shape.
-legacyLambdaSyntax
-    :   LPAREN NL* (Identifier (NL* COMMA NL* Identifier)*)? NL* RPAREN
-        NL* DOUBLE_ARROW NL* curlBlock
     ;
 
 lambdaParameterList
@@ -614,15 +669,7 @@ lambdaParameter
     ;
 
 lambdaBody
-    :   lambdaTailExpression
-    |   (statement separator)+ (lambdaTailExpression | statement)
-    |   (statement separator)+
-    |   statement
-    |   // An empty synchronous callback is valid, including an explicit parameter list.
-    ;
-
-lambdaTailExpression
-    :   expression
+    :   (statement (separator statement)* separator?)?
     ;
 
 statement
@@ -669,12 +716,10 @@ controlStatement
 
 ifStatement
     :   IF NL* conditionExpression NL* block (NL* elseIfStatement)* (NL* elseStatement)?
-    |   LEGACY_ACCESSOR_SHIM expression
     ;
 
 elseIfStatement
     :   ELSE NL* IF NL* conditionExpression NL* block
-    |   LEGACY_ACCESSOR_SHIM expression
     ;
 
 elseStatement
@@ -683,7 +728,6 @@ elseStatement
 
 whileStatement
     :   WHILE NL* conditionExpression NL* block
-    |   LEGACY_ACCESSOR_SHIM expression
     ;
 
 doWhileStatement
@@ -717,11 +761,9 @@ type
 
 typeBody
     :   normalType
+    |   literalType
     |   VecType
     |   (LIST | IMMUTABLE_LIST | MAP | DICT) NL* LANGLE NL* type NL* RANGLE
-    |   ENTITY NL* LANGLE NL* nbtInt NL* RANGLE
-    |   ENTITY NL* LANGLE NL* LineString (NL* COMMA NL* LineString)* NL* RANGLE
-    |   ENTITY NL* LANGLE NL* nbtInt NL* COMMA NL* LineString (NL* COMMA NL* LineString)* NL* RANGLE
     |   className (NL* readOnlyArgs)?
     |   Identifier
     |   unionType
@@ -729,6 +771,17 @@ typeBody
     |   anonymousTemplateType
     |   literalObjectType
     |   functionType
+    ;
+
+literalType
+    :   LineString
+    |   nbtBool
+    |   nbtByte
+    |   nbtShort
+    |   nbtInt
+    |   nbtLong
+    |   nbtFloat
+    |   nbtDouble
     ;
 
 // (int, int) -> int / () -> void. Parameter and result types stay
@@ -894,4 +947,17 @@ doc_comment
 // slash that introduces an ordinary MCFPP statement.
 commandBlock
     :   COMMAND_BLOCK_OPEN NL* (statement (separator statement)* separator?)? NL* RCURL
+    ;
+
+// REPL submissions can interleave file headers, statements and declarations.
+replUnit
+    : (separator* replItem (separator | EOF))* separator* EOF
+    ;
+
+replItem
+    : namespaceDeclaration
+    | importDeclaration
+    | typealiasDeclaration
+    | typeDeclaration
+    | statement
     ;

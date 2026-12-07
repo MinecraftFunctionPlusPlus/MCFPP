@@ -1,13 +1,10 @@
 package top.mcfpp.type
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.compiler.compilerBuiltin
-import org.antlr.v4.runtime.CharStream
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
-import org.antlr.v4.runtime.Token
-import top.mcfpp.antlr.mcfppLexer
-import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.antlr.mcfppParser.TypeContext
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
@@ -24,16 +21,10 @@ import top.mcfpp.model.compound.GenericDataTemplate
 import top.mcfpp.model.compound.GenericObjectDataTemplate
 import top.mcfpp.model.compound.CompiledGenericDataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.model.scope.IScopeWithType
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.Tag
-import top.mcfpp.nbt.tags.collection.ListTag
-import top.mcfpp.nbt.tags.primitive.ByteTag
-import top.mcfpp.nbt.tags.primitive.FloatTag
-import top.mcfpp.nbt.tags.primitive.IntTag
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.StringHelper.splitNamespaceID
 import top.mcfpp.util.TempPool
@@ -112,17 +103,17 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
         return typeName
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         (this as? MCFPPDataTemplateType)?.let { outer ->
             top.mcfpp.analysis.NestedTemplates.child(outer.template, key)?.let {
-                return top.mcfpp.core.lang.obj.StaticMemberView(it.getType()) to true
+                return top.mcfpp.core.lang.obj.StaticMemberView(it.getType()) withAccess true
             }
         }
         val re = objectData.getVar(key)
         return if(re == null){
-            Pair(null, true)
+            MemberLookup.of(null, true)
         }else{
-            Pair(re, accessModifier >= re.accessModifier)
+            MemberLookup.of(re, accessModifier >= re.accessModifier)
         }
     }
 
@@ -131,13 +122,9 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier,
-    ): Pair<Function, Boolean> {
-        val member = objectData.scope.getFunction(key, readOnlyArgs, normalArgs)
-        return if(member is UnknownFunction){
-            Pair(UnknownFunction(key), true)
-        }else{
-            Pair(member, accessModifier >= member.accessModifier)
-        }
+    ): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.selectMember(
+            objectData.scope.getFunctionCandidates(key, Function.currFunction), key, readOnlyArgs, normalArgs, null, accessModifier)
     }
 
     override fun getAccess(function: Function): Member.AccessModifier {
@@ -171,64 +158,6 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
     }
 
     open fun buildUnConcrete(identifier: String, container: FieldContainer): Var<*> = buildUnConcrete(identifier)
-    /**
-     * 判断所给的标签是否是此类型
-     */
-    fun checkNBTType(tag: Tag<*>): Boolean {
-        when (this) {
-            MCFPPBaseType.Int -> {
-                return tag is IntTag
-            }
-
-            MCFPPBaseType.Float -> {
-                return tag is FloatTag
-            }
-
-            MCFPPBaseType.String -> {
-                return tag is StringTag
-            }
-
-            MCFPPBaseType.Bool -> {
-                return tag is ByteTag
-            }
-
-            is MCFPPNBTType.NBT -> {
-                return true
-            }
-
-            is MCFPPListType -> {
-                if (tag !is ListTag) return false
-                if (tag.size == 0) return true
-                //检查List中的元素是否符合泛型
-                return generic[0].checkNBTType(tag[0])
-            }
-
-            is MCFPPDictType -> {
-                if (tag !is CompoundTag) return false
-                //检查Dict中的元素是否符合泛型
-                for (key in tag.values()) {
-                    if (!generic[0].checkNBTType(key)) return false
-                }
-                return true
-            }
-
-            is MCFPPMapType -> {
-                if (tag !is CompoundTag) return false
-                //检查tag的结构
-                TODO()
-            }
-
-            is MCFPPDataTemplateType -> {
-                if (tag !is CompoundTag) return false
-                return this.template.checkCompoundStruct(tag)
-            }
-
-            else -> {
-                 return tag is StringTag
-            }
-        }
-    }
-
     companion object{
 
         val data: CompoundData get() = compilerBuiltin(this) {
@@ -265,6 +194,7 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             MCFPPEntityType.NormalSelector,
             MCFPPUUIDType,
             MCFPPScoreRefType,
+            MCFPPBlockRefType,
 
             top.mcfpp.core.lang.context.ContextTypes.ExecutionContext,
             top.mcfpp.core.lang.context.ContextTypes.PosContext,
@@ -343,10 +273,7 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             }
             is TypeId.Applied -> {
                 val constructor = id.constructor as? TypeId.Builtin
-                if (constructor?.key == "vector") {
-                    val dimension = (id.arguments.singleOrNull() as? TypeId.Builtin)?.key?.toIntOrNull()
-                    dimension?.let { MCFPPVectorType(it) }?.takeIf { it.typeId == id }
-                } else {
+                MCFPPVectorType.fromIdentity(id) ?: run {
                     val factory = constructor?.let { genericTypeCache[it.key] }
                     val argument = id.arguments.singleOrNull()?.let(::resolveTypeId)
                     if (factory != null && argument != null) factory(argument) else null
@@ -356,16 +283,11 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             is TypeId.Specialized -> (if (id.constructor is TypeId.Opaque)
                 Project.libraryImportSession?.resolveTypeIdentity(id) else null)
                 ?: resolveSpecialization(id)?.getType()
-            is TypeId.Selector -> {
-                LogProcessor.error("Legacy entity subtype metadata is no longer supported; use ordinary entity declarations and recompile the library sources.")
-                null
-            }
             is TypeId.Union -> {
                 val alternatives = id.alternatives.map(::resolveTypeId)
                 if (alternatives.isEmpty() || alternatives.any { it == null }) null
                 else MCFPPUnionType(*alternatives.filterNotNull().toTypedArray()).takeIf { it.typeId == id }
             }
-            else -> null
         }
 
         internal fun resolveSpecialization(id: TypeId.Specialized): CompiledGenericDataTemplate? {
@@ -448,6 +370,7 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             "dict" to {generic: MCFPPType -> MCFPPDictType(generic)},
             "map" to {generic: MCFPPType -> MCFPPMapType(generic)},
             "ImmutableList" to {generic: MCFPPType -> MCFPPImmutableListType(generic)},
+            "NBTView" to ::MCFPPNBTViewType,
             "NBTRef" to {generic: MCFPPType -> MCFPPNBTRefType(generic)},
             "EntityRef" to {generic: MCFPPType -> MCFPPEntityRefType(generic)},
         )
@@ -457,6 +380,7 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             "dict" to MCFPPDictType::class,
             "map" to MCFPPMapType::class,
             "ImmutableList" to MCFPPImmutableListType::class,
+            "NBTView" to MCFPPNBTViewType::class,
             "NBTRef" to MCFPPNBTRefType::class,
             "EntityRef" to MCFPPEntityRefType::class,
         )
@@ -475,7 +399,9 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
         }
 
         fun parsePrimitiveType(ctx: TypeContext): MCFPPType?{
-            val t = ctx.typeBody().normalType()?: return null
+            val body = ctx.typeBody()
+            body.VecType()?.let { return MCFPPVectorType.fromSpelling(it.text) }
+            val t = body.normalType() ?: return null
             return t.NBT()?.let { MCFPPNBTType.NBT }
                 ?:t.BOOL()?.let { MCFPPBaseType.Bool }
                 ?:t.BYTE()?.let { MCFPPNBTType.Byte }
@@ -516,14 +442,11 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
             if(typeStr.trimEnd().endsWith('!')) return null
             cachedSyntaxType(typeStr)?.let { return it }
             nativeConstructor(typeStr)?.let { return it }
-            // Structured contracts must resolve their nested names in the supplied scope.
-            if(typeStr.contains("<") || typeStr.contains("->") || typeStr.trimStart().startsWith("{") ||
-                typeStr.trimStart().startsWith("(")){
-                val charStream: CharStream = CharStreams.fromString(typeStr)
-                val tokens = CommonTokenStream(mcfppLexer(charStream))
-                val parser = mcfppParser(tokens)
-                val context = parser.type()
-                if (parser.numberOfSyntaxErrors != 0 || tokens.LA(1) != Token.EOF) return null
+            val spelling = typeStr.trim()
+            val first = spelling.firstOrNull() ?: return null
+            if (first in "\"'(-{" || first.isDigit() || spelling == "true" || spelling == "false" ||
+                '<' in spelling || "->" in spelling || '.' in spelling.substringAfter(':')) {
+                val context = TypeSyntaxResolver.parseSyntax(spelling) ?: return null
                 return parseFromContext(context, typeScope, caller)
             }
             //正则匹配
@@ -538,10 +461,8 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
                     return MCFPPBaseType.Any
                 }
             }
-            val vecResult = MCFPPVectorType.regex.find(typeStr)
-            if(vecResult != null){
-                val dimension = typeStr.substring(3).toInt()
-                return MCFPPVectorType(dimension)
+            MCFPPVectorType.fromSpelling(spelling)?.let { vector ->
+                return vector.takeIf { !it.floating || top.mcfpp.command.FloatProviders.enabled }
             }
             //局域匹配
             if(typeScope.containType(typeStr)){

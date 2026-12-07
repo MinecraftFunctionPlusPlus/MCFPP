@@ -2,6 +2,8 @@ package top.mcfpp.model.scope
 
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
+import top.mcfpp.model.function.ParameterMatcher
+import top.mcfpp.model.MemberLookup
 
 interface IScopeWithFunction: IScope {
 
@@ -9,9 +11,12 @@ interface IScopeWithFunction: IScope {
      * 根据所给的函数名和参数获取一个函数
      * @param key 函数名
      * @param normalArgs 参数类型
-     * @return 如果此缓存中存在这个函数，则返回这个函数的对象，否则返回[top.mcfpp.model.function.UnknownFunction]
+     * @return 匹配的函数、缺失或歧义结果。
      */
-    fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function
+    fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): MemberLookup<Function> =
+        ParameterMatcher.memberResult(key, resolveFunction(key, readOnlyArgs, normalArgs))
+
+    fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): ParameterMatcher.TypeSelection
 
     /**
      * 添加一个函数

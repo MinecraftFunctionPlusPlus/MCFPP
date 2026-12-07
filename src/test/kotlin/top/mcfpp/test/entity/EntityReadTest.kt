@@ -35,12 +35,12 @@ class EntityReadTest {
         }
         func main() {
             var target = entityByName("Alice")
-            var airFound = target.dat.air.tryRead { air ->
+            var airFound = target.dat().Air.tryRead { air ->
                 var copy = air
-                target.dat.air = 4s
+                target.dat().Air = 4s
                 consume(copy)
             }
-            var nbtZero = target.dat.zero.tryRead { value ->
+            var nbtZero = target.dat().Zero.tryRead { value ->
                 if (value == 0) {
                     /say nbt-zero
                 }
@@ -72,7 +72,7 @@ class EntityReadTest {
 
     @Test fun missingEntityFieldAndScoreSkipTheCallbackAndClearOneCallsite() = fixture("""
         func observe() {
-            var found = entityByName("Alice").dat.air.tryRead { value ->
+            var found = entityByName("Alice").dat().Air.tryRead { value ->
                 /say observed
             }
             if (!found) {
@@ -83,13 +83,13 @@ class EntityReadTest {
             observe()
             /data remove entity Alice Air
             observe()
-            var field = entityByName("Alice").dat.missing.tryRead { value ->
+            var field = entityByName("Alice").dat().missing.tryRead { value ->
                 /say forbidden-field
             }
             var score = entityByName("Alice").score["missing"].tryRead { value ->
                 /say forbidden-score
             }
-            var absentNbt = entityByName("Missing").dat.air.tryRead { value ->
+            var absentNbt = entityByName("Missing").dat().Air.tryRead { value ->
                 /say forbidden-entity
             }
             var absentScore = entityByName("Missing").score["points"].tryRead { value ->
@@ -115,7 +115,7 @@ class EntityReadTest {
         func main() {
             @s.withEntityCtx { actor ->
             entityByName("Alice").withPosCtx { origin ->
-                var found = entityByName("Bob").dat.air.tryRead { value ->
+                var found = entityByName("Bob").dat().Air.tryRead { value ->
                     origin.executor.addTag("borrowed-in-read")
                     /execute if block ~ ~ ~ minecraft:stone run say ambient
                     return
@@ -125,12 +125,12 @@ class EntityReadTest {
                     /say continued
                 }
                 entityByName("Bob").withEntityCtx { child ->
-                    child.executor.dat.air = 8s
+                    child.executor.dat().Air = 8s
                     child.executor.score["points"] = 12
                     origin.executor.score["points"].tryRead { value ->
                         /execute if block ~ ~ ~ minecraft:stone run say ancestor-score
                     }
-                    child.executor.dat.air.tryRead { value ->
+                    child.executor.dat().Air.tryRead { value ->
                         if (toInt(value) == 8) {
                             /say bound-nbt
                         }
@@ -159,12 +159,12 @@ class EntityReadTest {
 
     @Test fun bareAddressesAreValuesWhileUnknownFieldsAndNonBooleanConditionsAreRejected() = fixture("""
         func main() {
-            var value = entityByName("Alice").dat.air
+            var value = entityByName("Alice").dat().Air
             var score = entityByName("Alice").score["points"]
-            var unknown = @e.dat.playerOnly.tryRead { value ->
+            var unknown = @e.dat().PlayerOnly.tryRead { value ->
                 /say forbidden-unknown
             }
-            if (entityByName("Alice").dat.flag) {
+            if (entityByName("Alice").dat().flag) {
                 /say forbidden
             }
         }
@@ -181,11 +181,11 @@ class EntityReadTest {
             }
         }
         func main() {
-            @p.dat.playerOnly.tryRead { value -> consumePlayer(value); }
+            @p.dat().PlayerOnly.tryRead { value -> consumePlayer(value); }
             @p.withEntityCtx { ctx ->
-                ctx.executor.dat.playerOnly.tryRead { value -> consumePlayer(value); }
+                ctx.executor.dat().PlayerOnly.tryRead { value -> consumePlayer(value); }
                 entityByName("carrier").withPosCtx { spatial ->
-                    spatial.executor.dat.playerOnly.tryRead { value -> consumePlayer(value); }
+                    spatial.executor.dat().PlayerOnly.tryRead { value -> consumePlayer(value); }
                 }
             }
         }
@@ -193,8 +193,40 @@ class EntityReadTest {
         assertEquals(List(3) { "player-snapshot" }, execute(main, functions).messages)
     }
 
+    @Test fun staticallySummonedExecutorRetainsSpecializedSchema() = fixture("""
+        func main() {
+            var zombie: EntityType = {id: "minecraft:zombie"}
+            withSummonedCtx(zombie) { ctx ->
+                ctx.executor.dat().Health = 8.0f
+            }
+        }
+    """.trimIndent()) { main, functions ->
+        val machine = execute(main, functions)
+        val zombie = machine.entities.single { it.type == "minecraft:zombie" }
+        assertEquals(8.0f, assertIs<top.mcfpp.nbt.tags.primitive.FloatTag>(machine.readEntity(zombie.name, "Health")).value)
+    }
+
+    @Test fun multipleKnownKindsExposeOnlyAgreedFieldsAndKeepOverlapConstraints() = fixture("""
+        func main() {}
+    """.trimIndent()) { _, _ ->
+        val facts = top.mcfpp.lib.EntityFacts(1, false, setOf("minecraft:zombie", "minecraft:skeleton"))
+        val schema = top.mcfpp.core.lang.entity.EntityMembers.schemaForFacts(facts)
+        val resolver = top.mcfpp.core.lang.ref.NbtSchemaResolver
+        assertEquals(top.mcfpp.type.MCFPPNBTType.Short, resolver.field(schema, "Air")?.type)
+        assertEquals(MCFPPBaseType.Float, resolver.field(schema, "Health")?.type)
+        assertNull(resolver.field(schema, "IsBaby"))
+        val namespace = GlobalScope.getUnsolvedImportNamespace("mcfpp.minecraft.entity")
+        val incompatible = assertNotNull(namespace?.scope?.getTemplate("IncompatibleData")).getType()
+        assertContains(assertNotNull(resolver.viewConflict(schema, incompatible)), "Health")
+        val original = assertNotNull(namespace?.scope?.getTemplate("RestrictedData")).getType()
+        val wider = assertNotNull(namespace?.scope?.getTemplate("PublicData")).getType()
+        assertContains(assertNotNull(resolver.viewConflict(original, wider)), "restricted field")
+        val immutable = top.mcfpp.type.MCFPPImmutableListType(MCFPPBaseType.Int)
+        assertNull(resolver.index(top.mcfpp.type.MCFPPNBTRefType(immutable)))
+    }
+
     @Test fun closedExecutorAddressesCannotBeReadOrCapturedAndMultiWritesRemainAvailable() = fixture("""
-        func main() { @a.dat.air = 3s; }
+        func main() { @a.dat().Air = 3s; }
     """.trimIndent()) { main, functions ->
         val machine = execute(main, functions)
         for (name in listOf("Alice", "Bob")) assertEquals(3, (machine.readEntity(name, "Air").value as Number).toInt())
@@ -206,8 +238,8 @@ class EntityReadTest {
                 lateinit var address: EntityDataAddress
                 ContextBorrowing.withContext(context) {
                     val executor = BoundExecutorVar("executor", context.executor, top.mcfpp.backend.EntityContextCommandOperations.encoder())
-                    val data = executor.getMemberVar("dat", Member.AccessModifier.PUBLIC).first!!
-                    address = data.getMemberVar("air", Member.AccessModifier.PUBLIC).first as EntityDataAddress
+                    val data = top.mcfpp.core.lang.ref.NbtHostAddresses.view(executor, null, null)
+                    address = data.getMemberVar("Air", Member.AccessModifier.PUBLIC).candidate as EntityDataAddress
                     address.requireUsable()
                     val live = StorageAccess.capture(address)
                     assertFalse(live.isError)
@@ -264,12 +296,17 @@ class EntityReadTest {
                 import mcfpp.minecraft.resource:*
                 @From("top.mcfpp.mni.minecraft.EntityTagData")
                 data EntityData {
-                    @Name("Air") var air: short
-                    @Name("Zero") var zero: int
+                    var Air: short
+                    var Zero: int
                     var missing: int
                     var flag: bool
                 }
-                data PlayerData { @Name("PlayerOnly") var playerOnly: int; }
+                data PlayerData { var PlayerOnly: int; }
+                data ZombieData { var Health: float; var IsBaby: bool; }
+                data SkeletonData { var Health: float; }
+                data IncompatibleData { var Health: int; }
+                data RestrictedData { protected var Slot: int; }
+                data PublicData { var Slot: int; }
             """.trimIndent(), targetPath = library.toString(), version = "26.3")
             assertEquals(0, Project.errorCount)
             Project.config.includes = arrayListOf(resultLibrary.toString(), resourceLibrary.toString(), library.toString())
@@ -282,7 +319,7 @@ class EntityReadTest {
             if (errors) assertTrue(Project.errorCount > 0) else assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
             if (errors) {
                 assertTrue(diagnostics.any { it.contains("condition must be a boolean expression") }, diagnostics.joinToString("\n"))
-                assertTrue(diagnostics.any { it.contains("Unknown entity NBT field 'playerOnly'") }, diagnostics.joinToString("\n"))
+                assertTrue(diagnostics.any { it.contains("No writable NBT field 'PlayerOnly'") }, diagnostics.joinToString("\n"))
                 assertFalse(diagnostics.any { it.contains("no viable alternative") || it.contains("extraneous input") }, diagnostics.joinToString("\n"))
             }
             val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()

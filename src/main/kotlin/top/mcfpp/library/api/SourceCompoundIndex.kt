@@ -1,5 +1,7 @@
 package top.mcfpp.library.api
 
+import top.mcfpp.antlr.declaredFieldType
+import top.mcfpp.antlr.fieldName
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
 import org.antlr.v4.runtime.CommonToken
@@ -42,19 +44,19 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
     private val implementations = IdentityHashMap<Any, Function>()
     private val originalOperators = IdentityHashMap<DataTemplate, HashMap<String, HashMap<MCFPPType?, Function>>>()
     private val genericViews = IdentityHashMap<GenericDataTemplate, GenericDataTemplate>()
-    private val declaredTypes = IdentityHashMap<MCFPPType, P.TypeContext>()
-    private val inferredTypes = IdentityHashMap<MCFPPType, P.ExpressionContext>()
-    private val signatures = IdentityHashMap<Function, FunctionSourceSignature>()
+    internal val declaredTypes = IdentityHashMap<MCFPPType, P.TypeContext>()
+    internal val inferredTypes = IdentityHashMap<MCFPPType, P.ExpressionContext>()
+    internal val signatures = IdentityHashMap<Function, FunctionSourceSignature>()
     private val functionAliases = IdentityHashMap<Function, Function>()
     data class AccessorExpression(val field: String, val getter: Boolean, val expression: ParserRuleContext)
-    private val accessorExpressions = IdentityHashMap<Function, AccessorExpression>()
+    internal val accessorExpressions = IdentityHashMap<Function, AccessorExpression>()
     private val sourceAnnotations = IdentityHashMap<P.AnnotationContext, Annotation>()
-    private val annotationConstructions = IdentityHashMap<P.AnnotationContext, Class<out Annotation>>()
+    internal val annotationConstructions = IdentityHashMap<P.AnnotationContext, Class<out Annotation>>()
     private val pendingAnnotations = java.util.Collections.newSetFromMap(IdentityHashMap<Annotation, Boolean>())
     private val completedEffectAnnotations = java.util.Collections.newSetFromMap(IdentityHashMap<Annotation, Boolean>())
     private val anonymousSites = IdentityHashMap<DataTemplate, P.AnonymousTemplateTypeContext>()
     private val anonymousModels = IdentityHashMap<P.AnonymousTemplateTypeContext, DataTemplate>()
-    private val sourceTypes = IdentityHashMap<P.TypeContext, MCFPPType>()
+    internal val sourceTypes = IdentityHashMap<P.TypeContext, MCFPPType>()
     private val inheritedFields = IdentityHashMap<DataTemplate, List<SourceInheritedField>>()
 
     fun owns(source: MCFPPFile?): Boolean = source != null && selection.ownedSources.any { it === source }
@@ -98,9 +100,9 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         val source = value.declarationFile ?: return null
         val matches = all(unit(source)).filterIsInstance<P.NativeFuncDeclarationContext>()
             .mapNotNull { it.functionDeclarationPart() }.filter { part ->
-            part.Identifier().text == value.identifier &&
-                part.functionParams().normalParams().parameterList()?.parameter().orEmpty().map { it.Identifier().text } == value.normalParams.map { it.identifier } &&
-                part.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().map { it.Identifier().text } == value.readOnlyParams.map { it.identifier }
+            part.Identifier().canonicalName == value.identifier &&
+                part.functionParams().normalParams().parameterList()?.parameter().orEmpty().map { it.Identifier().canonicalName } == value.normalParams.map { it.identifier } &&
+                part.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().map { it.Identifier().canonicalName } == value.readOnlyParams.map { it.identifier }
         }.toList()
         return matches.singleOrNull()?.let { FunctionSourceSignature(it.functionParams(), it.functionReturnType()) }
     }
@@ -168,7 +170,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         selection.enums.forEach(::enumeration)
         selection.aliases.forEach { alias ->
             if (!owns(alias.source)) fail("Alias source is not owned")
-            val site = unit(alias.source).typealiasDeclaration().singleOrNull { it.Identifier().text == alias.name }
+            val site = unit(alias.source).typealiasDeclaration().singleOrNull { it.Identifier().canonicalName == alias.name }
                 ?: fail("Alias ${alias.name} has no unique parsed declaration")
             val original = alias.source.namespace.scope.journalTypeAliases[alias.name] as? MCFPPTypeAliasType
                 ?: MCFPPTypeAliasType(site.type()).also { it.resolve(alias.source.field) }
@@ -256,7 +258,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         }
         val source = original.declarationFile
         val template = if (original is GenericDataTemplate) genericViews.getOrPut(original) {
-            genericView(original, source ?: fail("Generic template requires its actual source environment"))
+            genericView(original, source ?: fail("Generic template requires its actual source environment"), selection.functions)
         } else original
         if (!owns(original)) fail("Foreign template ${template.namespaceID} must be referenced as a dependency")
         val anonymous = anonymousSites[original] ?: anonymousAnchor(original)
@@ -264,7 +266,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         val context = if (derivedIntersection) null else anonymous ?: source?.let { all(unit(it)).firstOrNull { node -> when (node) {
             is P.TemplateDeclarationContext -> template !is ObjectCompoundData &&
                 top.mcfpp.analysis.NestedTemplates.name(node) == template.identifier
-            is P.ObjectTemplateDeclarationContext -> template is ObjectCompoundData && node.compoundDeclaration().declarationName().classWithoutNamespace().text == template.identifier
+            is P.ObjectTemplateDeclarationContext -> template is ObjectCompoundData && node.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName == template.identifier
             else -> false
         } } ?: fail("Template ${template.identifier} has no parsed declaration") }
         val companionOwner = (selection.templates + selection.ownedSources.flatMap { it.namespace.scope.template.values })
@@ -310,7 +312,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         sourceParents.forEach { parent ->
             val name = parent.className()
             val namespace = name.namespacePath()?.text
-            val identifier = name.text.substringAfter(':')
+            val identifier = name.canonicalLocalName
             val field = requireNotNull(source) { "A structured parent requires its author source environment" }.field
             val resolved = if (namespace == null) field.getAccessibleTemplate(identifier) else field.getAccessibleTemplate(namespace, identifier)
             if (resolved != null && owns(resolved)) this.template(resolved)
@@ -318,7 +320,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         val fields = template.scope.allVars.filter { it.declaredParentTemplate === template }.sortedBy { it.identifier }
         fields.forEach { field ->
             add(Entry(field, 5, field.identifier, template.namespace, template, source, null, public && field.accessModifier != Member.AccessModifier.PRIVATE))
-            val syntax = body?.templateMemberDeclaration()?.firstOrNull { it.templateMember().templateFieldDeclaration()?.Identifier()?.text == field.identifier }
+            val syntax = body?.templateMemberDeclaration()?.firstOrNull { it.templateMember().templateFieldDeclaration()?.fieldName == field.identifier }
                 ?.templateMember()?.templateFieldDeclaration()?.templateType()?.singleTemplateFieldType()?.type()
             include(field.type, syntax)
             top.mcfpp.analysis.StorageAccess.boundTypes(field).values.forEach(::includeType)
@@ -327,7 +329,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         template.scope.allProperties.filter { it.declaredParentTemplate === template }.sortedBy { it.identifier }.forEach { property ->
             add(Entry(property, 6, property.identifier, template.namespace, template, source, null, public && property.accessModifier != Member.AccessModifier.PRIVATE))
             val field = body?.templateMemberDeclaration()?.firstOrNull {
-                it.templateMember().templateFieldDeclaration()?.Identifier()?.text == property.identifier
+                it.templateMember().templateFieldDeclaration()?.fieldName == property.identifier
             }?.templateMember()?.templateFieldDeclaration()
             fun prepare(function: Function, getter: Boolean, expression: ParserRuleContext?) {
                 if (field != null) accessorSignature(function, field, getter)
@@ -441,7 +443,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                 val provider = sourceAnnotationProvider(site, requireNotNull(requireNotNull(entry(template)).source))
                 val value = values.firstOrNull { it.javaClass === provider && it !in used }
                     ?: (target as? Var<*>)?.identifier?.let { template.pendingFieldAnnotations[it] }.orEmpty().firstOrNull { it.javaClass === provider && it !in used }
-                    ?: fail("The author's annotation instance was not retained for ${site.Identifier().text}")
+                    ?: fail("The author's annotation instance was not retained for ${site.Identifier().canonicalName}")
                 used.add(value); sourceAnnotations[site] = value
             }
             pending.clear()
@@ -454,23 +456,14 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
             ?: fail("Template annotation has no following declaration")
         return listOf(member(target))
     }
-    private fun fieldType(field: P.TemplateFieldDeclarationContext): P.TypeContext? = field.templateType()?.singleTemplateFieldType()?.type()
-        ?: field.templateType()?.unionTemplateFieldType()?.let { union ->
-            object : P.TypeContext(null, -1) {
-                override fun typeBody() = object : P.TypeBodyContext(null, -1) {
-                    override fun unionType() = object : P.UnionTypeContext(null, -1) {
-                        override fun type(): MutableList<P.TypeContext> = union.type()
-                    }
-                }
-            }
-        }
-    private fun accessorSignature(function: Function, field: P.TemplateFieldDeclarationContext, getter: Boolean) {
-        val type = fieldType(field) ?: return
+    internal fun accessorSignature(function: Function, field: P.TemplateFieldDeclarationContext, getter: Boolean) {
+        val type = field.declaredFieldType() ?: return
+        val setter = field.accessor()?.setter()
         val normal = object : P.NormalParamsContext(null, -1) {
             override fun parameterList(): P.ParameterListContext? = if (getter) null else object : P.ParameterListContext(null, -1) {
                 override fun parameter(): MutableList<P.ParameterContext> = arrayListOf(object : P.ParameterContext(null, -1) {
-                    override fun type() = type
-                    override fun Identifier() = TerminalNodeImpl(CommonToken(P.Identifier, "value"))
+                    override fun type() = setter?.type() ?: type
+                    override fun Identifier() = setter?.Identifier() ?: TerminalNodeImpl(CommonToken(P.Identifier, "value"))
                 })
             }
         }
@@ -479,173 +472,8 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         }, if (getter || function.returnType != MCFPPPrivateType.Void)
             object : P.FunctionReturnTypeContext(null, -1) { override fun type() = type } else null)
     }
-    /** Generic prototype scopes describe headers, so build an isolated declaration view from its existing tree.
-     * No specialization, visitor execution, default evaluation or source parsing occurs here. */
-    private fun genericView(original: GenericDataTemplate, source: MCFPPFile): GenericDataTemplate {
-        val view = (if (original is GenericObjectDataTemplate) GenericObjectDataTemplate(original.ctx, original.identifier, original.namespace)
-            else GenericDataTemplate(original.ctx, original.identifier, original.namespace)).apply {
-            declarationFile = source; isAbstract = original.isAbstract; isFinal = original.isFinal
-            readOnlyParams.addAll(original.readOnlyParams.map { DataTemplateParam(it.typeIdentifier, it.identifier, it.type, it.variance) })
-            parent.addAll(original.parent); parentID.addAll(original.parentID)
-            companionObject = original.companionObject
-            annotations.addAll(original.annotations); pendingDeclarationAnnotations.addAll(original.pendingDeclarationAnnotations)
-            scope.parent.add(source.field)
-            scope.parent.addAll(original.scope.parent.filter { it !== source.field })
-        }
-        original.readOnlyParams.forEach { parameter ->
-            view.scope.putType(parameter.identifier, MCFPPGenericParamType(parameter.identifier, arrayListOf()))
-        }
-        val readonlyNames = (original.readOnlyParams.map { it.identifier } + entries.filter { it.value is GenericDataTemplate && (it.value as GenericDataTemplate).scope in original.scope.parent }
-            .flatMap { (it.value as GenericDataTemplate).readOnlyParams.map { parameter -> parameter.identifier } } +
-            (selection.functions + source.namespace.scope.functions.values.flatten() + entries.mapNotNull { it.value as? Function }).filter { it.scope in original.scope.parent }.flatMap { (it as? Generic<*>)?.readOnlyParams.orEmpty().map { parameter -> parameter.identifier } }).toSet()
-        fun depends(tree: ParseTree, extra: Set<String>): Boolean = if (tree.childCount == 0) tree.text in readonlyNames + extra
-            else (0 until tree.childCount).any { depends(tree.getChild(it), extra) }
-        fun declared(site: P.TypeContext, function: Function? = null): MCFPPType {
-            val extra = (function as? Generic<*>)?.readOnlyParams?.map { it.identifier }?.toSet().orEmpty()
-            return if (depends(site, extra)) UnresolvedType(site.text).also { declaredTypes[it] = site } else source.withDeclarationContext {
-                MCFPPType.parseFromContext(site, function?.scope ?: view.scope, function) ?: fail("Generic member type has no author binding")
-            }
-        }
-        fun parameter(function: Function, name: String, type: MCFPPType, default: P.ValueContext?, readonly: Boolean): FunctionParam =
-            FunctionParam(type, name, function, default != null, readonly).apply { defaultContext = default }
-        val header = when (val context = original.ctx.parent) {
-            is P.TemplateDeclarationContext -> (context.compoundDeclaration()?.declarationName() ?: context.declarationName())?.readOnlyParams()
-            is P.ObjectTemplateDeclarationContext -> context.compoundDeclaration().declarationName().readOnlyParams()
-            else -> null
-        }
-        view.readOnlyParams.forEachIndexed { index, parameter ->
-            val site = header?.readOnlyParameterList()?.readOnlyParameter()?.getOrNull(index)?.type()
-            if (parameter.type == null) parameter.type = site?.let { declared(it) } ?: MCFPPConcreteType.Type
-            if (parameter.type is UnresolvedType && site != null) declaredTypes[requireNotNull(parameter.type)] = site
-        }
-        original.ctx.templateMemberDeclaration().forEachIndexed { ordinal, declaration ->
-            val member = declaration.templateMember()
-            member.annotation()?.let { site ->
-                annotationConstructions[site] = sourceAnnotationProvider(site, source)
-                return@forEachIndexed
-            }
-            val access = when {
-                declaration.accessModifier()?.PRIVATE() != null -> Member.AccessModifier.PRIVATE
-                declaration.accessModifier()?.PROTECTED() != null -> Member.AccessModifier.PROTECTED
-                else -> Member.AccessModifier.PUBLIC
-            }
-            member.templateFieldDeclaration()?.let { field ->
-                val sourceTypes = field.templateType()?.singleTemplateFieldType()?.type()?.let(::listOf)
-                    ?: field.templateType()?.unionTemplateFieldType()?.type().orEmpty()
-                val type = if (sourceTypes.isEmpty()) object : MCFPPType() {}.also {
-                    inferredTypes[it] = field.expression() ?: fail("An inferred field requires its source initializer")
-                } else if (sourceTypes.size == 1) declared(sourceTypes.single()) else MCFPPUnionType(*sourceTypes.map { declared(it) }.toTypedArray())
-                val value = UnknownVar(field.Identifier().text).apply {
-                    this.type = type; declaredParentTemplate = view; accessModifier = access; isConst = field.CONST() != null
-                    isStatic = view is ObjectCompoundData
-                    nullable = field.templateType()?.singleTemplateFieldType()?.QUEST() != null || field.templateType()?.unionTemplateFieldType()?.QUEST() != null
-                }
-                view.scope.putVar(value.identifier, value, true)
-                field.expression()?.let { view.preInit[value.identifier] = it }
-                val property = field.accessor()?.let { accessor ->
-                    fun languageReference(reference: P.JavaReferContext): Boolean {
-                        val root = reference.Identifier().first().text
-                        return root in setOf("field", "value", "this", "super", value.identifier) || view.scope.getVar(root) != null ||
-                            view.scope.getProperty(root) != null || source.field.getType(root) != null
-                    }
-                    val getter = accessor.getter()?.let { syntax ->
-                        if (syntax.javaRefer() != null && !languageReference(syntax.javaRefer())) NativeAccessor(syntax.javaRefer().text, view, value).also {
-                            it.function.declarationFile = source; accessorSignature(it.function, field, true)
-                        } else if (syntax.curlBlock() == null && syntax.expression() == null && syntax.javaRefer() == null) SimpleAccessor() else {
-                            val function = Function("get-${value.identifier}", view, syntax.curlBlock()).apply {
-                                declarationFile = source; accessorField = value.identifier; returnType = type
-                                accessModifier = Member.AccessModifier.PRIVATE
-                            }
-                            accessorSignature(function, field, true)
-                            (syntax.expression() ?: syntax.javaRefer())?.let { accessorExpressions[function] = AccessorExpression(value.identifier, true, it) }
-                            FunctionAccessor(function)
-                        }
-                    }
-                    val setter = accessor.setter()?.let { syntax ->
-                        if (syntax.javaRefer() != null && !languageReference(syntax.javaRefer())) NativeMutator(syntax.javaRefer().text, view, value).also {
-                            it.function.declarationFile = source; accessorSignature(it.function, field, false)
-                        } else if (syntax.curlBlock() == null && syntax.expression() == null && syntax.javaRefer() == null) SimpleMutator() else {
-                            val function = Function("set-${value.identifier}", view, syntax.curlBlock()).apply {
-                                declarationFile = source; accessorField = value.identifier; accessModifier = Member.AccessModifier.PRIVATE
-                                normalParams.add(parameter(this, "value", type, null, false))
-                            }
-                            accessorSignature(function, field, false)
-                            (syntax.expression() ?: syntax.javaRefer())?.let { accessorExpressions[function] = AccessorExpression(value.identifier, false, it) }
-                            FunctionMutator(function)
-                        }
-                    }
-                    Property(value.identifier, getter, setter)
-                } ?: Property.buildSimpleProperty(value)
-                view.scope.putProperty(value.identifier, property.apply { declaredParentTemplate = view; accessModifier = access; isStatic = value.isStatic }, true)
-            }
-            member.templateFunctionDeclaration()?.let { site ->
-                val part = site.functionDeclarationPart()
-                val function = if (part.functionParams().readOnlyParams() != null)
-                    GenericFunction(part.Identifier().text, view, site.curlBlock() ?: fail("Generic abstract member requires a source body adapter"))
-                else Function(part.Identifier().text, view, site.curlBlock())
-                function.declarationFile = source; function.scope.parent.add(source.field); function.accessModifier = access
-                function.sourceDeclarationContext = part
-                signatures[function] = FunctionSourceSignature(part.functionParams(), part.functionReturnType())
-                function.isAbstract = site.ABSTRACT() != null; function.isOverride = site.OVERRIDE() != null
-                part.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().forEach { syntax ->
-                    val type = syntax.type()?.let { declared(it, function) } ?: MCFPPConcreteType.Type
-                    val formal = parameter(function, syntax.Identifier().text, type, syntax.value(), true)
-                    (function as Generic<*>).readOnlyParams.add(formal)
-                    if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
-                }
-                part.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
-                }
-                function.returnType = part.functionReturnType()?.type()?.let { declared(it, function) } ?: MCFPPPrivateType.Void
-                view.scope.addFunction(function, true)
-            }
-            member.templateConstructorDeclaration()?.let { site ->
-                val function = DataTemplateConstructor(view, site.curlBlock()).apply { declarationFile = source; accessModifier = access; scope.parent.add(source.field); sourceDeclarationContext = site }
-                site.normalParams()?.parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
-                }
-                view.constructors.add(function)
-            }
-            member.templateFactoryDeclaration()?.let { site ->
-                val function = TemplateFactory(view, site.curlBlock()).apply {
-                    declarationFile = source
-                    accessModifier = access
-                    scope.parent.add(source.field)
-                    sourceDeclarationContext = site
-                }
-                signatures[function] = FunctionSourceSignature(object : P.FunctionParamsContext(null, -1) {
-                    override fun normalParams() = site.normalParams()
-                }, null)
-                site.normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
-                }
-                view.scope.addFunction(function, true)
-            }
-            member.operationOverrideDeclaration()?.let { site ->
-                val function = if (site.functionParams().readOnlyParams() != null) GenericFunction("__operator_$ordinal", view, site.curlBlock())
-                    else Function("__operator_$ordinal", view, site.curlBlock())
-                function.declarationFile = source; function.accessModifier = access; function.scope.parent.add(source.field)
-                function.sourceDeclarationContext = site
-                signatures[function] = FunctionSourceSignature(site.functionParams(), site.functionReturnType())
-                site.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().forEach { syntax ->
-                    val type = syntax.type()?.let { declared(it, function) } ?: MCFPPConcreteType.Type
-                    val formal = parameter(function, syntax.Identifier().text, type, syntax.value(), true)
-                    (function as Generic<*>).readOnlyParams.add(formal)
-                    if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
-                }
-                site.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                    function.normalParams.add(parameter(function, syntax.Identifier().text, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
-                }
-                if (function.normalParams.size > 1) fail("An operator has more than one explicit operand")
-                function.returnType = site.functionReturnType()?.type()?.let { declared(it, function) } ?: MCFPPPrivateType.Void
-                require(view.scope.addOperator(site.supportOperator().text, function.normalParams.singleOrNull()?.type, function, false))
-            }
-            if (member.nativeOperationOverrideDeclaration() != null) fail("Native generic operations require portable native bindings")
-        }
-        return view
-    }
-    private fun sourceAnnotationProvider(site: P.AnnotationContext, source: MCFPPFile): Class<out Annotation> = source.withDeclarationContext {
-        val name = site.Identifier().text
+    internal fun sourceAnnotationProvider(site: P.AnnotationContext, source: MCFPPFile): Class<out Annotation> = source.withDeclarationContext {
+        val name = site.Identifier().canonicalName
         val provider = source.field.getAnnotation(name) ?: source.field.getAccessibleAnnotation(name)
             ?: GlobalScope.stdNamespaces.values.firstNotNullOfOrNull { it.scope.getAnnotation(name) }
             ?: fail("No annotation provider in the author environment: $name")
@@ -656,13 +484,15 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         if (entry(value) != null) return
         val source = selection.ownedSources.singleOrNull { candidate ->
             candidate.namespace.identifier == value.namespace && candidate.namespace.scope.enums.any { it === value } &&
-                all(unit(candidate)).any { it is P.EnumDeclarationContext && it.Identifier().text == value.identifier }
+                all(unit(candidate)).any { it is P.EnumDeclarationContext && it.Identifier().canonicalName == value.identifier }
         }
         if (selection.ownership.isDependencyDeclaration(value)) fail("Foreign enum ${value.namespaceID} must remain a dependency")
         add(Entry(value, 8, value.identifier, value.namespace, null, source, null, true))
         enumerations += value; types[value.getType().typeId] = value
         value.members.values.sortedBy { it.value }.forEach { member ->
             add(Entry(member, 9, member.identifier, value.namespace, value, source, null, true))
+            includeType(member.dataType)
+            member.dataValueTypes.values.forEach(::includeType)
         }
     }
     fun path(entry: Entry): List<Entry> = generateSequence(entry.owner?.let(this::entry)) { it.owner?.let(this::entry) }.toList().asReversed()
@@ -689,7 +519,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     val type = MCFPPType.parseFromContext(parameter.type(), function.scope, function)
                         ?: fail("Operator operand has no closed author type")
                     if (type is UnresolvedType || type is MCFPPGenericParamType) fail("Dependent source operators require EXPORT_FULL")
-                    val formal = FunctionParam(type, parameter.Identifier().text, function, parameter.value() != null).apply {
+                    val formal = FunctionParam(type, parameter.Identifier().canonicalName, function, parameter.value() != null).apply {
                         defaultContext = parameter.value()
                     }
                     function.normalParams.add(formal.bindResourceKind(parameter))
@@ -722,7 +552,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         val template = ownerContext.firstNotNullOfOrNull { context ->
             templates.firstOrNull { entry(it)?.context === context }
         } ?: fail("Template member owner is unknown")
-        val name = syntax.templateFieldDeclaration()?.Identifier()?.text
+        val name = syntax.templateFieldDeclaration()?.fieldName
         if (name != null) return entries.singleOrNull { it.owner === template && it.kind == 5 && it.name == name }
             ?: fail("Parsed field $name at ${site.start.line}:${site.start.charPositionInLine} has no unique source declaration identity in ${template.namespaceID}")
         val declaration: ParserRuleContext = syntax.templateFunctionDeclaration() ?: syntax.templateFactoryDeclaration() ?: syntax.templateConstructorDeclaration()
@@ -744,5 +574,5 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
         return matches.singleOrNull() ?: fail("Parsed ${declaration.javaClass.simpleName} at ${declaration.start.line}:${declaration.start.charPositionInLine} " +
             "has ${matches.size} exact source declaration identities in ${template.namespaceID}")
     }
-    private fun fail(message: String): Nothing = throw SyntaxCaptureException("LIB_BODY_UNSUPPORTED", message)
+    internal fun fail(message: String): Nothing = throw SyntaxCaptureException("LIB_BODY_UNSUPPORTED", message)
 }

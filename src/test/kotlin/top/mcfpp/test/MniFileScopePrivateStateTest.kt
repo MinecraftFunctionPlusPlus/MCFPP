@@ -103,11 +103,11 @@ class MniFileScopePrivateStateTest {
         changed.putResolvedAlias("PreparedAlias", MCFPPBaseType.Bool)
         file.namespaceField = original
         val before = file.checkpointNamespaceField()
-        assertSame(originalFunction, file.getAccessibleFunction("member", emptyList(), emptyList()))
+        assertSame(originalFunction, file.getAccessibleFunction("member", emptyList(), emptyList()).candidate)
         assertSame(MCFPPBaseType.Int, file.getType("PreparedAlias"))
         file.namespaceField = changed
         val after = before.captureCurrent()
-        assertSame(changedFunction, file.getAccessibleFunction("second", "member", emptyList(), emptyList()))
+        assertSame(changedFunction, file.getAccessibleFunction("second", "member", emptyList(), emptyList()).candidate)
         assertSame(MCFPPBaseType.Bool, file.getType("PreparedAlias"))
         repeat(2) {
             before.restore()

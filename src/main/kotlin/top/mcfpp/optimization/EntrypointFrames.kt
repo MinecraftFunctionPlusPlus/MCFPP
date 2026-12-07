@@ -7,7 +7,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.util.LogProcessor
 
-/** 为工程识别出的入口函数应用优化器选择的调用约定。 */
+/** Prepare functions called without a compiler-managed call frame, including raw command targets. */
 internal object EntrypointFrames {
     fun prepare(function: Function, logger: Logger) {
         if (function.optimizedScalar) return
@@ -31,6 +31,6 @@ internal object EntrypointFrames {
         }
         // 先处理退出位置，再在入口插入入栈命令，避免移动记录的退出索引。
         function.commands.add(0, Commands.stackIn())
-        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Find entrance function: {} {}", function.tags, function.identifier)
+        if (LogProcessor.level == top.mcfpp.util.LogLevel.DEBUG) LogProcessor.rawDebug(logger, "Prepared call frame for {}", function.namespaceID)
     }
 }

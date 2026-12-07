@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.fieldName
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.model.compound.DataTemplate
@@ -16,7 +18,7 @@ internal class PreparedOwnedHeaderField(
     val declaration: Parser.TemplateFieldDeclarationContext,
     bound: DeclarationBinding.Bound
 ) {
-    val name: String = declaration.Identifier().text
+    val name: String = declaration.fieldName
     val bound = bound.copy(
         dependencies = Collections.unmodifiableSet(LinkedHashSet(bound.dependencies)),
         descriptors = Collections.unmodifiableMap(LinkedHashMap(bound.descriptors))
@@ -357,7 +359,7 @@ internal class DeclarationPreparationContext private constructor(
                     (value as MCFPPTypeWithGeneric).generic.forEach(::visit)
                 MCFPPUnionType::class.java -> (value as MCFPPUnionType).types.forEach(::visit)
                 MCFPPFunctionType::class.java -> (value as MCFPPFunctionType).generic.forEach(::visit)
-                MCFPPNBTRefType::class.java -> visit((value as MCFPPNBTRefType).valueType)
+                MCFPPNBTViewType::class.java, MCFPPNBTRefType::class.java -> visit((value as MCFPPReferenceType).valueType)
                 in leafClasses -> Unit
                 else -> reject()
             }
@@ -400,7 +402,11 @@ internal class DeclarationPreparationContext private constructor(
                     else MCFPPDataTemplateType(prototype, arrayListOf())
                     ).also { admitted.add(it) }
             }
-            return lexical.type(namespace, identifier, site) ?: invalid(site, "Unknown declaration type '$identifier'")
+            return lexical.type(namespace, identifier, site)
+                ?: enumMember(site) { name ->
+                    if (namespace == null && lexical.formals.any { it.name == name }) typeBindings[name]
+                    else lexical.type(namespace, name, site)
+                } ?: invalid(site, "Unknown declaration type '$identifier'")
         }
         override fun specialize(
             head: GenericDataTemplate,
@@ -520,7 +526,7 @@ internal class DeclarationPreparationContext private constructor(
             if (owner.readonlyFacts.size != head.readonly.size) reject("Header readonly formals have changed")
             if (head.readonly.map { it.name }.distinct().size != head.readonly.size) reject("Duplicate header readonly formal name")
             val declarations = owner.prototype.ctx.templateMemberDeclaration().mapNotNull { it.templateMember().templateFieldDeclaration() }
-            val names = Collections.unmodifiableSet(declarations.mapTo(linkedSetOf()) { it.Identifier().text })
+            val names = Collections.unmodifiableSet(declarations.mapTo(linkedSetOf()) { it.fieldName })
             val access = HeaderReadAccess(session, owner, declaration, emptyMap(), names)
             val previous = linkedMapOf<String, DeclarationBinding.Bound>()
             val bindings = linkedMapOf<String, MCFPPType>()
@@ -581,6 +587,7 @@ internal class DeclarationPreparationContext private constructor(
             MCFPPVectorType::class.java, MCFPPEnumType::class.java,
             MCFPPFunctionType::class.java,
             MCFPPScoreRefType::class.java,
+            MCFPPBlockRefType::class.java,
             MCFPPUUIDType::class.java,
             top.mcfpp.core.lang.context.MCFPPExecutionContextType::class.java,
             top.mcfpp.core.lang.context.MCFPPBoundPositionType::class.java,

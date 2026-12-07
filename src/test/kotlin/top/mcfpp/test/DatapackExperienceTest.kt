@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.Project
+import top.mcfpp.backend.RuntimeDemand
 import top.mcfpp.cli.ProjectCli
 import top.mcfpp.io.DatapackLinker
 import top.mcfpp.project.ProjectTemplates
@@ -33,6 +34,24 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DatapackExperienceTest {
+    @Test fun lifecycleTagsValidateTheFunctionSignatureWhenApplied() {
+        MCFPPStringTest.readFromString("""
+            @Load
+            func valid() {}
+            @Tick
+            func withValue(value: int) {}
+            @Load
+            func withType<T>() {}
+        """.trimIndent(), version = "26.3")
+        assertEquals(2, Project.errorCount)
+    }
+
+    @Test fun runtimeDemandMatchesWholeObjectiveNames() {
+        val demand = RuntimeDemand(listOf("alpha #beta_G.x-y", "", "x+suffix only"))
+        for (name in listOf("alpha", "beta_G.x-y", "x+suffix", "only")) assertTrue(demand.mentionsObjective(name), name)
+        for (name in listOf("", "beta_G", "G.x", "+suffix", "x+suff")) assertFalse(demand.mentionsObjective(name), name)
+    }
+
     @Test fun runtimeStringConcatenationKeepsItsSeededOperands(@TempDir root: Path) {
         val sandbox = top.mcfpp.test.util.DatapackSandbox263
         assumeTrue(sandbox.jar.isRegularFile(), "The bundled Datapack Sandbox is required")
@@ -127,10 +146,11 @@ class DatapackExperienceTest {
         example06(root, ephemeral = true)
 
     private fun example06(root: Path, ephemeral: Boolean) = CompilationSession.runIsolated {
-        val example = Path.of("../MCFPP-Example/06-entities-context").toAbsolutePath().normalize()
+        val example = Path.of("src/test/resources/examples/entities-context").toAbsolutePath().normalize()
         val sandbox = Path.of("../mcfpp-language-support/intellij-plugin/src/main/resources/dps/datapack-sandbox-cli.jar")
             .toAbsolutePath().normalize()
-        assumeTrue(example.isDirectory() && sandbox.isRegularFile(), "Example 06 and the bundled Datapack Sandbox are required")
+        assertTrue(example.isDirectory(), "The current entity context fixture is required")
+        assumeTrue(sandbox.isRegularFile(), "The bundled Datapack Sandbox is required")
         for (name in listOf("mcfpp.toml", "mcfpp-packages.json")) example.resolve(name).copyTo(root.resolve(name))
         Files.walk(example.resolve("src")).use { paths ->
             paths.filter { it.isRegularFile() }.forEach { source ->
@@ -296,8 +316,8 @@ class DatapackExperienceTest {
             if (process.isAlive) process.destroyForcibly()
         }
         val result = JSON.parseArray(report.readText()).getJSONObject(0)
-        assertTrue(result.getBooleanValue("passed"), result.toString())
-        assertEquals(0, result.getIntValue("diagnosticCount"), result.toString())
+        org.junit.jupiter.api.Assertions.assertTrue(result.getBooleanValue("passed")) { result.toString() }
+        org.junit.jupiter.api.Assertions.assertEquals(0, result.getIntValue("diagnosticCount")) { result.toString() }
         val events = result.getJSONArray("outputs")
         val chat = events.indices.map(events::getJSONObject).filter { it.getString("command") == "tellraw" }
         assertEquals(listOf("19", "20", "0", "20"), chat.map { it.getString("text") })

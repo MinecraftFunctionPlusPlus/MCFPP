@@ -1,5 +1,6 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.core.lang.Var
@@ -38,7 +39,7 @@ object ContextParameters {
             ?: (function as? top.mcfpp.model.function.NativeFunction)?.readOnlyParams.orEmpty()
         val names = (function.normalParams + readonly).map { it.identifier }.toMutableSet()
         for (parameter in syntax.contextParameter()) {
-            val name = parameter.Identifier().text
+            val name = parameter.Identifier().canonicalName
             if (!names.add(name)) { top.mcfpp.util.LogProcessor.error("Duplicate parameter '$name'"); continue }
             val type = ContextTypes.named(parameter.type().text) as? MCFPPExecutionContextType
             if (type == null) { top.mcfpp.util.LogProcessor.error("Context parameter '$name' requires a named Context type"); continue }
@@ -67,15 +68,12 @@ object ContextParameters {
     }
 
     private fun find(type: MCFPPExecutionContextType, name: String): ExecutionContextVar {
-        for (layer in candidates.get().orEmpty().asReversed()) {
-            val matches = layer.filter { TypeRelations.isSubtype(it.type, type) }
-                .distinctBy { it.context?.source }
-            if (matches.size > 1) throw ContextAccessException("Ambiguous context '$name: $type'; pass it explicitly")
-            if (matches.size == 1) return matches.single().also { value ->
-                ContextBorrowing.payload(value)?.let(ContextBorrowing::requireUsable)
-            }
+        val matches = top.mcfpp.syntax.ContextCandidates.nearest(candidates.get().orEmpty(),
+            { TypeRelations.isSubtype(it.type, type) }, { it.context?.source })
+        if (matches.size > 1) throw ContextAccessException("Ambiguous context '$name: $type'; pass it explicitly")
+        return (matches.singleOrNull() ?: throw ContextAccessException("Missing context '$name: $type'")).also {
+            ContextBorrowing.payload(it)?.let(ContextBorrowing::requireUsable)
         }
-        throw ContextAccessException("Missing context '$name: $type'")
     }
 
     fun <T> provide(values: List<ExecutionContextVar>, body: () -> T): T {

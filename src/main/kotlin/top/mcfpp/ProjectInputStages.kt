@@ -167,6 +167,7 @@ internal fun Project.resolveProjectFields(files: List<MCFPPFile>, logger: Logger
             GlobalScope.importedLibNamespaces.clear()
         }
     }
+    for (file in files) file.withDeclarationContext { file.completeFunctionImports() }
     //继承解析
     GlobalScope.localNamespaces.values.flatMap { it.scope.template.values }.forEach {
         if(it.parent.isEmpty()) it.extends(DataTemplate.baseDataTemplate)

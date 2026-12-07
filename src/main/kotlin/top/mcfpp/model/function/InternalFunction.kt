@@ -28,11 +28,15 @@ import top.mcfpp.util.TempPool
  * @param parent 这个函数的调用者，即父函数
  *
  */
-class InternalFunction(prefix: String, parent: Function) : Function(TempPool.getFunctionIdentify(prefix), context = null) {
+class InternalFunction(prefix: String, private val lexicalOwner: Function) :
+    Function(TempPool.getFunctionIdentify(prefix), lexicalOwner.namespace, context = null) {
+
+    override val namespaceID: top.mcfpp.lib.NamespaceID
+        get() = lexicalOwner.namespaceID.child(identifierWithParamType)
 
     init {
-        scope = InternalFunctionScope(parent.scope)
-        setParentFunction(parent)
+        scope = InternalFunctionScope(lexicalOwner.scope)
+        setParentFunction(lexicalOwner)
         ownerType = Companion.OwnerType.NONE
     }
 

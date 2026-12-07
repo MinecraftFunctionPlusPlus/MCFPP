@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.lib.stackFrameDepth
+import top.mcfpp.lib.offsetStackFrame
 import top.mcfpp.core.lang.FunctionTargetResolver
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.context.ContextBorrowing
@@ -25,7 +27,7 @@ class StorageBinding(
              view: ValueRef.TypedView? = this.view, trustConstants: Boolean = this.trustConstants,
              location: Location = if (data === this.data && place == this.place && path == null) this.location else data.location(place, path ?: this.path)) =
         StorageBinding(data, place, path ?: this.path, view, trustConstants, location)
-    fun field(name: String) = copy(place = place.field(name), path = path.memberIndex(name))
+    fun field(name: String) = copy(place = place.field(name), path = path.fieldIndex(name))
 }
 
 /** 存储所有者统一持有事实、布局与版本；多个地址适配器可以引用同一份存储状态。 */
@@ -41,6 +43,7 @@ class StoredData(val root: Place, var path: NBTPath, private var initialize: (()
     internal val callableBindings = mutableMapOf<Place, Map<String, Set<FunctionTargetResolver>>>()
     private val registers = mutableMapOf<Pair<Location, TypeId>, StorageLayout.Scoreboard>()
     private val childLayouts = mutableMapOf<Place, StorageLayout>()
+    internal fun childLayoutSnapshot(): Map<Place, StorageLayout> = childLayouts.mapValues { it.value.checkpointCopy() }
     private val sources = mutableMapOf<SymbolId, StoredData>()
     internal fun retainedSources(): List<StoredData> = sources.values.toList()
 
@@ -86,7 +89,7 @@ class StoredData(val root: Place, var path: NBTPath, private var initialize: (()
         val captured = linkedMapOf<Int, ValueRef>()
         val capturedLocations = linkedMapOf<Int, Location>()
         val predicates = linkedSetOf<Int>()
-        val frameOffset = top.mcfpp.lib.SelectorExpression.frame(address) - top.mcfpp.lib.SelectorExpression.frame(path)
+        val frameOffset = address.stackFrameDepth - path.stackFrameDepth
         val tail = address.pathList.drop(path.pathList.size)
         for ((relative, segment) in tail.withIndex()) {
             val index = root.path.size + relative
@@ -109,11 +112,11 @@ class StoredData(val root: Place, var path: NBTPath, private var initialize: (()
             capturedLocations = capturedLocations)
     }
     internal fun address(location: Location): NBTPath {
-        var address = StorageAccess.offsetFrame(path, location.frameOffset)
+        var address = path.offsetStackFrame(location.frameOffset)
         for ((index, segment) in location.place.path.withIndex()) {
             if (index < root.path.size) continue
             address = when (segment) {
-                is PathSegment.Field -> address.memberIndex(StorageAccess.quotedKey(segment.name))
+                is PathSegment.Field -> address.fieldIndex(segment.name)
                 is PathSegment.Index -> address.intIndex(segment.index)
                 PathSegment.UnknownIndex -> {
                     val ref = location.captured[index] ?: error("Dynamic location has no captured operand")

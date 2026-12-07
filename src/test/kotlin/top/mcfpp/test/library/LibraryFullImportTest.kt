@@ -40,6 +40,8 @@ class LibraryFullImportTest {
     private val packageA = LibraryIdentity(PackageKey("fixture:full-a", "1"), "main")
     private val packageB = LibraryIdentity(PackageKey("fixture:full-b", "1"), "main")
     class Mark private constructor(restoring: Boolean) : Annotation("Mark", "full.host") {
+        override fun stateShell() = Mark(true)
+        override fun stateFields() = state(::applications, ::labels)
         constructor() : this(false)
         init { if (!restoring) constructed++ }
         var applications = 0
@@ -53,11 +55,7 @@ class LibraryFullImportTest {
         override val annotationClass = Mark::class.java
         override val schema = "fixture.full.mark"
         override val version = 1L
-        override fun capture(value: Mark, writer: PortableAnnotationWriter) = writer.fields("applications" to value.applications, "labels" to value.labels)
         override fun allocateShell(reader: PortableAnnotationReader) = Mark.shell()
-        @Suppress("UNCHECKED_CAST") override fun restore(value: Mark, reader: PortableAnnotationReader) {
-            value.applications = reader.integer("applications"); value.labels = reader.list("labels") as ArrayList<String>
-        }
     }
     companion object {
         private val providerPackage = PackageKey("fixture:full-provider", "1")

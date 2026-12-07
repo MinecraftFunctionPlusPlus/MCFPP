@@ -1,5 +1,8 @@
 package top.mcfpp.library.api
 
+import top.mcfpp.api.resources.MinecraftNames
+import top.mcfpp.CompilerOptions
+import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.command.TargetCapabilities
@@ -8,22 +11,27 @@ import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.compiler.CompilerSavepoint
 import top.mcfpp.compiler.CompilerState
 import top.mcfpp.io.DatapackCreator
+import top.mcfpp.io.MCFPPFile
+import top.mcfpp.optimization.OptimizationConfig
 import top.mcfpp.util.LogLevel
 import top.mcfpp.util.LogProcessor
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Collections
 
 /**
  * A browser/JVM single-file workspace. The immutable protocol and prepared library declarations
  * survive requests. A deep compiler baseline and an import-directory baseline jointly restore
  * every retained mutable library object; source files and output paths are always request-owned.
- * External libraries/plugins remain the responsibility of the ordinary one-shot compiler API.
+ * The browser uses bundled inputs. The CLI may supply a prepared project and its plugin inputs.
  */
 class PlaygroundCompilerKernel private constructor(
     private val directory: Path,
     private val minecraftVersion: String,
     private val namespace: String,
+    private val repl: Boolean = false,
+    private val optimizationLevel: Int? = null,
+    private val projectOptions: CompilerOptions? = null,
+    private val projectInputs: LibraryCompilerSession? = null,
 ) : AutoCloseable {
     private var closed = false
     private var started = false
@@ -31,19 +39,37 @@ class PlaygroundCompilerKernel private constructor(
     internal val state = CompilerState()
     private var baseline: CompilerSavepoint? = null
     private var restoreImports: (() -> Unit)? = null
+    private var projectSources: Map<Path, String> = emptyMap()
+    private var snippetPath: Path? = null
 
     private fun configuration(root: Path) = ProjectConfig(
         version = minecraftVersion, rootNamespace = namespace, name = "playground", root = root,
         sourcePath = root.resolve("src/main/mcfpp"), targetPath = root.resolve("build"), noMcLib = true,
+        optimization = OptimizationConfig(optimizationLevel ?: 2),
     )
 
     private fun prepare() {
         started = true
         CompilerHostSettings.applyDefaults(LogLevel.ERROR)
-        Project.config = configuration(directory.resolve("library"))
+        val config = if (projectOptions == null) configuration(directory.resolve("library")) else Project.readConfig(projectOptions)
+        check(Project.errorCount == 0) { "Unable to read the REPL project configuration" }
+        require(TargetCapabilities.forVersion(config.version) != null) { "Unsupported Minecraft target: ${config.version}" }
+        if (projectOptions != null) {
+            val sourceRoot = requireNotNull(config.sourcePath).toAbsolutePath().normalize()
+            require(Files.isDirectory(sourceRoot)) { "Invalid source path: $sourceRoot" }
+            projectSources = MCFPPFile.findFiles(sourceRoot.toString()).associateWith(Files::readString)
+            snippetPath = generateSequence("__mcfpp_repl__") { it + "_" }.map { sourceRoot.resolve("$it.mcfpp") }
+                .first { it !in projectSources && !Files.exists(it) }
+            config.irOutputPath = null
+            config.macroExpansion = config.macroExpansion.copy(dump = false)
+            config.noMcLib = true
+            config.noDatapack = false
+            CompileSettings.printAll = false
+        }
+        Project.config = config
         Project.init()
-        Project.prepareLibraryKernel()
-        check(Project.errorCount == 0) { "Unable to prepare the built-in standard library" }
+        if (projectInputs == null) Project.prepareLibraryKernel() else projectInputs.prepareKernelLibraries()
+        check(Project.errorCount == 0) { "Unable to prepare the compiler libraries" }
         // Capture private caches first: stable native metadata can enroll additional type views.
         restoreImports = requireNotNull(Project.libraryImportSession).checkpointForReuse()
         baseline = state.checkpoint()
@@ -56,21 +82,31 @@ class PlaygroundCompilerKernel private constructor(
     }
 
     @Synchronized
-    private fun compile(source: String): Map<String, Any> =
+    private fun compile(source: String): KernelCompilationResult =
         CompilationSession.withState(state) { compileInState(source) }
 
-    private fun compileInState(source: String): Map<String, Any> {
+    @Synchronized
+    internal fun compileRepl(source: String, inspect: (MCFPPFile) -> Unit): KernelCompilationResult =
+        CompilationSession.withState(state) { compileInState(source, inspect) }
+
+    internal fun isReplSource(source: String): Boolean {
+        val path = try { Path.of(source).toAbsolutePath().normalize() }
+        catch (_: java.nio.file.InvalidPathException) { return false }
+        return snippetPath?.let { it == path } ?: path.startsWith(directory)
+    }
+
+    private fun compileInState(source: String, inspect: ((MCFPPFile) -> Unit)? = null): KernelCompilationResult {
         check(!closed) { "The playground compiler kernel is closed" }
         val startedAt = System.nanoTime()
         var preparationNanos = 0L
         var restorationNanos = 0L
         var compilationNanos = 0L
         var errors = 0
-        val failures = arrayListOf<Map<String, Any>>()
-        val files = arrayListOf<Map<String, String>>()
+        val failures = arrayListOf<CompilerDiagnostic>()
+        val files = arrayListOf<KernelGeneratedFile>()
         val root = directory.resolve("request-${++nextRequest}")
         val capture = LogProcessor.beginDiagnosticCapture()
-        val diagnostics: List<Map<String, Any>>
+        val diagnostics: List<CompilerDiagnostic>
         try {
             try {
                 if (baseline == null) {
@@ -81,7 +117,10 @@ class PlaygroundCompilerKernel private constructor(
                 // Each invocation owns its physical paths. This also avoids stale descendant
                 // caches when a published directory is replaced in CheerpJ's filesystem.
                 Files.createDirectory(root)
-                Project.beginKernelCompilation(configuration(root), source)
+                val config = if (projectOptions == null) configuration(root) else Project.config.also {
+                    it.targetPath = root.resolve("build")
+                }
+                val snippet = Project.beginKernelCompilation(config, source, projectSources, snippetPath)
                 val mark = System.nanoTime()
                 CompilationPipeline.compileSources()
                 if (Project.errorCount == 0) {
@@ -89,7 +128,10 @@ class PlaygroundCompilerKernel private constructor(
                     Project.compileStage = Project.CompileStage.GEN_DATAPACK
                     DatapackCreator.createDatapack(root.resolve("build").toString())
                     Project.stageProcessor[Project.CompileStage.GEN_DATAPACK.ordinal].forEach { it() }
-                    if (Project.errorCount == 0) readFiles(root.resolve("build/playground"), files)
+                    if (Project.errorCount == 0) {
+                        readFiles(root.resolve("build").resolve(config.name), files)
+                        inspect?.invoke(snippet)
+                    }
                 }
                 compilationNanos = System.nanoTime() - mark
                 errors = Project.errorCount
@@ -118,30 +160,21 @@ class PlaygroundCompilerKernel private constructor(
                 }
             }
             val publication = capture.seal()
-            diagnostics = publication.diagnostics.filter { it.level != LogLevel.DEBUG }.map { event ->
-                val result = linkedMapOf<String, Any>("code" to "MCFPP_COMPILER", "severity" to when (event.level) {
-                    LogLevel.ERROR -> "error"; LogLevel.WARN -> "warning"; else -> "info"
-                }, "message" to event.message)
-                event.source?.file?.let { result["entry"] = it }
-                Collections.unmodifiableMap(result)
-            } + failures
+            diagnostics = publication.diagnostics.filter { it.level != LogLevel.DEBUG }
+                .map { CompilerDiagnostic.captured(it, includePosition = repl) } + failures
         } finally { capture.close() }
-        val success = errors == 0 && diagnostics.none { it["severity"] == "error" }
-        return Collections.unmodifiableMap(mapOf(
-            "success" to success, "kernelUsable" to !closed,
-            "compilerErrors" to errors, "loadedLibraries" to if (baseline != null) 1 else 0,
-            "diagnostics" to Collections.unmodifiableList(diagnostics),
-            "files" to Collections.unmodifiableList(if (success) files else emptyList()),
-            "timings" to mapOf("preparationNanos" to preparationNanos, "compilationNanos" to compilationNanos,
-                "restorationNanos" to restorationNanos, "totalNanos" to (System.nanoTime() - startedAt)),
-        ))
+        val finalDiagnostics = if (repl && errors > 0 && diagnostics.none { it.isError })
+            diagnostics + failureDiagnostic(IllegalStateException("Compilation failed with $errors compiler error(s)")) else diagnostics
+        return KernelCompilationResult(errors, !closed, if (baseline != null) 1 else 0, finalDiagnostics,
+            if (errors == 0 && finalDiagnostics.none { it.isError }) files.toList() else emptyList(),
+            KernelTimings(preparationNanos, compilationNanos, restorationNanos, System.nanoTime() - startedAt))
     }
 
-    private fun readFiles(root: Path, result: MutableList<Map<String, String>>) {
+    private fun readFiles(root: Path, result: MutableList<KernelGeneratedFile>) {
         Files.walk(root).use { stream -> stream.filter { Files.isRegularFile(it) }.sorted().forEach { path ->
             val relative = root.relativize(path).joinToString("/")
-            if (relative.endsWith(".mcfunction") || relative.endsWith(".json") || relative.endsWith(".mcmeta"))
-                result += Collections.unmodifiableMap(mapOf("path" to relative, "content" to Files.readString(path)))
+            if (relative.endsWith(".mcfunction") || !repl && (relative.endsWith(".json") || relative.endsWith(".mcmeta")))
+                result += KernelGeneratedFile(relative, Files.readString(path))
         } }
     }
 
@@ -160,10 +193,12 @@ class PlaygroundCompilerKernel private constructor(
     override fun close() {
         if (closed) return
         closed = true
-        try { if (started) CompilationSession.withState(state) { Project.closeCompilation() } }
-        finally {
-            baseline = null; restoreImports = null
-            LibraryCompilerSession.release(this)
+        try {
+            if (started) CompilationSession.withState(state) { Project.closeCompilation() }
+        } finally {
+            try { projectInputs?.close() } finally {
+                baseline = null; restoreImports = null
+            }
         }
     }
 
@@ -171,11 +206,17 @@ class PlaygroundCompilerKernel private constructor(
         @JvmStatic
         fun open(directory: Path, minecraftVersion: String, namespace: String): AutoCloseable {
             require(TargetCapabilities.forVersion(minecraftVersion) != null) { "Unsupported Minecraft target: $minecraftVersion" }
-            require(namespace.matches(Regex("[a-z0-9_.-]+"))) { "Invalid namespace: $namespace" }
-            val root = directory.toAbsolutePath().normalize()
+            require(MinecraftNames.isNamespace(namespace)) { "Invalid namespace: $namespace" }
+            return open(PlaygroundCompilerKernel(directory.toAbsolutePath().normalize(), minecraftVersion, namespace))
+        }
+
+        internal fun openRepl(directory: Path, version: String, level: Int?, options: CompilerOptions?, request: Map<String, Any>?): PlaygroundCompilerKernel =
+            open(PlaygroundCompilerKernel(directory.toAbsolutePath().normalize(), version, "repl", true, level,
+                options, request?.let(LibraryCompilerSession::kernelInputs)))
+
+        private fun open(kernel: PlaygroundCompilerKernel): PlaygroundCompilerKernel {
+            val root = kernel.directory
             require(!Files.exists(root)) { "A compiler kernel requires a new workspace directory: $root" }
-            val kernel = PlaygroundCompilerKernel(root, minecraftVersion, namespace)
-            LibraryCompilerSession.reserve(kernel)
             try { Files.createDirectories(root) } catch (failure: Throwable) { kernel.close(); throw failure }
             return kernel
         }
@@ -183,12 +224,10 @@ class PlaygroundCompilerKernel private constructor(
         @JvmStatic
         fun compileSource(kernel: AutoCloseable, source: String): Map<String, Any> {
             require(kernel is PlaygroundCompilerKernel) { "Kernel was not created by PlaygroundCompilerApi.openKernel" }
-            return kernel.compile(source)
+            return kernel.compile(source).toMap()
         }
 
-        private fun failureDiagnostic(failure: Throwable): Map<String, Any> = Collections.unmodifiableMap(mapOf(
-            "code" to "MCFPP_COMPILATION_FAILED", "severity" to "error",
-            "message" to (failure.message ?: failure.javaClass.name),
-        ))
+        private fun failureDiagnostic(failure: Throwable) = CompilerDiagnostic(
+            "MCFPP_COMPILATION_FAILED", DiagnosticSeverity.ERROR, failure.message ?: failure.javaClass.name)
     }
 }

@@ -14,7 +14,6 @@ import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.Property
 import top.mcfpp.model.scope.CompoundDataScope
 import top.mcfpp.model.scope.GlobalScope
@@ -178,12 +177,16 @@ open class CompoundData :
      * @param normalArgs 函数参数
      * @param isStatic 是否是静态成员
      *
-     * @return 唯一匹配的函数；没有匹配或存在歧义时返回 UnknownFunction
+     * @return 匹配的函数、缺失或歧义结果。
      */
-    fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, isStatic: Boolean = false,
-                    receiver: top.mcfpp.type.MCFPPType? = (this as? DataTemplate)?.getType()): Function {
-        return scope.getFunction(key, readOnlyArgs, normalArgs, receiver)
+    fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
+                    receiver: top.mcfpp.type.MCFPPType? = (this as? DataTemplate)?.getType()): top.mcfpp.model.MemberLookup<Function> {
+        return ParameterMatcher.memberResult(key, resolveFunction(key, readOnlyArgs, normalArgs, receiver))
     }
+
+    internal fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>,
+                                 receiver: top.mcfpp.type.MCFPPType? = (this as? DataTemplate)?.getType()) =
+        scope.resolveFunction(key, readOnlyArgs, normalArgs, receiver)
 
     /**
      * 向这个类中添加一个成员
@@ -194,7 +197,7 @@ open class CompoundData :
             is Function -> scope.addFunction(member, false)
             is Var<*> -> scope.putVar(member.identifier, member)
             is Property -> scope.putProperty(member.identifier, member)
-            else -> TODO()
+            else -> error("Unsupported compound member ${member.javaClass.name}")
         }
     }
 
@@ -298,39 +301,24 @@ open class CompoundData :
     }
 
     fun injectedBy(cls: Class<*>) {
-        val l = Project.currNamespace
-        Project.currNamespace = this.namespace
-        //获取所有带有注解MNIMethod的Java方法
-        val methods = NativeSignatureValidator.methods(cls)
-        val registration = NativeSignatureValidator.Registration()
-        for (method in methods) {
-            val mniFunction = method.getAnnotation(MNIFunction::class.java)
-            if (mniFunction != null) {
-                addMNIMethod(method, mniFunction, registration)
-                continue
-            }
-            val mniOperator = method.getAnnotation(MNIOperator::class.java)
-            if (mniOperator != null) {
-                addMNIOperator(method, mniOperator)
-                continue
-            }
-        }
-        //尝试获取static ArrayList<Var<?>> getMembers()方法
+        val previousNamespace = Project.currNamespace
+        Project.currNamespace = namespace
         try {
-            val method = cls.getMethod("getMembers")
-            method.isAccessible = true
-            if (Modifier.isStatic(method.modifiers) && method.returnType == ArrayList::class.java) {
-                val list = method.invoke(null) as ArrayList<*>
-                for (item in list) {
-                    if (item is Member) {
-                        this.addMember(item)
-                    }
+            val registration = NativeSignatureValidator.Registration()
+            val receiverBindings = (this as? CompiledGenericDataTemplate)?.originTemplate?.readOnlyParams.orEmpty()
+                .mapNotNull { parameter -> scope.getType(parameter.identifier)?.let { parameter.identifier to it } }
+                .toMap()
+            for (method in NativeSignatureValidator.methods(cls)) {
+                val function = method.getAnnotation(MNIFunction::class.java)
+                val operator = method.getAnnotation(MNIOperator::class.java)
+                when {
+                    function != null -> addMNIMethod(method, function, registration, receiverBindings)
+                    operator != null -> addMNIOperator(method, operator)
                 }
-            } else {
-                LogProcessor.error("Method getMembers in class ${cls.name} should be static and return ArrayList<Var<?>>")
             }
-        } catch (_: NoSuchMethodException) { }
-        Project.currNamespace = l
+        } finally {
+            Project.currNamespace = previousNamespace
+        }
     }
 
     private fun addMNIOperator(method: Method, mniBinaryOperator: MNIOperator, tag: Array<String>? = null) {
@@ -383,7 +371,7 @@ open class CompoundData :
             )?.getType()
     }
 
-    fun getOperator(identifier: String, type: MCFPPType?): Function? {
+    fun getOperator(identifier: String, type: MCFPPType?): top.mcfpp.model.MemberLookup<Function> {
         val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
         var level = listOf(this)
         while (level.isNotEmpty()) {
@@ -392,30 +380,33 @@ open class CompoundData :
             val candidates = nodes.flatMap { it.scope.operators[identifier]?.map { entry -> entry.key to entry.value } ?: emptyList() }
                 .filter { functions.add(it.second) }
             when (val selected = ParameterMatcher.selectOperatorTypes(candidates, type)) {
-                is ParameterMatcher.TypeSelection.Selected -> return selected.function
-                is ParameterMatcher.TypeSelection.Ambiguous -> {
-                    LogProcessor.error("Ambiguous operator '$identifier'")
-                    return UnknownFunction(identifier)
-                }
+                is ParameterMatcher.TypeSelection.Selected, is ParameterMatcher.TypeSelection.Ambiguous ->
+                    return ParameterMatcher.operatorResult(identifier, selected)
                 ParameterMatcher.TypeSelection.Missing -> level = nodes.flatMap { it.parent }
             }
         }
-        return null
+        return top.mcfpp.model.MemberLookup.Missing
     }
 
-    private fun addMNIMethod(method: Method, mniRegister: MNIFunction, registration: NativeSignatureValidator.Registration, tag: Array<String>? = null) {
-        if (tag != null && !tag.contentEquals(mniRegister.tag)) {
-            LogProcessor.error("Tag not match in method ${method.name} in class ${method.declaringClass.name}")
-            return
+    /** Registers a selected provider's native methods with the type arguments of their receiver. */
+    internal fun injectNativeMembers(methods: Iterable<Method>, genericBindings: Map<String, MCFPPType> = emptyMap()) {
+        val registration = NativeSignatureValidator.Registration()
+        for (method in methods) {
+            val metadata = requireNotNull(method.getAnnotation(MNIFunction::class.java))
+            addMNIMethod(method, metadata, registration, genericBindings)
         }
-        val nf = NativeFunction(mniRegister.identifier.ifEmpty { method.name }, javaMethod = method)
+    }
+
+    private fun addMNIMethod(method: Method, mniRegister: MNIFunction, registration: NativeSignatureValidator.Registration,
+                             genericBindings: Map<String, MCFPPType>) {
+        val nf = NativeFunction(mniRegister.identifier.ifEmpty { method.name }, namespace, method)
         nf.owner = this
         method.getAnnotation(EditorMemberDocumentation::class.java)?.let {
             nf.document = Document.parseText(it.text)
         }
         //解析MNIMethod注解成员
-        mniRegister.genericType.map {
-            nf.scope.putType(it, MCFPPGenericParamType(it, arrayListOf()))
+        mniRegister.genericType.forEach { name ->
+            nf.scope.putType(name, genericBindings[name] ?: MCFPPGenericParamType(name, arrayListOf()))
         }
         val callerType = parseMNIType(mniRegister.caller, nf)
         nf.caller = callerType ?: run {
@@ -444,8 +435,8 @@ open class CompoundData :
         for (rt in readOnlyType) {
             nf.appendReadOnlyParam(rt, "p${nf.paramCount()}")
         }
-        for (nt in normalType) {
-            nf.appendNormalParam(nt, "p${nf.paramCount()}")
+        for ((index, type) in normalType.withIndex()) {
+            nf.appendNormalParam(type, mniRegister.parameterNames.getOrNull(index) ?: "p${nf.paramCount()}")
         }
         if (!registration.accept(nf)) return
         nf.returnsConstWhenArgsConst = mniRegister.returnsConstWhenArgsConst

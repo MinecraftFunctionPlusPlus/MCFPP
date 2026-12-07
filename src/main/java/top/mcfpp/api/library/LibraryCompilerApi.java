@@ -3,10 +3,12 @@ package top.mcfpp.api.library;
 import java.util.List;
 import java.util.Map;
 import top.mcfpp.library.api.LibraryCompilerSession;
+import top.mcfpp.library.format.LibraryWire;
+import top.mcfpp.library.model.LibraryManifest;
 
 /**
  * Runs MCFPP compilations for JVM hosts through JDK maps and closeable sessions.
- * Call {@link #openSession}, then {@link #compile}. Close an unused session to release the compiler.
+ * Call {@link #openSession}, then {@link #compile}. Close an unused session to release its inputs.
  * The API version describes this request and result format.
  */
 public final class LibraryCompilerApi {
@@ -20,19 +22,19 @@ public final class LibraryCompilerApi {
      * The keys are {@code apiVersion}, {@code formats}, {@code semantics}, {@code runtimeAbis}, and {@code minimumJava}.
      */
     public static Map<String, Object> capabilities() {
-        return Map.of("apiVersion", 1, "formats", List.of(1),
-                "semantics", List.of("mcfpp.source/1"), "runtimeAbis", List.of("mcfpp.runtime/1"),
-                "minimumJava", 21);
+        return Map.of("apiVersion", apiVersion(), "formats", List.of((int) LibraryWire.CURRENT_VERSION),
+                "semantics", List.of(LibraryManifest.CURRENT_SEMANTICS),
+                "runtimeAbis", List.of(LibraryManifest.CURRENT_RUNTIME_ABI),
+                "minimumJava", 25);
     }
 
     /**
-     * Opens an exclusive compiler session and copies the request data.
+     * Opens an isolated compiler session and copies the request data.
      *
      * @param request a map with {@code apiVersion = 1}, a {@code configuration} Path, and lists named
      *                {@code lockedPackages}, {@code libraries}, {@code plugins}, {@code resourcePacks}, and {@code datapacks}
      * @return a session for one compilation. {@link #compile} closes it after use.
      * @throws IllegalArgumentException if request fields or installed dependency metadata are invalid
-     * @throws IllegalStateException if another compiler session is active
      * @see top.mcfpp.library.api.LibraryCompilerSession
      */
     public static AutoCloseable openSession(Map<String, Object> request) {

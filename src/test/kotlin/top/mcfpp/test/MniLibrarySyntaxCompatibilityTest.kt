@@ -22,10 +22,7 @@ import kotlin.test.assertTrue
 
 class MniLibrarySyntaxCompatibilityTest {
     @Test fun lexerAndParserShareTheSerializedVocabulary() {
-        // Only the parser's unreachable accessor shim is outside the serialized lexer vocabulary.
-        assertEquals(mcfppLexer.VOCABULARY.maxTokenType + 1, mcfppParser.VOCABULARY.maxTokenType)
-        assertEquals(mcfppParser.VOCABULARY.maxTokenType, mcfppParser.LEGACY_ACCESSOR_SHIM)
-        assertEquals("LEGACY_ACCESSOR_SHIM", mcfppParser.VOCABULARY.getSymbolicName(mcfppParser.LEGACY_ACCESSOR_SHIM))
+        assertEquals(mcfppLexer.VOCABULARY.maxTokenType, mcfppParser.VOCABULARY.maxTokenType)
         for (token in 1..mcfppLexer.VOCABULARY.maxTokenType) {
             assertEquals(mcfppLexer.VOCABULARY.getSymbolicName(token), mcfppParser.VOCABULARY.getSymbolicName(token))
             assertEquals(mcfppLexer.VOCABULARY.getLiteralName(token), mcfppParser.VOCABULARY.getLiteralName(token))

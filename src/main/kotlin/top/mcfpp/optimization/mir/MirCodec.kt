@@ -24,7 +24,7 @@ internal object MirCodec {
         return MirStatement(op, tags.toSet(), line, comment, sources)
     }
 
-    fun render(stmt: MirStatement): String = stmt.originalLine ?: render(stmt.op)
+    fun render(stmt: MirStatement): String = stmt.rendered
 
     fun render(op: MirInstruction): String = when (op) {
         is MirInstruction.ScoreSet -> "scoreboard players set ${op.target.render()} ${op.value}"
@@ -49,7 +49,8 @@ internal object MirCodec {
                 val source = callSource(withClause)
                 if (source == null) " $withClause" else " with ${source.render()}"
             }.orEmpty()
-            "${op.returnPrefix()}function ${op.target}$args"
+            val macro = if (op.macroTargets == null) "" else "\$"
+            "$macro${op.returnPrefix()}function ${op.target}$args"
         }
         is MirInstruction.Return -> "return ${op.value}"
         is MirInstruction.ReturnRun -> "return run ${render(op.body)}"

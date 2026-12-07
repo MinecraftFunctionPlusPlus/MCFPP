@@ -1,0 +1,9 @@
+# Entity NBT schema coverage
+
+`EntityData` gives an untyped entity selector the shared fields `Air`, `CustomName`, `CustomNameVisible`, `Fire`, `Glowing`, `HasVisualFire`, `Invulnerable`, `Motion`, `NoGravity`, `OnGround`, `Passengers`, `PortalCooldown`, `Pos`, `Rotation`, `Silent`, `Tags`, `TicksFrozen`, and `UUID`. `ZombieData` inherits `Health` from `CreatureData` and `CanBreakDoors`, `DrownedConversionTime`, `InWaterTime`, and `IsBaby` from `GeneralZombieData`.
+
+On Minecraft 1.21.4 the shared field is `FallDistance: float`, and living entities describe the sleeping coordinates as `SleepingX`, `SleepingY`, and `SleepingZ`. In 1.21.5, the fields are `fall_distance: double` and `sleeping_pos: IntArray`, respectively. The shared schema also declares the custom NBT field as `` `data` `` starting in 1.21.5, and `CustomName` changes from a JSON string to an NBT text component exposed as `nbt`. [Minecraft Java Edition 1.21.5 release notes](https://feedback.minecraft.net/hc/en-us/articles/35298208390797-Minecraft-Java-Edition-1-21-5-Spring-to-Life)
+
+Minecraft 26.3 adds `invulnerable_time: int`. [Minecraft Java Edition 26.3 release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+The declarations under `src/main/mcfpp/minecraft/entity` describe a subset of vanilla data. Known coverage gaps include `equipment` and `drop_chances` from 1.21.5 and `potion_duration_scale` on area effect clouds. Some existing declarations still describe historical layouts, including the old equipment fields on mobs and armor stands. For an absent field, use `path<T>()` with the correct key and value type for the target, or declare a partial schema and select it with `view<S>()`. [Minecraft Java Edition 1.21.5 release notes](https://feedback.minecraft.net/hc/en-us/articles/35298208390797-Minecraft-Java-Edition-1-21-5-Spring-to-Life)

@@ -4,64 +4,49 @@ import mcfpp.minecraft.item:ItemStackData
 /// 盔甲架的实体数据。继承的字段由各父数据类型提供。
 data ArmorStandData: EntityData, CreatureData {
 
-    @Name("ArmorItems")
     /// 各护甲槽位的物品。
-    var armorItems: list<ItemData>
+    var ArmorItems: list<ItemData>
 
-    @Name("DisabledSlots")
     /// 限制装备操作的槽位标记。
-    var disabledslots: int
+    var DisabledSlots: int
 
-    @Name("HandItems")
     /// 主手和副手物品。
-    var handItems: list<ItemData>
+    var HandItems: list<ItemData>
 
-    @Name("Invisible")
     /// 是否隐藏实体外观。
-    var invisible: bool
+    var Invisible: bool
 
-    @Name("Marker")
     /// 是否使用标记盔甲架形态。
-    var marker: bool
+    var Marker: bool
 
-    @Name("NoBasePlate")
     /// 是否隐藏底座。
-    var noBasePlate: bool
+    var NoBasePlate: bool
 
-    @Name("Pose")
     /// 各部位的姿态角度。
-    var pose: Pose
+    var Pose: Pose
     data Pose {
-        @Name("Body")
         /// 身体的姿态角度。
-        var body: list<float>
+        var Body: list<float>
 
-        @Name("Head")
         /// 头部的姿态角度。
-        var head: list<float>
+        var Head: list<float>
 
-        @Name("LeftArm")
         /// 左臂的姿态角度。
-        var leftArm: list<float>
+        var LeftArm: list<float>
 
-        @Name("LeftLeg")
         /// 左腿的姿态角度。
-        var leftLeg: list<float>
+        var LeftLeg: list<float>
 
-        @Name("RightArm")
         /// 右臂的姿态角度。
-        var rightArm: list<float>
+        var RightArm: list<float>
 
-        @Name("RightLeg")
         /// 右腿的姿态角度。
-        var rightLeg: list<float>
+        var RightLeg: list<float>
     }
 
-    @Name("ShowArms")
     /// 是否显示手臂。
-    var showArms: bool
+    var ShowArms: bool
 
-    @Name("Small")
     /// 是否使用小型外观。
-    var small: bool
+    var Small: bool
 }

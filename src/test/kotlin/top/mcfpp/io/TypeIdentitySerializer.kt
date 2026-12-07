@@ -31,7 +31,6 @@ class TypeIdentitySerializer : Serializer<TypeId>() {
                 output.writeByte(3); output.writeInt(value.alternatives.size)
                 value.alternatives.sortedBy { it.toString() }.forEach { writeId(output, it) }
             }
-            is TypeId.Selector -> throw LegacyEntityMetadataException()
             is TypeId.Opaque -> { output.writeByte(5); output.writeLong(value.declaration) }
             is TypeId.Specialized -> {
                 output.writeByte(6); writeId(output, value.constructor)

@@ -1,5 +1,6 @@
 package top.mcfpp.doc
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.Project
 import top.mcfpp.antlr.mcfppParser as P
@@ -19,8 +20,8 @@ internal object DocumentationSignatures {
                 fun inspect(tree: ParseTree) {
                     if (tree is P.CurlBlockContext || tree is P.TemplateBodyContext || tree is P.AccessorContext) return
                     if (tree is P.TypeBodyContext) {
-                        val name = tree.className()?.text ?: tree.Identifier()?.text
-                        if (name != null && name !in typeParameters && name !in setOf("NBTRef", "ScoreRef") &&
+                        val name = tree.className()?.text ?: tree.Identifier()?.canonicalName
+                        if (name != null && name !in typeParameters && name !in setOf("NBTRef", "NBTView", "ScoreRef", "BlockRef") &&
                             MCFPPType.cachedSyntaxType(name) == null && MCFPPType.nativeConstructor(name) == null) {
                             val namespace = name.substringBeforeLast(':', "").ifEmpty { null }
                             val identifier = name.substringAfterLast(':')

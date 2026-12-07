@@ -15,7 +15,6 @@ internal class DeclarationDomainStamp private constructor(
     private val roots: List<Any>,
     val source: SourceSpan,
     private val facts: java.util.IdentityHashMap<Any, RawPreparationFact>,
-    private val types: DeclarationLexicalSnapshot.TypeGraphStamp,
     private val hasOpaqueAnnotation: Boolean
 ) {
     /** Ownership of the complete original input domain, including already ready candidates.
@@ -27,51 +26,58 @@ internal class DeclarationDomainStamp private constructor(
 
         fun refresh(): DeclarationDomainStamp = captureOwnedRoots(original.roots, original.source)
 
-        /** Compiler journals consume this capability without exporting a mutable root list. */
-        internal fun enroll(accept: (Any) -> Unit) {
-            requireCurrent()
-            original.roots.forEach(accept)
-        }
-
         companion object {
             internal fun checked(stamp: DeclarationDomainStamp): CompletionCapability {
                 stamp.requireCurrent()
                 return CompletionCapability(stamp)
+            }
+
+            internal fun enrollAll(capabilities: List<CompletionCapability>, accept: (Any) -> Unit) {
+                val stamps = capabilities.map { it.original }
+                validateBatch(stamps)
+                stamps.forEach { it.roots.forEach(accept) }
+            }
+
+            internal fun enrollStamps(stamps: List<DeclarationDomainStamp>, accept: (Any) -> Unit): List<CompletionCapability> {
+                validateBatch(stamps)
+                stamps.forEach { it.roots.forEach(accept) }
+                return stamps.map(::CompletionCapability)
             }
         }
     }
 
     fun forCompletion(): CompletionCapability = CompletionCapability.checked(this)
 
-    fun requireCurrent() {
-        checked(source) {
-            if (hasOpaqueAnnotation) throw PreparationFactFailure(
-                PreparationFactCode.UNSUPPORTED_EXPRESSION,
-                source,
-                "Register declaration annotations before adopting a completion batch"
-            )
-            val capture = DeclarationDomainCapture(source)
-            val current = capture.capture(roots)
-            val changed = facts.entries.firstOrNull { (owner, before) -> current[owner] != before }
-            val difference = when {
-                capture.hasOpaqueAnnotation -> "annotation admission changed"
-                changed != null -> changed.key.javaClass.name + ": " + factDifference(changed.value, current[changed.key])
-                facts.size != current.size ->
-                    "reachable fact count changed from ${facts.size} to ${current.size}; added " +
-                        current.keys.firstOrNull { !facts.containsKey(it) }?.javaClass?.name
-                !types.matches() -> "raw type graph changed"
-                else -> null
-            }
-            if (difference != null)
-                throw PreparationFactFailure(
-                    PreparationFactCode.UNPREPARED_TYPE,
-                    source,
-                    "Declaration domain changed; prepare a fresh completion batch ($difference)"
-                )
-        }
-    }
+    fun requireCurrent() = validateBatch(listOf(this))
+
+    private fun changed(difference: String): Nothing = throw PreparationFactFailure(
+        PreparationFactCode.UNPREPARED_TYPE, source,
+        "Declaration domain changed; prepare a fresh completion batch ($difference)")
 
     companion object {
+        /** A batch shares one capture of intersecting domains, including the common namespace graph. */
+        internal fun validateBatch(stamps: List<DeclarationDomainStamp>) {
+            if (stamps.isEmpty()) return
+            val budget = (65536L * stamps.size).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val capture = DeclarationDomainCapture(stamps.first().source, budget)
+            val expected = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+            var current: Map<Any, RawPreparationFact> = emptyMap()
+            for (stamp in stamps) checked(stamp.source) {
+                if (stamp.hasOpaqueAnnotation) throw PreparationFactFailure(PreparationFactCode.UNSUPPORTED_EXPRESSION,
+                    stamp.source, "Register declaration annotations before adopting a completion batch")
+                current = capture.capture(stamp.roots, stamp.source)
+                if (capture.hasOpaqueAnnotation) stamp.changed("annotation admission changed")
+                val changed = stamp.facts.entries.firstOrNull { (owner, before) -> current[owner] != before }
+                if (changed != null) stamp.changed(changed.key.javaClass.name + ": " + factDifference(changed.value, current[changed.key]))
+                expected.addAll(stamp.facts.keys)
+            }
+            // Every captured fact contains its outgoing identities. A new reachable identity must
+            // either change one of those facts or appear outside the union of the original domains.
+            if (expected.size != current.size) stamps.first().changed(
+                "reachable fact count changed from ${expected.size} to ${current.size}; added " +
+                    current.keys.firstOrNull { it !in expected }?.javaClass?.name)
+        }
+
         /** Describe only our sealed facts. Never format or hash their compiler identity leaves. */
         private fun factDifference(before: RawPreparationFact, after: RawPreparationFact?, path: String = "fact"): String {
             if (after == null) return "$path is no longer reachable"
@@ -133,16 +139,14 @@ internal class DeclarationDomainStamp private constructor(
         private fun captureOwnedRoots(roots: List<Any>, source: SourceSpan): DeclarationDomainStamp = checked(source) {
             val capture = DeclarationDomainCapture(source)
             val facts = capture.capture(roots)
-            DeclarationDomainStamp(roots, source, facts, DeclarationLexicalSnapshot.TypeGraphStamp(capture.types), capture.hasOpaqueAnnotation)
+            DeclarationDomainStamp(roots, source, facts, capture.hasOpaqueAnnotation)
         }
-        /** Only expected shape/admission/reflection failures become input diagnostics. */
+        /** Only expected shape and admission failures become input diagnostics. */
         private fun <T> checked(source: SourceSpan, action: () -> T): T = try {
             action()
         } catch (failure: IllegalStateException) {
             throw invalid(source, failure)
         } catch (failure: IllegalArgumentException) {
-            throw invalid(source, failure)
-        } catch (failure: ReflectiveOperationException) {
             throw invalid(source, failure)
         } catch (failure: SecurityException) {
             throw invalid(source, failure)

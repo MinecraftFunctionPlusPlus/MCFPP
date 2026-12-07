@@ -23,6 +23,11 @@ import top.mcfpp.type.*
 object PrimitiveCompiler {
     internal data class InitializerBinding(val inferredTypes: Map<String, MCFPPType>, val diagnostics: List<String>)
 
+    internal sealed interface BodyCompilation {
+        data object Compiled : BodyCompilation
+        data class Unsupported(val reason: Fallback, val site: org.antlr.v4.runtime.ParserRuleContext) : BodyCompilation
+    }
+
     /** Declaration-only binding: all IR and facts remain local, and no function is compiled or invoked. */
     internal fun prepareInitializers(constructor: Function, initializers: LinkedHashMap<String, Parser.ExpressionContext>,
                                      declaredFields: Map<String, MCFPPType>): InitializerBinding? {
@@ -38,18 +43,18 @@ object PrimitiveCompiler {
         return InitializerBinding(root.lowering.inferredFields.toMap(), prepared.flatMap { it.diagnostics }.distinct())
     }
 
-    fun tryCompile(context: Parser.CurlBlockContext, function: Function): Boolean {
+    internal fun compileBody(context: Parser.CurlBlockContext, function: Function): BodyCompilation {
         val (prepared, graph, effects, module, specializations, generatedFunctions) = try {
             preparePrimitiveBodies(context, function)
         } catch (failure: PrimitiveUnsupported) {
-            return PrimitiveFallbackTelemetry.record(function, failure.reason, failure.site ?: context)
+            return BodyCompilation.Unsupported(failure.reason, failure.site ?: context)
         }
         // Legacy lowering materializes captured locals for commands that may observe their frame.
         if (prepared.any { entry ->
                 val id = entry.function.declarationId
                 entry.lowering.readsClosedCapture && (effects[id] == Effect.Unknown ||
                     graph.getValue(id).blocks.any { block -> block.instructions.any { it is Instruction.RawCommand } })
-            }) return PrimitiveFallbackTelemetry.record(function, Fallback.CAPTURED_RUNTIME_EFFECT, context)
+            }) return BodyCompilation.Unsupported(Fallback.CAPTURED_RUNTIME_EFFECT, context)
         for (entry in prepared) {
             entry.lowering.publishReceiver()
             entry.lowering.publishRuntimeCaptures()
@@ -101,7 +106,7 @@ object PrimitiveCompiler {
                 generate()
             }
         }
-        return true
+        return BodyCompilation.Compiled
     }
 
     /** Call-specific type knowledge from semantic IR. */

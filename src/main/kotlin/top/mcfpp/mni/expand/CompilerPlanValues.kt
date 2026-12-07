@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.lib.offsetStackFrame
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.backend.LegacyFloatCommands
@@ -358,9 +359,10 @@ internal class CompilerPlanValues(private val out: CompilerPlanEmitter) {
         }
         return result
     }
-    fun slot(value: PlanTemp): String {
+    fun slot(value: PlanTemp, frameOffset: Int = 0): String {
         out.type(value.type)
-        return out.slot("value_${value.index}")
+        val path = path(value)
+        return out.address(if (frameOffset == 0) path else path.offsetStackFrame(frameOffset))
     }
     fun path(value: PlanTemp) = out.path("value_${value.index}")
 

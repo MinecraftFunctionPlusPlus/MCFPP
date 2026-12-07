@@ -1,0 +1,15 @@
+import mcfpp.test:*
+
+@AfterEach
+func removeMarkers() { cleanup() }
+
+@Test
+func independentEntityFields() {
+    main()
+    var first = nbtStorageRef<int>("showcase:entities", "result.remaining").tryRead { value -> assertEquals(19, value) }
+    var second = nbtStorageRef<int>("showcase:entities", "result.untouched").tryRead { value -> assertEquals(20, value) }
+    assertTrue(first)
+    assertTrue(second)
+    assertEquals(2, @e.tag("showcase_marker").count())
+    assertEquals(2, @e.tag("showcase_visited").count())
+}

@@ -152,8 +152,7 @@ class LibraryModelCodec(handlers: List<DeclarationPayloadHandler> = emptyList())
 
     /** Decode to an isolated protocol document. Dependency symbol resolution still belongs to the import session. */
     fun decode(bytes: ByteArray, compatibility: LibraryCompatibility = LibraryCompatibility()): LibraryModel {
-        val container = LibraryWire.decode(bytes, minimumVersion = 4L)
-        return LibraryReadVersion.withVersion(container.formatVersion) {
+        val container = LibraryWire.decode(bytes)
         fun section(id: Int) = requireNotNull(container.section(id)).payload
         val manifest = ManifestCodec.decode(section(1))
         ManifestCodec.validate(manifest, compatibility)
@@ -166,8 +165,7 @@ class LibraryModelCodec(handlers: List<DeclarationPayloadHandler> = emptyList())
             decodeRuntime(section(11), strings), decodeResources(section(12), strings),
             container.section(LibrarySectionId.DEBUG)?.let { decodeDebug(it.payload, strings) })
         validate(model, compatibility)
-        model
-        }
+        return model
     }
 
     fun collectStrings(model: LibraryModel): Set<String> = buildSet {

@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.model.scope.FieldOrigin
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
@@ -119,8 +120,8 @@ class MniCompoundScopeJournalTest {
         val owner = DataTemplate("Owner", "test")
         val value = MCInt(3, "field")
         val property = Property.buildSimpleProperty(value)
-        val original = CompoundDataScope.FieldOrigin(owner, value, property)
-        val changed = CompoundDataScope.FieldOrigin(owner, MCInt(9, "changed"), null)
+        val original = FieldOrigin(owner, value, property)
+        val changed = FieldOrigin(owner, MCInt(9, "changed"), null)
         val origins = arrayListOf(original)
         val fixed = java.util.Arrays.asList(original, original)
         scope.fieldOrigins["actual.origin.alias"] = origins
@@ -336,12 +337,12 @@ class MniCompoundScopeJournalTest {
 
     @Test fun unknownOriginListIsRejectedBeforeSizeOrIteration() = inFunction { scope, _ ->
         var reads = 0
-        scope.fieldOrigins["field"] = object : AbstractList<CompoundDataScope.FieldOrigin>() {
+        scope.fieldOrigins["field"] = object : AbstractList<FieldOrigin>() {
             override val size: Int get() {
                 reads++
                 return 0
             }
-            override fun get(index: Int): CompoundDataScope.FieldOrigin {
+            override fun get(index: Int): FieldOrigin {
                 reads++
                 error("Host list was read")
             }
@@ -536,7 +537,7 @@ class MniCompoundScopeJournalTest {
         val overloads = arrayListOf(Function("member", "test", null))
         scope.functions["method"] = overloads
         @Suppress("UNCHECKED_CAST")
-        val aliased = overloads as List<CompoundDataScope.FieldOrigin>
+        val aliased = overloads as List<FieldOrigin>
         scope.fieldOrigins["field"] = aliased
         val failure = assertFailsWith<IllegalStateException> { scope.checkpointRelations() }
         assertTrue(failure.message!!.contains("invalid ORIGINS list element"))

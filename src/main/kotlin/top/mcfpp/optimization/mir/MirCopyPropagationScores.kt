@@ -2,6 +2,7 @@ package top.mcfpp.optimization.mir
 
 import com.alibaba.fastjson2.JSONObject
 import com.alibaba.fastjson2.JSON
+import top.mcfpp.command.CommandTag
 import top.mcfpp.nbt.tags.CompoundTag
 
 /** Forward one-use score values and materialized boolean conditions. */
@@ -104,6 +105,20 @@ internal object MirCopyPropagationScores {
             val execute = statement.op as? MirInstruction.Execute
             val last = output.previousExecutable()
             val before = output.previousExecutable(last)
+            val snapshot = output.getOrNull(last)
+            val capture = snapshot?.op as? MirInstruction.ScoreOp
+            val write = statement.op as? MirInstruction.DataModify
+            val compute = write?.source as? DataSource.Compute
+            if (snapshot != null && CommandTag.EXECUTOR_SCORE_SNAPSHOT in snapshot.tags &&
+                capture?.op == "=" && capture.source.player == "@s" && compute != null &&
+                singleUse(capture.target, analysis, privateScores)) {
+                val expr = MirJsonInspectors.replaceProviderScore(compute.expr, capture.target, capture.source)
+                if (expr != null) {
+                    output.removeAt(last)
+                    output += merge(statement.copy(op = write.copy(source = compute.copy(expr = expr))), snapshot)
+                    continue
+                }
+            }
             val ret = if (execute != null) directReturnCondition(execute, output.getOrNull(last),
                 output.getOrNull(before), scalarReturns, analysis) else null
             if (ret != null) {
@@ -400,6 +415,12 @@ internal object MirCopyPropagationScores {
             if (!privateScore(score, analysis, privateScores) || condition.size != 1) continue
             val first = executable.getOrNull(index + 1) ?: continue
             val positive = first.value.op as? MirInstruction.Execute ?: continue
+            if (positive.body.returns() && singleUse(score, analysis, privateScores)) {
+                val branch = replaceCondition(positive, score, condition) ?: continue
+                rewritten[materialization.index] = null
+                rewritten[first.index] = first.value.copy(op = branch).withMetadataFrom(materialization.value)
+                continue
+            }
             if (positive.clauses != listOf(ExecuteClause.IfScoreMatches(false, score, "1")) ||
                 positive.body.returns()) continue
 

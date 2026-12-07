@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPBaseType
@@ -44,10 +47,10 @@ class MCFPPTypeVar : Var<MCFPPTypeVar>{
 
     override fun getFromStack() {}
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         val descriptor = top.mcfpp.analysis.StorageAccess.resolveTypeValue(this) ?: run {
             LogProcessor.error("Type value requires a complete readonly binding")
-            return UnknownVar(key) to false
+            return UnknownVar(key) withAccess false
         }
         return descriptor.getMemberVar(key, accessModifier)
     }
@@ -57,10 +60,10 @@ class MCFPPTypeVar : Var<MCFPPTypeVar>{
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         val descriptor = top.mcfpp.analysis.StorageAccess.resolveTypeValue(this) ?: run {
             LogProcessor.error("Type value requires a complete readonly binding")
-            return top.mcfpp.model.function.UnknownFunction(key) to false
+            return MemberLookup.Failed
         }
         return descriptor.getMemberFunction(key, readOnlyArgs, normalArgs, accessModifier)
     }

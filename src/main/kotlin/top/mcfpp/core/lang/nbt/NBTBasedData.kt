@@ -93,15 +93,6 @@ open class NBTBasedData : Var<NBTBasedData>, Indexable {
      * 将这个变量强制转换为一个类型
      * @param type 要转换到的目标类型
      */
-    override fun implicitCast(type: MCFPPType): Var<*> {
-        val re = super.implicitCast(type)
-        if(!re.isError) return re
-        return when(type){
-            MCFPPNBTType.NBT -> this
-            else -> re
-        }
-    }
-
     override fun clone(): NBTBasedData {
         return NBTBasedData(this)
     }

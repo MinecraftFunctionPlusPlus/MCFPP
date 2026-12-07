@@ -93,6 +93,8 @@ class LibraryProductionExportTest {
             assertTrue(Project.errorCount > 0)
             assertFailsWith<IllegalArgumentException> { LibraryPublicationConfig("Wrong", "1.2.3") }
             assertFailsWith<IllegalArgumentException> { LibraryPublicationConfig("example:math", "1.2") }
+            assertEquals("1.2.3-0alpha.01b+001", LibraryPublicationConfig("example:math", "1.2.3-0alpha.01b+001").version)
+            assertFailsWith<IllegalArgumentException> { LibraryPublicationConfig("example:math", "1.2.3-01") }
             assertFailsWith<IllegalArgumentException> { LibraryPublicationConfig("example:math", "1.2.3", "../bad") }
         } finally { Project.errorCount = previous }
     }

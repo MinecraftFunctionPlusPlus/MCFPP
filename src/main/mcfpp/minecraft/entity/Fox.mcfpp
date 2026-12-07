@@ -1,25 +1,20 @@
 @MCFPPEntity
 /// 狐狸的实体数据。继承的字段由各父数据类型提供。
 data FoxData : EntityData, CreatureData, AIMobData, GrowableData, AnimalData {
-    @Name("Crouching")
     /// 是否处于潜行姿态。
-    var crouching: bool
+    var Crouching: bool
 
-    @Name("Sitting")
     /// 是否处于坐姿。
-    var sitting: bool
+    var Sitting: bool
 
-    @Name("Sleeping")
     /// 是否处于睡眠状态。
-    var sleeping: bool
+    var Sleeping: bool
 
-    @Name("Trusted")
     /// 信任的玩家 UUID 列表。
-    var trusted: list<IntArray>
+    var Trusted: list<IntArray>
 
-    @Name("Type")
     /// 种类标记。
-    var type: FoxType
+    var `Type`: FoxType
 }
 
 /// 狐狸的外观种类。

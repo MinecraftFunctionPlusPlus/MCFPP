@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON
 import top.mcfpp.MCFPP
 import top.mcfpp.ProjectConfig
 import top.mcfpp.api.library.LibraryCompilerApi
+import top.mcfpp.library.api.LibraryCompilerSession
 import java.nio.file.Files
 
 /** Editor data is derived from the same prepared dependencies and Gradle source sets as a build. */
@@ -20,6 +21,9 @@ object IdeProjectModel {
         }
         val mniFile = project.generated.resolve("gradle/ide-model.json")
         val mni = if (project.mniEnabled && Files.isRegularFile(mniFile)) JSON.parseObject(Files.readString(mniFile)) else emptyMap<String, Any>()
+        val annotations = if (libraries.isNotEmpty() || project.values["includes"] != null) {
+            LibraryCompilerSession.openSession(request).use(LibraryCompilerSession::annotationCatalog).orEmpty()
+        } else emptyList<Any>()
         fun path(key: String, default: String) = project.root.resolve(project.values["root"] as? String ?: "")
             .resolve(project.values[key] as? String ?: default).normalize().toString()
         return linkedMapOf(
@@ -34,7 +38,7 @@ object IdeProjectModel {
             "resourcepackPath" to project.output.resolve((project.values["name"] as? String ?: project.root.fileName.toString()) + "-resources").toString(),
             "entrypoints" to (project.values["entrypoints"] ?: emptyMap<String, String>()),
             "packs" to project.packs.map { it.model() },
-            "mniEnabled" to project.mniEnabled, "mni" to mni, "libraries" to libraries,
+            "mniEnabled" to project.mniEnabled, "mni" to mni, "libraries" to libraries, "annotations" to annotations,
             "plugins" to (request["plugins"] as? List<*>).orEmpty().map { entry ->
                 (entry as Map<*, *>).filterKeys { it in setOf("coordinate", "version", "path") }.mapValues { (_, v) -> v.toString() }
             }

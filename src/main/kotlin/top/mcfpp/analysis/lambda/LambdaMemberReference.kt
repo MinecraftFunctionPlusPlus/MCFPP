@@ -52,7 +52,7 @@ internal object LambdaMemberReference {
             is LambdaCaptureResult.Captured -> result.capture
             is LambdaCaptureResult.Rejected -> return fail(result.diagnostic.message)
         }
-        val wrapper = Function(TempPool.getFunctionIdentify("lambda_method"), caller.namespace, null)
+        val wrapper = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("lambda_method"), caller, null)
         wrapper.isDerivedImplementation = true
         wrapper.returnType = signature.result
         signature.parameters.forEachIndexed { index, type -> wrapper.appendNormalParam(type, "argument_$index") }
@@ -86,7 +86,7 @@ internal object LambdaMemberReference {
             wrapper.hasReturnStatement = true
             wrapper.bodyCompiled = true
         }
-        if (Project.errorCount != errors) return UnknownVar("method_reference").apply { isError = true }
+        if (Project.errorCount != errors) return UnknownVar("method_reference")
         return FunctionValue(TempPool.getVarIdentify(), signature, wrapper).also {
             it.initializeEnvironment(listOf(capture), StorageAccess.boundTypes(source))
         }
@@ -94,6 +94,6 @@ internal object LambdaMemberReference {
 
     private fun fail(message: String): Var<*> {
         LogProcessor.error(message)
-        return UnknownVar("method_reference").apply { isError = true }
+        return UnknownVar("method_reference")
     }
 }

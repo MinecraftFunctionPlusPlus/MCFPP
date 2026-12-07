@@ -55,20 +55,10 @@ internal class PrimitiveBackend(
             function.backendValid = false
             return
         }
-        fun containsFunction(declaration: Function): Boolean = declaration === function || declaration.compiledFunctions.values.any(::containsFunction)
-        fun contains(template: top.mcfpp.model.compound.DataTemplate): Boolean {
-            if (template.constructors.any(::containsFunction) || template.scope.functions.values.flatten().any(::containsFunction)) return true
-            return template is top.mcfpp.model.compound.GenericDataTemplate && template.compiledTemplates.values.any(::contains)
-        }
         val helperScope = (if (function.bodyHandle != null) function.declarationFile?.namespace?.scope else null)
-            ?: GlobalScope.getNamespace(function.namespace)?.scope ?: (
-            GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values
-        ).firstOrNull { namespace ->
-            var found = namespace.scope.functions.values.flatten().any(::containsFunction)
-            namespace.scope.forEachTemplate { if (contains(it)) found = true }
-            namespace.scope.forEachObject { if (it is top.mcfpp.model.compound.DataTemplate && contains(it)) found = true }
-            found
-        }?.scope
+            ?: GlobalScope.getUnsolvedImportNamespace(function.namespace)?.scope
+            ?: function.owner?.let { GlobalScope.getUnsolvedImportNamespace(it.namespace)?.scope }
+            ?: function.declarationFile?.namespace?.scope
         if (reachable.any { it.id != 0 } && helperScope == null) {
             top.mcfpp.util.LogProcessor.error("Cannot resolve declaration scope for '${function.namespaceID}'")
             return
@@ -119,14 +109,15 @@ internal class PrimitiveBackend(
             initialized.addAll(storagePlaces.filter { facts.entries.getValue(block.id).read(it)?.state == ValueState.INITIALIZED })
             if (!function.optimizedScalar && block.id == 0 && ((!FloatProviders.enabled && function.returnVar is MCFloat) || reachable.any { candidate -> candidate.instructions.any {
                 it is Instruction.Call && callUsesScratch(it, candidate.id) ||
-                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert ||
-                it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead ||
+                it is Instruction.Construct || it is Instruction.Promote || it is Instruction.Convert || it is VectorOperation ||
+                it is Instruction.ReferenceWrite || it is Instruction.ReferenceRead || it is NbtCopy || it is NbtAddress ||
+                it is Instruction.ScoreValue || it is ScoreUpdate ||
                 it is EntityAddress && it.objective?.let { ref -> runtime(ref, candidate.id) } == true ||
                 it is Instruction.StaticRead || it is Instruction.StaticWrite ||
                 it is Instruction.EnumProjection || it is Instruction.TextStyleRead || it is Instruction.Elvis ||
                 it is Instruction.RawCommand && it.arguments.isNotEmpty() &&
                     (it.effect == Effect.Unknown || commandNeedsMacro(it, candidate.id)) ||
-                it is Instruction.Binary && (it.left.type == float || it.right.type == float) ||
+                it is Instruction.Binary && (it.left.type == float || it.right.type == float || it.comparesNbtTags()) ||
                 it is Instruction.Read && nbt(symbols.getValue(it.place.root).declaredType) ||
                 it is Instruction.Write && storageNames.getValue(it.place.root).startsWith("$") && nbt(symbols.getValue(it.place.root).declaredType) } })) {
                 scratchInitialization = function.commands.size + commands.size
@@ -186,6 +177,10 @@ internal class PrimitiveBackend(
                 is Instruction.Binary -> {
                     if (instruction.result in ir.fusedFloatResults) continue
                     if (!runtime(ValueRef.Result(instruction.type, instruction.result))) continue
+                    if (instruction.comparesNbtTags()) {
+                        compareTags(instruction)
+                        continue
+                    }
                     if (instruction === comparison) {
                         branchClause = if (instruction.left.type == float)
                             FloatProviders.comparisonPredicate(floatProvider(instruction.left), floatProvider(instruction.right), instruction.operation)
@@ -264,6 +259,7 @@ internal class PrimitiveBackend(
                     floatFromInt(instruction.result, source)
                 }
                 is NumberProvider -> numberProvider(instruction)
+                is VectorOperation -> vectorOperation(instruction)
                 is Instruction.Convert -> convert(instruction)
                 is Instruction.EnumProjection -> enumProjection(instruction)
                 is Instruction.StaticRead -> readStatic(instruction)
@@ -272,6 +268,14 @@ internal class PrimitiveBackend(
                 is Instruction.Elvis -> elvis(instruction)
                 is Instruction.RawCommand -> rawCommand(instruction)
                 is EntityAddress -> if (!emitEntityAddress(instruction)) {
+                    function.backendValid = false
+                    return
+                }
+                is NbtAddress -> if (!emitNbtAddress(instruction)) {
+                    function.backendValid = false
+                    return
+                }
+                is NbtCopy -> if (!emitNbtCopy(instruction)) {
                     function.backendValid = false
                     return
                 }
@@ -291,6 +295,14 @@ internal class PrimitiveBackend(
                     function.backendValid = false
                     return
                 }
+                is Instruction.ScoreValue -> if (!emitScoreValue(instruction)) {
+                    function.backendValid = false
+                    return
+                }
+                is ScoreUpdate -> if (!emitScoreUpdate(instruction)) {
+                    function.backendValid = false
+                    return
+                }
                 is Instruction.CaptureKey -> {
                     val destination = internal("map_key_${instruction.result}")
                     dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
@@ -299,74 +311,80 @@ internal class PrimitiveBackend(
                 is Instruction.MapMember -> map(instruction)
                 is Instruction.MapProjection -> projection(instruction, position)
                 is Instruction.ListMember -> {
-                    if (instruction.operation.search) { search(instruction, position); continue }
+                    val action = instruction.action
+                    if (action is ListAction.Search) { search(instruction, position, action); continue }
                     val destination = address(instruction.receiver)
-                    if (instruction.operation == ListOperation.SIZE) {
-                        if (runtime(ValueRef.Result(int, instruction.result!!)))
-                            results[instruction.result] = temporary(int).also { loadScore(it, destination, scale = null) }
+                    if (action is ListAction.Size) {
+                        if (runtime(ValueRef.Result(int, action.output.result)))
+                            results[action.output.result] = temporary(int).also { loadScore(it, destination, scale = null) }
                         continue
                     }
                     val id = callNumber++
-                    val source = (instruction.argument as? ValueRef.Result)?.let { nbtResults[it.instruction] }
-                        ?: internal("list_value_$id").also { target -> instruction.argument?.let { encode(target, it) } }
-                    val index = instruction.index?.let { value ->
-                        instruction.knownIndex?.let(::MCInt) ?: MCInt("list_index_$id").apply {
+                    fun source(operand: ListOperand): NBTPath = (operand.value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+                        ?: internal("list_value_$id").also { target -> encode(target, operand.value) }
+                    fun index(operand: ListIndex): MCInt = operand.known?.let(::MCInt) ?: MCInt("list_index_$id").apply {
                             nbtPath = internal(identifier); isDataOnly = true
-                            encode(nbtPath, value)
+                            encode(nbtPath, operand.value)
                             StorageAccess.publishNbt(this)
-                        }
                     }
-                    when (instruction.operation) {
-                        ListOperation.CLEAR -> dataSetValue(destination, ListTag())
-                        ListOperation.REMOVE_AT -> dataRemove(destination.intIndex(index!!))
-                        else -> {
-                            val input = if (instruction.operation.bulk) source.iteratorIndex() else source
-                            val mode = when (instruction.operation) {
-                                ListOperation.APPEND, ListOperation.APPEND_ALL -> DataModifyMode.APPEND
-                                ListOperation.PREPEND, ListOperation.PREPEND_ALL -> DataModifyMode.PREPEND
-                                ListOperation.INSERT -> DataModifyMode.INSERT
-                                else -> error("Not an insertion")
-                            }
-                            if (mode == DataModifyMode.INSERT && instruction.knownIndex == null)
-                                emit(Command("data modify").build(destination.toCommandPart()).build("insert").buildMacro(index!!)
-                                    .build("from").build(input.toCommandPart()))
-                            else dataModifyFrom(destination, mode, input, instruction.knownIndex)
+                    when (action) {
+                        ListAction.Clear -> dataSetValue(destination, ListTag())
+                        is ListAction.RemoveAt -> dataRemove(destination.intIndex(index(action.index)))
+                        is ListAction.Append -> dataModifyFrom(destination, DataModifyMode.APPEND, source(action.operand))
+                        is ListAction.Prepend -> dataModifyFrom(destination, DataModifyMode.PREPEND, source(action.operand))
+                        is ListAction.AppendAll -> dataModifyFrom(destination, DataModifyMode.APPEND, source(action.operand).iteratorIndex())
+                        is ListAction.PrependAll -> dataModifyFrom(destination, DataModifyMode.PREPEND, source(action.operand).iteratorIndex())
+                        is ListAction.Insert -> {
+                            val input = source(action.operand)
+                            if (action.index.known == null) emit(Command("data modify").build(destination.toCommandPart())
+                                .build("insert").buildMacro(index(action.index)).build("from").build(input.toCommandPart()))
+                            else dataModifyFrom(destination, DataModifyMode.INSERT, input, action.index.known)
                         }
                     }
                 }
                 is Instruction.DictionaryMember -> {
                     val destination = address(instruction.receiver)
-                    when (instruction.operation) {
-                        DictionaryOperation.CLEAR -> dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
-                        DictionaryOperation.REMOVE -> dataRemove(destination.memberIndex(StorageAccess.quotedKey(instruction.key!!)))
-                        DictionaryOperation.MERGE -> {
+                    when (val action = instruction.action) {
+                        DictionaryAction.Clear -> dataSetValue(destination, top.mcfpp.nbt.tags.CompoundTag())
+                        is DictionaryAction.Remove -> dataRemove(destination.memberIndex(StorageAccess.quotedKey(requireNotNull(action.key.known))))
+                        is DictionaryAction.Merge -> {
                             val source = internal("merge_${callNumber++}")
-                            encode(source, instruction.argument!!)
+                            encode(source, action.argument)
                             dataModifyFrom(destination, DataModifyMode.MERGE, source)
                         }
-                        DictionaryOperation.CONTAINS_KEY -> {
+                        is DictionaryAction.ContainsKey -> {
                             val result = temporary(bool)
-                            val key = destination.memberIndex(StorageAccess.quotedKey(instruction.key!!))
+                            val key = destination.memberIndex(StorageAccess.quotedKey(requireNotNull(action.key.known)))
                             val location = storageLocation(key)?.nbtAddress()
                             if (location == null) emit(Command("execute store success score $result if data").build(key.toCommandPart()))
                             else storeSuccess(result, ExecuteClause.IfData(false, location.target, location.path))
-                            results[instruction.result!!] = result
+                            results[action.output.result] = result
                         }
                     }
                 }
                 is Instruction.CaptureIndex -> {
-                    val index = temporary(int)
-                    val length = temporary(int)
-                    scoreOp(index, "=", score(instruction.value))
-                    loadScore(length, address(instruction.container), scale = null)
-                    execute(ExecuteClause.IfScoreMatches(false, index.mir, "..-1"), MirInstruction.ScoreOp(index.mir, "+=", length.mir))
-                    storeScore(internal("index_${instruction.result}"), index, "int")
+                    val target = internal("index_${instruction.result}")
+                    if (!instruction.normalizeNegative) encode(target, instruction.value)
+                    else {
+                        val index = temporary(int)
+                        val length = temporary(int)
+                        scoreOp(index, "=", score(instruction.value))
+                        loadScore(length, address(instruction.container), scale = null)
+                        execute(ExecuteClause.IfScoreMatches(false, index.mir, "..-1"), MirInstruction.ScoreOp(index.mir, "+=", length.mir))
+                        storeScore(target, index, "int")
+                    }
                 }
                 is Instruction.Construct -> {
                     val destination = path(instruction.place)
+                    val vector = types[instruction.type] as? top.mcfpp.type.MCFPPVectorType
                     val literal = constant(ValueRef.Result(instruction.type, instruction.result))?.takeUnless { instruction.result in backendRuntime }
                         ?.let { StorageAccess.snapshotTag(it, instruction.type, types) }
                     if (literal != null) dataSetValue(destination, literal)
+                    else if (vector != null && instruction.sequence) {
+                        dataSetValue(destination, VectorCommands.zeros(vector))
+                        for ((segment, value) in instruction.parts)
+                            encode(destination.intIndex((segment as PathSegment.Index).index), value)
+                    }
                     else if (instruction.sequence) {
                         val empty = if (TypeRelations.arrayElementType(instruction.type) != null)
                             types.getValue(instruction.type).defaultValue() as Tag<*> else ListTag()
@@ -402,7 +420,6 @@ internal class PrimitiveBackend(
                     }
                     immediateArgument = null
                 }
-                else -> error("Unsupported primitive instruction")
             }
             }
             if (Project.config.debugInfo) debugCommands[commands.size] =
@@ -524,6 +541,39 @@ internal class PrimitiveBackend(
         })
     }
 
+    private fun vectorOperation(instruction: VectorOperation) {
+        val vector = instruction.vector
+        val operands = instruction.operands.mapIndexed { index, value ->
+            val existing = (value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
+            val path = existing?.takeIf { it.source is top.mcfpp.lib.StorageSource && !it.pathToCommandPart().isMacro }
+                ?: internal("vector_${instruction.result}_operand_$index").also { encode(it, value) }
+            val descriptor = types[value.type] as? top.mcfpp.type.MCFPPVectorType
+            VectorCommands.Operand(path, descriptor != null, descriptor?.floating ?: (value.type == float))
+        }
+        when (val operator = instruction.operator) {
+            "==", "!=" -> {
+                val result = temporary(bool)
+                storeSuccess(result, VectorCommands.equality(vector, operands, operator == "!="))
+                results[instruction.result] = result
+            }
+            "length" -> {
+                val destination = internal("float_${instruction.result}")
+                dataSetValue(destination, top.mcfpp.nbt.tags.primitive.FloatTag(0f))
+                computeFloat(destination, VectorCommands.length(vector, operands.single()))
+                nbtResults[instruction.result] = destination
+            }
+            else -> {
+                val destination = internal("vector_${instruction.result}")
+                dataSetValue(destination, VectorCommands.zeros(vector))
+                repeat(vector.dimension) { index ->
+                    computeInto(destination.intIndex(index), VectorCommands.mode(vector),
+                        VectorCommands.componentExpression(operator, vector, operands, index))
+                }
+                nbtResults[instruction.result] = destination
+            }
+        }
+    }
+
     private fun mayBorrowNbtRead(instruction: Instruction.Read, block: BasicBlock, position: Int): Boolean {
         if (!optimizeCopies || Project.config.debugInfo || instruction.location.frameOffset != 0 ||
             instruction.location.indices.isNotEmpty() || instruction.location.keys.isNotEmpty() ||
@@ -544,7 +594,8 @@ internal class PrimitiveBackend(
                 is Instruction.Promote, is Instruction.Convert, is Instruction.EnumProjection,
                 is Instruction.StaticRead, is Instruction.TextStyleRead, is Instruction.Elvis,
                 is Instruction.View, is Instruction.CaptureKey, is Instruction.CaptureIndex,
-                is Instruction.MapProjection, is EntityAddress -> true
+                is Instruction.MapProjection, is EntityAddress, is NbtAddress -> true
+                is NumberProvider -> between.type == float
                 is Instruction.Write -> !between.place.overlaps(target)
                 is Instruction.Construct -> !between.place.overlaps(target)
                 is Instruction.ListMember -> between.operation.query || !between.receiver.place.overlaps(target)

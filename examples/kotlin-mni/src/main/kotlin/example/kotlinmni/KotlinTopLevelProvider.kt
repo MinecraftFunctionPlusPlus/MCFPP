@@ -5,10 +5,11 @@ package example.kotlinmni
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.mni.annotation.NoExternalWrites
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 
 @NoExternalWrites
 @MNIFunction(identifier = "topLevelDouble", normalParams = ["int"], returnType = "int")
-fun topLevelDouble(value: MCInt, result: ValueWrapper<MCInt>) {
-    result.assign(MCInt(value.value * 2))
+fun topLevelDouble(context: NativeCallContext) {
+    val value = context.argument(0) as MCInt
+    context.publishResult(MCInt(value.value * 2))
 }

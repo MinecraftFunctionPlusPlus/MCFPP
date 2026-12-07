@@ -110,6 +110,7 @@ object FunctionCodec {
         list(value.tags) { u32(strings.reference(it.namespace)); u32(strings.reference(it.name)) }
         list(value.linkedRuntime) { u32(it.value) }
         list(value.contexts) { u32(it.value) }
+        value.typePredicate?.let { u32(it.parameter.toLong()); u32(it.target.value) }
     }
 
     fun readFunctionPayload(reader: LibraryBinaryReader, common: DeclCommon, strings: LibraryStrings): FunctionDeclaration =
@@ -118,7 +119,8 @@ object FunctionCodec {
                 optional { TypeRef(u32()) }, list { DeclarationId(u32()) }, list { DeclarationId(u32()) },
                 optional { TypeRef(u32()) }, optional { BodyId(u32()) }, optional { readNative(this, strings) },
                 list { TagKey(strings.value(u32()), strings.value(u32())) }, list { RuntimeRef(u32()) },
-                if (LibraryReadVersion.current >= 2) list { DeclarationId(u32()) } else emptyList())
+                list { DeclarationId(u32()) },
+                if (remaining == 0) null else TypePredicateDeclaration(u32().toInt(), TypeRef(u32())))
         } }
 
     fun writeValuePayload(writer: LibraryBinaryWriter, value: ValueDeclaration, strings: LibraryStrings) = with(writer) {
@@ -133,7 +135,7 @@ object FunctionCodec {
             enumValue(u8(), ValueStorage.entries, { it.wireValue }, this, "storage"), optional { TypeRef(u32()) },
             optional { NodeRef(u32()) }, optional { BodyId(u32()) }, optional { ConstantRef(u32()) },
             enumValue(u8(), Variance.entries, { it.wireValue }, this, "variance"), optional { u32() },
-            if (LibraryReadVersion.current >= 6) optional { strings.value(u32()) } else null)
+            optional { strings.value(u32()) })
     } }
 
     fun writeNative(writer: LibraryBinaryWriter, value: NativeBinding, strings: LibraryStrings) = with(writer) {
@@ -170,6 +172,7 @@ object FunctionCodec {
                     parameters(declaration.normal, ValueRole.NORMAL_PARAMETER)
                     parameters(declaration.contexts, ValueRole.CONTEXT_PARAMETER)
                     declaration.receiver?.let(references::type); declaration.result?.let(references::type)
+                    declaration.typePredicate?.let { references.type(it.target) }
                     declaration.body?.let(references::body); declaration.native?.caller?.let(references::type)
                     declaration.linkedRuntime.forEach(references::runtime)
                 }
@@ -196,6 +199,7 @@ object FunctionCodec {
                     require(value.body != null || value.common.flags and DeclarationFlags.ABSTRACT != 0L) { "Analyzable function requires a body" }
                 }
                 require(value.result != null || (value.common.key == null && value.common.access == DeclarationAccess.PRIVATE))
+                value.typePredicate?.let { require(it.parameter in value.normal.indices && value.result != null) }
             }
             is ValueDeclaration -> {
                 require(value.common.flags and (DeclarationFlags.ABSTRACT or DeclarationFlags.OVERRIDE) == 0L)

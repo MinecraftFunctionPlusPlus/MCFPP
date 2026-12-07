@@ -1,9 +1,17 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.property.Property
 import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.MCFPPReferenceType
+import top.mcfpp.model.property.NativeAccessor
+import top.mcfpp.model.property.NativeMutator
+import top.mcfpp.analysis.MemberDescriptor
+import top.mcfpp.analysis.StorageWriteContracts
+import top.mcfpp.model.property.SimpleMutator
 
 class PropertyVar(val property: Property, var field: Var<*>, val caller: Var<*>): Var<PropertyVar>(field.identifier) {
 
@@ -12,6 +20,16 @@ class PropertyVar(val property: Property, var field: Var<*>, val caller: Var<*>)
     }
 
     override var type: MCFPPType = field.type
+
+    /** A computed reference property keeps its reference on reads and writes through it on assignment. */
+    internal fun referenceForAssignment(): Var<*>? =
+        if (type is MCFPPReferenceType && property.accessor is NativeAccessor && property.mutator == null) get() else null
+
+    internal val nativeWriteType: MCFPPType?
+        get() = (property.mutator as? NativeMutator)?.function?.normalParams?.singleOrNull()?.type
+
+    private fun canWriteField(): Boolean = !MemberDescriptor.of(field, property).backed ||
+        top.mcfpp.analysis.StorageAccess.canWrite(field)
 
     override fun explicitCast(type: MCFPPType): Var<*> {
         field.parent = caller
@@ -32,18 +50,24 @@ class PropertyVar(val property: Property, var field: Var<*>, val caller: Var<*>)
     }
 
     override fun doAssignedBy(b: Var<*>): PropertyVar {
-        if (b.isError) { isError = true; return this }
-        if (!top.mcfpp.core.lang.entity.DisplayProperties.recognizes(field) &&
-            !top.mcfpp.analysis.StorageAccess.canWrite(field)) { isError = true; return this }
-        val qwq = property.setter(caller, field, b)
-        if (qwq.isError) {
+        val assigned = assignField(b)
+        if (assigned.isError) {
             isError = true
             return this
         }
-        qwq.identifier = field.identifier
-        qwq.parent = caller
-        this.field = qwq
+        assigned.identifier = field.identifier
+        assigned.parent = caller
+        this.field = assigned
         return this
+    }
+
+    private fun assignField(source: Var<*>): Var<*> {
+        if (property.mutator is SimpleMutator) return property.setter(caller, field, source)
+        if (source.isError || !canWriteField()) return UnknownVar(identifier, type)
+        val assignment = StorageWriteContracts.prepare(field, source, nativeWriteType ?: type)
+            ?: return UnknownVar(identifier, type)
+        val converted = assignment.convert()
+        return if (converted.isError) converted else property.setter(caller, field, converted)
     }
 
     override fun clone(): PropertyVar = this
@@ -54,21 +78,18 @@ class PropertyVar(val property: Property, var field: Var<*>, val caller: Var<*>)
 
     override fun getFromStack() {}
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         return field.getMemberVar(key, accessModifier)
     }
 
     fun get(): Var<*> {
         if (!top.mcfpp.analysis.StorageAccess.canReadOptional(this))
-            return UnknownVar(identifier).apply { type = this@PropertyVar.type; isError = true }
+            return UnknownVar(identifier, this@PropertyVar.type)
         return top.mcfpp.analysis.StorageAccess.read(property.getter(caller, field))
     }
 
     fun set(b: Var<*>){
-        if (b.isError) { isError = true; return }
-        if (!top.mcfpp.core.lang.entity.DisplayProperties.recognizes(field) &&
-            !top.mcfpp.analysis.StorageAccess.canWrite(field)) { isError = true; return }
-        property.setter(caller, field, b)
+        if (assignField(b).isError) isError = true
     }
 
     override fun getMemberFunction(
@@ -76,7 +97,7 @@ class PropertyVar(val property: Property, var field: Var<*>, val caller: Var<*>)
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         return field.getMemberFunction(key, readOnlyArgs, normalArgs, accessModifier)
     }
 

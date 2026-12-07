@@ -387,6 +387,8 @@ class DataTemplateParentIdentityMetadataTest {
     }
 
     class ParentProbe : Annotation("ParentProbe", "fixture.parentmetadata") {
+        override fun stateShell() = ParentProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(data: DataTemplate) { applications++ }
         override fun forFunction(function: Function) = Unit

@@ -96,13 +96,14 @@ private class SourceCallbackDomain(
         val records = linkedMapOf<TypeKey, FrozenInlineSignatureRecord>()
         val ids = linkedMapOf<TypeKey, String>()
         val queries = linkedMapOf<SourceCallbackKey, TypeKey>()
+        val callbackKeys = keys.values.mapTo(hashSetOf(), ::canonical)
         specifications.toSortedMap().forEach { (shape, value) ->
             val key = canonical(keys.getValue(shape))
             val descriptor = signature(value)
             require(descriptor.parameters.none { it.first == sourceKeys[MCFPPPrivateType.Void.typeId] }) {
                 "Callback parameters cannot have type void"
             }
-            require(descriptor.parameters.all { it.second != ParamMode.INLINE || it.first in keys.values.map(::canonical) }) {
+            require(descriptor.parameters.all { it.second != ParamMode.INLINE || it.first in callbackKeys }) {
                 "INLINE callback parameters require a prepared callback type"
             }
             records.putIfAbsent(
@@ -135,6 +136,7 @@ internal class SourceTypeCatalog private constructor(
     callbackTypes: Map<TypeId, SourceCallbackSignature> = emptyMap()
 ) : MacroTypeResolver {
     val graph: FrozenTypeGraph
+    private val relations: FrozenTypeRelations
     private val sourceById: Map<TypeId, MCFPPType> = immutableMap(sourceTypes.associateBy { it.typeId })
     private val refById: Map<TypeId, ImmutableTypeRef<*>>
     private val sourceByRef: Map<TypeKey, MCFPPType>
@@ -142,7 +144,6 @@ internal class SourceTypeCatalog private constructor(
     private val names: Map<String, List<MCFPPType>>
     private val namedRefs: Map<String, TypeRef<*>>
     private val factsByRef: Map<TypeKey, SourceTypeFacts>
-    private val reinterpretationPairs: Set<Pair<TypeKey, TypeKey>>
     private val fieldsById: Map<SourceFieldId, FieldRef<*>>
     private val sourceFields: Map<Pair<TypeKey, String>, SourceField>
 
@@ -150,6 +151,7 @@ internal class SourceTypeCatalog private constructor(
         require(sourceById.size == sourceTypes.size) { "A type snapshot contains duplicate identities" }
         val ordered = sourceTypes.sortedBy { it.typeId.toString() }
         val keys = ordered.mapIndexed { index, type -> type.typeId to TypeKey(universe, index.toLong() + 1) }.toMap()
+        val sourceKeys = keys.values.toHashSet()
         val callbackDomain = SourceCallbackDomain(keys, callbacks, callbackTypes, universe)
         fun kind(type: MCFPPType): TypeKind = when (type) {
             MCFPPBaseType.Int -> TypeKind.INT
@@ -188,6 +190,9 @@ internal class SourceTypeCatalog private constructor(
         )
         require(constantSchemas.keys.all { it in keys }) { "Constant schema type is outside the source catalog" }
         fun constantSchema(type: MCFPPType): ConstantSchema? {
+            if (type is MCFPPLiteralType) {
+                return ConstantSchema.Literal(checkNotNull(SourceConstantFacts.scalarLiteral(type.value)))
+            }
             val prepared = constantSchemas[type.typeId]
             if (prepared != null) return when (prepared) {
                 is SourceConstantSchema.Scalar -> ConstantSchema.Scalar(prepared.shape)
@@ -208,40 +213,24 @@ internal class SourceTypeCatalog private constructor(
             return scalar?.let { ConstantSchema.Scalar(it) }
                 ?: factsByRef.getValue(key(type.typeId)).elementType?.let { ConstantSchema.Sequence(key(it)) }
         }
-        val conversions = ordered.flatMap { source ->
-            ordered.mapNotNull { target ->
-                TypeRelations.resolveImplicitConversion(source, target)?.let {
-                    FrozenConversionRecord(key(source.typeId), key(target.typeId), ConversionKind.IMPLICIT)
-                }
-            }
-        }
-        reinterpretationPairs = immutableSet(
-            ordered.flatMap { source ->
-                ordered.mapNotNull { target ->
-                    if (ReinterpretationCompatibility.check(source, target) is ReinterpretationCompatibility.Result.Compatible)
-                        keys.getValue(source.typeId) to keys.getValue(target.typeId) else null
-                }
-            }
-        )
+        relations = FrozenTypeRelations(keys.entries.associate { (id, key) -> key to id }, TypeRelationSnapshot.capture(ordered))
         graph = FrozenTypeGraph.freeze(
             ordered.map { type ->
                 val facts = factsByRef.getValue(key(type.typeId))
                 FrozenTypeRecord(
                     key(type.typeId), type.typeName, type.typeId.toString(), kind(type),
-                    acceptedSources = ordered.filter { TypeRelations.isSubtype(it, type) }.map { key(it.typeId) }.toSet(),
                     fields = visible[type.typeId].orEmpty().map { fieldKeys.getValue(it.declaration) },
                     index = facts.elementType?.let { IndexSchema(key(it), facts.indicesWritable) }, constant = constantSchema(type),
                     inlineSignature = callbackDomain.signatures[key(type.typeId)]
                 )
-            } + callbackDomain.signatures.filterKeys { it !in keys.values }.map { (callbackKey, signature) ->
+            } + callbackDomain.signatures.filterKeys { it !in sourceKeys }.map { (callbackKey, signature) ->
                 val identity = callbackDomain.stableIds.getValue(callbackKey)
                 FrozenTypeRecord(callbackKey, identity, identity, TypeKind.OTHER, inlineSignature = signature)
             },
             declarations.values.map { field ->
                 FrozenFieldRecord(fieldKeys.getValue(field.declaration), field.name, key(field.valueType), field.writable, field.source)
             },
-            conversions + reinterpretationPairs.map { (from, to) -> FrozenConversionRecord(from, to, ConversionKind.EXPLICIT) } +
-                conversions.map { it.copy(kind = ConversionKind.EXPLICIT) }
+            relations = relations
         )
         refById = immutableMap(keys.mapValues { graph.type(it.value) })
         callbackRefs = immutableMap(callbackDomain.lookup.mapValues { graph.type(it.value) })
@@ -345,21 +334,12 @@ internal class SourceTypeCatalog private constructor(
         }
     } ?: false
 
-    @Synchronized fun conversionRank(source: TypeRef<*>, target: TypeRef<*>): Int? {
+    fun conversionRank(source: TypeRef<*>, target: TypeRef<*>): Int? {
         val fromRef = source as? ImmutableTypeRef<*> ?: return null
         val toRef = target as? ImmutableTypeRef<*> ?: return null
         if (!owns(fromRef) || !owns(toRef)) return null
         if (fromRef.key == toRef.key) return TypeRelations.Conversion.EXACT.rank
-        if (!graph.permits(fromRef.key, toRef.key, ConversionKind.IMPLICIT)) return null
-        val from = factsByRef[fromRef.key]?.id ?: return null
-        val to = factsByRef[toRef.key]?.id ?: return null
-        return when {
-            to == MCFPPBaseType.Object.typeId -> TypeRelations.Conversion.OBJECT.rank
-            to == MCFPPBaseType.Any.typeId -> TypeRelations.Conversion.ANY.rank
-            from == MCFPPBaseType.Int.typeId && to == MCFPPBaseType.Float.typeId -> TypeRelations.Conversion.INT_TO_FLOAT.rank
-            toRef.isAssignableFrom(fromRef) -> TypeRelations.Conversion.NOMINAL.rank
-            else -> null
-        }
+        return relations.conversionRank(fromRef.key, toRef.key)
     }
 
     fun canExplicitlyConvert(source: TypeRef<*>, target: TypeRef<*>): Boolean {

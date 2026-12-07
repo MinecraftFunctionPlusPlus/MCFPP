@@ -46,15 +46,17 @@ class StandardLibraryExpansionTest {
     }
 
     @Test fun defaultTargetExposesTypedGameRules() {
-        MCFPPStringTest.readFromString("""
+        compile("""
             import mcfpp.minecraft:*
+            import mcfpp.minecraft.std:CommandResult
             func main() {
-                GameRules.keepInventory.set(true);
-                var kept = GameRules.keepInventory.get();
+                var rule = GameRules.keepInventory;
+                var updated: CommandResult = rule.set(true);
+                var kept: bool = rule.get();
                 GameRules.randomTickSpeed.set(3);
+                var ticks: int = GameRules.randomTickSpeed.get();
             }
         """.trimIndent(), version = "1.21.8")
-        assertEquals(0, Project.errorCount)
     }
     @Test fun itemAndBlockCommandSignaturesGenerateTypedCommands() {
         MCFPPStringTest.readFromString("""
@@ -71,7 +73,7 @@ class StandardLibraryExpansionTest {
                 var copied = itemReplaceFrom(@a, slot, @p, slot);
                 var changed = itemModify(@a, slot, modifier);
                 var area = Area(0 64 0, 2 66 2);
-                var block:BlockState = {name: "minecraft:stone", properties: {} as nbt};
+                var block:BlockState = {Name: "minecraft:stone", Properties: {} as nbt};
                 var outlined = fillOutline(area, block);
                 var timing = titleTimes(@a, 5, 30, 5);
                 var damaged = damageResult(@e.limit(1), 1.0);

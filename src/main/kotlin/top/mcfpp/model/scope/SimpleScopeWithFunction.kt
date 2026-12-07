@@ -4,7 +4,6 @@ import org.jetbrains.annotations.Nullable
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.ParameterMatcher
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
 
 /**
@@ -41,15 +40,15 @@ interface SimpleScopeWithFunction : IScopeWithFunction {
         }
     }
 
-    @Nullable
-    override fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function =
-        FunctionLookupTraversal.query(this, "function", key, readOnlyArgs, normalArgs, { UnknownFunction(key) }) {
-            ParameterMatcher.select(functions[key].orEmpty(), key, readOnlyArgs, normalArgs)?.let { return@query it }
+    override fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): ParameterMatcher.TypeSelection =
+        FunctionLookupTraversal.query(this, "function", key, readOnlyArgs, normalArgs, { ParameterMatcher.TypeSelection.Missing }) {
+            val selected = ParameterMatcher.selectValues(functions[key].orEmpty(), key, readOnlyArgs, normalArgs)
+            if (selected != ParameterMatcher.TypeSelection.Missing) return@query selected
             for (scope in parent) if (scope is IScopeWithFunction) {
-                val result = scope.getFunction(key, readOnlyArgs, normalArgs)
-                if (result !is UnknownFunction) return@query result
+                val result = scope.resolveFunction(key, readOnlyArgs, normalArgs)
+                if (result != ParameterMatcher.TypeSelection.Missing) return@query result
             }
-            UnknownFunction(key)
+            ParameterMatcher.TypeSelection.Missing
         }
 
     fun getFunctionByTypes(key: String, normalArgs: List<MCFPPType>): ParameterMatcher.TypeSelection =

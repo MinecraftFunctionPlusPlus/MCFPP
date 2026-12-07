@@ -20,7 +20,7 @@ import top.mcfpp.io.info.DataTemplateInfo
 import top.mcfpp.io.info.InheritedPropertyOwnerInfo
 import top.mcfpp.lib.EntitySelector
 import top.mcfpp.mni.NativeCallContext
-import top.mcfpp.mni.annotation.Name
+import top.mcfpp.mni.annotation.From
 import top.mcfpp.compiler.DeclarationSavepoint
 import top.mcfpp.model.scope.NamespaceSavepoint
 import top.mcfpp.compiler.ProjectSavepoint
@@ -110,7 +110,7 @@ class MniDeclarationStateJournalTest {
         parents.clear()
         a.parentType = arrayListOf()
         typeParents.clear()
-        second.annotations.add(Name("later"))
+        second.annotations.add(From("later"))
         repeat(2) {
             before.restore()
             assertEquals("First", first.identifier)
@@ -188,8 +188,8 @@ class MniDeclarationStateJournalTest {
 
     @Test fun annotationCyclesAndDetachedParameterListsAreDeepRoots() = isolated { _ ->
         val owner = model("Owner")
-        val annotation = Name("first").apply { params.add("before") }
-        val parent = Name("parent").apply { params.add("parent_before") }
+        val annotation = From("first").apply { params.add("before") }
+        val parent = From("parent").apply { params.add("parent_before") }
         annotation.parents.add(parent)
         parent.parents.add(annotation)
         owner.annotations.add(annotation)
@@ -220,7 +220,7 @@ class MniDeclarationStateJournalTest {
     @Test fun replacedScopesKeepRemovedMemberMetadataAndFunctionBodiesAlive() = isolated { _ ->
         val owner = model("Owner")
         val value = field(owner)
-        val annotation = Name("field").apply { params.add("initial") }
+        val annotation = From("field").apply { params.add("initial") }
         value.annotations.add(annotation)
         val function = Function("read", "deep.test", parser("{}").curlBlock()).apply {
             this.owner = owner
@@ -294,7 +294,7 @@ class MniDeclarationStateJournalTest {
     @Test fun pendingAnnotationsAndRestoredInheritedEffectsKeepTheirDeepMembers() = isolated { _ ->
         val parent = model("Parent")
         val declared = field(parent)
-        val annotation = Name("saved").apply { params.add("before") }
+        val annotation = From("saved").apply { params.add("before") }
         declared.annotations.add(annotation)
         val child = model("Child").apply {
             extends(parent)
@@ -306,7 +306,7 @@ class MniDeclarationStateJournalTest {
             extends(parent)
             restoreInheritedFields(effects)
         }
-        val pending = Name("pending").apply { params.add("pending_before") }
+        val pending = From("pending").apply { params.add("pending_before") }
         target.pendingFieldAnnotations["value"] = arrayListOf(pending)
         val before = top.mcfpp.compiler.DeclarationSavepoint.checkpoint(listOf(target))
         val ownedEffect = before.elements.filterIsInstance<DataTemplate.CompletedInheritedField>().single()
@@ -585,11 +585,14 @@ class MniDeclarationStateJournalTest {
         assertEquals(0, Project.errorCount)
         assertEquals(0, Project.warningCount)
         val selected = SelectorVar(EntitySelector('e'), "selected")
-        val address = kotlin.test.assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).first)
+        val address = kotlin.test.assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).candidate)
         assertNotSame(selected, address.target)
         assertEquals(StorageAccess.snapshot(selected), StorageAccess.snapshot(address.target))
         assertEquals(selected.entityFacts, kotlin.test.assertIs<SelectorVar>(address.target).entityFacts)
-        val declaration = assertIsTemplate(address.type).checkpointPrivateState().elements.first() as DataTemplate
+        kotlin.test.assertIs<top.mcfpp.type.MCFPPNBTViewType>(address.type)
+        val schema = assertIsTemplate(address.valueType).checkpointPrivateState().elements.first() as DataTemplate
+        assertEquals("EntityData", schema.identifier)
+        val declaration = SelectorVar.declarationData(MCFPPEntityType.NormalSelector)
         val instance = DataTemplateObject(declaration, "instance")
         assertTrue(SelectorVar.isOwnedDeclaration(declaration))
         val scores = kotlin.test.assertIs<NBTDictionary>(declaration.scope.getVar("scores"))
@@ -648,7 +651,7 @@ class MniDeclarationStateJournalTest {
         val value = MCInt(4, "stored").apply { bindDeclaration() }
         owner.scope.putVar("stored", value)
         function.scope.vars["stored"] = value
-        val annotation = Name("annotation").apply { params.add("before") }
+        val annotation = From("annotation").apply { params.add("before") }
         owner.annotations.add(annotation)
         val commands = function.commands.toList()
         val failure = assertFailsWith<IllegalArgumentException> {
@@ -855,6 +858,8 @@ class MniDeclarationStateJournalTest {
     }
 
     private class UnknownAnnotation : Annotation("host", "deep.test") {
+        override fun stateShell() = UnknownAnnotation()
+        override fun stateFields() = state(::callbacks)
         var callbacks = 0
         override fun forFunction(function: Function) {
             callbacks++

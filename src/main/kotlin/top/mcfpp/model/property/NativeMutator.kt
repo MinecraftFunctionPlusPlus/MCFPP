@@ -7,6 +7,7 @@ import top.mcfpp.core.lang.Var
 import top.mcfpp.model.CanSelectMember
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
 
 class NativeMutator: AbstractMutator {
@@ -17,12 +18,13 @@ class NativeMutator: AbstractMutator {
         this.function = function
     }
 
-    constructor(javaRefer: String, d: CompoundData, field: Var<*>) {
+    constructor(javaRefer: String, d: CompoundData, field: Var<*>,
+                inputType: MCFPPType = field.type, inputName: String = "value") {
         function = NativeFunction("set_${field.identifier}", d.namespace)
         function.returnType = field.type
         function.scope.putVar("field", field)
-        function.appendNormalParam(field.type, "value")
-        function.scope.putVar("value", field.type.build("value"))
+        function.appendNormalParam(inputType, inputName)
+        function.scope.putVar(inputName, function.normalParams.single().buildVar())
         function.owner = d
         function.caller = d.getType()
         try {
@@ -55,7 +57,8 @@ class NativeMutator: AbstractMutator {
         val result = function.invoke(arrayListOf(b), caller)
         // A native setter can publish its input. Give the property its own adapter so
         // attaching an owner does not change the caller's local variable.
-        return if (result.isError) result else StorageAccess.view(result, result.type, diagnose = false)
+        return if (result.isError || result is top.mcfpp.core.lang.entity.EntityPropertyView) result
+            else StorageAccess.view(result, result.type, diagnose = false)
     }
 }
 

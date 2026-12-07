@@ -52,7 +52,6 @@ internal class InlineBinder(
         private val bodyScope = arena.childScope(scope)
         private val bodyMetadata = metadata(bodyScope, callback.body.source)
         private val bindings = LinkedHashMap<SymbolId, SymbolBinding>()
-        private val captures = LinkedHashSet<SymbolId>()
         private val captureReferences = LinkedHashMap<SymbolId, Ref<*>>()
         private val ownedRoots = LinkedHashSet<SymbolId>()
         private val loops = LinkedHashMap<RegionId, RegionId>()
@@ -103,7 +102,7 @@ internal class InlineBinder(
                 metadata(scope, callback.source),
                 callback.signature,
                 callback.identity,
-                InlineTarget.Body(parameters, block, captures, returnRegion, captureReferences)
+                InlineTarget.Body(parameters, block, returnRegion, captureReferences)
             )
         }
 
@@ -379,15 +378,9 @@ internal class InlineBinder(
             )
         }
 
-        private fun referenceLocation(reference: Ref<*>): NodeLocation = when (reference) {
-            is ImmutableRef<*> -> reference.location
-            is ImmutableLocal<*> -> reference.location
-            else -> throw SourceBindingFailure(
-                reference.source(),
-                "An inline score reference cannot be represented as a symbol location"
-            )
-        }
-
+        private fun referenceLocation(reference: Ref<*>): NodeLocation =
+            reference.symbolLocationOrNull() ?: throw SourceBindingFailure(
+                reference.source(), "An inline score reference cannot be represented as a symbol location")
         /**
          * Record one capability actually used by this body. The root key and reference value must
          * stay identical so [MacroExpander] can alias exactly these symbols into a nested session
@@ -397,7 +390,6 @@ internal class InlineBinder(
             if (!reference.type().sameType(symbol.type))
                 fail(source, "Inline capture '${symbol.name}' has another runtime type")
             val root = referenceLocation(reference).root
-            captures.add(root)
             captureReferences.putIfAbsent(root, reference)
         }
 
@@ -520,7 +512,6 @@ internal class InlineBinder(
                         refs[symbolId] = reference
                         val root = referenceLocation(binding.ref).root
                         if (root !in ownedRoots) {
-                            captures.add(root)
                             captureReferences.putIfAbsent(root, binding.ref)
                         }
                     }
@@ -613,7 +604,6 @@ internal fun deferredInline(
         InlineTarget.Body(
             parameters,
             block,
-            captureReferences.keys,
             arena.freshRegion(),
             captureReferences,
             DeferredSourceCallback(request),

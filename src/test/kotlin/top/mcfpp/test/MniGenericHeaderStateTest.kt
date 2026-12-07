@@ -549,6 +549,8 @@ class MniGenericHeaderStateTest {
     }
 
     class CompletionProbe : Annotation("HeaderCompletionProbe", "headers.test") {
+        override fun stateShell() = CompletionProbe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) = Unit
         override fun forField(field: Var<*>) = Unit

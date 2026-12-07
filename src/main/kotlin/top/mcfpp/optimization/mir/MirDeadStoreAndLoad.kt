@@ -60,13 +60,14 @@ internal object MirDeadStoreAndLoad {
                 dataCopy?.let { it.mode == DataModifyMode.SET &&
                     (it.source as? DataSource.From)?.location?.nbtAddress() == it.target.nbtAddress() } == true
             if (selfCopy && statement.tags.isEmpty()) continue
-            val previousWrite = lastOrNull()?.op as? MirInstruction.DataModify
+            val previousIndex = previousExecutable()
+            val previousWrite = getOrNull(previousIndex)?.op as? MirInstruction.DataModify
             val slot = dataCopy?.target?.frameSlot()
             if (slot?.tail?.fixedFieldChain()?.singleOrNull()?.isTemporaryHolder() == true &&
-                dataCopy.mode == DataModifyMode.SET && dataCopy.source is DataSource.Value &&
-                previousWrite?.target?.frameSlot() == slot && previousWrite.mode == DataModifyMode.SET &&
-                previousWrite.source is DataSource.Value) {
-                add(mergeMetadata(statement, removeAt(lastIndex)))
+                dataCopy.mode == DataModifyMode.SET && previousWrite?.target?.frameSlot() == slot &&
+                previousWrite.mode == DataModifyMode.SET && previousWrite.source is DataSource.Value &&
+                overwritesLiteral(dataCopy.source, slot.address())) {
+                add(mergeMetadata(statement, removeAt(previousIndex)))
                 continue
             }
             if (isRedundantStorageScoreLoad(op, lastOrNull()?.op)) {
@@ -82,6 +83,14 @@ internal object MirDeadStoreAndLoad {
             }
             add(statement)
         }
+    }
+
+    private fun overwritesLiteral(source: DataSource, target: MirLocation.Nbt): Boolean {
+        if (source is DataSource.Value) return true
+        if (source !is DataSource.Compute || source.valueType != "float") return false
+        val provider = MirJsonInspectors.parse(source.expr)
+        if (!MirJsonInspectors.isContextFreeProvider(provider) || !MirFloatProviderDomain.unrestricted(provider)) return false
+        return MirJsonInspectors.references(provider).storage.none { it.target == target.target && it.path.overlaps(target.path) }
     }
 
     private fun compactText(statement: MirStatement): MirStatement {

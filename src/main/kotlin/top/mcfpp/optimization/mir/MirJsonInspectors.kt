@@ -62,14 +62,52 @@ internal object MirJsonInspectors {
     fun extractProviderScoreRefs(expr: String): List<MirLocation.Score> = references(parse(expr)).scores
     fun isContextFreeProvider(expr: String): Boolean = isContextFreeProvider(parse(expr))
 
+    /** Rewrite provider addresses and retain their fallback, including references in predicates. */
+    fun rebaseProviderStorage(node: Any?, from: MirLocation.Nbt, to: MirLocation.Nbt): Any? {
+        val storage = to.target as? MirLocation.NbtTarget.Storage ?: return node
+        fun rewrite(value: Any?): Any? = when (value) {
+            is Map<*, *> -> {
+                val children = value.mapValues { (_, child) -> rewrite(child) }
+                val source = if (value["type"] in dataTypes && value["path"] is String) storageReference(value) else null
+                if (source != null && source.target == from.target && from.path.isPrefixOf(source.path)) {
+                    val projected = source.path.segments.drop(from.path.segments.size)
+                    if (projected.any { it !is NbtSegment.Field && it !is NbtSegment.Index }) children
+                    else children + mapOf("storage" to storage.storage,
+                        "path" to to.path.copy(segments = to.path.segments + projected).renderOperand())
+                } else children
+            }
+            is List<*> -> value.map(::rewrite)
+            else -> value
+        }
+        return rewrite(node)
+    }
+
+    /** Rebind storage operands, including those used by local fallbacks and predicates. */
+    fun substituteProviderStorage(node: Any, bind: (MirLocation.Nbt, Map<*, *>) -> Any?): Any? {
+        fun visit(value: Any): Any? {
+            when (value) {
+                is Map<*, *> -> {
+                    val children = linkedMapOf<Any?, Any?>()
+                    for ((key, child) in value) children[key] = if (child == null) null else visit(child) ?: return null
+                    val source = if (value["type"] in dataTypes) storageReference(value) ?: return null else return children
+                    return bind(source, children)
+                }
+                is List<*> -> return value.map { visit(it ?: return null) ?: return null }
+                else -> return value
+            }
+        }
+        return visit(node)
+    }
+
     fun replaceProviderScore(expr: String, from: MirLocation.Score, to: MirLocation.Score): String? {
         val parsed = parse(expr)
         fun rewrite(node: Any?): Any? = when (node) {
             is Map<*, *> -> {
                 val children = node.mapValues { (_, value) -> rewrite(value) }
                 if (node["type"] in scoreTypes && providerScore(node) == from) {
-                    val target = children["target"] as Map<*, *>
-                    children + mapOf("target" to target + ("name" to to.player), "score" to to.objective)
+                    val target = if (to.player == "@s") mapOf("type" to "minecraft:context", "target" to "this")
+                        else mapOf("type" to "minecraft:fixed", "name" to to.player)
+                    children + mapOf("target" to target, "score" to to.objective)
                 } else children
             }
             is List<*> -> node.map(::rewrite)
@@ -110,19 +148,21 @@ internal object MirJsonInspectors {
         return References(storage, scores, strings, unresolved)
     }
 
-    internal fun isContextFreeProvider(node: Any?, depth: Int = 0): Boolean {
+    internal fun isContextFreeProvider(node: Any?) = isInspectableProvider(node, allowExecutor = false)
+
+    internal fun isInspectableProvider(node: Any?, allowExecutor: Boolean, depth: Int = 0): Boolean {
         if (depth > 32) return false
         if (node is Number) return true
         if (node !is Map<*, *>) return false
-        fun provider(value: Any?) = isContextFreeProvider(value, depth + 1)
-        fun predicate(value: Any?) = isContextFreePredicate(value, depth + 1)
+        fun provider(value: Any?) = isInspectableProvider(value, allowExecutor, depth + 1)
+        fun predicate(value: Any?) = isInspectablePredicate(value, allowExecutor, depth + 1)
         fun fallback() = !node.containsKey("fallback") || provider(node["fallback"])
         fun optional(field: String) = !node.containsKey(field) || provider(node[field])
         return when (typeName(node["type"])) {
             "constant" -> node["value"] is Number
             "storage" -> storageReference(node) != null && fallback()
-            "score" -> providerScore(node)?.isSelectorOrWildcard == false && fallback()
-            "add", "mul", "min", "max" -> when (val inputs = node["inputs"]) {
+            "score" -> providerScore(node)?.let { !it.isSelectorOrWildcard || allowExecutor && it.player == "@s" } == true && fallback()
+            "add", "mul", "min", "max", "length" -> when (val inputs = node["inputs"]) {
                 is List<*> -> inputs.isNotEmpty() && inputs.all(::provider)
                 else -> provider(inputs)
             }
@@ -138,10 +178,10 @@ internal object MirJsonInspectors {
         }
     }
 
-    internal fun isContextFreePredicate(node: Any?, depth: Int = 0): Boolean {
+    internal fun isInspectablePredicate(node: Any?, allowExecutor: Boolean, depth: Int = 0): Boolean {
         if (depth > 32 || node !is Map<*, *>) return false
-        fun provider(value: Any?) = isContextFreeProvider(value, depth + 1)
-        fun predicate(value: Any?) = isContextFreePredicate(value, depth + 1)
+        fun provider(value: Any?) = isInspectableProvider(value, allowExecutor, depth + 1)
+        fun predicate(value: Any?) = isInspectablePredicate(value, allowExecutor, depth + 1)
         return when (typeName(node["type"])) {
             "inverted" -> predicate(node["term"])
             "all_of", "any_of" -> (node["terms"] as? List<*>)?.all(::predicate) == true
@@ -165,6 +205,7 @@ internal object MirJsonInspectors {
 
     private fun providerScore(node: Map<*, *>): MirLocation.Score? {
         val target = node["target"] as? Map<*, *> ?: return null
+        if (typeName(target["type"]) == "context" && target["target"] == "this") return score("@s", node["score"])
         if (target["type"] != null && typeName(target["type"]) != "fixed") return null
         return score(target["name"], node["score"])
     }

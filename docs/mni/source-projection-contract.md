@@ -212,7 +212,7 @@ internal class ProjectedCallArguments(
 3. 原有显式 normal 实参按原顺序各产生一次 LocalDecl，包括常量/无用参数；转换在各参数绑定位置完成。再按声明序补缺失的 normal defaults，模板中的前序 formal Read 替换为前面临时的读取；不能复制前序 initializer，不能让 default 再读当前已变化的调用者变量。
 4. 已补全 normal 参数全部用临时读取形成 CallArgument.value；Call 携带完整 typed readonly，包在 ExprBlock 中 yield 非 void 结果。void 调用用 StmtNode.Eval(Call) 放在 block 中，不创建 void Yield。源码 value 位置出现 void 则诊断。调用 effect 仍属于 Call 节点。
 
-这里的列表是算法步骤，不是执行图叶的数量。后端收到 normal 参数数必须已等于签名 arity，不再求默认值。readonly 与 normal 分区独立保留；NativeFunction 的旧协议仍由最终桥接生成 readonly + normal + 非 void caller + 非 void ValueWrapper，NativeCallContext ABI 仍保留。纯投影不执行任一 ABI。
+Lowering receives fully bound readonly and normal arguments in signature order. NativeFunction passes those arguments and the receiver through a NativeCallContext. Pure projection does not invoke native functions.
 
 上述补全与顺序绑定实际由 `SourceCodeProjector.arguments` 统一实现，`call` 只组装 prelude 与目标节点。目标为宏时同样按已选 mode 创建稳定 VALUE 临时、CONST literal capability 和已捕获 REF，最终放 MacroCall；宏没有 readonly。`MacroArgumentBinder.bind(SourceCall)` 也调用此方法，不复制一套源码绑定规则。`expression(BoundExprNode.Call)` 只接受 call 返回的 Expr；void Block 出现在值位置须带原调用 span 拒绝。
 
@@ -358,7 +358,7 @@ orderedPrelude 和 arguments 是同一 scope 的一个不可分割绑定单元�
 | A01 R_ARG_SEQUENCE / P05,P06,P08 | expand/MacroCallResolver.kt；expand/MacroArgumentBinder.kt；test/MniArgumentBindingTest.kt | ①唯一目标关联 ②VALUE/CONST/REF 有序绑定 ③未用副作用、混排动态索引、别名及非法模式回归；INLINE 单独门 |
 | B01 M_BACKEND_EMIT 值/索引 / P06,E02,M_STORAGE_JOURNAL,M_FUNCTION_JOURNAL,M_GLOBAL_STATE | expand/CompilerBridge.kt；expand/CompilerPlanValues.kt；expand/CompilerPlanLocations.kt；test/MniSourceProjectionBackendTest.kt | ①计划基本块/值/Index 和稳定地址消费 ②staging/journal 接入 ③真实命令与Score执行结果、失败回滚；不可只运行 plan 机 |
 | B02 普通/native 完整调用 / B01,P08 | expand/CompilerBridge.kt；expand/CompilerPlanCalls.kt；model/function/Function.kt；test/MniProjectedOrdinaryCallTest.kt | ①增加明确完整实参普通调用接点 ②readonly 目标映射/默认不再执行 ③真实普通/generic 调用及默认一次执行；更广 compiler body 生成仍受既有 M_LOWER 事务门约束 |
-| B03 native 双协议 / B02 | expand/CompilerPlanCalls.kt；model/function/NativeFunction.kt；test/MniProjectedNativeCallTest.kt | ①完整 typed readonly+normal 转换入现双 ABI ②receiver/result 包装且不重新补默认 ③context/legacy 两种 readonly/default/错误回滚真实测试 |
+| B03 native context / B02 | expand/CompilerPlanCalls.kt; model/function/NativeFunction.kt; test/MniProjectedNativeCallTest.kt | Pass complete typed arguments and the receiver via NativeCallContext, publish the result, and verify defaults and rollback through real invocations. |
 | I01 INLINE 合流 / A01,R_EXPAND,R_SOURCE_BODY,C_INLINE_EXPAND | expand/MacroArgumentBinder.kt；expand/SourceCodeProjector.kt；test/MniArgumentBindingTest.kt；test/MniSourceProjectionInlineTest.kt | ①使用真实 callback binder ②闭合 MacroCall 嵌套展开位置 ③callback body 不在参数投影执行、每次 inline 卫生、返回区域回归 |
 | C01 R_PIPE_INTEGRATE / A01,R_EXPAND,I01,B03,M_PRODUCTION_COMMIT,M_BRIDGE_ACCEPT,I_CONSTRUCT | antlr/MCFPPExprVisitor.kt；expand/MacroExpander.kt；test/MniMacroCallPipelineTest.kt；test/MniNbtReferenceTest.kt | ①eager spill 前纯判定并走新管线 ②prelude+host 结果整体递归展开/验证/暂存提交 ③真实源码含宏/普通/旧MNI/REF、失败不回退；全部原验收在组门汇合 |
 
@@ -410,7 +410,7 @@ R_SOURCE_PROJECT_IMPL 占位应拆为 P00–P08 及 E01/E02 的明确依赖，�
 | M_GLOBAL_STATE | M_STORAGE_JOURNAL, M_FUNCTION_JOURNAL, M_OBJECT_STATE |
 | B01 | P06, E02, M_STORAGE_JOURNAL, M_FUNCTION_JOURNAL, M_GLOBAL_STATE |
 | B02 | B01, P08 |
-| B03 | B02 |
+| B03 native context / B02 | expand/CompilerPlanCalls.kt; model/function/NativeFunction.kt; test/MniProjectedNativeCallTest.kt | Pass complete typed arguments and the receiver via NativeCallContext, publish the result, and verify defaults and rollback through real invocations. |
 | M_PRODUCTION_COMMIT | B03, M_GLOBAL_STATE, M_SESSION |
 | M_BRIDGE_ACCEPT | B03, M_PRODUCTION_COMMIT |
 | C01 | A01, R_EXPAND, I01, B03, M_PRODUCTION_COMMIT, M_BRIDGE_ACCEPT, I_CONSTRUCT |

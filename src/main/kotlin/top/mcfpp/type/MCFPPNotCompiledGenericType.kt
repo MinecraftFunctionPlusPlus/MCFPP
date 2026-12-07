@@ -12,6 +12,7 @@ class MCFPPNotCompiledGenericType(val type: KClass<out MCFPPType>): MCFPPType() 
         MCFPPDictType::class -> "dict"
         MCFPPMapType::class -> "map"
         MCFPPImmutableListType::class -> "ImmutableList"
+        MCFPPNBTViewType::class -> "NBTView"
         MCFPPNBTRefType::class -> "NBTRef"
         MCFPPEntityRefType::class -> "EntityRef"
         else -> error("Unregistered type constructor: $type")

@@ -173,7 +173,7 @@ val method = context.declarations().method(owner, "load", noArgsVoid) { body ->
 
 内置 provider 和注解已迁到 `src/main/kotlin/top/mcfpp`。既有 provider 类名、注解元数据和 JVM 静态入口用于 MCFPP 注册；Java 可以调用这些 Kotlin 方法。
 
-旧 `@MNIFunction` 入口继续使用原有同步协议，包括 `NativeCallContext` 和 `ValueWrapper`。Kotlin 默认参数不会自动变成 MCFPP 默认参数。兼容说明见 [kotlin-compatibility.md](kotlin-compatibility.md)。
+An @MNIFunction accepts a NativeCallContext. Kotlin default arguments are independent of MCFPP defaults. See [kotlin-compatibility.md](kotlin-compatibility.md).
 
 宏代码通过结构化模型生成，不访问 ANTLR、当前可变 Function/Var 或原始命令字符串。现阶段只有具名 namespace 宏；没有任意 MCFPP 编译期解释器、运行时闭包或逃逸回调。
 

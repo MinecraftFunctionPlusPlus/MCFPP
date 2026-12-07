@@ -61,9 +61,6 @@ internal fun MirLocation.frameSlot(): MirLocation.FrameSlot? {
 internal fun frameMember(frame: Int, field: String) =
     MirLocation.FrameSlot(frame, NbtPath(segments = listOf(NbtSegment.Field(field))))
 
-internal fun String.isSimpleNbtField(allowDollar: Boolean = false) = isNotEmpty() && all {
-    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_+-" || allowDollar && it == '$'
-}
 internal fun String.isTemporaryHolder() = startsWith("temp_") && length > 5 && drop(5).all { it in '0'..'9' }
 
 /** Private callback metadata for forwarding a fixed scoreboard read. */
@@ -124,7 +121,13 @@ sealed interface MirInstruction {
     data object ConditionResult : MirInstruction
 
     data class Compute(val value: DataSource.Compute) : MirInstruction
-    data class Call(val target: String, val withClause: String? = null, val returning: Boolean = false) : MirInstruction
+    data class Call(
+        val target: String,
+        val withClause: String? = null,
+        val returning: Boolean = false,
+        /** A macro emitted with a compiler-owned set of possible destinations. */
+        val macroTargets: Set<String>? = null,
+    ) : MirInstruction
     data class Return(val value: Int) : MirInstruction
     data class ReturnRun(val body: MirInstruction) : MirInstruction
     data class Tellraw(
@@ -152,6 +155,8 @@ internal data class MirStatement(
     // Source spelling belongs to a parsed statement. A copy renders from its structured instruction.
     internal var originalLine: String? = null
         private set
+    private val renderedInstruction by lazy { MirCodec.render(op) }
+    internal val rendered: String get() = originalLine ?: renderedInstruction
 
     internal constructor(
         op: MirInstruction, tags: Set<CommandTag>, originalLine: String, comment: Comment?, sources: List<String>,

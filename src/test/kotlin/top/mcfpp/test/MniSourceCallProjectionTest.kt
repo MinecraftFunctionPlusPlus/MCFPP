@@ -91,7 +91,7 @@ class MniSourceCallProjectionTest {
         val calls = operations(plan).filterIsInstance<PlanOperation.Call>()
         assertEquals(listOf("legacy", "copy", "entry", "combine"), calls.map { it.function.name.substringAfter(':') })
         assertTrue(calls.all { it.arguments.size == it.function.parameters.size })
-        assertEquals(PlanCallKind.LEGACY_NATIVE, calls[0].function.kind)
+        assertEquals(PlanCallKind.NATIVE, calls[0].function.kind)
         val readonly = assertIs<PlanConstant.TypeValue>(calls[1].readonlyArguments.single().value)
         assertEquals(plan.domain.typeDomains.single(), readonly.type.key.universe)
         assertNotNull(readonly.type.stableSourceId)

@@ -1,11 +1,13 @@
 package top.mcfpp.antlr
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.Project
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.model.function.bindReturnType
 import top.mcfpp.mni.NativeSignatureValidator
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.*
@@ -16,7 +18,7 @@ internal object NativeFunctionDeclarationBinder {
     fun bind(ctx: P.NativeFuncDeclarationContext): Any? {
         val header = ctx.functionDeclarationPart()
         val memberHeader = ctx.receiverNativeFunctionDeclarationPart()
-        val identifier = header?.Identifier()?.text ?: memberHeader!!.let { it.Identifier()?.text ?: it.MAP().text }
+        val identifier = header?.Identifier()?.canonicalName ?: memberHeader!!.let { it.Identifier()?.canonicalName ?: it.MAP().text }
         val parameters = header?.functionParams() ?: memberHeader!!.functionParams()
         val declaredReturn = header?.functionReturnType() ?: memberHeader?.functionReturnType()
         val nf = NativeFunction(identifier, Project.currNamespace)
@@ -35,7 +37,7 @@ internal object NativeFunctionDeclarationBinder {
                 }) top.mcfpp.mni.expand.SourceMacroDeclaration.prepareReceiver(memberHeader, nf) else emptyList()
             nf.addParamsFromContext(parameters)
             nf.contextParams
-            nf.returnType = declaredReturn?.type()?.let(nf::parseDeclaredReturnType) ?: MCFPPPrivateType.Void
+            nf.bindReturnType(declaredReturn, header?.typePredicate())
             if (top.mcfpp.mni.expand.SourceMacroDeclaration.bind(ctx, nf, methods, namespace, inferredReceiverParameters)) return null
             if (memberHeader != null) {
                 LogProcessor.error("Receiver-qualified native declarations require an @MNIMacro implementation")

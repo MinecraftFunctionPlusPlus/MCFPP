@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.DataTemplate
@@ -22,7 +23,7 @@ internal data class MemberDescriptor(
     companion object {
         private fun usesBackingField(function: top.mcfpp.model.function.Function): Boolean {
             fun visit(node: org.antlr.v4.runtime.tree.ParseTree): Boolean =
-                node is top.mcfpp.antlr.mcfppParser.VarWithSuffixContext && node.Identifier().text == "field" ||
+                node is top.mcfpp.antlr.mcfppParser.VarWithSuffixContext && node.Identifier().canonicalName == "field" ||
                     (0 until node.childCount).any { visit(node.getChild(it)) }
             return function.bodyContext()?.let(::visit) == true
         }

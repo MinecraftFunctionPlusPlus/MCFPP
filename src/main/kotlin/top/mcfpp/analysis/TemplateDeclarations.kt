@@ -271,6 +271,7 @@ internal class TemplateDeclarations(private val context: Context) {
                     templateCompletionStage(function.owner as? DataTemplate) {
                         function.refreshTemplateSignature()
                         function.validateDefaultDeclarations()
+                        TypePredicateInference.publish(function)
                     }
                 }
                 if (pendingTemplateContracts.none { it.inheritanceIdentity !in completedIds }) break

@@ -8,11 +8,16 @@ import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.ObjectCompoundData
 import top.mcfpp.model.compound.TypeDataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.nbt.tags.Tag
-import top.mcfpp.nbt.tags.primitive.StringTag
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.type.*
 
 internal object TemplateLiteralSupport {
+    fun mapLiteralShape(type: MCFPPMapType): MCFPPObjectType = MCFPPObjectType(listOf(
+        ObjectFieldContract("entries", MCFPPListType(MCFPPObjectType(listOf(
+            ObjectFieldContract("key", MCFPPBaseType.String), ObjectFieldContract("value", type.generic.single())
+        ))))
+    ))
+
     fun isTemplateLiteralType(type: MCFPPType): Boolean {
         if (type !is MCFPPDataTemplateType) return false
         if (type is MCFPPObjectType) return false
@@ -58,11 +63,11 @@ internal object TemplateLiteralSupport {
     fun ambiguousObjectEntries(syntax: mcfppParser.InlineLambdaContext): List<Pair<String, mcfppParser.ExpressionContext>>? {
         if (syntax.lambdaParameterList() != null) return null
         val body = syntax.lambdaBody() ?: return null
-        if (body.statement().isNotEmpty()) return null
-        val expression = body.lambdaTailExpression()?.expression() ?: return emptyList()
+        if (top.mcfpp.syntax.LambdaBodySyntax.statements(body).isNotEmpty()) return null
+        val expression = top.mcfpp.syntax.LambdaBodySyntax.tail(body) ?: return emptyList()
         if (expression.start.type != top.mcfpp.antlr.mcfppLexer.Identifier ||
             expression.start.tokenIndex != expression.stop.tokenIndex) return null
-        return listOf(expression.start.text to expression)
+        return listOf(top.mcfpp.syntax.IdentifierSyntax.canonicalName(expression.start.text) to expression)
     }
 
     fun unwrapAmbiguousObject(node: ParserRuleContext?): mcfppParser.InlineLambdaContext? {
@@ -91,7 +96,8 @@ internal object TemplateLiteralSupport {
     fun isListLiteral(node: ParserRuleContext?): Boolean = unwrapNbtLiteral(node)?.nbtList() != null
 
     fun unquoteKey(rawKey: String): String =
-        if (rawKey.startsWith("\"") || rawKey.startsWith("'")) (Tag.toNBT(rawKey) as StringTag).value else rawKey
+        if (rawKey.startsWith("\"") || rawKey.startsWith("'")) ScalarTypeLiteral.decodeString(rawKey)
+        else top.mcfpp.syntax.IdentifierSyntax.canonicalName(rawKey)
 
     /** Decode keys before comparing them, so `x` and `"x"` name the same field. */
     fun compoundEntries(compound: mcfppParser.NbtCompoundContext): List<Pair<String, mcfppParser.NbtKeyValuePairContext>> {
@@ -199,6 +205,8 @@ internal object TemplateLiteralSupport {
         } else if (isListLiteral(node)) {
             val compatible = distinct.filter(::acceptsList)
             if (compatible.size == 1) return compatible.single()
+        } else if (node != null) {
+            return distinct.firstOrNull { contextualDecimalLiteral(node, it) != null }
         }
         return null
     }

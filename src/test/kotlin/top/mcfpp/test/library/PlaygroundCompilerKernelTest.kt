@@ -43,9 +43,13 @@ class PlaygroundCompilerKernelTest {
             }
             assertEquals(retained, kernel.retainedStateCounts())
             val modified = files(successful(kernel, example.replace("values.add(30)", "values.add(30)\nvalues.add(40)")))
-            val message = modified.getValue("data/playground/function/main.mcfunction").lineSequence()
-                .single { it.startsWith("tellraw @a ") }.removePrefix("tellraw @a ")
-            assertEquals("\"4\"", message)
+            val functions = modified.filterKeys { it.startsWith("data/") && "/function/" in it && it.endsWith(".mcfunction") }
+                .mapKeys { (path, _) -> path.removePrefix("data/").replaceFirst("/function/", ":").removeSuffix(".mcfunction") }
+                .mapValues { (_, commands) -> commands.lines() }
+            val executor = top.mcfpp.test.util.ScoreCommandExecutor(
+                functions.getValue("playground:main"), functions, targetVersion = "1.21.8"
+            )
+            assertEquals(listOf("Hello, MCFPP!", "4"), executor.messages)
             assertEquals(retained, kernel.retainedStateCounts())
             val broken = PlaygroundCompilerApi.compile(kernel, "func main( {")
             assertEquals(false, broken["success"])
@@ -90,16 +94,22 @@ class PlaygroundCompilerKernelTest {
         }
     }
 
-    @Test fun `kernels share compiler exclusivity and close idempotently`() {
-        val kernel = PlaygroundCompilerApi.openKernel(root.resolve("first"), "1.21.8", "playground")
+    @Test fun `kernels own independent compiler states and close idempotently`() {
+        val first = PlaygroundCompilerApi.openKernel(root.resolve("first"), "1.21.8", "playground")
         try {
-            assertFailsWith<IllegalStateException> { PlaygroundCompilerApi.openKernel(root.resolve("second"), "1.21.8", "playground") }
-            assertFailsWith<IllegalStateException> { LibraryCompilerApi.openSession(emptyMap()) }
-        } finally { kernel.close(); kernel.close() }
-        assertFailsWith<IllegalStateException> { PlaygroundCompilerApi.compile(kernel, example) }
+            PlaygroundCompilerApi.openKernel(root.resolve("second"), "1.21.8", "playground").use { second ->
+                Executors.newFixedThreadPool(2).use { workers ->
+                    val a = workers.submit<Map<String, String>> { files(successful(first, "func main() { print(1) }")) }
+                    val b = workers.submit<Map<String, String>> { files(successful(second, "func main() { print(2) }")) }
+                    assertNotEquals(a.get(), b.get())
+                    assertEquals(a.get(), files(successful(first, "func main() { print(1) }")))
+                }
+            }
+            assertFailsWith<IllegalArgumentException> { LibraryCompilerApi.openSession(emptyMap()) }
+        } finally { first.close(); first.close() }
+        assertFailsWith<IllegalStateException> { PlaygroundCompilerApi.compile(first, example) }
         PlaygroundCompilerApi.openKernel(root.resolve("third"), "1.21.8", "playground").close()
     }
-
     @Test fun `unused standard members stay deferred and used inherited layouts reset`() {
         (PlaygroundCompilerApi.openKernel(root.resolve("kernel"), "1.21.8", "playground") as PlaygroundCompilerKernel).use { kernel ->
             assertUnusedMembersStayDeferred(kernel)

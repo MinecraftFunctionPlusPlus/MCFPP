@@ -120,11 +120,11 @@ class NbtArrayTest {
             }
         }
         for (value in values) {
-            val member = value.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first
+            val member = value.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate
             assertIs<top.mcfpp.model.function.NativeFunction>(member)
             val runtime = value.type.buildUnConcrete("runtime")
             assertSame(value.type.instanceData, runtime.type.instanceData)
-            val resolved = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+            val resolved = assertIs<top.mcfpp.model.function.NativeFunction>(runtime.getMemberFunction("toText", emptyList(), emptyList(), top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
             assertTrue(top.mcfpp.model.function.ParameterMatcher.sameSignature(member, resolved))
             assertEquals(member.returnType.typeId, resolved.returnType.typeId)
             assertEquals(member.javaMethod, resolved.javaMethod)

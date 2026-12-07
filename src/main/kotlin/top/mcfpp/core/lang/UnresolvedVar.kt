@@ -1,5 +1,7 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+
 import top.mcfpp.core.lang.nbt.NBTBasedData
 import top.mcfpp.exception.VariableNotResolvedException
 import top.mcfpp.model.FieldContainer
@@ -72,7 +74,7 @@ class UnresolvedVar : Var<UnresolvedVar> {
         throw VariableNotResolvedException()
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         LogProcessor.error("UnresolvedVar.getMemberVar() is called")
         throw VariableNotResolvedException()
     }
@@ -82,7 +84,7 @@ class UnresolvedVar : Var<UnresolvedVar> {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         LogProcessor.error("UnresolvedVar.getMemberFunction() is called")
         throw VariableNotResolvedException()
     }

@@ -65,8 +65,10 @@ class LibraryNativeTest {
         }
     }
 
-    class Marker : Annotation("Marker", "fixture") {
-        init { constructed++ }
+    class Marker private constructor(restoring: Boolean) : Annotation("Marker", "fixture") {
+        constructor() : this(false)
+        override fun stateShell() = Marker(true)
+        init { if (!restoring) constructed++ }
         override fun forFunction(function: top.mcfpp.model.function.Function) { error("Linkage must not execute annotation actions") }
         override fun forDataTemplate(data: top.mcfpp.model.compound.DataTemplate) { error("Linkage must not execute annotation actions") }
         override fun forField(field: top.mcfpp.core.lang.Var<*>) { error("Linkage must not execute annotation actions") }
@@ -97,8 +99,8 @@ class LibraryNativeTest {
 
         @JvmStatic
         @top.mcfpp.annotations.MNIFunction(normalParams = ["int"], returnType = "int")
-        fun identity(value: top.mcfpp.core.lang.MCInt, result: top.mcfpp.util.ValueWrapper<top.mcfpp.core.lang.MCInt>) {
-            result.set(value)
+        fun identity(context: top.mcfpp.mni.NativeCallContext) {
+            context.publishResult(context.argument(0))
         }
 
         @JvmStatic fun primitiveArray(value: Int, values: IntArray): Long = value.toLong() + values.size

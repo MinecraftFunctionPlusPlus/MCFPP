@@ -96,23 +96,17 @@ internal class DeclarationSavepoint private constructor(
             return Capture(CompilationSession.currentState).apply { elements.forEach(::enqueue) }.finish()
         }
 
-        private val lists = setOf<Class<*>>(ArrayList::class.java, java.util.LinkedList::class.java, CommandList::class.java)
-        private val fixedList = java.util.Arrays.asList(1, 2).javaClass
-        private val immutableLists = setOf<Class<*>>(
-            emptyList<Any>().javaClass,
-            listOf(1).javaClass,
-            Collections.emptyList<Any>().javaClass,
-            java.util.List.of(1).javaClass,
-            java.util.List.of(1, 2, 3).javaClass
-        )
+        private val lists = CompilerCollectionShapes.mutableLists + CommandList::class.java
+        private val fixedList = CompilerCollectionShapes.fixedList
+        private val immutableLists = CompilerCollectionShapes.immutableLists
         // Published savepoint root lists own defensive copies. Borrowed unmodifiable views of
         // mutable declaration fields are not restorable, so only the root argument accepts them.
         private val publishedLists = setOf<Class<*>>(
             Collections.unmodifiableList(arrayListOf<Any>()).javaClass,
             Collections.unmodifiableList(java.util.LinkedList<Any>()).javaClass
         )
-        private val maps = setOf<Class<*>>(HashMap::class.java, LinkedHashMap::class.java)
-        private val sets = setOf<Class<*>>(HashSet::class.java, LinkedHashSet::class.java)
+        private val maps = CompilerCollectionShapes.mutableMaps
+        private val sets = CompilerCollectionShapes.mutableSets
         private val immutableSets = setOf<Class<*>>(
             emptySet<Any>().javaClass,
             setOf(1).javaClass,
@@ -124,74 +118,6 @@ internal class DeclarationSavepoint private constructor(
             emptyMap<Any, Any>().javaClass,
             mapOf(1 to 2).javaClass,
             Collections.emptyMap<Any, Any>().javaClass
-        )
-        private val declarations = setOf<Class<*>>(
-            CompoundData::class.java, DataTemplate::class.java,
-            ObjectDataTemplate::class.java, GenericDataTemplate::class.java, GenericObjectDataTemplate::class.java,
-            CompiledGenericDataTemplate::class.java, CompiledGenericObjectDataTemplate::class.java,
-            TypeDataTemplate::class.java, UnionDataTemplate::class.java, UnknownTemplate::class.java,
-            UnsolvedTemplate::class.java, UnsolvedObjectTemplate::class.java,
-            UnsolvedGenericTemplate::class.java, UnsolvedGenericObjectTemplate::class.java, Enum::class.java
-        )
-        private val functionClasses = setOf<Class<*>>(
-            top.mcfpp.core.lang.entity.EntityTemplates.SummonFunction::class.java,
-            top.mcfpp.core.lang.entity.EntityTemplates.LegacySummonFunction::class.java,
-            Function::class.java, NativeFunction::class.java,
-            GenericFunction::class.java, ExtensionFunction::class.java, GenericExtensionFunction::class.java,
-            InlineFunction::class.java, InternalFunction::class.java, NoStackFunction::class.java, MCFunction::class.java,
-            DataTemplateConstructor::class.java, TypeDataTemplateConstructor::class.java, UnknownFunction::class.java,
-            top.mcfpp.model.function.TemplateFactory::class.java,
-            UnresolvedFunction::class.java, UnresolvedNativeFunction::class.java
-        )
-        private val variableClasses = setOf<Class<*>>(
-            top.mcfpp.core.lang.entity.EntityRefVar::class.java,
-            top.mcfpp.type.UUIDVar::class.java, top.mcfpp.core.lang.entity.DisplayView::class.java,
-            top.mcfpp.core.lang.ref.ReferenceVar::class.java,
-            MCInt::class.java, MCFloat::class.java, MCAny::class.java, MCObject::class.java, top.mcfpp.core.lang.FunctionValue::class.java,
-            ScoreBool::class.java, DataTemplateObject::class.java, TypeDataTemplateObject::class.java,
-            StaticMemberView::class.java, EnumVar::class.java, PropertyVar::class.java, MCFPPTypeVar::class.java,
-            UnknownVar::class.java, UnresolvedVar::class.java, RangeVar::class.java, VectorVar::class.java,
-            Pos3Var::class.java, Pos2Var::class.java, PosDimension::class.java, SelectorVar::class.java,
-            JsonText::class.java, ImmutableList::class.java, NBTBasedData::class.java, NBTList::class.java,
-            NBTDictionary::class.java, NBTMap::class.java, MCString::class.java, MCByte::class.java,
-            MCShort::class.java, MCLong::class.java, MCDouble::class.java, NBTByteArray::class.java,
-            NBTIntArray::class.java, NBTLongArray::class.java, EntityUUIDVar::class.java, UnionTypeVar::class.java,
-            Null::class.java, top.mcfpp.core.lang.Void::class.java,
-            top.mcfpp.core.lang.context.ExecutionContextVar::class.java,
-            top.mcfpp.core.lang.context.BoundExecutorVar::class.java,
-            top.mcfpp.core.lang.context.BoundPositionVar::class.java
-        )
-        private val typeClasses = setOf<Class<*>>(
-            MCFPPEntityRefType::class.java,
-            MCFPPUUIDType::class.java, top.mcfpp.core.lang.entity.DisplayProperties.ViewType::class.java,
-            MCFPPReferenceType::class.java, MCFPPScoreRefType::class.java, MCFPPNBTRefType::class.java,
-            MCFPPType::class.java, MCFPPConcreteType::class.java, MCFPPFunctionType::class.java,
-            MCFPPObjectType::class.java, MCFPPLiteralType::class.java, MCFPPIntersectionType::class.java, MCFPPNeverType::class.java,
-            MCFPPGenericParamType::class.java, UnresolvedType::class.java, MCFPPTypeAliasType::class.java,
-            MCFPPNotCompiledGenericType::class.java, MCFPPDataTemplateType::class.java, MCFPPTypeDataTemplateType::class.java,
-            MCFPPObjectDataTemplateType::class.java, MCFPPEnumType::class.java,
-            MCFPPGenericDataTemplateType::class.java, MCFPPGenericObjectDataTemplateType::class.java,
-            MCFPPUnionType::class.java, MCFPPVectorType::class.java,
-            MCFPPEntityType::class.java, MCFPPEntityType.Player::class.java, MCFPPListType::class.java,
-            MCFPPImmutableListType::class.java, MCFPPCompoundType::class.java, MCFPPDictType::class.java, MCFPPMapType::class.java,
-            MCFPPBaseType.Object::class.java, MCFPPBaseType.Any::class.java, MCFPPBaseType.Int::class.java,
-            MCFPPBaseType.String::class.java, MCFPPBaseType.Float::class.java, MCFPPBaseType.Bool::class.java,
-            MCFPPBaseType.JsonText::class.java, MCFPPBaseType.Range::class.java, MCFPPBaseType.Pos2::class.java,
-            MCFPPBaseType.Pos3::class.java, MCFPPConcreteType.Type::class.java, MCFPPConcreteType.JavaVar::class.java,
-            MCFPPPrivateType.StaticMemberViewType::class.java, MCFPPPrivateType.MCFPPCoordinateDimension::class.java,
-            MCFPPPrivateType.Void::class.java, MCFPPPrivateType.Null::class.java, MCFPPPrivateType.Wildcard::class.java,
-            MCFPPNBTType.NBT::class.java, MCFPPNBTType.Byte::class.java, MCFPPNBTType.Short::class.java,
-            MCFPPNBTType.Long::class.java, MCFPPNBTType.Double::class.java, MCFPPNBTType.ByteArray::class.java,
-            MCFPPNBTType.IntArray::class.java, MCFPPNBTType.LongArray::class.java,
-            top.mcfpp.core.lang.context.MCFPPExecutionContextType::class.java,
-            top.mcfpp.core.lang.context.MCFPPBoundPositionType::class.java,
-            top.mcfpp.core.lang.context.MCFPPBoundComponentType::class.java
-        )
-        private val documentTags = setOf<Class<*>>(
-            SinceTag::class.java, DeprecatedTag::class.java, SeeTag::class.java,
-            VersionTag::class.java, AuthorTag::class.java, BaseTag::class.java, ParamTag::class.java,
-            ReturnTag::class.java, ThrowsTag::class.java, ContextTag::class.java,
-            ReceiverTag::class.java, PropertyTag::class.java, ConstructorTag::class.java, SampleTag::class.java, UnknownTag::class.java
         )
         private val chatClasses = setOf<Class<*>>(
             ListChatComponent::class.java,
@@ -222,6 +148,7 @@ internal class DeclarationSavepoint private constructor(
         private val containers = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         private val roles = IdentityHashMap<Any, MutableSet<Pair<Role, Role?>>>()
         private val annotationStates = IdentityHashMap<Annotation, Annotation.DeclarationStateCheckpoint>()
+        private val annotationAdmission = top.mcfpp.model.annotation.AnnotationAdmission()
         private var nextElement = 0
 
         init {
@@ -261,7 +188,7 @@ internal class DeclarationSavepoint private constructor(
             Role.VARIABLES -> value is Var<*>
             Role.SCOPES -> value == null || value is IScope
             Role.TAGS -> value is Tag<*>
-            Role.DOCUMENT_TAGS -> value != null && value.javaClass in documentTags
+            Role.DOCUMENT_TAGS -> value != null && value.javaClass in CompilerModelShapes.documentTags
             Role.ENUM_MEMBERS -> value is EnumMember
             Role.PATHS -> value is Path
             Role.CHAT -> value is ChatComponent
@@ -333,7 +260,7 @@ internal class DeclarationSavepoint private constructor(
                     is CompoundData -> declaration(value)
                     is MCFPPType -> type(value)
                     is Annotation -> {
-                        val snapshot = annotationStates[value]?.captureCurrent() ?: value.checkpointDeclarationState()
+                        val snapshot = annotationStates[value]?.captureCurrent() ?: value.checkpointDeclarationState(annotationAdmission)
                         restores.add { snapshot.restore() }
                         roots.add(
                             Root(value, Role.OBJECT) {
@@ -473,6 +400,9 @@ internal class DeclarationSavepoint private constructor(
                             value.data = data
                         }
                         enqueue(data)
+                        enqueue(value.dataType)
+                        enqueue(value.dataValue)
+                        value.dataValueTypes.values.forEach(::enqueue)
                     }
                     is Tag<*> -> tag(value)
                     is CompilerValue, is TypeId -> identity(value)
@@ -485,7 +415,7 @@ internal class DeclarationSavepoint private constructor(
                     is SimpleLibScope -> check(value.javaClass in setOf<Class<*>>(SimpleLibScope::class.java, NamespaceScope::class.java, FileScope::class.java))
                     is IScope -> check(value === GlobalScope) { "Declaration journal cannot capture scope ${value.javaClass.name}" }
                     is String -> Unit
-                    is DocumentTag -> check(value.javaClass in documentTags)
+                    is DocumentTag -> check(value.javaClass in CompilerModelShapes.documentTags)
                     else -> error("Declaration journal cannot capture ${value.javaClass.name}")
                 }
             }
@@ -493,7 +423,7 @@ internal class DeclarationSavepoint private constructor(
 
         private fun declaration(value: CompoundData) {
             val structuralOwner = MCFPPObjectType.runtimeTemplateOwner(value)
-            check(value.javaClass in declarations || structuralOwner != null ||
+            check(value.javaClass in CompilerModelShapes.compounds || structuralOwner != null ||
                 InheritedPropertyOwnerInfo.isOwnedReference(value) || SelectorVar.isOwnedDeclaration(value)) {
                 "Declaration journal cannot capture declaration ${value.javaClass.name}"
             }
@@ -579,7 +509,7 @@ internal class DeclarationSavepoint private constructor(
         private fun type(value: MCFPPType) {
             val compoundOwner = CompoundData.ownedCompoundDataTypeOwner(value)
             val scoresOwner = MCFPPEntityType.scoresTypeOwner(value)
-            check(value.javaClass in typeClasses || compoundOwner != null || scoresOwner != null) {
+            check(value.javaClass in CompilerModelShapes.types || compoundOwner != null || scoresOwner != null) {
                 "Declaration journal cannot capture type ${value.javaClass.name}"
             }
             enqueue(compoundOwner)
@@ -635,7 +565,7 @@ internal class DeclarationSavepoint private constructor(
 
         private fun variable(value: Var<*>) {
             val ownedScores = MCFPPEntityType.isOwnedScores(value)
-            check(value.javaClass in variableClasses || ownedScores) { "Declaration journal cannot capture adapter ${value.javaClass.name}" }
+            check(value.javaClass in CompilerModelShapes.values || ownedScores) { "Declaration journal cannot capture adapter ${value.javaClass.name}" }
             if (ownedScores) MCFPPEntityType.checkpointScores(value).elements.forEach(::enqueue)
             variables.add(value)
             enqueue(value.type)
@@ -670,7 +600,7 @@ internal class DeclarationSavepoint private constructor(
         }
 
         private fun function(value: Function) {
-            check(value.javaClass in functionClasses) { "Declaration journal cannot capture function ${value.javaClass.name}" }
+            check(value.javaClass in CompilerModelShapes.functions) { "Declaration journal cannot capture function ${value.javaClass.name}" }
             functions.add(value)
             enqueue(value.owner)
             enqueue(value.returnType)
@@ -756,21 +686,7 @@ internal class DeclarationSavepoint private constructor(
         private fun primitiveArray(array: Any) {
             if (!containers.add(array)) return
             roots.add(Root(array, Role.OBJECT) { it.primitiveArray(array) })
-            when (array) {
-                is ByteArray -> {
-                    val contents = array.copyOf()
-                    restores.add { contents.copyInto(array) }
-                }
-                is IntArray -> {
-                    val contents = array.copyOf()
-                    restores.add { contents.copyInto(array) }
-                }
-                is LongArray -> {
-                    val contents = array.copyOf()
-                    restores.add { contents.copyInto(array) }
-                }
-                else -> error("Unsupported primitive array")
-            }
+            restores.add(primitiveArrayRestoration(array))
         }
     }
 }

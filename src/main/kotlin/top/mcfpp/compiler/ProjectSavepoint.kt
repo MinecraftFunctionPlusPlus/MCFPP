@@ -3,7 +3,7 @@ package top.mcfpp.compiler
 import top.mcfpp.Project
 import top.mcfpp.ProjectConfig
 import top.mcfpp.analysis.CompilerValue
-import top.mcfpp.analysis.requireCompilerIdentity
+import top.mcfpp.analysis.CompilerIdentityValidator
 import top.mcfpp.core.lang.Var
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.expand.PreparedCompilerCommit
@@ -61,17 +61,10 @@ internal class ProjectSavepoint private constructor(
             )
         }
 
-        private val fixedSizeListClass: Class<*> = java.util.Arrays.asList("").javaClass
-        private val immutableLists = setOf(
-            "kotlin.collections.EmptyList",
-            "java.util.Collections\$EmptyList",
-            "java.util.Collections\$SingletonList",
-            "java.util.ImmutableCollections\$List12",
-            "java.util.ImmutableCollections\$ListN"
-        )
     }
 
     private class Capture {
+        private val keyIdentities = CompilerIdentityValidator()
         val retained = arrayListOf<Root>()
         val restores = arrayListOf<() -> Unit>()
         val elements = arrayListOf<Any>()
@@ -171,13 +164,7 @@ internal class ProjectSavepoint private constructor(
 
         private fun list(target: List<*>, kind: Items) {
             check(
-                target.javaClass in setOf<Class<*>>(
-                    ArrayList::class.java,
-                    java.util.LinkedList::class.java,
-                    ArrayDeque::class.java,
-                    fixedSizeListClass
-                ) ||
-                    target.javaClass.name in immutableLists
+                target.javaClass in CompilerCollectionShapes.lists || target.javaClass == ArrayDeque::class.java
             ) {
                 "Project journal cannot capture list ${target.javaClass.name}"
             }
@@ -185,8 +172,8 @@ internal class ProjectSavepoint private constructor(
             val items = target.toList()
             items.forEach { item(it, kind) }
             retain(target, { it.list(target, kind) }) {
-                if (target.javaClass.name !in immutableLists) {
-                    restores.add(listRestoration(target, items, fixedSize = target.javaClass == fixedSizeListClass))
+                if (target.javaClass !in CompilerCollectionShapes.immutableLists) {
+                    restores.add(listRestoration(target, items, fixedSize = target.javaClass == CompilerCollectionShapes.fixedList))
                 }
                 items.forEach { follow(it, kind) }
             }
@@ -194,11 +181,7 @@ internal class ProjectSavepoint private constructor(
 
         private fun map(target: Map<*, *>, kind: Keys) {
             check(
-                target.javaClass in setOf<Class<*>>(
-                    HashMap::class.java,
-                    LinkedHashMap::class.java,
-                    IdentityHashMap::class.java
-                )
+                target.javaClass in CompilerCollectionShapes.mutableMaps || target.javaClass == IdentityHashMap::class.java
             ) { "Project journal cannot capture map ${target.javaClass.name}" }
             val entries = target.entries.map { it.key to it.value }
             entries.forEach { (key, value) ->
@@ -240,8 +223,7 @@ internal class ProjectSavepoint private constructor(
 
         private fun typeSet(target: Set<*>) {
             check(
-                target.javaClass in setOf<Class<*>>(HashSet::class.java, LinkedHashSet::class.java) ||
-                    target.javaClass.name in setOf("kotlin.collections.EmptySet", "java.util.Collections\$EmptySet")
+                target.javaClass in CompilerCollectionShapes.mutableSets || target.javaClass in CompilerCollectionShapes.emptySets
             ) {
                 "Project journal cannot capture header set ${target.javaClass.name}"
             }
@@ -251,7 +233,7 @@ internal class ProjectSavepoint private constructor(
                 safeKey(it)
             }
             retain(target, { it.typeSet(target) }) {
-                if (target.javaClass == HashSet::class.java || target.javaClass == LinkedHashSet::class.java) {
+                if (target.javaClass in CompilerCollectionShapes.mutableSets) {
                     restores.add(setRestoration(target, items))
                 }
             }
@@ -373,7 +355,7 @@ internal class ProjectSavepoint private constructor(
                     safeKey(value.first)
                     safeKey(value.second)
                 }
-                is TypeId, is CompilerValue -> requireCompilerIdentity(value)
+                is TypeId, is CompilerValue -> keyIdentities.validate(value)
                 else -> error("Project journal cannot hash an unsupported constant/header key")
             }
         }

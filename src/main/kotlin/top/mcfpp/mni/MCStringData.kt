@@ -48,6 +48,8 @@ object MCStringData {
     /** 截取从起始索引到结束索引之间的内容，包含起点。索引超出字符串时取最近边界。 */
     @JvmStatic @MNIFunction(caller = "string", normalParams = ["int", "int"], returnType = "string")
     fun substring(context: NativeCallContext) = top.mcfpp.backend.StandardStringOperations.substring(context)
+    @JvmStatic @top.mcfpp.annotations.MNIOperator(operator = "+", paramType = "string", returnType = "string")
+    fun concatenate(context: NativeCallContext) = top.mcfpp.backend.StandardStringOperations.contact(context)
     @JvmStatic @top.mcfpp.annotations.MNIOperator(operator = "==", paramType = "string", returnType = "bool")
     fun equalsString(context: NativeCallContext) = top.mcfpp.backend.StandardStringOperations.equal(context, false)
     @JvmStatic @top.mcfpp.annotations.MNIOperator(operator = "!=", paramType = "string", returnType = "bool")

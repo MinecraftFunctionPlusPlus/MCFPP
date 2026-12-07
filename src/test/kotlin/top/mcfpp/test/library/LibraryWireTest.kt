@@ -39,8 +39,10 @@ class LibraryWireTest {
             LibraryBinaryWriter().apply { u32(LibraryWire.CURRENT_VERSION) }.toByteArray().copyInto(it, 8)
         }
         assertContentEquals(current, encoded)
-        val restored = LibraryWire.decode(fixture)
-        assertEquals(1L, restored.formatVersion)
+        val obsolete = failure(LibraryFormatCode.UNSUPPORTED) { LibraryWire.decode(fixture) }
+        assertEquals(8L, obsolete.byteOffset)
+        val restored = LibraryWire.decode(current)
+        assertEquals(LibraryWire.CURRENT_VERSION, restored.formatVersion)
         assertEquals(emptySections, restored.sections)
         assertContentEquals(current, LibraryWire.encode(restored.sections))
         assertEquals(LibraryWire.CURRENT_VERSION, LibraryWire.decode(encoded).formatVersion)
@@ -227,7 +229,7 @@ class LibraryWireTest {
         }.toByteArray()
         return LibraryBinaryWriter().apply {
             rawBytes("MCFPLIB\u0000".toByteArray(Charsets.US_ASCII))
-            u32(1); u64((LibraryWire.HEADER_BYTES + payload.size).toULong()); u32(sections.size.toLong())
+            u32(LibraryWire.CURRENT_VERSION); u64((LibraryWire.HEADER_BYTES + payload.size).toULong()); u32(sections.size.toLong())
             rawBytes(payload)
         }.toByteArray()
     }

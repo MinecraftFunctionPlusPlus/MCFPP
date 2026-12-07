@@ -10,14 +10,13 @@ import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.util.ValueWrapper
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 
 class MniSignatureValidationTest {
-    @Test fun namespaceAndCompoundAcceptEveryLegacyCallerAndResultShape() {
+    @Test fun namespaceAndCompoundAcceptEveryNativeCallerAndResultShape() {
         for (compound in listOf(false, true)) {
             Project.init()
             val functions = inject(ValidNativeSignatures::class.java, compound)
@@ -80,28 +79,28 @@ class MniSignatureValidationTest {
 class ValidNativeSignatures {
     companion object {
         @JvmStatic @MNIFunction
-        fun free() {}
+        fun free(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(returnType = "int")
-        fun result(result: ValueWrapper<MCInt>) {}
+        fun result(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(caller = "int")
-        fun receiver(caller: MCInt) {}
+        fun receiver(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(caller = "int", returnType = "int")
-        fun receiverResult(caller: MCInt, result: ValueWrapper<MCInt>) {}
+        fun receiverResult(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"])
-        fun args(constant: MCInt, value: Var<*>) {}
+        fun args(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], returnType = "int")
-        fun argsResult(constant: MCInt, value: MCInt, result: ValueWrapper<MCInt>) {}
+        fun argsResult(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int")
-        fun argsReceiver(constant: MCInt, value: MCInt, caller: MCInt) {}
+        fun argsReceiver(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int", returnType = "int")
-        fun argsReceiverResult(constant: MCInt, value: MCInt, caller: MCInt, result: ValueWrapper<MCInt>) {}
+        fun argsReceiverResult(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int", returnType = "int")
         fun context(context: NativeCallContext) {}
@@ -125,7 +124,7 @@ class InvalidNativeSignatures {
         @JvmStatic @MNIFunction
         fun wrongReturn(): Int = 1
         @JvmStatic @MNIFunction
-        fun valid() {}
+        fun valid(context: NativeCallContext) {}
     }
 }
 
@@ -133,7 +132,7 @@ class DuplicateNativeSignatures {
     companion object {
         @JvmStatic
         @MNIFunction(identifier = "duplicate")
-        fun first() {}
+        fun first(context: NativeCallContext) {}
         @JvmStatic
         @MNIFunction(identifier = "duplicate")
         fun second(context: NativeCallContext) {}

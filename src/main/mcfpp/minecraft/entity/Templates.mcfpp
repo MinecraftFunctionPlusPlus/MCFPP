@@ -1,5 +1,8 @@
 namespace mcfpp.minecraft.entity
 
+import mcfpp.minecraft.item:ItemStackData
+import mcfpp.minecraft.other:BlockState
+
 /// 可复用的实体生成模板。initialNBT 是生成配置，entity var 保存于每个实体自身。
 abstract entity Entity {
     var initialNBT: nbt = {}
@@ -7,6 +10,19 @@ abstract entity Entity {
 }
 
 abstract entity DisplayEntity: Entity {
+    /// A view of the transform on the selected entity.
+    entity var transform: DisplayTransform { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var billboard: NBTRef<DisplayBillboard> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var brightness: NBTRef<DisplayBrightness> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var viewRange: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var shadowRadius: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var shadowStrength: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var width: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var height: NBTRef<float> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var glowColorOverride: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var interpolationDuration: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var teleportDuration: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var startInterpolation: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
     constructor(n: nbt = {}) { this.initialNBT = n }
 }
 
@@ -47,6 +63,7 @@ entity Blaze: Entity {
 }
 
 entity BlockDisplay: DisplayEntity {
+    entity var blockState: NBTRef<BlockState> { get = top.mcfpp.mni.minecraft.DisplayData }
     constructor(n: nbt = {}) { this.initialNBT = n }
 }
 
@@ -259,6 +276,8 @@ entity Item: Entity {
 }
 
 entity ItemDisplay: DisplayEntity {
+    entity var item: NBTRef<ItemStackData> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var itemDisplayMode: NBTRef<ItemDisplayMode> { get = top.mcfpp.mni.minecraft.DisplayData }
     constructor(n: nbt = {}) { this.initialNBT = n }
 }
 
@@ -443,6 +462,14 @@ entity Tadpole: Entity {
 }
 
 entity TextDisplay: DisplayEntity {
+    entity var text: NBTRef<text> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var lineWidth: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var textOpacity: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var background: NBTRef<int> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var defaultBackground: NBTRef<bool> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var shadow: NBTRef<bool> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var seeThrough: NBTRef<bool> { get = top.mcfpp.mni.minecraft.DisplayData }
+    entity var alignment: NBTRef<TextAlignment> { get = top.mcfpp.mni.minecraft.DisplayData }
     constructor(n: nbt = {}) { this.initialNBT = n }
 }
 

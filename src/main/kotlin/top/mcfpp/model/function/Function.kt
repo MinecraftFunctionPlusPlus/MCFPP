@@ -2,6 +2,7 @@
 
 package top.mcfpp.model.function
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
@@ -93,6 +94,7 @@ open class Function : Member, FieldContainer, WithDocument {
     /** 函数的返回类型 */
     @Transient private var restoringJournal = false
 
+    internal var typePredicate: FunctionTypePredicate? = null
     var returnType : MCFPPType = MCFPPPrivateType.Void
         set(value) {
             field = value
@@ -150,6 +152,7 @@ open class Function : Member, FieldContainer, WithDocument {
 
     /** 含有缺省参数 */
     protected var hasDefaultValue = false
+    internal fun declarationHasDefaultValue(): Boolean = hasDefaultValue
     /** 函数的语法树。当语法树为空的时候，函数会被直接编译而不做编译期常量优化 */
     var ast: CurlBlockContext? = null
 
@@ -249,9 +252,6 @@ open class Function : Member, FieldContainer, WithDocument {
      */
     open val namespaceID: NamespaceID
         get() = runtimeResourceId()
-    /** 这个函数是否是入口函数。入口函数就是没有其他函数调用的函数，会额外在函数的开头结尾进行入栈和出栈的操作。 */
-    val isEntrance: Boolean
-        get() = isEntrypoint()
     /** 函数含有的所有的命令。一个命令一行 */
     val cmdStr: String
         get() = renderFunctionCommands()
@@ -328,7 +328,7 @@ open class Function : Member, FieldContainer, WithDocument {
      * @return 返回添加了标签以后的函数对象
      */
     fun addTag(tag : FunctionTag): Function {
-        if(!tags.contains(tag)){
+        if (tag !in tags && acceptsTag(tag)) {
             tags.add(tag)
         }
         return this
@@ -388,13 +388,13 @@ open class Function : Member, FieldContainer, WithDocument {
         resolveFunctionReturnType(context)
 
     protected open fun parseParam(param: mcfppParser.ParameterContext): Pair<FunctionParam, Var<*>> =
-        buildParam(param.Identifier().text, parseDeclaredType(param.type()), param.value(), isReadOnly = false).also { it.first.bindResourceKind(param) }
+        buildParam(param.Identifier().canonicalName, parseDeclaredType(param.type()), param.value(), isReadOnly = false).also { it.first.bindResourceKind(param) }
 
     protected open fun parseParam(param: mcfppParser.ReadOnlyParameterContext): Pair<FunctionParam, Var<*>> {
         if (param.OUT() != null || param.IN() != null)
             LogProcessor.error("Declaration variance is only allowed on template type parameters")
         val declaredType = param.type()?.let(::parseDeclaredType) ?: top.mcfpp.type.MCFPPConcreteType.Type
-        return buildParam(param.Identifier().text, declaredType, param.value(), isReadOnly = true)
+        return buildParam(param.Identifier().canonicalName, declaredType, param.value(), isReadOnly = true)
     }
 
     private fun buildParam(name: String, declaredType: MCFPPType, defaultSyntax: mcfppParser.ValueContext?,
@@ -584,8 +584,8 @@ open class Function : Member, FieldContainer, WithDocument {
 
     internal fun selectSuper(owner: DataTemplate, name: String,
                              readonly: List<top.mcfpp.analysis.DeclarationBinding.Bound>,
-                             normal: List<MCFPPType>): Function =
-        selectSuperFunction(owner, name, readonly, normal)
+                             normal: List<MCFPPType>, constants: List<top.mcfpp.analysis.CompilerValue?>): Function =
+        selectSuperFunction(owner, name, readonly, normal, constants)
 
     internal data class SuperField(val owner: DataTemplate, val field: Var<*>, val property: top.mcfpp.model.property.Property?)
 

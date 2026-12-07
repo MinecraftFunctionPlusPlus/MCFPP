@@ -126,7 +126,7 @@ class TemplateFieldInferenceTest {
         """)
         assertEquals(MCFPPBaseType.Int.typeId, template("Child").scope.getVar("value")!!.type.typeId)
         val copy = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("copy").single()
-        assertNotNull(copy.returnVar.getMemberVar("value", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        assertNotNull(copy.returnVar.getMemberVar("value", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
     }
 
     @Test fun nestedTemplateSignaturesAlsoWaitForForwardFunctionDeclarations() {
@@ -139,7 +139,7 @@ class TemplateFieldInferenceTest {
         val inspect = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("inspect").single()
         val parameter = inspect.scope.getVar("box")!!
         assertEquals(parameter.symbol!!.id, parameter.storageBinding!!.place.root)
-        assertNotNull(parameter.getMemberVar("value", top.mcfpp.model.Member.AccessModifier.PUBLIC).first)
+        assertNotNull(parameter.getMemberVar("value", top.mcfpp.model.Member.AccessModifier.PUBLIC).candidate)
     }
 
     @Test fun compatibleConstOverridesKeepTheirOwnInitializerAnnotationsAndInstanceContract() {
@@ -169,7 +169,7 @@ class TemplateFieldInferenceTest {
         assertTrue(sibling.annotations.isEmpty())
         assertTrue(child.annotations.any { it is top.mcfpp.mni.annotation.DataOnly })
         val receiver = main.scope.getVar("child") as DataTemplateObject
-        val member = receiver.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar
+        val member = receiver.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar
         assertTrue(member.isConst)
         assertTrue(member.field.isConst)
         assertTrue((member.field as MCInt).isDataOnly)
@@ -190,7 +190,7 @@ class TemplateFieldInferenceTest {
         assertEquals(listOf(false, true, true, false), fields.map { it.isDataOnly })
         fields.forEachIndexed { i, field -> fields.drop(i + 1).forEach { assertNotSame(field, it) } }
         val grand = main.scope.getVar("grand") as DataTemplateObject
-        assertTrue(((grand.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar).field as MCInt).isDataOnly)
+        assertTrue(((grand.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar).field as MCInt).isDataOnly)
         assertEquals(4, execute(main).read(main.scope.getVar("result") as MCInt))
     }
 
@@ -221,7 +221,7 @@ class TemplateFieldInferenceTest {
         fields[2].annotations.add(custom)
         fields[2].annotations.add(custom)
         val receiver = DataTemplateObject(template("Grand"), "model-grand")
-        val instance = (receiver.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar).field
+        val instance = (receiver.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar).field
         val copied = instance.annotations[1] as MutableFieldAnnotation
         assertNotSame(custom, copied)
         assertSame(copied, instance.annotations[2])
@@ -241,8 +241,8 @@ class TemplateFieldInferenceTest {
         assertNull(declaration.parent)
         val first = main.scope.getVar("first") as DataTemplateObject
         val second = main.scope.getVar("second") as DataTemplateObject
-        val left = first.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar
-        val right = second.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar
+        val left = first.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar
+        val right = second.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar
         assertNotSame(declaration, left.property)
         assertNotSame(left.property, right.property)
         assertSame(first, left.property.parent)
@@ -295,13 +295,15 @@ class TemplateFieldInferenceTest {
         val annotation = NonSerializableFieldAnnotation()
         field.annotations.add(annotation)
         val receiver = DataTemplateObject(template(), "unsupported-annotation")
-        val member = receiver.getMemberVar("value", AccessModifier.PUBLIC).first as PropertyVar
+        val member = receiver.getMemberVar("value", AccessModifier.PUBLIC).candidate as PropertyVar
         assertTrue(Project.errorCount > 0)
         assertTrue(member.field.annotations.isEmpty())
         assertSame(annotation, field.annotations.single())
     }
 
     class MutableFieldAnnotation : top.mcfpp.model.annotation.Annotation("MutableField", "test") {
+        override fun stateShell() = MutableFieldAnnotation()
+        override fun stateFields() = state(::values)
         var values = arrayListOf<String>()
             private set
         internal fun restorePortableValues(values: ArrayList<String>) { this.values = values }
@@ -311,6 +313,8 @@ class TemplateFieldInferenceTest {
     }
 
     class NonSerializableFieldAnnotation : top.mcfpp.model.annotation.Annotation("NonSerializableField", "test") {
+        override fun stateShell() = NonSerializableFieldAnnotation()
+        override fun stateFields() = state(::payload)
         val payload = Any()
         override fun forField(field: top.mcfpp.core.lang.Var<*>) {}
         override fun forFunction(function: Function) {}

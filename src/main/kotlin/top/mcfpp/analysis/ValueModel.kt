@@ -28,7 +28,9 @@ data class Symbol(
     /** A backend-local slot whose value is still available to closed-call evaluation. */
     val compilerTemporary: Boolean = false,
     /** Declaration lifetime is fixed before a lazy backend storage allocation. */
-    @Transient val contextScope: top.mcfpp.core.lang.context.ContextScope? = top.mcfpp.core.lang.context.ContextBorrowing.currentScope
+    @Transient val contextScope: top.mcfpp.core.lang.context.ContextScope? = top.mcfpp.core.lang.context.ContextBorrowing.currentScope,
+    /** A snapshot retained for code generation after reading a mutable value. */
+    val foldedRuntimeValue: Boolean = false
 )
 
 sealed interface PathSegment {
@@ -140,7 +142,9 @@ sealed interface ValueRef {
     data class Constant(override val type: TypeId, val value: CompilerValue) : ValueRef
     data class Read(override val type: TypeId, val place: Place) : ValueRef
     data class Result(override val type: TypeId, val instruction: Int) : ValueRef
-    data class TypedView(override val type: TypeId, val source: ValueRef, val place: Place, val location: Location = Location(place)) : ValueRef
+    data class TypedView(override val type: TypeId, val source: ValueRef, val location: Location) : ValueRef {
+        val place get() = location.place
+    }
 }
 
 /** Reachability is separate from the facts of an initialized, uninitialized, or erroneous value. */
@@ -281,6 +285,9 @@ class FlowFacts private constructor(private var facts: PersistentMap.Builder<Pla
         return candidates.map { lengths[it] ?: return null }.distinct().singleOrNull()
     }
     fun setLength(place: Place, length: Int) { require(length >= 0); lengths[place] = length }
+    fun retainLengthsAgreedWith(other: FlowFacts) {
+        lengths.keys.removeAll { lengths[it] != other.length(it) }
+    }
     fun knownLengths(): Map<Place, Int> = lengths.toMap()
     fun knownTypes(): Map<Place, TypeKnowledge> = facts.mapValues { (_, fact) ->
         if (fact.state == ValueState.INITIALIZED) fact.type else TypeKnowledge.Unknown

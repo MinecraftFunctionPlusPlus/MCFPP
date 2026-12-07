@@ -55,6 +55,9 @@ class NBTPath(var source: NBTSource): Serializable {
         }
     }
 
+    /** Append one canonical NBT key, including keys that contain path punctuation. */
+    fun fieldIndex(name: String): NBTPath = memberIndex(top.mcfpp.analysis.StorageAccess.quotedKey(name))
+
     /**
      * 添加一个迭代器路径
      */
@@ -104,14 +107,14 @@ class NBTPath(var source: NBTSource): Serializable {
                 is MemberPath -> {
                     val value = path.value as MemberPath
                     if(path.index == 0){
-                        if(value.value is MCString && top.mcfpp.analysis.StorageAccess.snapshot(value.value) != null){
-                            cmd.build((value.value as MCString).value.value, false)
+                        if(top.mcfpp.analysis.StorageAccess.snapshot(value.value) != null){
+                            cmd.build(value.value.value.value, false)
                         }else{
                             cmd.buildMacro(value.value, false)
                         }
                     }else{
-                        if(value.value is MCString && top.mcfpp.analysis.StorageAccess.snapshot(value.value) != null){
-                            cmd.build(".${(value.value as MCString).value.value}", false)
+                        if(top.mcfpp.analysis.StorageAccess.snapshot(value.value) != null){
+                            cmd.build(".${value.value.value.value}", false)
                         }else{
                             cmd.build(".", false).buildMacro(value.value, false)
                         }
@@ -120,7 +123,7 @@ class NBTPath(var source: NBTSource): Serializable {
 
                 is IntPath -> {
                     val value = (path.value as IntPath).value
-                    if(value is MCInt && top.mcfpp.analysis.StorageAccess.snapshot(value) != null){
+                    if(top.mcfpp.analysis.StorageAccess.snapshot(value) != null){
                         cmd.build("[${value.value}]", false)
                     }else{
                         cmd.build("[", false).buildMacro(value, false).build("]", false)
@@ -129,7 +132,7 @@ class NBTPath(var source: NBTSource): Serializable {
 
                 is NBTPredicatePath -> {
                     val value = (path.value as NBTPredicatePath).value
-                    if(value is NBTBasedData && top.mcfpp.analysis.StorageAccess.snapshot(value) != null){
+                    if(top.mcfpp.analysis.StorageAccess.snapshot(value) != null){
                         cmd.build("[${Tag.toSNBT(value.value)}]", false)
                     }else{
                         cmd.build("[", false).buildMacro(value, false).build("]", false)
@@ -224,14 +227,14 @@ class NBTPath(var source: NBTSource): Serializable {
         //storage mcfpp:system test.stack_frame[0].qwq
         fun getNormalStackPath(v: Var<*>): NBTPath{
             return NBTPath(StorageSource("mcfpp:system"))
-                .memberIndex("stack_frame[${v.stackIndex}]")
-                .memberIndex(v.identifier)
+                .memberIndex("stack_frame").intIndex(v.stackIndex)
+                .fieldIndex(v.identifier)
         }
 
         fun getFileScopePath(v: Var<*>): NBTPath{
             return NBTPath(StorageSource("mcfpp:system"))
                 .memberIndex("file_${MCFPPFile.currFile!!.topFunction.identifier}")
-                .memberIndex(v.identifier)
+                .fieldIndex(v.identifier)
         }
     }
 

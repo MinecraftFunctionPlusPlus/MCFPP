@@ -3,7 +3,10 @@ package top.mcfpp.model.function
 import top.mcfpp.Project
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.lambda.LambdaCollections
+import top.mcfpp.antlr.EnumEvaluation
 import top.mcfpp.command.*
+import top.mcfpp.compiletime.CompileTimeFunction
+import top.mcfpp.compiletime.evaluateCompileTime
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.Void
@@ -47,39 +50,46 @@ internal fun Function.invokeBoundArguments(
     bindActual: (Map<String, Var<*>>, DataTemplateObject?) -> Function?,
     invokeReceiver: (List<Var<*>>, CanSelectMember?) -> Var<*>,
 ): Var<*> {
+    if (EnumEvaluation.inProgress) {
+        if (this is CompileTimeFunction || this is TemplateFactory) return evaluateCompileTime(completed)
+        if (this !is DataTemplateConstructor) {
+            LogProcessor.error("Runtime function '$identifier' cannot be called in a compile-time enum value")
+            return UnknownVar(identifier, returnType)
+        }
+    }
     val invocationErrors = Project.errorCount
     val caller = if (receiverless) null else incomingCaller
     // Entity methods can mutate the selected entity while the caller's UUID binding stays by value.
     val writableReceiver = (caller as? Var<*>)?.takeUnless { isEntityMember }
     if (isAbstract) {
         LogProcessor.error("Cannot call abstract receiver function '$identifier'")
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     val receiverContract = (owner as? DataTemplate)?.getType()
     if (!isStatic && caller is DataTemplateObject && receiverContract != null &&
         !top.mcfpp.type.TypeRelations.isSubtype(caller.type, receiverContract)) {
         LogProcessor.error("Receiver '${caller.type}' does not satisfy '$receiverContract' for '$identifier'")
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     bodyHandle?.requireOpen()
     if (!actualCallBody) {
         try { completed.putAll(top.mcfpp.core.lang.context.ContextParameters.resolve(this)) }
         catch (failure: top.mcfpp.core.lang.context.ContextAccessException) {
             LogProcessor.error(failure.message.orEmpty())
-            return UnknownVar("context_call").apply { type = returnType; isError = true }
+            return UnknownVar("context_call", returnType)
         }
     }
     completed.values.firstNotNullOfOrNull(top.mcfpp.core.lang.context.ContextBorrowing::diagnostic)?.let {
         LogProcessor.error(it)
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     if (this !is DataTemplateConstructor && !initializesReceiver) {
         val writes = top.mcfpp.analysis.EffectAnalysis.previewCall(this, writableReceiver)
         val protected = listOfNotNull(writableReceiver) +
             top.mcfpp.analysis.StorageAccess.callGlobals() +
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
-        if (!top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, writes, protected))
-            return UnknownVar("return").apply { type = returnType; isError = true }
+        if (!top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, writes, protected, writableReceiver))
+            return UnknownVar("return", returnType)
     }
     if (!actualCallBody && (hasBody || this is DataTemplateConstructor) && (normalParams.any {
             !it.type.hasRuntimeRepresentation || completed[it.identifier]?.let { value -> !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(value) } == true } ||
@@ -90,25 +100,26 @@ internal fun Function.invokeBoundArguments(
                     (scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)?.isEnvironmentParameter(name) != true
             })) {
         val bound = bindActual(completed, caller as? DataTemplateObject)
-            ?: return UnknownVar("return").apply { type = returnType; isError = true }
+            ?: return UnknownVar("return", returnType)
         return bound.invokeComplete(completed, caller)
     }
     if (!actualCallBody && SpecializationPolicy.needsStaticErasedBindings(this)) {
         LogProcessor.error("Function '$identifier' requires a compiler-only erased payload for specialization; a runtime payload has no such layout")
-        return UnknownVar("return").apply { type = returnType; isError = true }
+        return UnknownVar("return", returnType)
     }
     // Imported and forward-declared bodies are lowered once before selecting a call path.
     if (hasBody && !bodyCompiled && !bodyBeingCompiled)
         compileBody(this)
-    if (backendValid == false) return UnknownVar("return").apply { type = returnType; isError = true }
+    if (backendValid == false) return UnknownVar("return", returnType)
     val callEffect = LambdaCollections.frameLocalEffect(this, completed)
         ?: top.mcfpp.analysis.EffectAnalysis.previewCall(this, writableReceiver)
     val protectedValues = listOfNotNull(writableReceiver) +
         top.mcfpp.analysis.StorageAccess.callGlobals() +
             top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
-    if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues))
-        return UnknownVar("return").apply { type = returnType; isError = true }
-    if ((javaClass == Function::class.java || this is TemplateFactory) && (caller == null || caller is DataTemplateObject) &&
+    if (this !is DataTemplateConstructor && !initializesReceiver && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues, writableReceiver))
+        return UnknownVar("return", returnType)
+    top.mcfpp.core.lang.ref.ReferenceAccess.invalidateNarrowedArguments(completed.values)
+    if ((usesStandardCallBody || this is TemplateFactory) && (caller == null || caller is DataTemplateObject) &&
         callEffect == top.mcfpp.analysis.Effect.Pure)
         top.mcfpp.analysis.PrimitiveCompiler.constantCall(this, completed, caller as? DataTemplateObject)?.let { return it }
     if (caller == null || caller is DataTemplateObject)
@@ -144,7 +155,7 @@ internal fun Function.invokeBooleanInto(
     destination: NBTPath,
     invokeReady: (LinkedHashMap<String, Var<*>>, CanSelectMember?, NBTPath?) -> Var<*>,
 ): Boolean {
-    if (javaClass != Function::class.java || returnType != MCFPPBaseType.Bool ||
+    if (!usesStandardCallBody || returnType != MCFPPBaseType.Bool ||
         arguments.size != normalParams.size || destination.source !is StorageSource ||
         destination.source.toString() == "mcfpp:system") return false
     val result = invokeReady(mapNormalArgs(arguments), null, destination)

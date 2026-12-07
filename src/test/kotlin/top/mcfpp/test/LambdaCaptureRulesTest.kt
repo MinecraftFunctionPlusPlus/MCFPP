@@ -8,7 +8,6 @@ import top.mcfpp.analysis.TypeKnowledge
 import top.mcfpp.analysis.ValueFacts
 import top.mcfpp.analysis.ValueKnowledge
 import top.mcfpp.analysis.lambda.LambdaCaptureRules
-import top.mcfpp.analysis.lambda.LambdaReferenceKind
 import top.mcfpp.core.lang.LambdaCapture
 import top.mcfpp.core.lang.LambdaCaptureDiagnosticCode
 import top.mcfpp.core.lang.LambdaCaptureKind
@@ -195,12 +194,10 @@ class LambdaCaptureRulesTest {
     }
 
     @Test
-    fun scoreAndNbtReferenceCapturesAreExplicitlyDeferred() {
-        for (kind in LambdaReferenceKind.values()) {
-            val rejected = LambdaCaptureRules.captureReference(kind, "target", MCFPPBaseType.Int)
-            assertEquals(LambdaCaptureDiagnosticCode.REFERENCE_CAPTURE_DEFERRED, rejected.diagnostic.code)
-            assertTrue(rejected.diagnostic.message.contains(kind.displayName))
-            assertTrue(rejected.diagnostic.message.contains("deferred"))
-        }
+    fun publicReferenceValuesHaveAnExplicitCopyContract() {
+        assertEquals(LambdaCopyContract.RUNTIME_REPRESENTATION_COPY,
+            LambdaCaptureRules.contractFor(top.mcfpp.type.MCFPPScoreRefType))
+        assertEquals(LambdaCopyContract.RUNTIME_REPRESENTATION_COPY,
+            LambdaCaptureRules.contractFor(top.mcfpp.type.MCFPPNBTRefType(MCFPPBaseType.Int)))
     }
 }

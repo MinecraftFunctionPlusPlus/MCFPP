@@ -1,5 +1,7 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.Token
 import top.mcfpp.analysis.CompilerValue
@@ -9,20 +11,21 @@ import top.mcfpp.analysis.PrimitiveEvaluation
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.lambda.LambdaCollections
 import top.mcfpp.antlr.mcfppParser as Parser
-import top.mcfpp.backend.NbtEncoding
+import top.mcfpp.library.syntax.ScalarTypeLiteral
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.model.function.TemplateFactory
+import top.mcfpp.model.function.usesStandardCallBody
 import top.mcfpp.model.property.SimpleAccessor
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
 import top.mcfpp.type.MCFPPImmutableListType
 import top.mcfpp.type.MCFPPListType
 import top.mcfpp.type.MCFPPObjectType
 import top.mcfpp.type.MCFPPType
+import top.mcfpp.type.TypeCompositions
 import top.mcfpp.type.TypeId
 
 /** Evaluate closed calls over owned lists and records, including data template factories. */
@@ -53,7 +56,7 @@ internal object ClosedCallEvaluator {
     }
 
     private fun canEvaluate(function: Function): Boolean =
-        (function.javaClass == Function::class.java || function is TemplateFactory) && function.bodyCompiled && !function.bodyBeingCompiled &&
+        (function.usesStandardCallBody || function is TemplateFactory) && function.bodyCompiled && !function.bodyBeingCompiled &&
             function.backendValid != false && function.bodyHandle == null &&
             function.accessorField == null && function.contextParams.isEmpty()
 
@@ -201,7 +204,7 @@ internal object ClosedCallEvaluator {
                     val value = expression(declaration.expression() ?: unsupported(), locals)
                     val type = declaration.type()?.text
                     if (type != null && !matchesAnnotation(type, value)) unsupported()
-                    locals[declaration.Identifier().text] = value
+                    locals[declaration.Identifier().canonicalName] = value
                     continue
                 }
                 val returned = statement.returnStatement()
@@ -238,7 +241,7 @@ internal object ClosedCallEvaluator {
             }
             return when (node) {
                 is Parser.ExpressionContext -> node.lambdaCallExpression()?.let { collectionCall(it, locals) }
-                    ?: expression(node.primary() ?: node.commonBinaryOperatorExpression(), locals)
+                    ?: expression(node.commonBinaryOperatorExpression(), locals)
                 is Parser.CommonBinaryOperatorExpressionContext -> binary(node.conditionalOrExpression(), node.op, locals)
                 is Parser.ConditionalOrExpressionContext -> binary(node.conditionalAndExpression(), node.op, locals)
                 is Parser.ConditionalAndExpressionContext -> binary(node.equalityExpression(), node.op, locals)
@@ -271,8 +274,8 @@ internal object ClosedCallEvaluator {
         }
 
         private fun string(token: String): CompilerValue.Text {
-            val tag = runCatching { NbtEncoding.parse(token) as? StringTag }.getOrNull() ?: unsupported()
-            return CompilerValue.Text(tag.value)
+            val value = runCatching { ScalarTypeLiteral.decodeString(token) }.getOrNull() ?: unsupported()
+            return CompilerValue.Text(value)
         }
 
         private fun coalesce(node: Parser.ElvisExpressionContext, locals: Map<String, CompilerValue>): CompilerValue {
@@ -289,7 +292,7 @@ internal object ClosedCallEvaluator {
             val fields = linkedMapOf<String, CompilerValue>()
             for (pair in node.nbtKeyValuePair()) {
                 charge()
-                val key = if (pair.LineString() != null) string(pair.key.text).value else pair.key.text
+                val key = top.mcfpp.analysis.TemplateLiteralSupport.unquoteKey(pair.key.text)
                 val value = pair.expression()?.let { expression(it, locals) } ?: locals[key] ?: unsupported()
                 if (fields.put(key, value) != null) unsupported()
             }
@@ -307,7 +310,7 @@ internal object ClosedCallEvaluator {
         }
 
         private fun variable(node: Parser.VarWithSuffixContext, locals: Map<String, CompilerValue>): CompilerValue {
-            var value = locals[node.Identifier().text] ?: unsupported()
+            var value = locals[node.Identifier().canonicalName] ?: unsupported()
             for (suffix in node.identifierSuffix()) {
                 val list = (value as? CompilerValue.Sequence)?.elements ?: unsupported()
                 val index = (expression(suffix.expression() ?: unsupported(), locals) as? CompilerValue.Integral)
@@ -357,11 +360,11 @@ internal object ClosedCallEvaluator {
             val count = if (call.name == "fold") 2 else 1
             if (call.arguments.size != count) unsupported()
             val syntax = call.arguments.last().let {
-                it as? Parser.InlineLambdaContext ?: (it as? Parser.ExpressionContext)?.primary()?.inlineLambda()
+                top.mcfpp.syntax.ExpressionShape.inlineLambda(it)
             } ?: unsupported()
             val body = syntax.lambdaBody() ?: unsupported()
             val parameters = syntax.lambdaParameterList()?.lambdaParameter()
-            val names = parameters?.map { it.Identifier().text } ?: listOf("it")
+            val names = parameters?.map { it.Identifier().canonicalName } ?: listOf("it")
             fun evaluate(vararg inputs: CompilerValue): CompilerValue {
                 charge()
                 if (names.size != inputs.size) unsupported()
@@ -371,7 +374,7 @@ internal object ClosedCallEvaluator {
                     if (type != null && !matchesAnnotation(type, inputs[index])) unsupported()
                     frame[name] = inputs[index]
                 }
-                return scalar(sequence(body.statement(), body.lambdaTailExpression()?.expression(), frame))
+                return scalar(sequence(top.mcfpp.syntax.LambdaBodySyntax.statements(body), top.mcfpp.syntax.LambdaBodySyntax.tail(body), frame))
             }
             return when (call.name) {
                 "map" -> list(values.map { evaluate(it) })
@@ -406,7 +409,7 @@ internal object ClosedCallEvaluator {
             val variable = member.varWithSuffix()
             if (variable != null) {
                 if (variable.identifierSuffix().isNotEmpty()) unsupported()
-                val name = variable.Identifier().text
+                val name = variable.Identifier().canonicalName
                 val field = scope.getVar(name) ?: unsupported()
                 val property = scope.getProperty(name) ?: unsupported()
                 if (field.isStatic || field.isEntityMember || property.accessor !is SimpleAccessor ||
@@ -422,8 +425,11 @@ internal object ClosedCallEvaluator {
             if (arguments.readOnlyArgs() != null || arguments.normalArgs().callArgumentList() != null) unsupported()
             val values = arguments.normalArgs().expressionList()?.expression().orEmpty().map { expression(it, locals) }
             val types = values.map(::memberArgumentType)
-            val name = call.namespaceID().text
+            val name = call.namespaceID().lookupName
             val candidates = scope.getFunctionCandidates(name, lexical).filterNot { it.isEntityMember }
+            // Replaying a body with closed arguments loses the source's constant provenance.
+            if (candidates.any { candidate -> candidate.normalParams.any { TypeCompositions.hasLiteralConstraint(it.type) } })
+                unsupported()
             val selected = ParameterMatcher.selectDeclaredTypes(candidates, name, emptyList(), types, receiver = type)
                 as? ParameterMatcher.TypeSelection.Selected ?: unsupported()
             val target = selected.function

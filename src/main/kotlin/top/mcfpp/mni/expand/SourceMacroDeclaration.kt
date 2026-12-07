@@ -1,10 +1,12 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.annotations.MNIMacro
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.io.info.MacroFunctionInfo
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.syntax.DeclaredTypeSyntax.unqualifiedTypeName
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPGenericParamType
 import top.mcfpp.util.LogProcessor
@@ -15,12 +17,12 @@ internal object SourceMacroDeclaration {
     fun prepareReceiver(header: mcfppParser.ReceiverNativeFunctionDeclarationPartContext,
                         declaration: NativeFunction): List<String> {
         val explicit = header.functionParams().readOnlyParams()?.readOnlyParameterList()
-            ?.readOnlyParameter().orEmpty().mapTo(hashSetOf()) { it.Identifier().text }
+            ?.readOnlyParameter().orEmpty().mapTo(hashSetOf()) { it.Identifier().canonicalName }
         val inferred = linkedSetOf<String>()
         fun visit(tree: org.antlr.v4.runtime.tree.ParseTree) {
             if (tree is mcfppParser.TypeContext && tree !== header.type()) {
-                val name = tree.text
-                if (name.matches(simpleName) && name !in explicit && name !in inferred &&
+                val name = unqualifiedTypeName(tree.typeBody())?.canonicalName
+                if (name != null && name !in explicit && name !in inferred &&
                     MCFPPType.parseFromContext(tree, declaration.scope, declaration) == null) {
                     declaration.scope.putType(name, MCFPPGenericParamType(name, arrayListOf()), true)
                     inferred += name
@@ -31,8 +33,6 @@ internal object SourceMacroDeclaration {
         visit(header.type())
         return inferred.toList()
     }
-
-    private val simpleName = Regex("[A-Za-z_][A-Za-z_0-9]*")
 
     fun bind(syntax: mcfppParser.NativeFuncDeclarationContext, declaration: NativeFunction,
              methods: List<Method>, namespace: Namespace, inferredReceiverParameters: List<String>): Boolean {

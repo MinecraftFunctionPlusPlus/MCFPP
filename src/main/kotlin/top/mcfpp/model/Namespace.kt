@@ -246,8 +246,8 @@ class Namespace(val identifier: String): Serializable, FieldContainer {
                 for(rt in readOnlyType){
                     nf.appendReadOnlyParam(rt, "p${nf.paramCount()}")
                 }
-                for(nt in normalType){
-                    nf.appendNormalParam(nt, "p${nf.paramCount()}")
+                for ((index, type) in normalType.withIndex()) {
+                    nf.appendNormalParam(type, mniRegister.parameterNames.getOrNull(index) ?: "p${nf.paramCount()}")
                 }
                 if (!registration.accept(nf)) continue
                 nf.returnsConstWhenArgsConst = mniRegister.returnsConstWhenArgsConst

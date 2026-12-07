@@ -14,7 +14,7 @@ import top.mcfpp.test.mnifixtures.KotlinMniCompanionProvider
 import top.mcfpp.test.mnifixtures.KotlinMniObjectProvider
 import top.mcfpp.test.mnifixtures.KotlinMniObservations
 import top.mcfpp.test.util.ScoreCommandExecutor
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -69,26 +69,26 @@ class KotlinMniCompatibilityTest {
                     else -> "kotlinCompanion"
                 }
                 val voidEntry = native(provider, "${prefix}Void")
-                assertJvmAbi(voidEntry, emptyArray())
+                assertJvmAbi(voidEntry, arrayOf(NativeCallContext::class.java))
                 assertFalse(voidEntry.invoke(emptyList(), emptyList(), null).isError, voidEntry.identifier)
 
                 val argsEntry = native(provider, "${prefix}Args")
-                assertJvmAbi(argsEntry, arrayOf(MCInt::class.java, Var::class.java))
+                assertJvmAbi(argsEntry, arrayOf(NativeCallContext::class.java))
                 assertFalse(argsEntry.invoke(listOf(MCInt(5)), listOf(MCInt(6)), null).isError, argsEntry.identifier)
 
                 val callerEntry = native(provider, "${prefix}Caller")
-                assertJvmAbi(callerEntry, arrayOf(MCInt::class.java))
+                assertJvmAbi(callerEntry, arrayOf(NativeCallContext::class.java))
                 assertFalse(callerEntry.invoke(emptyList(), emptyList(), MCInt(7)).isError, callerEntry.identifier)
 
                 val resultEntry = native(provider, "${prefix}Result")
-                assertJvmAbi(resultEntry, arrayOf(ValueWrapper::class.java))
+                assertJvmAbi(resultEntry, arrayOf(NativeCallContext::class.java))
                 val simpleResult = resultEntry.invoke(emptyList(), emptyList(), null)
                 assertFalse(simpleResult.isError, resultEntry.identifier)
                 results[resultEntry.identifier] = assertIs<MCInt>(simpleResult)
                 observeResult(resultEntry.identifier, simpleResult)
 
                 val allEntry = native(provider, "${prefix}All")
-                assertJvmAbi(allEntry, arrayOf(MCInt::class.java, MCInt::class.java, MCInt::class.java, ValueWrapper::class.java))
+                assertJvmAbi(allEntry, arrayOf(NativeCallContext::class.java))
                 val result = allEntry.invoke(listOf(MCInt(5)), listOf(MCInt(6)), MCInt(7))
                 assertFalse(result.isError, allEntry.identifier)
                 results[allEntry.identifier] = assertIs<MCInt>(result)
@@ -147,10 +147,10 @@ class KotlinMniCompatibilityTest {
             KotlinMniObservations.calls,
             KotlinMniObservations.values
         )
-        assertEquals(1, Project.errorCount, "The suspend entry must be rejected because its JVM ABI is not void/Var-wrapper ABI")
+        assertEquals(1, Project.errorCount, "The suspend entry must be rejected because its JVM ABI is not synchronous context ABI")
         assertFalse(provider.namespace.scope.functions.containsKey("kotlinSuspend"))
         val defaulted = native(provider, "kotlinDefaultArgument")
-        assertJvmAbi(defaulted, arrayOf(MCInt::class.java))
+        assertJvmAbi(defaulted, arrayOf(NativeCallContext::class.java))
         assertEquals(1, defaulted.normalParams.size)
         assertFalse(defaulted.normalParams.single().hasDefault)
         val suspendMethod = KotlinMniCompanionProvider::class.java.declaredMethods.single {

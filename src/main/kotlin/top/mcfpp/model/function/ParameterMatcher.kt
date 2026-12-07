@@ -3,6 +3,7 @@ package top.mcfpp.model.function
 import org.antlr.v4.runtime.CharStreams
 import top.mcfpp.analysis.CallableDeclarationId
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.DeclarationPreparationContext
 import top.mcfpp.analysis.PreparedCompilerSignature
@@ -20,10 +21,16 @@ import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 
 /** Single source-to-parameter query shared by ordinary, generic, and native functions. */
+private data class BoundCallable(val function: Function, val signature: SpecializationPolicy.DeclaredSignature? = null)
+private typealias Match = RankedOverload<BoundCallable, MCFPPType>
+
 object ParameterMatcher {
     private fun readonlyParameters(function: Function): List<FunctionParam> = (function as? Generic<*>)?.readOnlyParams ?: (function as? NativeFunction)?.readOnlyParams.orEmpty()
 
-    fun sameSignature(a: Function, b: Function): Boolean {
+    fun sameSignature(a: Function, b: Function): Boolean =
+        a.identifier == b.identifier && sameParameterTypes(a, b)
+
+    internal fun sameParameterTypes(a: Function, b: Function): Boolean {
         fun signature(function: Function): List<Any> {
             val readonly = readonlyParameters(function)
             val names = readonly.mapIndexed { index, param -> param.identifier to "#readonly$index" }.toMap()
@@ -47,8 +54,7 @@ object ParameterMatcher {
             }
             return (readonly + function.normalParams).map { identity(it.type) }
         }
-        return a.identifier == b.identifier &&
-            readonlyParameters(a).size == readonlyParameters(b).size &&
+        return readonlyParameters(a).size == readonlyParameters(b).size &&
             signature(a) == signature(b)
     }
 
@@ -58,21 +64,32 @@ object ParameterMatcher {
         else -> value.type
     }
 
-    fun accepts(value: Var<*>, target: MCFPPType): Boolean = conversion(argumentType(value), target) != null
+    fun accepts(value: Var<*>, target: MCFPPType): Boolean {
+        val source = argumentType(value)
+        return conversion(source, target) != null ||
+            TypeCompositions.matchingLiteral(source, target) { ConstantBinding.literalSnapshot(value) } != null
+    }
 
-    private fun conversion(source: MCFPPType, target: MCFPPType): TypeRelations.Conversion? {
+    internal fun accepts(source: MCFPPType, target: MCFPPType, constant: CompilerValue?): Boolean =
+        conversion(source, target) != null || TypeCompositions.matchingLiteral(source, target) { constant } != null
+
+    private fun conversion(source: MCFPPType, target: MCFPPType, constant: CompilerValue? = null): TypeRelations.Conversion? {
         // Bare native container signatures denote a constructor pattern, not a wildcard value.
         if (target is MCFPPNotCompiledGenericType && target.type.isInstance(source)) return TypeRelations.Conversion.EXACT
-        return TypeRelations.resolveImplicitConversion(source, target)
+        // Rank every applicable formal against the same singleton when the argument is a language constant.
+        val literal = if (source is MCFPPLiteralType) null else constant?.let { ConstantBinding.literalType(source, it) }
+        return literal?.let { TypeRelations.resolveImplicitConversion(it, target) }
+            ?: TypeRelations.resolveImplicitConversion(source, target)
     }
 
     fun accepts(function: Function, key: String, readonly: List<Var<*>>, normal: List<Var<*>>, defaults: Boolean): Boolean = match(function, key, readonly, normal, defaults) != null
 
-    private data class Match(val function: Function, val ranks: List<Int>, val targets: List<MCFPPType>, val defaults: Int)
 
-    private fun match(function: Function, key: String, readonly: List<Var<*>>, normal: List<Var<*>>, defaults: Boolean): Match? {
+    private fun match(function: Function, key: String?, readonly: List<Var<*>>, normal: List<Var<*>>, defaults: Boolean,
+                      expectedResult: MCFPPType? = null): Match? {
         if (readonly.any { !SpecializationKeys.isConstant(it) }) return null
-        return declaredMatch(function, key, readonly.map(::declarationArgument), normal.map(::argumentType), defaults)
+        return declaredMatch(function, key, readonly.map(::declarationArgument), normal.map(::argumentType), defaults,
+            normalConstants = normal.map(ConstantBinding::literalSnapshot), expectedResult = expectedResult)
     }
 
     private fun declarationArgument(value: Var<*>) = DeclarationBinding.Bound(
@@ -81,22 +98,50 @@ object ParameterMatcher {
         descriptors = StorageAccess.boundTypes(value)
     )
 
-    fun select(functions: List<Function>, key: String, readonly: List<Var<*>>, normal: List<Var<*>>, receiver: MCFPPType? = null): Function? {
-        val matches = functions.mapNotNull { function ->
-            match(function, key, readonly, normal, true)?.let { withReceiver(it, receiver) }
-        }
-        if (matches.isEmpty()) return null
-        val best = best(matches)
-        if (best.size == 1) return best.single().function
-        LogProcessor.error(ambiguity(key, best.map { it.function }))
-        return UnknownFunction(key)
+    fun select(functions: List<Function>, key: String, readonly: List<Var<*>>, normal: List<Var<*>>, receiver: MCFPPType? = null): top.mcfpp.model.MemberLookup<Function> =
+        memberResult(key, selectValues(functions, key, readonly, normal, receiver))
+
+    internal fun selectMember(functions: List<Function>, key: String, readonly: List<Var<*>>, normal: List<Var<*>>,
+                              receiver: MCFPPType?, access: top.mcfpp.model.Member.AccessModifier): top.mcfpp.model.MemberLookup<Function> {
+        return memberResult(key, selectValues(functions, key, readonly, normal, receiver)) { access >= it.accessModifier }
     }
 
+    internal fun memberResult(key: String, selection: TypeSelection, accessible: (Function) -> Boolean = { true }): top.mcfpp.model.MemberLookup<Function> {
+        return when (selection) {
+            TypeSelection.Missing -> top.mcfpp.model.MemberLookup.Missing
+            is TypeSelection.Selected -> top.mcfpp.model.MemberLookup.of(selection.function, accessible(selection.function))
+            is TypeSelection.Ambiguous -> {
+                LogProcessor.error(ambiguity(key, selection.functions))
+                top.mcfpp.model.MemberLookup.Ambiguous(selection.functions)
+            }
+        }
+    }
+
+    internal fun selectValues(functions: List<Function>, key: String?, readonly: List<Var<*>>, normal: List<Var<*>>,
+                              receiver: MCFPPType? = null, expectedResult: MCFPPType? = null): TypeSelection = typeSelection(functions.mapNotNull { function ->
+        match(function, key, readonly, normal, true, expectedResult)?.let { withReceiver(it, receiver) }
+    })
+
+    internal fun collectionMember(owner: top.mcfpp.model.compound.CompoundData, receiver: MCFPPType, element: MCFPPType,
+                                  key: String, readonly: List<Var<*>>, normal: List<Var<*>>,
+                                  access: top.mcfpp.model.Member.AccessModifier): top.mcfpp.model.MemberLookup<Function> {
+        owner.scope.ensureMembers()
+        val candidates = owner.scope.functions[key].orEmpty().map {
+            if (it is NativeFunction) it.replaceGenericParams(mapOf("E" to element)) else it
+        }
+        var selection = selectValues(candidates, key, readonly, normal, receiver)
+        if (selection == TypeSelection.Missing) for (parent in owner.parent) {
+            selection = parent.resolveFunction(key, readonly, normal, receiver)
+            if (selection != TypeSelection.Missing) break
+        }
+        return memberResult(key, selection) { access >= it.accessModifier }
+    }
     private fun withReceiver(match: Match, receiver: MCFPPType?): Match? {
-        if (receiver == null || match.function.isStatic) return match
-        val declaredReceiver = (match.function as? NativeFunction)?.caller?.takeUnless { it == MCFPPPrivateType.Void }
-            ?: (match.function.owner as? top.mcfpp.model.compound.DataTemplate)?.getType() ?: return match
-        val receiverTarget = if (match.function.isEntityMember && receiver is MCFPPEntityRefType &&
+        val function = match.declaration.function
+        if (receiver == null || function.isStatic) return match
+        val declaredReceiver = (function as? NativeFunction)?.caller?.takeUnless { it == MCFPPPrivateType.Void }
+            ?: (function.owner as? top.mcfpp.model.compound.DataTemplate)?.getType() ?: return match
+        val receiverTarget = if (function.isEntityMember && receiver is MCFPPEntityRefType &&
             declaredReceiver is MCFPPDataTemplateType) MCFPPEntityRefType(declaredReceiver) else declaredReceiver
         val element = (receiver as? MCFPPTypeWithGeneric)?.generic?.firstOrNull()
         val formal = if (receiverTarget is MCFPPCompoundType && element != null)
@@ -111,7 +156,10 @@ object ParameterMatcher {
     }}"
 
     sealed interface TypeSelection {
-        data class Selected(val function: Function) : TypeSelection
+        class Selected internal constructor(val function: Function,
+                                            internal val signature: SpecializationPolicy.DeclaredSignature?) : TypeSelection {
+            constructor(function: Function) : this(function, null)
+        }
         data class Ambiguous(val functions: List<Function>) : TypeSelection
         object Missing : TypeSelection
     }
@@ -124,37 +172,34 @@ object ParameterMatcher {
     fun selectOperatorTypes(candidates: List<Pair<MCFPPType?, Function>>, actual: MCFPPType?): TypeSelection {
         val matches = candidates.mapNotNull { (formal, function) ->
             when {
-                formal == actual -> Match(function, listOf(0), listOfNotNull(formal), 0)
-                formal != null && actual != null && actual.isSubOf(formal) -> Match(function, listOf(1), listOf(formal), 0)
+                formal == actual -> Match(BoundCallable(function), listOf(0), listOfNotNull(formal), 0)
+                formal != null && actual != null && actual.isSubOf(formal) -> Match(BoundCallable(function), listOf(1), listOf(formal), 0)
                 else -> null
             }
         }
         return typeSelection(matches)
     }
 
+    internal fun operatorResult(identifier: String, selection: TypeSelection): top.mcfpp.model.MemberLookup<Function> = when (selection) {
+        is TypeSelection.Selected -> top.mcfpp.model.MemberLookup.Found(selection.function)
+        is TypeSelection.Ambiguous -> {
+            LogProcessor.error("Ambiguous operator '$identifier'")
+            top.mcfpp.model.MemberLookup.Ambiguous(selection.functions)
+        }
+        TypeSelection.Missing -> top.mcfpp.model.MemberLookup.Missing
+    }
+
     /** Preliminary type-only binding; value requirements remain the responsibility of the IR boundary. */
-    fun selectTypes(functions: List<Function>, key: String, normal: List<MCFPPType>): TypeSelection = selectTypes(functions, key, emptyList(), normal)
+    fun selectTypes(functions: List<Function>, key: String?, normal: List<MCFPPType>): TypeSelection = selectTypes(functions, key, emptyList(), normal)
 
     /** Declaration binding never manufactures ordinary argument values. */
-    internal fun selectTypes(functions: List<Function>, key: String, suppliedReadonly: List<Var<*>>, normal: List<MCFPPType>): TypeSelection {
+    internal fun selectTypes(functions: List<Function>, key: String?, suppliedReadonly: List<Var<*>>, normal: List<MCFPPType>): TypeSelection {
         if (suppliedReadonly.any { !SpecializationKeys.isConstant(it) }) return TypeSelection.Missing
         return selectDeclaredTypes(functions, key, suppliedReadonly.map(::declarationArgument), normal)
     }
 
-    private fun best(matches: List<Match>): List<Match> {
-        fun better(a: Match, b: Match): Boolean {
-            val ranks = a.ranks.zip(b.ranks)
-            if (ranks.all { (x, y) -> x <= y } && ranks.any { (x, y) -> x < y }) return true
-            if (a.ranks != b.ranks) return false
-            val targets = a.targets.zip(b.targets)
-            if (targets.all { (x, y) -> TypeRelations.isSubtype(x, y) } &&
-                targets.any { (x, y) -> !TypeRelations.isSubtype(y, x) }) return true
-            return a.targets.size == b.targets.size &&
-                targets.all { (x, y) -> TypeRelations.isSubtype(x, y) && TypeRelations.isSubtype(y, x) } &&
-                a.defaults < b.defaults
-        }
-        return matches.filter { candidate -> matches.none { other -> other !== candidate && better(other, candidate) } }
-    }
+    private fun best(matches: List<Match>): List<Match> =
+        OverloadOrdering.best(matches, TypeRelations::isSubtype)
 
     internal fun selectDeclaredTypes(
         functions: List<Function>,
@@ -162,10 +207,13 @@ object ParameterMatcher {
         readonlyArguments: List<DeclarationBinding.Bound>,
         normal: List<MCFPPType>,
         receiverTypes: Map<String, MCFPPType> = emptyMap(),
-        receiver: MCFPPType? = null
+        receiver: MCFPPType? = null,
+        normalConstants: List<CompilerValue?> = emptyList(),
+        expectedResult: MCFPPType? = null
     ): TypeSelection {
         return typeSelection(functions.mapNotNull { function ->
-            declaredMatch(function, key, readonlyArguments, normal, true, receiverTypes)?.let { withReceiver(it, receiver) }
+            declaredMatch(function, key, readonlyArguments, normal, true, receiverTypes, normalConstants, expectedResult)
+                ?.let { withReceiver(it, receiver) }
         })
     }
 
@@ -186,7 +234,8 @@ object ParameterMatcher {
         key: String,
         readonly: List<PreparedExpressionFact>,
         normal: List<MCFPPType>,
-        declarations: Set<CallableDeclarationId>? = null
+        declarations: Set<CallableDeclarationId>? = null,
+        normalConstants: List<CompilerValue?> = emptyList()
     ): PreparedTypeSelection {
         if (readonly.size != facts.request.explicitReadonly.size ||
             readonly.zip(facts.request.explicitReadonly).any { (actual, prepared) ->
@@ -216,18 +265,18 @@ object ParameterMatcher {
             val targets = signature.readonly.take(readonly.size).map { it.type } +
                 signature.normal.take(normal.size).map { it.type }
             val sources = readonly.map { it.type } + normal
-            val ranks = sources.zip(targets).map { (source, target) ->
-                conversion(source, target)?.rank ?: return@mapNotNull null
+            val ranks = sources.zip(targets).mapIndexed { index, (source, target) ->
+                conversion(source, target, normalConstants.getOrNull(index - readonly.size))?.rank ?: return@mapNotNull null
             }
-            Match(
-                signature.function,
+            RankedOverload(
+                signature,
                 ranks,
                 targets,
                 signature.readonly.size + signature.normal.size - readonly.size - normal.size
             )
         }
         // Share exactly the same dominance/default comparison used by ordinary/native calls.
-        val selected = best(matches).map { match -> signatures.single { it.function === match.function } }
+        val selected = OverloadOrdering.best(matches, TypeRelations::isSubtype).map { it.declaration }
         return when (selected.size) {
             0 -> PreparedTypeSelection.Missing
             1 -> PreparedTypeSelection.Selected(selected.single())
@@ -242,17 +291,18 @@ object ParameterMatcher {
         readonlyArguments: List<DeclarationBinding.Bound>,
         normal: List<MCFPPType>,
         defaults: Boolean,
-        receiverTypes: Map<String, MCFPPType> = emptyMap()
+        receiverTypes: Map<String, MCFPPType> = emptyMap(),
+        normalConstants: List<CompilerValue?> = emptyList(),
+        expectedResult: MCFPPType? = null
     ): Match? {
         val readonly = readonlyParameters(function)
         if (key != null && function.identifier != key && !(key.isEmpty() && function is DataTemplateConstructor)) return null
         if (readonlyArguments.size > readonly.size || normal.size > function.normalParams.size) return null
         if (!defaults && (readonlyArguments.size != readonly.size || normal.size != function.normalParams.size)) return null
-        if (readonly.drop(readonlyArguments.size).any { !it.hasDefault } ||
-            function.normalParams.drop(normal.size).any { !it.hasDefault }
-        ) return null
+        if (function.normalParams.drop(normal.size).any { !it.hasDefault }) return null
         val resolve = resolve@{
-            val signature = SpecializationPolicy.resolveDeclaredSignature(function, readonly, readonlyArguments, receiverTypes)
+            val signature = SpecializationPolicy.resolveDeclaredSignature(function, readonly, readonlyArguments, receiverTypes,
+                normalTypes = normal, expectedResult = expectedResult)
                 ?: return@resolve null
             val values = linkedMapOf<String, DeclarationBinding.Bound>()
             val bindings = receiverTypes.toMutableMap()
@@ -270,8 +320,11 @@ object ParameterMatcher {
             }
             val targets = readonlyTargets + signature.normalTypes.take(normal.size)
             val sources = readonlyArguments.map { it.type } + normal
-            val ranks = sources.zip(targets).map { (source, target) -> conversion(source, target)?.rank ?: return@resolve null }
-            Match(function, ranks, targets, readonly.size + function.normalParams.size - readonlyArguments.size - normal.size)
+            val ranks = sources.zip(targets).mapIndexed { index, (source, target) ->
+                conversion(source, target, normalConstants.getOrNull(index - readonlyArguments.size))?.rank ?: return@resolve null
+            }
+            Match(BoundCallable(function, signature), ranks, targets,
+                readonly.size + function.normalParams.size - readonlyArguments.size - normal.size)
         }
         return try {
             val file = function.restoreDeclarationEnvironment()
@@ -285,8 +338,8 @@ object ParameterMatcher {
         val selected = best(matches)
         return when (selected.size) {
             0 -> TypeSelection.Missing
-            1 -> TypeSelection.Selected(selected.single().function)
-            else -> TypeSelection.Ambiguous(selected.map { it.function })
+            1 -> selected.single().declaration.let { TypeSelection.Selected(it.function, it.signature) }
+            else -> TypeSelection.Ambiguous(selected.map { it.declaration.function })
         }
     }
 }

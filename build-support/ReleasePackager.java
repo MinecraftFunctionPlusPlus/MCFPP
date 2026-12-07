@@ -118,7 +118,8 @@ public final class ReleasePackager {
                 descriptors.add(new Descriptor(item.name, item.bytes.length, ids.stream().mapToInt(Integer::intValue).toArray()));
             } else if (!preserveRuntimeEntries && !icuUsed && item.name.startsWith("com/ibm/icu/")) {
                 unusedIcuBytes += item.bytes.length;
-            } else if (!preserveRuntimeEntries && item.name.startsWith("META-INF/services/")) {
+            } else if (!preserveRuntimeEntries && item.name.startsWith("META-INF/services/")
+                    && !item.name.startsWith("META-INF/services/org/jline/terminal/provider/")) {
                 StringBuilder providers = new StringBuilder();
                 for (String line : new String(item.bytes, StandardCharsets.UTF_8).split("\\R")) {
                     String provider = line.split("#", 2)[0].trim();

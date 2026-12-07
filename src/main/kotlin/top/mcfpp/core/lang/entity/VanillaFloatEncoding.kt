@@ -19,7 +19,7 @@ internal object VanillaFloatEncoding {
         if (number != null) return NBTBasedData(FloatTag(Float.fromBits(number.bits)))
         if (FloatProviders.enabled) return value
         val float = value as MCFloat
-        float.loadWork() ?: return UnknownVar("float").apply { isError = true }
+        float.loadWork() ?: return UnknownVar("float")
         val mantissa = MCInt()
         val power = MCInt()
         val factor = MCInt(10000)

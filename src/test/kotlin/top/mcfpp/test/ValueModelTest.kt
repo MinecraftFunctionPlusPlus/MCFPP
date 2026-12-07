@@ -214,7 +214,7 @@ class ValueModelTest {
         val left = root.field("left")
         val right = root.field("right")
         val facts = FlowFacts().apply { write(left, constant(1)); write(right, constant(2)) }
-        val view = ValueRef.TypedView(MCFPPBaseType.Object.typeId, ValueRef.Read(int, left), left)
+        val view = ValueRef.TypedView(MCFPPBaseType.Object.typeId, ValueRef.Read(int, left), Location(left))
         facts.invalidate(view.place)
         assertEquals(ValueKnowledge.Unknown, facts.read(left)!!.value)
         assertEquals(constant(2), facts.read(right))
@@ -350,7 +350,7 @@ class ValueModelTest {
     @Test fun irBranchesJoinEqualConstantsAndLoopsReachAConservativeFixedPoint() {
         val place = Place(SymbolId.fresh())
         val condition = Place(SymbolId.fresh())
-        fun write(value: Long) = Instruction.Write(place, ValueRef.Constant(int, CompilerValue.Integral(value)))
+        fun write(value: Long) = Instruction.Write(Location(place), ValueRef.Constant(int, CompilerValue.Integral(value)))
         val ir = TypedIR(0, listOf(
             BasicBlock(0, emptyList(), Terminator.Branch(ValueRef.Read(bool, condition), 1, 2)),
             BasicBlock(1, listOf(write(5)), Terminator.Jump(3)),
@@ -371,7 +371,7 @@ class ValueModelTest {
         val place = Place(SymbolId.fresh())
         val initial = FlowFacts().apply { write(place, constant(1)) }
         fun result(effect: Effect) = FlowAnalysis.analyze(TypedIR(0, listOf(BasicBlock(0,
-            listOf(Instruction.Call(null, SymbolId.fresh(), emptyList(), effect)), Terminator.Return(null)))), initial).exits.getValue(0)
+            listOf(Instruction.Call(CallOutput.Discarded(), SymbolId.fresh(), emptyList(), effect)), Terminator.Return(null)))), initial).exits.getValue(0)
         assertEquals(constant(1), result(Effect.Pure).read(place))
         assertEquals(ValueKnowledge.Unknown, result(Effect.Unknown).read(place)!!.value)
         val raw = FlowAnalysis.analyze(TypedIR(0, listOf(BasicBlock(0,
@@ -383,7 +383,7 @@ class ValueModelTest {
         val marked = FlowFacts().apply { initialize(place, layoutProof(node)) }
         val missing = place.field("next").field("next").field("value")
         fun layoutResult(effect: Effect) = FlowAnalysis.analyze(TypedIR(0, listOf(BasicBlock(0,
-            listOf(Instruction.Call(null, SymbolId.fresh(), emptyList(), effect)), Terminator.Return(null)))), marked)
+            listOf(Instruction.Call(CallOutput.Discarded(), SymbolId.fresh(), emptyList(), effect)), Terminator.Return(null)))), marked)
             .exits.getValue(0)
         assertEquals(node.typeId, layoutResult(Effect.Pure).read(place)!!.readableLayout)
         assertEquals(ValueState.INITIALIZED, layoutResult(Effect.Pure).readAccess(missing, types = types)!!.state)

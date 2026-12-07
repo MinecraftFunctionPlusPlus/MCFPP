@@ -1,5 +1,6 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.Project
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.model.compound.DataTemplate
@@ -74,6 +75,8 @@ internal object DeclarationLexicalCapture {
         ): DeclarationLexicalSnapshot {
             val actualNamespace = file?.namespace?.identifier ?: namespace
             val declaredImports = LinkedHashMap(file?.unsolvedImports ?: imports)
+            val sourceImports = file?.field?.declaredSourceImports().orEmpty()
+            val qualifiedImports = sourceImports.filter { it.member == null && it.alias != null }
             fun declarations(name: String): List<NamespaceScope> = listOfNotNull(
                 GlobalScope.localNamespaces[name]?.scope,
                 GlobalScope.libNamespaces[name]?.scope,
@@ -174,8 +177,13 @@ internal object DeclarationLexicalCapture {
                     qualified[name] = qualified[name].orEmpty() + imported
                 }
             }
+            for (binding in qualifiedImports) {
+                qualified[requireNotNull(binding.alias)] = declarations(binding.targetNamespace).map(::views)
+            }
             // Persisted libraries have no file. Rebuild a view from registered declarations only.
             for ((name, member) in declaredImports) {
+                if (member == "*" && qualifiedImports.any { it.targetNamespace == name } &&
+                    file?.field?.importedNamespaceField?.containsKey(name) != true) continue
                 if (member == "*" &&
                     file?.field?.importedNamespaceField?.containsKey(name) == true ||
                     member != "*" &&
@@ -237,7 +245,7 @@ internal object DeclarationLexicalCapture {
                 )
             }
             if (localHeads != null) qualified[actualNamespace] = listOf(localHeads) + qualified[actualNamespace].orEmpty()
-            val implicit = GlobalScope.stdNamespaces.values.map { standard ->
+            val implicit = GlobalScope.stdNamespaces.values.mapNotNull { standard ->
                 val view = views(standard.scope)
                 val heads = ScopeView(
                     standard.identifier,
@@ -249,7 +257,7 @@ internal object DeclarationLexicalCapture {
                     view.functions
                 )
                 qualified.putIfAbsent(standard.identifier, listOf(heads))
-                heads
+                heads.takeIf { file == null || standard.identifier in Project.config.stdNamespace }
             }
             return DeclarationLexicalSnapshot(
                 actualNamespace, declaredImports, frozenList(listOfNotNull(localHeads) + own + selected + wildcard + implicit),

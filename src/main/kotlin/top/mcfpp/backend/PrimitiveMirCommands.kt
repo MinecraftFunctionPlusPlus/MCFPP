@@ -24,9 +24,7 @@ internal abstract class PrimitiveMirCommands {
 
     protected fun storageLocation(path: NBTPath): MirLocation? {
         val source = path.source as? StorageSource ?: return null
-        val operand = path.pathToCommandPart()
-        if (operand.isMacro) return null
-        val parsed = NbtPathParser.parse(operand.toString()) ?: return null
+        val parsed = path.toMirPath() ?: return null
         val address = MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(source.storage)), parsed)
         return address.frameSlot() ?: address
     }

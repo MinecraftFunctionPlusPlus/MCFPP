@@ -46,7 +46,7 @@ class LibrarySyntaxCodecTest {
     private fun scope(owner: Long = 1, parent: ScopeId? = null) = ScopeRecord(DeclarationId(owner), parent, emptyList())
     private fun strings(syntax: LibrarySyntax) = LibraryStrings.of(SyntaxCodec.collectStrings(syntax))
 
-    @Test fun versionFourMembersDecodeWithoutSafeMarker() {
+    @Test fun membersMissingTheSafeMarkerAreRejected() {
         val strings = LibraryStrings.of(setOf("value"))
         val nodes = LibraryBinaryWriter().apply {
             u32(2)
@@ -55,11 +55,10 @@ class LibrarySyntaxCodecTest {
                 u32(1); u32(strings.reference("value")); u8(0); bool(false)
             } }
         }.toByteArray()
-        val restored = LibraryReadVersion.withVersion(4) {
+        assertFailsWith<LibraryFormatException> {
             SyntaxCodec.decodeUnbound(EncodedSyntax(nodes, SyntaxCodec.encodeScopes(listOf(scope())),
                 SyntaxCodec.encodeBodies(emptyList())), strings)
         }
-        assertFalse(assertIs<Expression.Member>(restored.nodes[1]).safe)
     }
 
     @Test fun allFixedNodeKindsAndOutsideReferenceCategoriesRoundTrip() {
@@ -85,9 +84,10 @@ class LibrarySyntaxCodecTest {
         )
         val types = listOf<TypeSyntax>(type, TypeSyntax.Apply(q, type, listOf(literal), TypeRef(2)),
             TypeSyntax.Container(q, ContainerKind.DICT, type), TypeSyntax.Vector(q, 3),
-            TypeSyntax.Entity(q, ConstantRef(1), listOf("minecraft:pig")), TypeSyntax.Union(q, listOf(type)),
+            TypeSyntax.Union(q, listOf(type)),
             TypeSyntax.Intersection(q, listOf(type)), TypeSyntax.AnonymousData(q, DeclarationId(4)),
-            TypeSyntax.Function(q, listOf(type), TypeSyntax.Void(q), FunctionExecution.PAUSED), TypeSyntax.Void(q))
+            TypeSyntax.Function(q, listOf(type), TypeSyntax.Void(q), FunctionExecution.PAUSED), TypeSyntax.Void(q),
+            TypeSyntax.Literal(q, TypeRef(3), ConstantRef(5)))
         val empty = Statement.Empty(q)
         val statements = listOf<Statement>(
             Statement.Block(q, listOf(empty)), Statement.Local(q, DeclarationId(10), literal),
@@ -114,8 +114,8 @@ class LibrarySyntaxCodecTest {
         assertEquals(original.nodes, decoded.nodes)
         assertEquals(original.scopes, decoded.scopes)
         assertEquals(original.bodies, decoded.bodies)
-        val expectedTags = (0x0101..0x0116).toSet() + (0x0201..0x020a).toSet() +
-            ((0x0301..0x0310).toSet() - 0x030a) + (0x0401..0x0403).toSet()
+        val expectedTags = (0x0101..0x0116).toSet() + ((0x0201..0x020a).toSet() - 0x0205) +
+            SyntaxTags.LITERAL_TYPE + ((0x0301..0x0310).toSet() - 0x030a) + (0x0401..0x0403).toSet()
         assertEquals(expectedTags, decoded.nodes.map { it.tag }.toSet())
         assertTrue(references.declarations.isNotEmpty())
         assertTrue(references.environments.isNotEmpty())
@@ -126,6 +126,22 @@ class LibrarySyntaxCodecTest {
         assertContentEquals(encoded.nodes, reencoded.nodes)
         assertContentEquals(encoded.scopes, reencoded.scopes)
         assertContentEquals(encoded.bodies, reencoded.bodies)
+    }
+
+    @Test fun literalTypeNodesRetainEachBaseAndConstantReferenceUnderAUnion() {
+        val literals = (1L..9L).map { TypeSyntax.Literal(q, TypeRef(it), ConstantRef(10L - it)) }
+        val union = TypeSyntax.Union(q, literals)
+        val original = SyntaxCodec.flatten(listOf(scope()), emptyList(),
+            listOf(SyntaxRoot(DeclarationId(1), listOf(0), union)))
+        val strings = strings(original)
+        val encoded = SyntaxCodec.encode(original, strings, References())
+        val references = References()
+        val decoded = SyntaxCodec.decode(encoded, strings, references)
+
+        assertEquals(union, decoded.node(original.reference(union)))
+        assertEquals(literals.map { it.primitive }, references.types)
+        assertEquals(literals.map { it.constant }, references.constants)
+        assertContentEquals(encoded.nodes, SyntaxCodec.encode(decoded, strings, References()).nodes)
     }
 
     @Test fun deterministicRootOrderingSharedDagAndStatementOrderAreRetained() {

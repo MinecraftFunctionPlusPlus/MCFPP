@@ -38,6 +38,8 @@ import kotlin.test.*
 
 class LibraryNativeIntegrationTest {
     class Mark private constructor(restoring: Boolean) : Annotation("Mark", "fixture.catalog") {
+        override fun stateShell() = Mark(true)
+        override fun stateFields() = state(::applications, ::labels)
         constructor() : this(false)
         init { if (!restoring) constructed++ }
         var applications = 0
@@ -48,6 +50,8 @@ class LibraryNativeIntegrationTest {
         companion object { fun restoreShell() = Mark(true) }
     }
     class ParentMark : Annotation("ParentMark", "fixture.catalog") {
+        override fun stateShell() = ParentMark()
+        override fun stateFields() = state(::applications, ::labels)
         var applications = 0
         var labels = arrayListOf<String>()
         override fun forFunction(function: Function) = Unit
@@ -58,21 +62,13 @@ class LibraryNativeIntegrationTest {
         override val annotationClass = Mark::class.java
         override val schema = "fixture.catalog.mark"
         override val version = 1L
-        override fun capture(value: Mark, writer: PortableAnnotationWriter) = writer.fields("applications" to value.applications, "labels" to value.labels)
         override fun allocateShell(reader: PortableAnnotationReader) = Mark.restoreShell()
-        @Suppress("UNCHECKED_CAST") override fun restore(value: Mark, reader: PortableAnnotationReader) {
-            value.applications = reader.integer("applications"); value.labels = reader.list("labels") as ArrayList<String>
-        }
     }
     private object ParentCodec : PortableAnnotationCodec<ParentMark> {
         override val annotationClass = ParentMark::class.java
         override val schema = "fixture.catalog.parent"
         override val version = 1L
-        override fun capture(value: ParentMark, writer: PortableAnnotationWriter) = writer.fields("applications" to value.applications, "labels" to value.labels)
         override fun allocateShell(reader: PortableAnnotationReader) = ParentMark()
-        @Suppress("UNCHECKED_CAST") override fun restore(value: ParentMark, reader: PortableAnnotationReader) {
-            value.applications = reader.integer("applications"); value.labels = reader.list("labels") as ArrayList<String>
-        }
     }
     companion object {
         private val providerPackage = PackageKey("fixture:native-catalog", "1")

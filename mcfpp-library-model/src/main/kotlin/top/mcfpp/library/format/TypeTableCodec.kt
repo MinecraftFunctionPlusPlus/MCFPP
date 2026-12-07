@@ -145,7 +145,7 @@ object TypeTableCodec {
 
     fun readKeyType(reader: LibraryBinaryReader): KeyType = reader.tagged { tag -> checked(this) {
         when (tag) {
-            1 -> KeyType.Builtin(LibraryReadVersion.builtin(string()))
+            1 -> KeyType.Builtin(string())
             2 -> KeyType.Nominal(readPackage(this), string(), string(), list { string() })
             3 -> KeyType.Parameter(u32(), parameterRole(u8()), u32())
             4 -> KeyType.Applied(readKeyType(this), list { readKeyType(this) })
@@ -158,7 +158,7 @@ object TypeTableCodec {
                 KeyType.Union(values)
             }
             7 -> KeyType.Function(execution(u8()), list { readKeyType(this) }, readKeyType(this),
-                if (LibraryReadVersion.current >= 2) list { readKeyType(this) } else emptyList())
+                list { readKeyType(this) })
             8 -> KeyType.Dependent(bytes().toList())
             9 -> KeyType.Anonymous(readPackage(this), string(), readAnonymousOrigin(this))
             else -> fail("Unknown KeyType tag $tag", LibraryFormatCode.UNSUPPORTED)
@@ -206,7 +206,7 @@ object TypeTableCodec {
 
     private fun readType(reader: LibraryBinaryReader, strings: LibraryStrings): LibraryType = reader.tagged { tag ->
         when (tag) {
-            1 -> LibraryType.Builtin(LibraryReadVersion.builtin(strings.value(u32())))
+            1 -> LibraryType.Builtin(strings.value(u32()))
             2 -> LibraryType.Declaration(readDeclarationReference(this))
             3 -> LibraryType.Parameter(readDeclarationReference(this), parameterRole(u8()), u32())
             4 -> LibraryType.Applied(TypeRef(u32()), list { TypeRef(u32()) })
@@ -214,7 +214,7 @@ object TypeTableCodec {
             6 -> LibraryType.Union(list { TypeRef(u32()) })
             7 -> LibraryType.Intersection(list { TypeRef(u32()) }, optional { DeclarationId(u32()) })
             8 -> LibraryType.Function(execution(u8()), list { TypeRef(u32()) }, TypeRef(u32()),
-                if (LibraryReadVersion.current >= 2) list { TypeRef(u32()) } else emptyList())
+                list { TypeRef(u32()) })
             9 -> LibraryType.NbtRef(TypeRef(u32()))
             10 -> LibraryType.Dependent(NodeRef(u32()), EnvironmentId(u32()), DeclarationId(u32()))
             11 -> LibraryType.UnresolvedNominal(strings.value(u32()), strings.value(u32()), strings.value(u32()))

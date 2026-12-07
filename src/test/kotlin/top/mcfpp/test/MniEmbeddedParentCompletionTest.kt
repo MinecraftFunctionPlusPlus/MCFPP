@@ -412,6 +412,8 @@ class MniEmbeddedParentCompletionTest {
     }
 
     class CountApplications : Annotation("PendingParentCounter", "fixture.pending") {
+        override fun stateShell() = CountApplications()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forFunction(function: Function) = Unit
         override fun forField(field: Var<*>) = Unit

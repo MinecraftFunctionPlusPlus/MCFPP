@@ -80,7 +80,8 @@ enum class LocalStorage(val wireValue: Int) { VAR(1), CONST(2), EXTERNAL(3), IMP
 
 /** Declaration arena input; the initializer is owned by Statement.Local, not another executable B. */
 data class LocalDeclarationFacts(
-    val name: String, val storage: LocalStorage, val declaredType: TypeSyntax?, val initializer: Expression?
+    val name: String, val storage: LocalStorage, val declaredType: TypeSyntax?, val initializer: Expression?,
+    val nullable: Boolean = false,
 )
 data class LambdaParameterSlot(val declaration: DeclarationId, val name: String)
 data class LambdaParameterSyntax(val declaration: DeclarationId, val name: String, val declaredType: TypeSyntax?)

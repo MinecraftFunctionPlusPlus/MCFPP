@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.tree.ParseTree
@@ -21,7 +23,7 @@ import top.mcfpp.util.TempPool
 internal class PrimitiveCollections {
     data class Callback(val target: Function, val captures: Map<String, String>)
     data class Bound(val traversal: Function, val arguments: List<Int>, val captures: Map<String, String>,
-                     val callbacks: Map<String, Callback>)
+                     val callbacks: Map<String, Callback>, val narrowsFilter: Boolean)
 
     private data class Site(val owner: SymbolId, val syntax: Parser.SelectorContext, val types: List<TypeId>)
     private val specializations = linkedMapOf<Site, Bound>()
@@ -29,10 +31,9 @@ internal class PrimitiveCollections {
     private val generatedCallbacks = linkedMapOf<SymbolId, Callback>()
 
     fun bind(owner: Function, site: Parser.SelectorContext, receiver: MCFPPType, call: LambdaCollections.Call,
-             lexical: Map<String, MCFPPType>): Bound? {
-        val binding = DeclarationBinding(owner, emptyMap(), values = lexical.mapValues { DeclarationBinding.Bound(it.value) })
-        val plan = binding.collectionPlan(receiver, call)
-        val key = Site(owner.declarationId, site, listOf(receiver.typeId) +
+             lexical: Map<String, MCFPPType>, binding: DeclarationBinding, plan: LambdaCollections.Plan,
+             narrowsFilter: Boolean): Bound? {
+        val key = Site(owner.declarationId, site, listOf(receiver.typeId, plan.result.typeId) +
             plan.parameters.map { it.type.typeId } + lexical.values.map { it.typeId })
         return specializations[key] ?: run {
             val environment = binding.lambdaEnvironment()
@@ -74,7 +75,7 @@ internal class PrimitiveCollections {
             arguments.map(plan.parameters::get).forEach { traversal.appendNormalParam(it.type, it.name) }
             captures.forEach { (name, alias) -> traversal.appendNormalParam(lexical.getValue(name), alias) }
             traversal.buildParamVar()
-            Bound(traversal, arguments, captures, callbacks).also {
+            Bound(traversal, arguments, captures, callbacks, narrowsFilter).also {
                 specializations[key] = it
                 traversals[traversal.declarationId] = it
             }
@@ -88,7 +89,7 @@ internal class PrimitiveCollections {
         val parameters = bound.parameters.mapTo(hashSetOf()) { it.name }
         val reads = referencedNames(lambda.lambdaBody())
         val capturedTypes = lexical.filterKeys { it in reads && it !in parameters }
-        if (capturedTypes.values.any { it !in PrimitiveTypes.scalarFrameArguments }) return null
+        if (capturedTypes.values.any { !PrimitiveTypes.scalarCallbackCapture(it) }) return null
         val body = LambdaLowering.sourceBody(lambda, bound) ?: return null
         val target = generated(owner, "collection_callback", body, bound.resultType)
         bound.parameters.forEach { target.appendNormalParam(it.type, it.name) }
@@ -98,6 +99,7 @@ internal class PrimitiveCollections {
             }
         }
         target.buildParamVar()
+        target.typePredicate = TypePredicateInference.lambda(owner, lambda, bound)
         for (alias in captures.values) {
             val variable = requireNotNull(target.scope.getVar(alias))
             val storage = StorageAccess.ensure(variable)
@@ -111,7 +113,8 @@ internal class PrimitiveCollections {
     fun callback(function: Function, name: String): Callback? = traversals[function.declarationId]?.callbacks?.get(name)
 
     fun borrowsListElements(function: Function, effects: Map<SymbolId, Effect>): Boolean =
-        traversals[function.declarationId]?.callbacks?.values?.all { effects[it.target.declarationId] == Effect.Pure } == true
+        traversals[function.declarationId]?.takeUnless { it.narrowsFilter }?.callbacks?.values
+            ?.all { effects[it.target.declarationId] == Effect.Pure } == true
 
     fun captureAliases(function: Function): Map<String, String> = generatedCallbacks[function.declarationId]?.captures.orEmpty()
 
@@ -134,8 +137,8 @@ internal class PrimitiveCollections {
     private fun referencedNames(body: ParseTree): Set<String> = buildSet {
         fun visit(node: ParseTree) {
             when (node) {
-                is Parser.VarWithSuffixContext -> add(node.Identifier().text)
-                is Parser.FunctionCallContext -> add(node.namespaceID().text)
+                is Parser.VarWithSuffixContext -> add(node.Identifier().canonicalName)
+                is Parser.FunctionCallContext -> add(node.namespaceID().lookupName)
             }
             repeat(node.childCount) { visit(node.getChild(it)) }
         }
@@ -145,13 +148,19 @@ internal class PrimitiveCollections {
 }
 
 internal fun PrimitiveLowering.collectionSelection(receiver: ValueRef, site: Parser.SelectorContext,
-                                                    trailing: Parser.InlineLambdaContext?): ValueRef? {
+                                                    trailing: Parser.InlineLambdaContext?, filterTraversal: Boolean = false): ValueRef? {
     val type = types[receiver.type]
     if (type !is MCFPPListType && type !is MCFPPImmutableListType) return null
-    val call = LambdaCollections.selector(site, trailing) ?: return null
-    if (call.name !in LambdaCollections.listMembers) return null
+    val expected = expectedCollectionResult?.takeIf { it.first === site }?.second
+    val call = LambdaCollections.selector(site, trailing)?.copy(expectedResult = expected) ?: return null
+    if (filterTraversal && call.name != "filter" || !filterTraversal && call.name !in LambdaCollections.listMembers) return null
+    val lexical = visible.mapValues { types.getValue(it.value.declaredType) }
+    val binding = DeclarationBinding(function, emptyMap(), values = lexical.mapValues { DeclarationBinding.Bound(it.value) })
+    if (filterTraversal && !LambdaCollections.usesFilterTraversal(type, call, binding.lambdaEnvironment())) return null
     val bound = try {
-        preparedBodies.collections.bind(function, site, type, call, visible.mapValues { types.getValue(it.value.declaredType) })
+        val plan = binding.collectionPlan(type, call)
+        val narrowsFilter = filterTraversal && plan.result != MCFPPListType((type as MCFPPTypeWithGeneric).generic.single())
+        preparedBodies.collections.bind(function, site, type, call, lexical, binding, plan, narrowsFilter)
     } catch (_: DeclarationBinding.Failure) {
         null
     } ?: unsupported(Fallback.LAMBDA_CALL, site)
@@ -161,10 +170,11 @@ internal fun PrimitiveLowering.collectionSelection(receiver: ValueRef, site: Par
 }
 
 internal fun PrimitiveLowering.collectionCallback(site: Parser.FunctionCallContext): ValueRef? {
-    val bound = preparedBodies.collections.callback(function, site.namespaceID().text) ?: return null
+    val bound = preparedBodies.collections.callback(function, site.namespaceID().lookupName) ?: return null
     val arguments = site.arguments().normalArgs().expressionList()?.expression().orEmpty()
         .map { boundValue(expression(it)) } +
         bound.captures.values.map { read(lookup(it), site) }
+    recordTypePredicate(site, bound.target.typePredicate, arguments)
     val converted = arguments.zip(bound.target.normalParams) { value, parameter -> promote(value, parameter.type.typeId) }
     return emitCall(site, bound.target, converted, bound.target.returnType, Effect.Unknown)
 }

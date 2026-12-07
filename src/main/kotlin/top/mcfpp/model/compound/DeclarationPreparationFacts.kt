@@ -1,5 +1,6 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.type.TypeId
 
 /** Immutable values and identity leaves; comparison never calls a compiler object's equals/hashCode. */
@@ -22,40 +23,35 @@ internal sealed class RawPreparationFact {
     sealed class Buffer : RawPreparationFact() {
         class Bytes internal constructor(value: ByteArray) : Buffer() {
             private val data = value.copyOf()
+            private val hash = data.contentHashCode()
             override fun equals(other: Any?) = other is Bytes && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
+            override fun hashCode() = hash
         }
         class Chars internal constructor(value: CharArray) : Buffer() {
             private val data = value.copyOf()
+            private val hash = data.contentHashCode()
             override fun equals(other: Any?) = other is Chars && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
+            override fun hashCode() = hash
         }
         class Ints internal constructor(value: IntArray) : Buffer() {
             private val data = value.copyOf()
+            private val hash = data.contentHashCode()
             override fun equals(other: Any?) = other is Ints && data.contentEquals(other.data)
-            override fun hashCode() = data.contentHashCode()
+            override fun hashCode() = hash
         }
     }
     class Sequence internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
         val values: List<RawPreparationFact> = java.util.List.copyOf(values)
-        override fun equals(other: Any?) = other is Sequence && values == other.values
-        override fun hashCode() = values.hashCode()
+        private val hash = this.values.hashCode()
+        override fun equals(other: Any?) = other is Sequence && hash == other.hash && values == other.values
+        override fun hashCode() = hash
     }
     class Unordered internal constructor(values: List<RawPreparationFact>) : RawPreparationFact() {
         val values: List<RawPreparationFact> = java.util.List.copyOf(values)
-        override fun equals(other: Any?): Boolean {
-            if (other !is Unordered || values.size != other.values.size) return false
-            val remaining = other.values.toMutableList()
-            return values.all { value ->
-                remaining.indexOf(value).let { index ->
-                    if (index < 0) false else {
-                        remaining.removeAt(index)
-                        true
-                    }
-                }
-            }
-        }
-        override fun hashCode() = values.sumOf { it.hashCode() }
+        private val hash = this.values.sumOf { it.hashCode() }
+        private val counts by lazy { this.values.groupingBy { it }.eachCount() }
+        override fun equals(other: Any?): Boolean = other is Unordered && hash == other.hash && counts == other.counts
+        override fun hashCode() = hash
     }
 
     companion object {
@@ -76,77 +72,78 @@ internal sealed class RawPreparationFact {
         fun row(vararg values: RawPreparationFact) = Sequence(values.asList())
         fun unordered(values: List<RawPreparationFact>) = Unordered(values)
 
-        /** Sealed compiler payloads own their collections; validate erased members before use. */
-        fun closed(value: Any?): RawPreparationFact {
-            fun tagged(name: String, vararg values: RawPreparationFact) = row(scalar(name), *values)
-            fun items(values: List<*>, convert: (Any?) -> RawPreparationFact) = sequence(values.map(convert))
-            return when (value) {
-                top.mcfpp.analysis.CompilerValue.NullValue -> tagged("null")
-                is top.mcfpp.analysis.CompilerValue.Integral -> tagged("int", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.FloatBits -> tagged("float", scalar(value.bits))
-                is top.mcfpp.analysis.CompilerValue.DoubleBits -> tagged("double", scalar(value.bits))
-                is top.mcfpp.analysis.CompilerValue.Bool -> tagged("bool", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.Text -> tagged("text", scalar(value.value))
-                is top.mcfpp.analysis.CompilerValue.Nbt -> tagged("nbt", scalar(value.snbt))
-                is top.mcfpp.analysis.CompilerValue.TypeValue -> tagged("type", closed(value.id))
-                is top.mcfpp.analysis.CompilerValue.Typed -> tagged("typed", closed(value.type), closed(value.payload))
-                is top.mcfpp.analysis.CompilerValue.Sequence -> tagged(
-                    "sequence",
-                    items(value.elements as List<*>) {
-                        check(it is top.mcfpp.analysis.CompilerValue)
-                        closed(it)
+        fun closed(value: Any?): RawPreparationFact = ClosedFactCapture().closed(value)
+    }
+}
+
+/** A capture shares closed facts by identity without retaining mutable compiler models. */
+internal class ClosedFactCapture {
+    private val facts = java.util.IdentityHashMap<Any, RawPreparationFact>()
+
+    fun closed(value: Any?): RawPreparationFact {
+        val identity = value ?: error("Template checkpoint cannot capture specialization payload")
+        return facts[identity] ?: capture(identity).also { facts[identity] = it }
+    }
+
+    /** Sealed compiler payloads own their collections; validate erased members before use. */
+    private fun capture(value: Any): RawPreparationFact {
+        fun tagged(name: String, vararg values: RawPreparationFact) = RawPreparationFact.row(RawPreparationFact.scalar(name), *values)
+        fun items(values: List<*>, convert: (Any?) -> RawPreparationFact) = RawPreparationFact.sequence(values.map(convert))
+        return when (value) {
+            CompilerValue.NullValue -> tagged("null")
+            is CompilerValue.Integral -> tagged("int", RawPreparationFact.scalar(value.value))
+            is CompilerValue.FloatBits -> tagged("float", RawPreparationFact.scalar(value.bits))
+            is CompilerValue.DoubleBits -> tagged("double", RawPreparationFact.scalar(value.bits))
+            is CompilerValue.Bool -> tagged("bool", RawPreparationFact.scalar(value.value))
+            is CompilerValue.Text -> tagged("text", RawPreparationFact.scalar(value.value))
+            is CompilerValue.Nbt -> tagged("nbt", RawPreparationFact.scalar(value.snbt))
+            is CompilerValue.TypeValue -> tagged("type", closed(value.id))
+            is CompilerValue.Typed -> tagged("typed", closed(value.type), closed(value.payload))
+            is CompilerValue.Sequence -> tagged(
+                "sequence",
+                items(value.elements as List<*>) {
+                    check(it is CompilerValue)
+                    closed(it)
+                }
+            )
+            is CompilerValue.Record -> tagged(
+                "record",
+                RawPreparationFact.unordered(
+                    (value.fields as Map<*, *>).entries.map {
+                        check(it.key is String && it.value is CompilerValue)
+                        RawPreparationFact.row(RawPreparationFact.scalar(it.key), closed(it.value))
                     }
                 )
-                is top.mcfpp.analysis.CompilerValue.Record -> tagged(
-                    "record",
-                    unordered(
-                        (value.fields as Map<*, *>).entries.map {
-                            check(it.key is String && it.value is top.mcfpp.analysis.CompilerValue)
-                            row(scalar(it.key), closed(it.value))
-                        }
-                    )
-                )
-                is TypeId.Builtin -> tagged("builtin", scalar(value.key))
-                is TypeId.Declaration -> tagged("declaration", scalar(value.kind), scalar(value.namespace), scalar(value.name))
-                is TypeId.Opaque -> tagged("opaque", scalar(value.declaration))
-                is TypeId.Applied -> tagged(
-                    "applied",
-                    closed(value.constructor),
-                    items(value.arguments as List<*>) {
+            )
+            is TypeId.Builtin -> tagged("builtin", RawPreparationFact.scalar(value.key))
+            is TypeId.Declaration -> tagged("declaration", RawPreparationFact.scalar(value.kind), RawPreparationFact.scalar(value.namespace), RawPreparationFact.scalar(value.name))
+            is TypeId.Opaque -> tagged("opaque", RawPreparationFact.scalar(value.declaration))
+            is TypeId.Applied -> tagged(
+                "applied",
+                closed(value.constructor),
+                items(value.arguments as List<*>) {
+                    check(it is TypeId)
+                    closed(it)
+                }
+            )
+            is TypeId.Specialized -> tagged(
+                "specialized",
+                closed(value.constructor),
+                items(value.arguments as List<*>) {
+                    check(it is CompilerValue)
+                    closed(it)
+                }
+            )
+            is TypeId.Union -> tagged(
+                "union",
+                RawPreparationFact.unordered(
+                    (value.alternatives as Set<*>).map {
                         check(it is TypeId)
                         closed(it)
                     }
                 )
-                is TypeId.Specialized -> tagged(
-                    "specialized",
-                    closed(value.constructor),
-                    items(value.arguments as List<*>) {
-                        check(it is top.mcfpp.analysis.CompilerValue)
-                        closed(it)
-                    }
-                )
-                is TypeId.Union -> tagged(
-                    "union",
-                    unordered(
-                        (value.alternatives as Set<*>).map {
-                            check(it is TypeId)
-                            closed(it)
-                        }
-                    )
-                )
-                is TypeId.Selector -> tagged(
-                    "selector",
-                    scalar(value.limit),
-                    scalar(value.isName),
-                    value.entities?.let { names ->
-                        items(names as List<*>) {
-                            check(it is String)
-                            scalar(it)
-                        }
-                    } ?: scalar(null)
-                )
-                else -> error("Template checkpoint cannot capture specialization payload")
-            }
+            )
+            else -> error("Template checkpoint cannot capture specialization payload")
         }
     }
 }

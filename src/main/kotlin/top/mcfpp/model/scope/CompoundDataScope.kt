@@ -1,6 +1,8 @@
 package top.mcfpp.model.scope
 
-import top.mcfpp.analysis.requireCompilerIdentity
+import top.mcfpp.analysis.CompilerIdentityValidator
+import top.mcfpp.compiler.CompilerCollectionShapes
+import top.mcfpp.compiler.CompilerModelShapes
 import top.mcfpp.compiler.listRestoration
 import top.mcfpp.compiler.mapRestoration
 import org.jetbrains.annotations.Nullable
@@ -13,7 +15,6 @@ import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.RawPreparationFact
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.Property
 import top.mcfpp.type.*
 
@@ -35,84 +36,6 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
      * 字段
      */
     private val vars: HashMap<String, Var<*>> = HashMap()
-
-    /** Immutable slot facts shared by real layout and pure header inheritance. */
-    internal data class FieldContract(val typeId: TypeId, val nullable: Boolean, val isStatic: Boolean,
-                                      val isConst: Boolean, val access: Member.AccessModifier, val isFinal: Boolean) {
-        fun differences(other: FieldContract): List<String> = buildList {
-            if (typeId != other.typeId) add("typeId")
-            if (nullable != other.nullable) add("nullable")
-            if (isStatic != other.isStatic) add("static")
-            if (isConst != other.isConst) add("const")
-        }
-
-        fun replacementDifferences(local: FieldContract): List<String> = differences(local) + buildList {
-            if (local.access > access) add("access")
-            if (isFinal) add("final")
-        }
-    }
-
-    internal class FieldCandidate<T>(val owner: TypeId, val ancestors: Set<TypeId>,
-                                     val contract: FieldContract, val value: T)
-    internal class FieldMerge<T>(val origins: List<FieldCandidate<T>>, val effective: List<FieldCandidate<T>>,
-                                 val conflicts: List<String>, val type: MCFPPType, val nullable: Boolean)
-
-    /** Data constraints compose; provenance is retained solely for declaration diagnostics. */
-    internal object InheritedFields {
-        fun <T> merge(paths: List<FieldCandidate<T>>, typeOf: (T) -> MCFPPType): FieldMerge<T> {
-            val origins = paths.sortedBy { it.owner.toString() }.distinctBy { it.owner }
-            val conflicts = origins.flatMapIndexed { index, origin ->
-                origins.drop(index + 1).flatMap { other -> buildList {
-                    if (origin.contract.isStatic != other.contract.isStatic) add("static")
-                    if (origin.contract.isConst != other.contract.isConst) add("var/const")
-                } }
-            }.distinct()
-            val effective = origins.filter { base -> origins.none { derived ->
-                derived.owner != base.owner && base.owner in derived.ancestors && derived.owner !in base.ancestors
-            } }
-            val fieldTypes = origins.map { typeOf(it.value) }
-            val type = if (fieldTypes.any(TypeCompositions::hasDeferredComposition) ||
-                top.mcfpp.Project.shouldDeferTypeCompositions && fieldTypes.any(TypeCompositions::hasUncompletedNominal))
-                TypeCompositions.deferIntersection(fieldTypes)
-            else TypeCompositions.intersection(fieldTypes)
-            val nullable = origins.all { it.contract.nullable }
-            return FieldMerge(origins, effective, conflicts +
-                if (type.typeId == MCFPPNeverType.typeId && !nullable)
-                    listOf("required field type is never: ${origins.map { typeOf(it.value).typeName }.distinct().sorted().joinToString(" & ")}")
-                else emptyList(),
-                type, nullable)
-        }
-
-        fun ancestors(owner: CompoundData): Set<TypeId> {
-            val result = linkedSetOf<TypeId>()
-            val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CompoundData, Boolean>())
-            val pending = ArrayDeque<CompoundData>()
-            pending.addAll(owner.parent)
-            while (pending.isNotEmpty()) {
-                val parent = pending.removeFirst()
-                if (!visited.add(parent)) continue
-                result.add(parent.inheritanceIdentity)
-                pending.addAll(parent.parent)
-            }
-            if (owner is DataTemplate) result.add(DataTemplate.baseDataTemplate.inheritanceIdentity)
-            return result
-        }
-    }
-
-    /** Declaration provenance survives flattening; a copied field is still the same bound slot. */
-    internal data class FieldOrigin(val owner: CompoundData, val field: Var<*>, val property: Property?) {
-        val type = if (field.isConst && field.type !is MCFPPLiteralType && field.declarationConstant != null)
-            TypeCompositions.literalOrNull(field.type, field.declarationConstant!!) ?: field.type else field.type
-        val typeId = type.typeId
-        val nullable = field.nullable
-        val isStatic = field.isStatic
-        val isConst = field.isConst
-        val access = field.accessModifier
-        val isFinal = field.isFinal || property?.isFinal == true
-
-        val contract = FieldContract(typeId, nullable, isStatic, isConst, access, isFinal)
-        fun differences(other: FieldOrigin): List<String> = contract.differences(other.contract)
-    }
 
     internal val fieldOrigins = linkedMapOf<String, List<FieldOrigin>>()
 
@@ -177,6 +100,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
 
     private fun captureRelations(retained: List<JournalNode>, previous: JournalElements?,
                                  preparationOnly: Boolean = false): RelationCapture {
+        val keyIdentities = CompilerIdentityValidator()
         val savedFunctions = functions
         val savedOperators = operators
         val savedParent = parent
@@ -222,7 +146,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
             nodes.add(node)
             when (node) {
                 is JournalMap -> {
-                    check(node.table.javaClass in journalMapClasses) {
+                    check(node.table.javaClass in CompilerCollectionShapes.mutableMaps) {
                         "Compound scope journal cannot capture map ${node.table.javaClass.name}"
                     }
                     @Suppress("UNCHECKED_CAST")
@@ -232,7 +156,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                     for ((key, value) in entries) {
                         if (node.kind == MapKind.FUNCTION) {
                             check(key == null || key is MCFPPType) { "Compound scope journal found an invalid operator key" }
-                            (key as MCFPPType?)?.let { journalHashType(it, savedTypes, inspectIdentity = !preparationOnly) }
+                            (key as MCFPPType?)?.let { journalHashType(it, savedTypes, inspectIdentity = !preparationOnly, identities = keyIdentities) }
                         } else check(key is String) { "Compound scope journal found a non-string registration key" }
                         check(when (node.kind) {
                             MapKind.VARIABLE -> value is Var<*>
@@ -251,7 +175,8 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                             })))
                     }
                     if (!preparationOnly && node.kind == MapKind.FUNCTION) keyPreflights += {
-                        entries.forEach { (key, _) -> (key as MCFPPType?)?.let { journalHashType(it, arrayListOf()) } }
+                        val currentIdentities = CompilerIdentityValidator()
+                        entries.forEach { (key, _) -> (key as MCFPPType?)?.let { journalHashType(it, arrayListOf(), identities = currentIdentities) } }
                     }
                     if (!preparationOnly && saveState) restores += mapRestoration(table, entries)
                     for ((_, value) in entries) when (node.kind) {
@@ -267,8 +192,8 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                 is JournalList -> {
                     val shape = node.items.javaClass
                     val mutable = shape == java.util.ArrayList::class.java
-                    val fixed = shape.name == "java.util.Arrays\$ArrayList"
-                    val immutable = shape.name in journalImmutableLists
+                    val fixed = shape == CompilerCollectionShapes.fixedList
+                    val immutable = shape in CompilerCollectionShapes.emptyOrSingletonLists
                     check(mutable || (node.kind == ListKind.ORIGINS && (fixed || immutable))) {
                         "Compound scope journal cannot capture list ${shape.name}"
                     }
@@ -321,7 +246,8 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
     private fun journalHashType(
         type: MCFPPType, roots: MutableList<MCFPPType>,
         active: MutableSet<MCFPPType> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MCFPPType, Boolean>()),
-        inspectIdentity: Boolean = true
+        inspectIdentity: Boolean = true,
+        identities: CompilerIdentityValidator = CompilerIdentityValidator(),
     ) {
         check(type.javaClass in journalHashTypes) {
             "Compound scope journal cannot hash type ${type.javaClass.name}"
@@ -334,63 +260,36 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                 journalHashList(arguments)
                 (arguments as List<*>).forEach {
                     check(it is MCFPPType) { "Compound scope journal found an invalid generic argument" }
-                    journalHashType(it, roots, active, inspectIdentity)
+                    journalHashType(it, roots, active, inspectIdentity, identities)
                 }
             }
             if (type is MCFPPUnionType) (type.types as Array<*>).forEach {
                 check(it is MCFPPType) { "Compound scope journal found an invalid union alternative" }
-                journalHashType(it, roots, active, inspectIdentity)
+                journalHashType(it, roots, active, inspectIdentity, identities)
             }
             if (type is MCFPPEntityType) type.types?.let { entities ->
                 journalHashList(entities)
                 check((entities as List<*>).all { it is String }) { "Compound scope journal found an invalid entity identity" }
             }
             // Only exact compiler classes can reach this getter; their nested dependencies were checked above.
-            if (inspectIdentity) requireCompilerIdentity(type.typeId)
+            if (inspectIdentity) identities.validate(type.typeId)
         } finally { active.remove(type) }
     }
 
     private fun journalHashList(items: List<*>) {
-        check(items.javaClass == java.util.ArrayList::class.java || items.javaClass == journalFixedList ||
-            items.javaClass in journalHashImmutableLists) {
+        check(items.javaClass == java.util.ArrayList::class.java || items.javaClass == CompilerCollectionShapes.fixedList ||
+            items.javaClass in CompilerCollectionShapes.immutableLists) {
             "Compound scope journal cannot inspect identity list ${items.javaClass.name}"
         }
     }
 
     private companion object {
-        val journalMapClasses = setOf<Class<*>>(java.util.HashMap::class.java, java.util.LinkedHashMap::class.java)
-        val journalImmutableLists = setOf(
-            "kotlin.collections.EmptyList", "java.util.Collections\$EmptyList", "java.util.Collections\$SingletonList"
-        )
-        val journalFixedList = java.util.Arrays.asList("").javaClass
-        val journalHashImmutableLists = setOf<Class<*>>(
-            emptyList<Any>().javaClass, java.util.Collections.emptyList<Any>().javaClass,
-            java.util.Collections.singletonList("").javaClass,
-            java.util.List.of("").javaClass, java.util.List.of("", "", "").javaClass
-        )
-        val journalHashTypes = setOf<Class<*>>(
-            MCFPPType::class.java, MCFPPConcreteType::class.java, MCFPPGenericParamType::class.java,
-            UnresolvedType::class.java, MCFPPTypeAliasType::class.java, MCFPPNotCompiledGenericType::class.java,
-            MCFPPDataTemplateType::class.java, MCFPPTypeDataTemplateType::class.java,
-            MCFPPObjectDataTemplateType::class.java, MCFPPEnumType::class.java,
-            MCFPPGenericDataTemplateType::class.java, MCFPPGenericObjectDataTemplateType::class.java,
-            MCFPPUnionType::class.java, MCFPPVectorType::class.java, MCFPPUUIDType::class.java,
-            MCFPPObjectType::class.java, MCFPPLiteralType::class.java,
-            MCFPPIntersectionType::class.java, MCFPPNeverType::class.java,
-            MCFPPEntityType::class.java, MCFPPEntityType.Player::class.java, top.mcfpp.type.MCFPPEntityRefType::class.java,
-            MCFPPListType::class.java, MCFPPImmutableListType::class.java, MCFPPCompoundType::class.java,
-            MCFPPDictType::class.java, MCFPPMapType::class.java,
-            MCFPPBaseType.Object::class.java, MCFPPBaseType.Any::class.java, MCFPPBaseType.Int::class.java,
-            MCFPPBaseType.String::class.java, MCFPPBaseType.Float::class.java, MCFPPBaseType.Bool::class.java,
-            MCFPPBaseType.JsonText::class.java, MCFPPBaseType.Range::class.java,
-            MCFPPBaseType.Pos2::class.java, MCFPPBaseType.Pos3::class.java,
-            MCFPPConcreteType.Type::class.java, MCFPPConcreteType.JavaVar::class.java,
-            MCFPPPrivateType.StaticMemberViewType::class.java, MCFPPPrivateType.MCFPPCoordinateDimension::class.java,
-            MCFPPPrivateType.Void::class.java, MCFPPPrivateType.Null::class.java, MCFPPPrivateType.Wildcard::class.java,
-            MCFPPNBTType.NBT::class.java, MCFPPNBTType.Byte::class.java, MCFPPNBTType.Short::class.java,
-            MCFPPNBTType.Long::class.java, MCFPPNBTType.Double::class.java, MCFPPNBTType.ByteArray::class.java,
-            MCFPPNBTType.IntArray::class.java, MCFPPNBTType.LongArray::class.java
-        )
+        val journalHashTypes = CompilerModelShapes.types - setOf(MCFPPReferenceType::class.java,
+            MCFPPScoreRefType::class.java, top.mcfpp.type.MCFPPBlockRefType::class.java,
+            MCFPPNBTRefType::class.java, MCFPPNBTViewType::class.java, MCFPPFunctionType::class.java,
+            top.mcfpp.core.lang.context.MCFPPExecutionContextType::class.java,
+            top.mcfpp.core.lang.context.MCFPPBoundPositionType::class.java,
+            top.mcfpp.core.lang.context.MCFPPBoundComponentType::class.java)
     }
 
     /**
@@ -520,16 +419,11 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
     //endregion
 
     //region Function
-    @Nullable
-    override fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>): Function {
-        return getFunction(key, readOnlyArgs, normalArgs, null)
-    }
+    override fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>) =
+        resolveFunction(key, readOnlyArgs, normalArgs, null)
 
-    internal fun getFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, receiver: MCFPPType?): Function {
-        return top.mcfpp.model.function.ParameterMatcher.select(getFunctionCandidates(key, Function.currFunction), key,
-            readOnlyArgs, normalArgs, receiver)
-            ?: UnknownFunction(key)
-    }
+    internal fun resolveFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, receiver: MCFPPType?) =
+        top.mcfpp.model.function.ParameterMatcher.selectValues(getFunctionCandidates(key, Function.currFunction), key, readOnlyArgs, normalArgs, receiver)
 
     /** Receiver functions stay at their declaration owner and participate in ordinary lookup. */
     override fun getFunctionCandidates(key: String): List<Function> = getFunctionCandidates(key, null)
@@ -615,7 +509,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
         super<SimpleScopeWithFunction>.removeFunction(function)
     }
 
-    override fun getOperator(identifier: String, type: MCFPPType?): Function? {
+    override fun getOperator(identifier: String, type: MCFPPType?): top.mcfpp.model.MemberLookup<Function> {
         ensureMembers()
         return super<SimpleScopeWithOperator>.getOperator(identifier, type)
     }

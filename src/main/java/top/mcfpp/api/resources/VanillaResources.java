@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Immutable registry and datapack resource IDs extracted from one Minecraft Java Edition version. */
@@ -49,6 +50,11 @@ public final class VanillaResources {
     /** Lists the built-in IDs for one kind. */
     public List<String> ids(String kind) {
         return kinds.getOrDefault(PackResources.resourceKind(kind), List.of());
+    }
+
+    /** Lists the kinds described by this target version's resource catalog. */
+    public Set<String> kinds() {
+        return kinds.keySet();
     }
 
     /** Convenience lookup for callers that do not retain an index for the target version. */

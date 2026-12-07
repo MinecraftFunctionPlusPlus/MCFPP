@@ -216,7 +216,7 @@ class MniProductionCommitTest {
             var hostInvocations = 0
             val helper = f.session.context().helpers().define<IntT>(
                 "increment",
-                FunctionSignature.of(listOf(ParameterView.of("value", f.int, ParamMode.VALUE)), f.int),
+                FunctionSignature.of(listOf(ParameterView.of("数值", f.int, ParamMode.VALUE)), f.int),
                 GeneratedBody { builder, parameters ->
                     hostInvocations++
                     val input = assertIs<Value<IntT>>(parameters[0])

@@ -47,7 +47,8 @@ data class ReferenceHelperInfo(
                 ReferenceTargetShape.UUIDText -> "uuid_text"
                 ReferenceTargetShape.UUIDValue -> "uuid_value"
                 is ReferenceTargetShape.Selector -> "selector"
-                ReferenceTargetShape.BoundExecutor -> error("Scoped reference helpers cannot be persisted into a library")
+                ReferenceTargetShape.BoundExecutor, ReferenceTargetShape.BoundPosition ->
+                    error("Scoped reference helpers cannot be persisted into a library")
             }
             val selector = recipe.shape as? ReferenceTargetShape.Selector
             return ReferenceHelperInfo(recipe.namespace, recipe.identifier, recipe.kind, targetKind, selector?.kind,

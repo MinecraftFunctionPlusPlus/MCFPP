@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.entity
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.*
@@ -104,7 +107,7 @@ open class SelectorVar : Var<SelectorVar>, EntityTargetAccess {
         return type is MCFPPEntityType && this.type.isSubOf(type) || super.canImplicitCast(type)
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         return EntityMembers.member(this, key, accessModifier)
     }
 
@@ -113,8 +116,9 @@ open class SelectorVar : Var<SelectorVar>, EntityTargetAccess {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
-        return EntityMembers.data(this).getFunction(key, readOnlyArgs, normalArgs, receiver = type) to true
+    ): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.memberResult(key,
+            EntityMembers.data(this).resolveFunction(key, readOnlyArgs, normalArgs, receiver = type))
     }
 
     override fun clone(): SelectorVar {

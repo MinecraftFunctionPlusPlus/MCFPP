@@ -299,7 +299,7 @@ class MniProjectedOrdinaryCallTest {
                         PlanFunction(
                             operation.function.key,
                             operation.function.name,
-                            PlanCallKind.LEGACY_NATIVE,
+                            PlanCallKind.NATIVE,
                             operation.function.parameters,
                             operation.function.resultType,
                             operation.function.readonlyParameters

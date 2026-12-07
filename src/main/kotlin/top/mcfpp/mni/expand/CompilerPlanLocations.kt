@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.lib.offsetStackFrameAddress
 import top.mcfpp.analysis.*
 import top.mcfpp.core.lang.Var
 import top.mcfpp.lib.NBTPath
@@ -564,10 +565,7 @@ internal class CompilerPlanLocations(private val out: CompilerPlanEmitter) {
                 CompilerNbtStep.Iterator -> "[]"
             }
         }
-        if (frameOffset != 0) address = Regex("^(storage \\S+ stack_frame\\[)(\\d+)(])").replace(address) {
-            it.groupValues[1] + (it.groupValues[2].toInt() + frameOffset) + it.groupValues[3]
-        }
-        return address
+        return offsetStackFrameAddress(address, frameOffset)
     }
 
     fun write(location: CompilerPlanLocation, value: PlanTemp) {

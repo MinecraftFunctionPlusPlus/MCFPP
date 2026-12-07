@@ -111,7 +111,7 @@ class DataInheritanceMethodTest {
             )
             val child = template("C")
             val messages = compilerDiagnostics {
-                assertIs<UnknownFunction>(child.scope.getFunction("f", emptyList(), emptyList()))
+                assertIs<top.mcfpp.model.MemberLookup.Ambiguous<*>>(child.scope.getFunction("f", emptyList(), emptyList()))
             }
             assertTrue(Project.errorCount > 0, "The ambiguous member query must be diagnosed")
             assertAmbiguousOrigins(messages.joinToString("\n"), "A", "B")
@@ -134,7 +134,7 @@ class DataInheritanceMethodTest {
         val before = Function.currFunction.commands.analyzeAll().toList()
         val arguments = listOf(MCInt(1), MCInt(2))
         val messages = compilerDiagnostics {
-            assertIs<UnknownFunction>(child.scope.getFunction("f", emptyList(), arguments))
+            assertIs<top.mcfpp.model.MemberLookup.Ambiguous<*>>(child.scope.getFunction("f", emptyList(), arguments))
         }
         assertAmbiguousOrigins(messages.joinToString("\n"), "A", "B")
         val failure = assertFailsWith<DeclarationBinding.Failure> { infer(child, "this.f(1,2)") }

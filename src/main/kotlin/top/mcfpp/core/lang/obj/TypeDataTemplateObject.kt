@@ -1,10 +1,12 @@
 package top.mcfpp.core.lang.obj
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.Member
 import top.mcfpp.model.compound.TypeDataTemplate
 import top.mcfpp.model.function.Function
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
@@ -21,7 +23,7 @@ class TypeDataTemplateObject: Var<TypeDataTemplateObject> {
             val binding = StorageAccess.ensure(this)
             return StorageAccess.adapter(templateType.typeAs, identifier, binding.copy(
                 view = top.mcfpp.analysis.ValueRef.TypedView(templateType.typeAs.typeId,
-                    top.mcfpp.analysis.ValueRef.Read(type.typeId, binding.place), binding.place))).also { it.parent = this }
+                    top.mcfpp.analysis.ValueRef.Read(type.typeId, binding.place), binding.location))).also { it.parent = this }
         }
         set(value) { StorageAccess.write(delegateVar, value) }
 
@@ -42,6 +44,7 @@ class TypeDataTemplateObject: Var<TypeDataTemplateObject> {
      */
     constructor(templateObject: TypeDataTemplateObject) : super(templateObject) {
         templateType = templateObject.templateType
+        type = templateObject.type
     }
 
     constructor(template: TypeDataTemplate, value: Any): super(){
@@ -83,20 +86,16 @@ class TypeDataTemplateObject: Var<TypeDataTemplateObject> {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
-        val member = templateType.scope.getFunction(key, readOnlyArgs, normalArgs)
-        return if(member is UnknownFunction){
-            Pair(UnknownFunction(key), true)
-        }else{
-            Pair(member, accessModifier >= member.accessModifier)
-        }
+    ): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.memberResult(key,
+            templateType.scope.resolveFunction(key, readOnlyArgs, normalArgs)) { accessModifier >= it.accessModifier }
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         if(key == "value"){
-            return delegateVar to (accessModifier >= Member.AccessModifier.PRIVATE)
+            return delegateVar withAccess (accessModifier >= Member.AccessModifier.PRIVATE)
         }
-        return null to true
+        return null withAccess true
     }
 
     override fun explicitCast(type: MCFPPType): Var<*> {

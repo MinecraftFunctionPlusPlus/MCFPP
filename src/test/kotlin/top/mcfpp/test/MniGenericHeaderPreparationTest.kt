@@ -542,6 +542,8 @@ class MniGenericHeaderPreparationTest {
         unchanged(node)
     }
     private class Probe : Annotation("Probe", "header.queue") {
+        override fun stateShell() = Probe()
+        override fun stateFields() = state(::applications)
         var applications = 0
         override fun forDataTemplate(template: DataTemplate) {
             applications++

@@ -1,5 +1,6 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.model.scope.FieldOrigin
 import top.mcfpp.analysis.SpecializationKey
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.Var
@@ -30,6 +31,7 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
     private val saved = arrayListOf<Any>()
     private val restores = arrayListOf<() -> Unit>()
     private val preparation = arrayListOf<RawPreparationFact>()
+    private val closedFacts = ClosedFactCapture()
     val roots = arrayListOf<(TemplatePrivateCapture) -> Unit>()
     val elements: List<Any> get() = saved
 
@@ -71,7 +73,7 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
             RawPreparationFact.identity(items),
             RawPreparationFact.sequence(
                 contents.map {
-                    if (role == ListRole.TYPE_IDS) RawPreparationFact.closed(it) else RawPreparationFact.identity(it)
+                    if (role == ListRole.TYPE_IDS) closedFacts.closed(it) else RawPreparationFact.identity(it)
                 }
             )
         )
@@ -160,7 +162,7 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
     private fun validateListElement(role: ListRole, value: Any?) {
         val valid = when (role) {
             ListRole.REFERENCES -> value is DataTemplate
-            ListRole.ORIGINS -> value is CompoundDataScope.FieldOrigin
+            ListRole.ORIGINS -> value is FieldOrigin
             ListRole.ANNOTATIONS -> value is top.mcfpp.model.annotation.Annotation
             ListRole.CONSTRUCTORS -> value is DataTemplateConstructor
             ListRole.READONLY_PARAMETERS -> value is DataTemplateParam
@@ -199,7 +201,7 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
         graph.list(value.annotations, ListRole.ANNOTATIONS) { g, item -> g.element(item as top.mcfpp.model.annotation.Annotation) }
     }
 
-    fun origin(value: CompoundDataScope.FieldOrigin) {
+    fun origin(value: FieldOrigin) {
         element(value)
         element(value.owner)
         element(value.typeId)
@@ -207,7 +209,7 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
         preparationFact(
             "origin", RawPreparationFact.identity(value), RawPreparationFact.identity(value.owner),
             RawPreparationFact.identity(value.field), RawPreparationFact.identity(value.property),
-            RawPreparationFact.closed(value.typeId), RawPreparationFact.scalar(value.nullable),
+            closedFacts.closed(value.typeId), RawPreparationFact.scalar(value.nullable),
             RawPreparationFact.scalar(value.isStatic), RawPreparationFact.scalar(value.isConst),
             RawPreparationFact.scalar(value.access.name), RawPreparationFact.scalar(value.isFinal)
         )
@@ -245,16 +247,10 @@ internal class TemplatePrivateCapture(previous: List<Any>) {
     }
 
     companion object {
-        private val listClasses: Set<Class<*>> = setOf(java.util.ArrayList::class.java, java.util.LinkedList::class.java)
-        private val fixedListClass = java.util.Arrays.asList(1, 2).javaClass
-        private val immutableListClasses: Set<Class<*>> = setOf(
-            emptyList<Any>().javaClass,
-            listOf(1).javaClass,
-            java.util.Collections.emptyList<Any>().javaClass,
-            java.util.List.of(1).javaClass,
-            java.util.List.of(1, 2, 3).javaClass
-        )
-        private val mapClasses: Set<Class<*>> = setOf(java.util.HashMap::class.java, java.util.LinkedHashMap::class.java)
+        private val listClasses = top.mcfpp.compiler.CompilerCollectionShapes.mutableLists
+        private val fixedListClass = top.mcfpp.compiler.CompilerCollectionShapes.fixedList
+        private val immutableListClasses = top.mcfpp.compiler.CompilerCollectionShapes.immutableLists
+        private val mapClasses = top.mcfpp.compiler.CompilerCollectionShapes.mutableMaps
         private val immutableMapClasses: Set<Class<*>> = setOf(
             emptyMap<Any, Any>().javaClass,
             mapOf(1 to 2).javaClass,

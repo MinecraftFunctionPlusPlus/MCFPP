@@ -53,8 +53,11 @@ data class FunctionDeclaration(
     val receiver: TypeRef?, val readonly: List<DeclarationId>, val normal: List<DeclarationId>,
     val result: TypeRef?, val body: BodyId?, val native: NativeBinding?,
     val tags: List<TagKey> = emptyList(), val linkedRuntime: List<RuntimeRef> = emptyList(),
-    val contexts: List<DeclarationId> = emptyList()
+    val contexts: List<DeclarationId> = emptyList(),
+    val typePredicate: TypePredicateDeclaration? = null
 ) : LibraryDeclaration { override val tag: Int get() = 2 }
+
+data class TypePredicateDeclaration(val parameter: Int, val target: TypeRef)
 
 enum class ValueRole(val wireValue: Int) {
     MEMBER(1), GLOBAL(2), LOCAL(3), READONLY_PARAMETER(4), NORMAL_PARAMETER(5), LAMBDA_PARAMETER(6), CONTEXT_PARAMETER(7)

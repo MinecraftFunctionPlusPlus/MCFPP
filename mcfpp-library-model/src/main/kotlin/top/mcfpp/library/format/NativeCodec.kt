@@ -125,13 +125,13 @@ object NativeCodec : DeclarationPayloadHandler {
     }
     private fun readParameter(reader: LibraryBinaryReader, strings: LibraryStrings): MacroParameter = with(reader) {
         MacroParameter(strings.value(u32()), enumValue(u8(), MacroParameterMode.entries, { it.wireValue }, this),
-            readType(this, strings), if (LibraryReadVersion.current >= 6) optional { strings.value(u32()) } else null)
+            readType(this, strings), optional { strings.value(u32()) })
     }
 
     override fun validate(declaration: LibraryDeclaration, id: DeclarationId, context: LibraryModelValidation) {
         require(declaration.common.flags == 0L) { "Native metadata declarations have no applicable declaration flags" }
         fun parameters(values: List<MacroParameter>) {
-            require(values.map { it.name }.distinct().size == values.size && values.all { identifier.matches(it.name) })
+            require(values.map { it.name }.distinct().size == values.size && values.all { isLanguageIdentifier(it.name) })
         }
         fun type(value: MacroType) {
             when (value) {
@@ -141,9 +141,9 @@ object NativeCodec : DeclarationPayloadHandler {
         }
         when (declaration) {
             is MacroDeclaration -> declaration.binding.let { binding ->
-                require(identifier.matches(binding.sourceName)); parameters(binding.parameters)
+                require(isLanguageIdentifier(binding.sourceName)); parameters(binding.parameters)
                 require(binding.genericParameters.map { it.name }.distinct().size == binding.genericParameters.size &&
-                    binding.genericParameters.all { identifier.matches(it.name) })
+                    binding.genericParameters.all { isLanguageIdentifier(it.name) })
                 require(binding.receiverType != null || binding.genericParameters.isEmpty())
                 require(binding.receiverType == binding.native.caller)
                 binding.receiverType?.let(context::type)
@@ -160,7 +160,6 @@ object NativeCodec : DeclarationPayloadHandler {
             else -> error("Native codec cannot validate declaration kind ${declaration.tag}")
         }
     }
-    private val identifier = Regex("[\\p{L}_][\\p{L}\\p{Nd}_]*")
     private fun <T> enumValue(value: Int, values: List<T>, wire: (T) -> Int, reader: LibraryBinaryReader): T =
         values.firstOrNull { wire(it) == value } ?: reader.fail("Unknown native metadata enum $value", LibraryFormatCode.UNSUPPORTED)
     private inline fun <T> checked(reader: LibraryBinaryReader, action: () -> T): T = try { action() }

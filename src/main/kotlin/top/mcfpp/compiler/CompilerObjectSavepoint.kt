@@ -94,7 +94,7 @@ internal class CompilerObjectSavepoint private constructor(
                     HashSet::class.java,
                     LinkedHashSet::class.java
                 ) ||
-                    values.javaClass.name in fixedLists
+                    values.javaClass in fixedLists
             ) {
                 "Object journal cannot traverse roots ${values.javaClass.name}"
             }
@@ -145,7 +145,7 @@ internal class CompilerObjectSavepoint private constructor(
                 return items.toList()
             }
             fun <K, V> map(items: Map<K, V>): List<V> {
-                check(items.javaClass == HashMap::class.java || items.javaClass == LinkedHashMap::class.java) {
+                check(items.javaClass in CompilerCollectionShapes.mutableMaps) {
                     "Object journal cannot traverse map ${items.javaClass.name}"
                 }
                 return items.values.toList()
@@ -158,7 +158,7 @@ internal class CompilerObjectSavepoint private constructor(
                     is Var<*> -> {
                         // Var has overridable getters; class checks precede all property access.
                         val ownedScores = MCFPPEntityType.isOwnedScores(value)
-                        check(value.javaClass in supportedValues || ownedScores) { "Object journal cannot capture adapter ${value.javaClass.name}" }
+                        check(value.javaClass in CompilerModelShapes.values || ownedScores) { "Object journal cannot capture adapter ${value.javaClass.name}" }
                         if (ownedScores) {
                             val snapshot = oldScores[value]?.captureCurrent() ?: MCFPPEntityType.checkpointScores(value)
                             scores.add(value to snapshot)
@@ -177,7 +177,7 @@ internal class CompilerObjectSavepoint private constructor(
                         if (value is MCNumber<*>) enqueue(value.sbObject)
                         if (value is ScoreBool) enqueue(value.boolObject)
                         when (value) {
-                            is top.mcfpp.core.lang.entity.DisplayView -> enqueue(value.target)
+                            is top.mcfpp.core.lang.entity.EntityPropertyView -> enqueue(value.target)
                             is DataTemplateObject -> {
                                 val cache = value.journalInstanceField()
                                 restores += { value.restoreJournalInstanceField(cache) }
@@ -231,7 +231,7 @@ internal class CompilerObjectSavepoint private constructor(
                     is SimpleAccessor, is SimpleMutator, is AnonymousNativeMutator -> Unit
                     is AbstractAccessor, is AbstractMutator -> error("Object journal cannot capture accessor ${value.javaClass.name}")
                     is Function -> {
-                        check(value.javaClass in supportedFunctions) { "Object journal cannot capture function ${value.javaClass.name}" }
+                        check(value.javaClass in CompilerModelShapes.functions) { "Object journal cannot capture function ${value.javaClass.name}" }
                         functions.add(value)
                         enqueue(value.scope)
                         enqueue(value.returnVar)
@@ -250,7 +250,7 @@ internal class CompilerObjectSavepoint private constructor(
                     }
                     is FunctionTag -> list(value.functions).forEach(::enqueue)
                     is FunctionScope -> {
-                        check(value.javaClass in supportedFunctionScopes) { "Object journal cannot capture scope ${value.javaClass.name}" }
+                        check(value.javaClass in CompilerModelShapes.functionScopes) { "Object journal cannot capture scope ${value.javaClass.name}" }
                         if (value is top.mcfpp.analysis.lambda.LambdaCaptureScope)
                             value.checkpointCaptures().first.forEach(::enqueue)
                         map(value.vars).forEach(::enqueue)
@@ -291,7 +291,7 @@ internal class CompilerObjectSavepoint private constructor(
                                 check(
                                     args.javaClass == ArrayList::class.java ||
                                         args.javaClass == java.util.LinkedList::class.java ||
-                                        args.javaClass.name in fixedLists
+                                        args.javaClass in fixedLists
                                 ) { "Object journal cannot capture chat arguments ${args.javaClass.name}" }
                                 args.forEach(::enqueue)
                             }
@@ -330,19 +330,7 @@ internal class CompilerObjectSavepoint private constructor(
                 storageStates, effects, scores, elements)
         }
 
-        private val supportedFunctionScopes = setOf<Class<*>>(
-            FunctionScope::class.java, top.mcfpp.analysis.lambda.LambdaCaptureScope::class.java,
-            InternalFunctionScope::class.java,
-            NoStackFunctionScope::class.java
-        )
-        private val fixedLists = setOf(
-            "kotlin.collections.EmptyList",
-            "java.util.Collections\$EmptyList",
-            "java.util.Collections\$SingletonList",
-            "java.util.Arrays\$ArrayList",
-            "java.util.ImmutableCollections\$List12",
-            "java.util.ImmutableCollections\$ListN"
-        )
+        private val fixedLists = CompilerCollectionShapes.immutableLists + CompilerCollectionShapes.fixedList
         private val supportedChat = setOf<Class<*>>(
             ListChatComponent::class.java,
             PlainChatComponent::class.java,
@@ -352,34 +340,6 @@ internal class CompilerObjectSavepoint private constructor(
             NBTChatComponent::class.java,
             SelectorChatComponent::class.java,
             KeybindChatComponent::class.java
-        )
-        private val supportedFunctions = setOf<Class<*>>(
-            top.mcfpp.core.lang.entity.EntityTemplates.SummonFunction::class.java,
-            top.mcfpp.core.lang.entity.EntityTemplates.LegacySummonFunction::class.java,
-            Function::class.java, NativeFunction::class.java, GenericFunction::class.java,
-            ExtensionFunction::class.java, GenericExtensionFunction::class.java, InlineFunction::class.java,
-            InternalFunction::class.java, NoStackFunction::class.java, MCFunction::class.java,
-            DataTemplateConstructor::class.java, TypeDataTemplateConstructor::class.java,
-            top.mcfpp.model.function.TemplateFactory::class.java,
-            UnknownFunction::class.java, UnresolvedFunction::class.java, UnresolvedNativeFunction::class.java
-        )
-        private val supportedValues = setOf<Class<*>>(
-            top.mcfpp.core.lang.entity.EntityRefVar::class.java,
-            top.mcfpp.type.UUIDVar::class.java, top.mcfpp.core.lang.entity.DisplayView::class.java,
-            top.mcfpp.core.lang.ref.ReferenceVar::class.java,
-            MCInt::class.java, MCFloat::class.java, MCAny::class.java, MCObject::class.java, top.mcfpp.core.lang.FunctionValue::class.java,
-            ScoreBool::class.java, DataTemplateObject::class.java, TypeDataTemplateObject::class.java,
-            StaticMemberView::class.java, EnumVar::class.java, PropertyVar::class.java,
-            MCFPPTypeVar::class.java, UnknownVar::class.java, UnresolvedVar::class.java,
-            RangeVar::class.java, VectorVar::class.java, Pos3Var::class.java, Pos2Var::class.java,
-            PosDimension::class.java, SelectorVar::class.java, JsonText::class.java, ImmutableList::class.java,
-            NBTBasedData::class.java, NBTList::class.java, NBTDictionary::class.java, NBTMap::class.java,
-            MCString::class.java, MCByte::class.java, MCShort::class.java, MCLong::class.java, MCDouble::class.java,
-            NBTByteArray::class.java, NBTIntArray::class.java, NBTLongArray::class.java, EntityUUIDVar::class.java,
-            UnionTypeVar::class.java, Null::class.java, top.mcfpp.core.lang.Void::class.java,
-            top.mcfpp.core.lang.context.ExecutionContextVar::class.java,
-            top.mcfpp.core.lang.context.BoundExecutorVar::class.java,
-            top.mcfpp.core.lang.context.BoundPositionVar::class.java
         )
     }
 }

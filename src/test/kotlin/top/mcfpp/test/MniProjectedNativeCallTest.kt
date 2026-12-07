@@ -23,7 +23,6 @@ import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.*
-import top.mcfpp.util.ValueWrapper
 import kotlin.test.*
 import kotlin.test.Test
 import top.mcfpp.antlr.mcfppParser as P
@@ -117,9 +116,7 @@ class MniProjectedNativeCallTest {
                 namespace.identifier,
                 ProjectedNativeProvider::class.java.getMethod(
                     "legacy",
-                    MCInt::class.java,
-                    MCInt::class.java,
-                    ValueWrapper::class.java
+                    NativeCallContext::class.java
                 )
             ).apply {
                 declarationFile = file
@@ -258,7 +255,7 @@ class MniProjectedNativeCallTest {
             val prepared = f.preparedAndApplied(f.callCode())
             assertEquals(0, Project.errorCount)
             val call = prepared.plan.blocks.flatMap { it.operations }.filterIsInstance<PlanOperation.Call>().single()
-            assertEquals(PlanCallKind.LEGACY_NATIVE, call.function.kind)
+            assertEquals(PlanCallKind.NATIVE, call.function.kind)
             assertEquals(listOf(PlanConstant.Integral(5)), call.readonlyArguments.map { it.value })
             assertEquals(1, call.arguments.size)
             assertNull(call.receiver)
@@ -406,12 +403,14 @@ object ProjectedNativeProvider {
         contextReceiverPlaces.clear()
     }
 
-    @JvmStatic fun legacy(constant: MCInt, value: MCInt, result: ValueWrapper<MCInt>) {
+    @JvmStatic fun legacy(context: NativeCallContext) {
+        val constant = context.argument(0) as MCInt
+        val value = context.argument(1) as MCInt
         legacyCalls++
         legacyArguments += constant.value
         legacyArguments += value.value
         if (failNext) error("Projected native failure")
-        result.set(MCInt(constant.value + value.value))
+        context.publishResult(MCInt(constant.value + value.value))
     }
 
     @JvmStatic @WritesReceiver

@@ -728,7 +728,7 @@ class MniProjectedMemberCallTest {
                 PlanFunction(
                     memberCall.function.key,
                     "forced",
-                    PlanCallKind.LEGACY_NATIVE,
+                    PlanCallKind.NATIVE,
                     memberCall.function.parameters,
                     memberCall.function.resultType,
                     memberCall.function.readonlyParameters

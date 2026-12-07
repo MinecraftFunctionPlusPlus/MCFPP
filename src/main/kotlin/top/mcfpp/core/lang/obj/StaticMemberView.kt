@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.obj
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.PropertyVar
 import top.mcfpp.core.lang.Var
@@ -32,28 +35,29 @@ class StaticMemberView(val declaration: CanSelectMember, identifier: String = Te
 
     override fun getFromStack() {}
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         val objectOwner = (declaration as? MCFPPType)?.objectData as? ObjectCompoundData
         (objectOwner as? DataTemplate)?.let(top.mcfpp.Project::prepareObjectInitializer)
         if (objectOwner is DataTemplate) {
             val template = objectOwner
             if (template.deferredFields.containsKey(key)) {
                 LogProcessor.error("Cannot infer object field '$key' before its initializer is evaluated (forward or self reference)")
-                return UnknownVar(key).apply { isError = true } to true
+                return UnknownVar(key) withAccess true
             }
         }
         val selected = declaration.getMemberVar(key, accessModifier)
         val property = (objectOwner as? DataTemplate)?.scope?.getProperty(key)
-        val member = selected.first
+        if (selected is MemberLookup.Rejected) return selected
+        val member = selected.candidate
         val resolved = if (member != null && property?.accessor != null &&
             property.accessor !is top.mcfpp.model.property.SimpleAccessor)
-            PropertyVar(property.clone(), member, this) to selected.second else selected
+            PropertyVar(property.clone(), member, this) withAccess selected.accessible else selected
         return resolved.apply {
-            first?.parent = declaration
+            candidate?.parent = declaration
             if(objectOwner != null) {
-                first?.let { member ->
+                candidate?.let { member ->
                     val field = if (member is PropertyVar) member.field else member
-                    field.nbtPath = objectOwner.nbtPath.memberIndex(key)
+                    field.nbtPath = objectOwner.nbtPath.fieldIndex(key)
                     StorageAccess.bindStaticField(field)
                 }
             }
@@ -65,7 +69,7 @@ class StaticMemberView(val declaration: CanSelectMember, identifier: String = Te
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
+    ): MemberLookup<Function> {
         ((declaration as? MCFPPType)?.objectData as? DataTemplate)?.let(top.mcfpp.Project::prepareObjectInitializer)
         return declaration.getMemberFunction(key, readOnlyArgs, normalArgs, accessModifier)
     }

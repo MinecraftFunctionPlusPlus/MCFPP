@@ -21,3 +21,7 @@ function example.references:main
 以实体为执行者调用 `example.references:inspect` 可观察实体 `Air` 是否存在；成功时输出 `air-present`，缺失时输出 `air-missing`。
 
 引用类型、地址工厂与读取合同见[使用说明](../../docs/type-system/reference-values.md)。
+
+`projections.mcfpp` 中的 `inspectZombie` 用传入的 UUID 选择僵尸，再从执行者投影公共字段、生命值和速度分量。`updateCounters("count")` 先读取 storage 中的复合值快照，在回调里修改 `previous.count`。`state.set(previous)` 用快照替换整个 `state` 节点。随后的 `state.count = 4` 和 `state.path<int>(path).set(5)` 只写入各自选中的子节点，保留兄弟字段。
+
+`captureChest` 从 `PosContext` 借用方块地址。内层位置改变后，`copyFrom` 仍从原方块读取 `Items`，并写入 `example:references` storage。

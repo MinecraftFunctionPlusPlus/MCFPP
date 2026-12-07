@@ -1,12 +1,10 @@
 package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
-import top.mcfpp.io.FunctionInventory
 import top.mcfpp.type.MCFPPBaseType
 
 internal class ConstantPropagation : FunctionPass {
     override val id = PassIds.CONSTANTS
-    override val requires = setOf(AnalysisKind.FLOW)
     private fun scalar(value: CompilerValue): Boolean = when (value) {
         is CompilerValue.Typed -> scalar(value.payload)
         is CompilerValue.Record, is CompilerValue.Sequence, is CompilerValue.Nbt -> false
@@ -125,17 +123,19 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
         val collect = object : IRTransform() {
             override fun symbol(value: SymbolId) = value.also { observed.add(it) }
         }
-        instructions.forEach { collect.instruction(if (it is Instruction.Call) it.copy(resultPlace = null) else it) }
+        instructions.forEach { instruction ->
+            val output = (instruction as? Instruction.Call)?.output as? CallOutput.Value
+            collect.instruction(if (output == null) instruction else (instruction as Instruction.Call).copy(output = output.copy(place = null)))
+        }
         ir.blocks.forEach { collect.terminator(it.terminator) }
         val target = context.resolveTarget
-        val evaluator = ScalarCallEvaluator(context.module::get, target ?: FunctionInventory::boundTarget)
-        val available by lazy { FunctionInventory.all().associateBy { it.declarationId } }
+        val evaluator = ScalarCallEvaluator(context.module::get, target)
         val valueFacts by lazy { context.flow(ir).values.entries.associate { it.key.second to it.value } }
         return substituteBlocks(ir) { instruction ->
             val call = instruction as? Instruction.Call ?: return@substituteBlocks null
             if (call.result == null || call.provisional || call.receiverDestination != null ||
                 call.resultPlace?.root in observed) return@substituteBlocks null
-            val type = call.returnType ?: return@substituteBlocks null
+            val type = call.returnType
             val text = type == MCFPPBaseType.JsonText.typeId
             if (beforeInlining && context.module[call.declaration]?.boundTypes?.get(type) !is top.mcfpp.type.MCFPPDataTemplateType &&
                 type != MCFPPBaseType.String.typeId && !text && call.arguments.none {
@@ -160,7 +160,7 @@ internal class ConstantScalarCalls(private val beforeInlining: Boolean = false) 
                 }
                 evaluator.evaluate(call.declaration, inputs, type, receiver)
             } else {
-                val function = (if (target == null) available[call.declaration] else target(call.declaration))
+                val function = target(call.declaration)
                     ?: return@substituteBlocks null
                 if (function is top.mcfpp.model.function.NativeFunction)
                     evaluator.evaluateNative(call, inputs, receiverValue)
@@ -239,7 +239,7 @@ internal class CommonSubexpressions : FunctionPass {
             when (i) {
                 is Instruction.Write -> reads.keys.removeAll { it.first.place.overlaps(i.place) }
                 is Instruction.Call, is Instruction.RawCommand, is Instruction.MapMember, is Instruction.ListMember,
-                is Instruction.DictionaryMember, is Instruction.ReferenceWrite, is Instruction.ReferenceRead,
+                is Instruction.DictionaryMember, is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ScoreUpdate,
                 is ContextRegion, is BorrowedContextCall -> reads.clear()
                 else -> Unit
             }
@@ -321,7 +321,6 @@ internal class ControlFlowSimplification : FunctionPass {
 
 internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass {
     override val id = PassIds.DEAD
-    override val requires = setOf(AnalysisKind.LIVENESS)
     override fun run(ir: TypedIR, context: PassContext): TypedIR {
         val definitions = ir.blocks.flatMap { it.instructions }.mapNotNull { i -> i.resultId()?.let { it to i } }.toMap()
         val uses = hashMapOf<Int, Int>()
@@ -393,7 +392,8 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                         is Instruction.Call -> if (i.effect == Effect.Unknown) live.addAll(current.declarations.keys.map(::Place))
                             else live.addAll(current.externalRoots.map(::Place))
                         is Instruction.RawCommand -> if (i.effect == Effect.Unknown) live.addAll(current.declarations.keys.map(::Place))
-                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ContextRegion, is BorrowedContextCall ->
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ScoreUpdate, is Instruction.ScoreValue,
+                        is ContextRegion, is BorrowedContextCall ->
                             live.addAll(current.declarations.keys.map(::Place))
                         else -> Unit
                     }

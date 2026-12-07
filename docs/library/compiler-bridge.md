@@ -6,7 +6,7 @@
 
 完整操作见 [本地 Maven 作者/消费者样例](../../examples/libraries/README.md)。库作者在 `mcfpp.toml` 配置 `[library]`，导出 `bin.mclib`、`module.json` 和模块资源，再用 Mcfpm pack/register 发布。消费者通过 MCFPP CLI、`mcfpp-packages.json` 和 `mcfpp.lock` 管理依赖。CLI 在进入编译会话前准备依赖；编译会话只消费已准备的锁图和缓存。
 
-MCFPP 使用 JDK 25。当前构建以 `runtimeOnly` 装配 `moe.afox.mcfpm:core` 与 `mcfpp-adapter`，其传递依赖含 `model`；本地开发先发布这三个 SDK 模块到 Maven local。SDK 构建 toolchain 为 JDK 25，发布字节码目标仍为 Java 17；它不编译依赖 MCFPP jar。不同 Kotlin 版本通过 Java 外观和 JDK 类型交互。
+MCFPP 使用 JDK 25。构建以 `runtimeOnly` 装配 Mcfpm 0.1.0 的 `core`、`mcfpp-adapter` 和 `repository-maven`，并通过传递依赖引入 `model`。这些模块可从 MCFPP 的 Nexus 发布仓库解析。SDK 使用 JDK 25 构建，发布字节码目标为 Java 17。不同 Kotlin 版本通过 Java 外观和 JDK 类型交互。
 
 本地 Maven 样例脚本已实际完成 SDK install、移走作者源码和当前 fat JAR 消费，检查了私有方法生成、静态资源和 lock 不变。标准库也已通过实际源码生成，以及显式目录和内嵌 `%std` 消费验证；这些结果覆盖已执行场景，不代表未来 reader 版本已经验收。
 
@@ -84,7 +84,7 @@ interface CurrentSyntaxProjection {
 
 投影按节点表显式分派：new 对应的生成 context；设置 parent、children、start/stop；创建 TerminalNode；使用本次生成器的 `mcfppLexer.ADD` 等常量。禁止 `Class.forName`、反射 class 构造器、记录任意 ruleIndex 或“把孩子列表照搬回来”。Binary 要按当前 grammar 的优先级层次包裹并在必要处生成 Group，不重新关联原树；Identifier/member keyword、类型参数、lambda 尾表达式保持语义分类。
 
-必须填充生成 accessor 以外的显式字段：各二元表达式的 `op` 列表、`range.num1/num2`、`nbtKeyValuePair.key`、annotation 的 `id` 等。只 addChild 不填这些字段会让 visitor 得到不完整结果。语句块、执行上下文、模板成员的访问修饰符/override/abstract、getter/setter 三种形式都按当前 grammar 映射。`LEGACY_ACCESSOR_SHIM`、旧 `ref expression` 和 `(args) =>` 从不生成。
+必须填充生成 accessor 以外的显式字段：各二元表达式的 `op` 列表、`range.num1/num2`、`nbtKeyValuePair.key`、annotation 的 `id` 等。只 addChild 不填这些字段会让 visitor 得到不完整结果。语句块、执行上下文、模板成员的访问修饰符/override/abstract、getter/setter 三种形式都按当前 grammar 映射。`
 
 默认值当前 grammar 是 `value`，不是任意 expression；投影 `defaultValue` 必须检查持久化根确实能表示当前已支持的 value（含带表达式的 list/compound/multiline string），不能随便把 expression cast 成 ValueContext。若未来语言扩大默认值语法，应一起更新捕获、投影和格式版本判断。模板字段 initializer 保持完整 ExpressionContext。
 
@@ -201,7 +201,7 @@ AutoCloseable openSession(Map<String,Object> request);
 Map<String,Object> compile(AutoCloseable session);
 ```
 
-capabilities 返回 `apiVersion:Integer, formats:List<Integer>, semantics:List<String>, runtimeAbis:List<String>, minimumJava:Integer`。adapter 先用 ClassLoader 查找类和精确方法签名，再检查 apiVersion/minimumJava/capabilities；缺失或更高 ABI 返回明确 `MCFPP_INTEGRATION_FAILED`，不探测 Project 的成员作为回退。MCFPP API 可以在后续 ABI 提供新入口，ABI v1 同样保持旧调用者可用。`AutoCloseable` 是 JDK 共享类型；adapter 不 cast 成编译器自有 session 类。
+capabilities 返回 `apiVersion:Integer, formats:List<Integer>, semantics:List<String>, runtimeAbis:List<String>, minimumJava:Integer`。adapter 使用 ClassLoader 查找该类及精确方法签名，再校验当前 apiVersion、minimumJava 和库协议；协议不匹配时返回明确的 `MCFPP_INTEGRATION_FAILED`。`AutoCloseable` 使用 JDK 共享类型。
 
 所有 Map key 是 String；值只允许 String、Integer、Long、Boolean、byte[]、Path、List、Map、ClassLoader 或 AutoCloseable（后两者仅位于下文指定字段）。返回的集合为不可变快照，输入在 openSession 时复制；不暴露 Kotlin Result/Function、enum、JSONObject、ProjectConfig、Function、Module 或 payload 的 Mcfpm 类型。所有必需字段缺失/类型错误抛 `IllegalArgumentException`，资源失败抛带 library diagnostic 的异常；compile 的可预期失败用结果 DTO 表示。无成功结果可以掩盖错误计数。
 
@@ -244,15 +244,29 @@ JVM plugin 沿用 Mcfpm 的信任与校验决定。正式路径以实际编译�
 
 首个切片是带普通函数的库：捕获 Block/Local/Binary/Call/Return → 编码 → 独立 ImportSession 注册/绑定 → consumer 用已知与未知实参调用 → 现有 generator 输出。此时保留全部语法模型与明确 unsupported 诊断；尚未实现的节点不能被导出为“已完成可发布的 v1”。随后按上述表闭合 default/initializer、lambda/MNI callback、template/member/ref 入口，再迁移标准库。普通切片通过不等于全语言发布就绪。
 
-正式冻结前需补齐的实施项包括：全部实际 builtin key 的显式登记、当前 annotation provider 的 portable codec、`ReferenceHelperRecipe.operandTypes` 类型描述符闭包按稳定 T[] 导出/导入后重建会话 typeId map、SourceIndex 各级结构 callback key、历史 v1 固定样本和跨库绑定/资源实际闭环。这些是实现任务，不能用文档存在或当前缓存测试通过代替。构建与完整集成由协调者统一安排，避免多进程写同一 Gradle 输出。
+正式冻结前需补齐的实施项包括：全部实际 builtin key 的显式登记、当前 annotation provider 的 portable codec、`ReferenceHelperRecipe.operandTypes` 类型描述符闭包按稳定 T[] 导出/导入后重建会话 typeId map、SourceIndex 各级结构 callback key和跨库绑定/资源实际闭环。这些是实现任务，不能用文档存在或当前缓存测试通过代替。构建与完整集成由协调者统一安排，避免多进程写同一 Gradle 输出。
 
-## 10. 注解 codec 的实际迁移切片
+## 10. 注解状态与 portable codec
 
-声明的注解实例、父注解和可变容器当前通过 `Property.copyAnnotations`/Java serialization 保留别名；不能在新格式把所有扩展注解统一拒绝后就宣布能力迁移完成。实现 `PortableAnnotationCodec` 注册表，以 `(provider package, JVM class name, schema, version)` 查找。codec 提供 `capture(instance, arena)`、`allocateShell(context)`、`restore(shell, state, arena)`；capture 只读取 provider 明确声明的数据；allocateShell 不调用 forField/forDataTemplate/forFunction，不执行字段生成等动作；restore 分配全部 A/H shell 后填充，保持引用别名。provider 可提供恢复专用工厂/构造器，避免普通构造器中的可观察副作用；不得使用 Unsafe、Java 序列化对象图或通用字段反射代替 codec。
+注解 provider 通过 `stateFields()` 声明实例的持久化属性。声明域取证、事务回滚、字段和特化克隆以及标准库 codec 使用同一组属性。只列出实际保存的 backing property，不列出计算属性、回调或静态观察计数。`state()` 使用 Kotlin 属性引用，`compilerState()` 用于必须保持 `CompilerValue` 语义的闭合事实。
 
-内置 codec 首批必须覆盖 `ConcreteOnly, DataOnly, Dynamic, Load, Tick, MCFPPEntity, NoInstance` 的共同 arguments/parents/phase，`From/To.className`，`Name.name/version`（version 可空）。目前 To 的动作自身未实现，codec 保留其状态和既有诊断，不承诺新增行为。`WritesReceiver`、`NoExternalWrites` 是 JVM 方法注解，其事实在 NativeBinding 装载验证中获取，不是 Annotation 子类 state；不能混在同一 object codec。Name/From 等已有私有/包可见字段可加明确的 provider 内部状态 accessor/factory，不能要求 reader 反射字段。
+自定义 provider 用 `stateShell()` 分配相同 provider 的空实例。需要参数的构造器或具有可观察初始化动作的 provider 可提供恢复专用构造器。`AnnotationStateCodec` 注册 schema、原始 JVM 构造器参数类型和恢复工厂，按 `(provider package, JVM class name, schema, version)` 绑定。
 
-现有夹具给出的具体状态和迁移入口：
+```kotlin
+class Marker : FieldAnnotation("Marker", "example") {
+    var labels = arrayListOf<String>()
+
+    override fun stateFields() = state(::labels)
+    override fun stateShell() = Marker()
+    override fun forField(field: Var<*>) = Unit
+}
+
+val codec = AnnotationStateCodec(Marker::class.java, "example.marker") { Marker() }
+```
+
+状态 arena 保持父注解、共享容器、有限循环及声明引用的身份关系。事务恢复直接修改原实例，字段复制和库恢复创建各自的状态图。`params`、`parents`、闭合 arguments 和 phase 由编译器处理。Builtin provider 的工厂和构造器元数据由同一个目录管理，`From.className` 和 `Name.name/version` 直接使用状态 schema。`WritesReceiver`、`NoExternalWrites` 作为 JVM 方法注解通过 NativeBinding 获取。
+
+以下夹具覆盖实际 provider 的状态契约。
 
 | 夹具 | 必须保存的内容与接入 |
 |---|---|

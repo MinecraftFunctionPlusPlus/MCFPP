@@ -1,9 +1,14 @@
 package top.mcfpp.mni.expand
 
+import org.antlr.v4.runtime.CharStreams
 import top.mcfpp.annotations.MNIMacro
+import top.mcfpp.antlr.mcfppLexer
+import top.mcfpp.library.syntax.isLanguageIdentifier
 import top.mcfpp.mni.api.*
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+
+private val parameterMode = Regex("^(ref|const|value|inline)\\s+(.+)$")
 
 /** The loader supplies declaration-only resolution and canonical callback type interning. */
 internal interface MacroTypeResolver {
@@ -246,7 +251,7 @@ internal object MacroSignatureParser {
         val result = parseType(tail.substring(2), source)
         val body = input.substring(1, end).trim()
         val parameters = if (body.isEmpty()) emptyList() else splitTypes(body).mapIndexed { index, raw ->
-            val match = Regex("^(ref|const|value|inline)\\s+(.+)$").matchEntire(raw)
+            val match = parameterMode.matchEntire(raw)
             val mode = when (match?.groupValues?.get(1)) {
                 "ref" -> ParamMode.REF
                 "const" -> ParamMode.CONST
@@ -318,21 +323,8 @@ private fun requireMetadata(condition: Boolean, reason: String) {
 }
 private fun invalid(code: MacroRegistrationCode, reason: String): Nothing = throw MacroSignatureException(code, reason)
 
-/** Mirrors the lexer's Letter/UnicodeDigit categories without running the source parser. */
 private fun isIdentifier(name: String): Boolean {
-    if (name.isEmpty() || name in reservedNames || name.matches(Regex("vec[0-9]+"))) return false
-    val points = name.codePoints().toArray()
-    return (points.first() == '_'.code || Character.isLetter(points.first())) &&
-        points.drop(1).all { it == '_'.code || Character.isLetter(it) || Character.isDigit(it) }
+    if (name == "ref" || !isLanguageIdentifier(name)) return false
+    val token = mcfppLexer(CharStreams.fromString(name)).nextToken()
+    return token.type == mcfppLexer.Identifier && token.text == name
 }
-
-// Keyword spellings from mcfppLexer.g4, including REF's Identifier action.
-private val reservedNames = setOf(
-    "this", "super", "if", "else", "while", "for", "do", "try", "store", "as", "from", "execute",
-    "break", "continue", "return", "extends", "native", "concrete", "final", "public",
-    "protected", "private", "override", "abstract", "impl", "const", "external", "import", "inline",
-    "object", "data", "func", "enum", "operator", "typealias", "out", "in", "constructor",
-    "global", "var", "get", "set", "namespace", "vec", "int", "entity", "bool", "byte", "short", "long",
-    "float", "double", "selector", "string", "text", "nbt", "any", "void", "list", "ImmutableList",
-    "map", "dict", "Type", "ByteArray", "IntArray", "LongArray", "true", "false", "null", "ref"
-)

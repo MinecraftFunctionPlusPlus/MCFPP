@@ -4,12 +4,14 @@ import top.mcfpp.optimization.CommandCostModel
 
 internal class MirCostEstimator(val model: CommandCostModel) {
     fun cost(instructions: List<MirInstruction>): Double {
-        val hasMacros = instructions.any { it is MirInstruction.Opaque && it.isMacro }
+        val hasMacros = instructions.any(::isMacro)
         return instructions.sumOf { op ->
-            val macro = op is MirInstruction.Opaque && op.isMacro
-            cost(op) + if (hasMacros && !macro && op !is MirInstruction.Comment) model.macroFunctionCommand else 0.0
+            cost(op) + if (hasMacros && !isMacro(op) && op !is MirInstruction.Comment) model.macroFunctionCommand else 0.0
         }
     }
+
+    private fun isMacro(op: MirInstruction) =
+        op is MirInstruction.Opaque && op.isMacro || op is MirInstruction.Call && op.macroTargets != null
 
     fun cost(op: MirInstruction): Double = when (op) {
         is MirInstruction.Comment -> 0.0
@@ -22,7 +24,7 @@ internal class MirCostEstimator(val model: CommandCostModel) {
         is MirInstruction.DataGet -> maxOf(model.command, locationCost(op.target))
         is MirInstruction.DataRemove -> maxOf(model.command, locationCost(op.target))
         is MirInstruction.DataModify -> maxOf(model.command, locationCost(op.target), sourceCost(op.source))
-        is MirInstruction.Call -> op.withClause?.let { args ->
+        is MirInstruction.Call -> if (op.macroTargets != null) macroCost(MirCodec.render(op)) else op.withClause?.let { args ->
             val source = MirCodec.callSource(args)
             maxOf(model.command, if (source == null) opaqueCost(args) else locationCost(source))
         } ?: model.command

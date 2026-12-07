@@ -1,28 +1,8 @@
 lexer grammar mcfppLexer;
 
-import unicodeClass;
-
 @members {
 boolean afterNewline = true;
 boolean afterMemberDot = false;
-
-// Keep LineString usable as an SNBT string in existing literal consumers.
-private void normalizeEscapedInterpolation() {
-    String raw = getText();
-    if (!raw.contains("\\${")) return;
-    StringBuilder literal = new StringBuilder(raw.length());
-    for (int index = 0; index < raw.length(); index++) {
-        char current = raw.charAt(index);
-        if (current == '\\') {
-            char escaped = raw.charAt(++index);
-            if (escaped != '$') literal.append(current);
-            literal.append(escaped);
-        } else {
-            literal.append(current);
-        }
-    }
-    setText(literal.toString());
-}
 
 @Override
 public Token nextToken() {
@@ -59,7 +39,7 @@ RPAREN: ')';
 LSQUARE: '[';
 RSQUARE: ']';
 LCURL: '{' -> pushMode(DEFAULT_MODE);
-RCURL: '}' -> popMode;
+RCURL: '}' {if (!_modeStack.isEmpty()) popMode();};
 MULT: '*' ;
 MOD: '%' ;
 SLASH
@@ -80,7 +60,6 @@ SUB_ASSIGNMENT: '-=' ;
 MULT_ASSIGNMENT: '*=' ;
 DIV_ASSIGNMENT: '/=' ;
 MOD_ASSIGNMENT: '%=' ;
-DOUBLE_ARROW: '=>' ;
 RANGE: '..' ;
 COLONCOLON: '::' ;
 //DOUBLE_SEMICOLON: ';;' ;
@@ -125,6 +104,7 @@ DO:'do';
 TRY:'try';
 STORE:'store';
 AS:'as';
+IS:'is';
 FROM:'from';
 EXECUTE:'execute';
 CONTEXT:'context';
@@ -199,7 +179,7 @@ TRUE:   'true';
 FALSE:  'false';
 NULL:   'null';
 
-VecType: VEC DigitSequence;
+VecType: ('i' | 'f')? VEC DigitSequence;
 
 //Identifiers
 TargetSelector
@@ -207,7 +187,8 @@ TargetSelector
     ;
 
 fragment DigitSequence: [0-9]+;
-fragment HexSequence: [0-9a-fA-F]+;
+fragment HexDigit: [0-9a-fA-F];
+fragment HexSequence: HexDigit+;
 fragment OctalSequence: [0-7]+;
 
 fragment DecimalConstant: DigitSequence;
@@ -216,33 +197,13 @@ fragment OctalConstant: '0' | '0' OctalSequence;
 fragment FractionalConstant: DigitSequence DOT DigitSequence;
 
 fragment ExponentPart
-    :   [e|E] (ADD|SUB)? DigitSequence;
+    :   [eE] (ADD|SUB)? DigitSequence;
 
 fragment IntConstant : DecimalConstant|HexadecimalConstant|OctalConstant;
 
 Identifier
-    : (Letter | '_') (Letter | '_' | UnicodeDigit)*
-      {
-          // Keep the old argument-prefix diagnostic while permitting variables named ref.
-          if (getText().equals("ref") && (_input.LA(1) == ' ' || _input.LA(1) == '\t')) {
-              int next = 1;
-              while (_input.LA(next) == ' ' || _input.LA(next) == '\t') next++;
-              int c = _input.LA(next);
-              if (Character.isLetter(c) || c == '_' || c == '@') setType(REF);
-          }
-      }
-    ;
-
-Letter
-    : UNICODE_CLASS_LU
-    | UNICODE_CLASS_LL
-    | UNICODE_CLASS_LT
-    | UNICODE_CLASS_LM
-    | UNICODE_CLASS_LO
-    ;
-
-fragment UnicodeDigit
-  : UNICODE_CLASS_ND
+    : [\p{L}_] [\p{L}\p{Nd}_]*
+    | '`' ~[`\r\n\u0000]+ '`'
   ;
 
 NBT_BYTE_ARRAY_BEGIN: '[B;';
@@ -278,8 +239,8 @@ BooleanConstant
     ;
 
 LineString
-    : '"' ('\\' (["\\] | '${') | '$' {_input.LA(1) != '{'}? | ~["$\\\r\n])* '"'
-      {normalizeEscapedInterpolation();}
+    : '"' ('\\' (["\\nrtbf] | 'u' HexDigit HexDigit HexDigit HexDigit | '${')
+          | '$' {_input.LA(1) != '{'}? | ~["$\\\r\n])* '"'
     | '\'' ('\\' ['\\] | ~['\\\r\n])* '\''
     ;
 
@@ -335,16 +296,9 @@ MultiLineStrText
     :  ~('"' | '$')+ | '$'
     ;
 
-// Serialized library parse trees retain token numbers. Allocate new keywords
-// after every existing mode; Identifier emits them in DEFAULT_MODE.
-mode AddedKeywords;
-REF: '\u0000ref'; // Compatibility token; ref is an ordinary source identifier.
-
-// Appended token: keep existing token numbers stable for serialized parse trees.
 mode DEFAULT_MODE;
 ARROW: '->' ;
 
-// Append tokens and modes to preserve serialized library token numbers.
 COMMAND_BLOCK_OPEN: '/{' -> pushMode(CommandBlock);
 
 mode CommandBlock;
@@ -352,9 +306,11 @@ CommandBlockEnd: '}' -> type(RCURL), popMode;
 CommandBlockNewline: ('\r'? '\n')+ {afterNewline = true;} -> type(NL);
 CommandBlockStatement: '/' {afterNewline = false;} -> skip, pushMode(DEFAULT_MODE);
 
-// Reuse interpolation content token kinds. Append open and close after the old vocabulary.
+// Reuse interpolation content token kinds.
 mode DEFAULT_MODE;
 DOUBLE_QUOTE_OPEN: '"' -> pushMode(InterpolatedLineString);
+// Keep invalid source characters visible to the parser and its diagnostic listener.
+InvalidCharacter: .;
 
 mode InterpolatedLineString;
 DOUBLE_QUOTE_CLOSE: '"' -> popMode;

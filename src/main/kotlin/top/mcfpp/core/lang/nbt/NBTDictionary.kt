@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.nbt
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.compiler.compilerBuiltin
 import top.mcfpp.annotations.InsertCommand
 import top.mcfpp.command.Commands
@@ -10,7 +13,6 @@ import top.mcfpp.model.Member
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
-import top.mcfpp.model.function.UnknownFunction
 import top.mcfpp.model.property.Property
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.type.*
@@ -51,8 +53,8 @@ open class NBTDictionary : NBTBasedData {
         return this
     }
 
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        return null to true
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
+        return null withAccess true
     }
 
     override fun getMemberFunction(
@@ -60,19 +62,9 @@ open class NBTDictionary : NBTBasedData {
         readOnlyArgs: List<Var<*>>,
         normalArgs: List<Var<*>>,
         accessModifier: Member.AccessModifier
-    ): Pair<Function, Boolean> {
-        val candidates = arrayListOf<Function>()
-        data.scope.forEachFunction {
-            candidates.add(if (it is NativeFunction) it.replaceGenericParams(mapOf("E" to (type as MCFPPDictType).generic[0])) else it)
-        }
-        var re = top.mcfpp.model.function.ParameterMatcher.select(candidates, key, readOnlyArgs, normalArgs, type)
-        val iterator = data.parent.iterator()
-        while (re == null && iterator.hasNext()){
-            val inherited = iterator.next().getFunction(key, readOnlyArgs, normalArgs, isStatic, type)
-            if (inherited !is UnknownFunction) re = inherited
-        }
-        val selected = re ?: UnknownFunction(key)
-        return selected to (accessModifier.ordinal >= selected.accessModifier.ordinal)
+    ): MemberLookup<Function> {
+        return top.mcfpp.model.function.ParameterMatcher.collectionMember(data, type, (type as MCFPPDictType).generic.single(),
+            key, readOnlyArgs, normalArgs, accessModifier)
     }
 
     override fun getByIndex(index: Var<*>): PropertyVar {
@@ -82,7 +74,7 @@ open class NBTDictionary : NBTBasedData {
             PropertyVar(Property.buildSimpleProperty(element), element, this)
         }else{
             LogProcessor.error("Index must be a string")
-            val error = UnknownVar(TempPool.getVarIdentify()).apply { isError = true }
+            val error = UnknownVar(TempPool.getVarIdentify())
             PropertyVar(Property.buildSimpleProperty(error), error, this)
         }
     }

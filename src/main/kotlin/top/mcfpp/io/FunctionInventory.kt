@@ -1,7 +1,6 @@
 package top.mcfpp.io
 
 import top.mcfpp.Project
-import top.mcfpp.analysis.SymbolId
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.compound.GenericDataTemplate
@@ -22,14 +21,6 @@ internal object FunctionInventory {
     }
 
     fun all(): List<Function> = collect(includeLibrarySession = true)
-
-    /** An inlined caller can refer to a bound intrinsic on a primitive type. */
-    fun boundTarget(declaration: SymbolId): Function? =
-        all().firstOrNull { it.declarationId == declaration } ?: InitializedBuiltinData.all().asSequence()
-            .flatMap { owner ->
-                owner.scope.functions.values.asSequence().flatten() +
-                    owner.scope.operators.values.asSequence().flatMap { it.values.asSequence() }
-            }.firstOrNull { it.declarationId == declaration }
 
     private fun collect(includeLibrarySession: Boolean, includeSharedCallers: Boolean = false): List<Function> {
         val seenFunctions = Collections.newSetFromMap(IdentityHashMap<Function, Boolean>())

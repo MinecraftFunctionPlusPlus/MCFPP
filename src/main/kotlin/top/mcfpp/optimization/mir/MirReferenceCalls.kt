@@ -30,9 +30,16 @@ internal object MirReferenceCalls {
             if (id !in candidates || group.size != 1 || id in analysis.directCallers(id)) continue
             val code = rewritten.filter(MirStatement::isExecutable)
             val largerPrivateHelper = id in privateHelpers && code.size <= 8 && analysis.exactlyCalls(id, 1)
-            if (code.isEmpty() || code.size > 3 && !largerPrivateHelper) continue
+            if (code.size > 3 && !largerPrivateHelper) continue
+            val relay = code.singleOrNull()?.op as? MirInstruction.Call
+            if (id in privateHelpers && relay != null && !relay.returning && relay.macroTargets == null &&
+                !relay.target.startsWith('#') && "$(" !in relay.target && relay.withClause?.let(MirCodec::callSource) != null) {
+                inlinable[id] = code
+                continue
+            }
             if (code.any { it.op.returns() || it.op is MirInstruction.Frame || it.op is MirInstruction.Opaque && it.op.isMacro } ||
-                !analysis.checkFrameIsolation(id, checkFrameDepth = false, allowContextModifiers = true)) continue
+                !analysis.checkFrameIsolation(id, checkFrameDepth = false, allowContextModifiers = true,
+                    allowKnownMacroArguments = true)) continue
             inlinable[id] = code
         }
     }
@@ -58,9 +65,11 @@ internal object MirReferenceCalls {
                         !(it.op is MirInstruction.Opaque && it.op.text.isBlank()) } ?: break
                     val next = single.op as? MirInstruction.Call
                     if (next != null) {
-                        if (!plainCall(next) || StorageId.normalize(next.target) in visited) break
+                        if (next.returning || next.target.startsWith('#') || "$(" in next.target ||
+                            StorageId.normalize(next.target) in visited) break
                         carried += single
                         op = next
+                        if (next.withClause != null) break
                         call = next
                         continue
                     }

@@ -6,6 +6,7 @@ import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.command.FloatProviders
+import top.mcfpp.command.MathProvider
 import top.mcfpp.core.lang.MCFloat
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
@@ -32,7 +33,6 @@ object NativeMathOperations {
     }
     private fun provider(type: String, vararg fields: Pair<String, String>) =
         "{type:\"minecraft:$type\"" + fields.joinToString("") { ",${it.first}:${it.second}" } + "}"
-    private fun inputs(type: String, values: List<String>) = provider(type, "inputs" to values.joinToString(",", "[", "]"))
     private fun float(value: Var<*>) = StorageAccess.read(value) as MCFloat
     private fun fp(value: Var<*>) = FloatProviders.expression(float(value))
     private fun ip(value: Var<*>) = StorageAccess.intRegister(value as MCInt).let { FloatProviders.scoreProvider(it.player, it.objective) }
@@ -53,38 +53,15 @@ object NativeMathOperations {
     private fun validate(args: List<Var<*>>, operation: String): Boolean {
         fun knownFloat(index: Int) = (args[index] as? MCFloat)?.let { if (StorageAccess.snapshot(it) != null) it.value else null }
         fun knownInt(index: Int) = (args[index] as? MCInt)?.let { if (StorageAccess.snapshot(it) != null) it.value else null }
-        val reason = when (operation) {
-            "sqrt" -> if ((knownFloat(0) ?: 0f) < 0f) "sqrt requires x >= 0" else null
-            "isqrt" -> if ((knownInt(0) ?: 0) < 0) "isqrt requires x >= 0" else null
-            "absInt" -> if (knownInt(0) == Int.MIN_VALUE) "abs result exceeds the int range" else null
-            "powInt" -> when {
-                (knownInt(1) ?: 0) < 0 -> "Integer pow requires a nonnegative exponent"
-                knownInt(0) == 0 && knownInt(1) == 0 -> "pow(0, 0) is undefined"
-                else -> null
-            }
-            "powFloat", "powFloatInt" -> if (knownFloat(0) == 0f && (knownFloat(1) == 0f || knownInt(1) == 0)) "pow(0, 0) is undefined" else null
-            "nroot" -> when {
-                (knownInt(1) ?: 2) < 2 -> "nroot requires n >= 2"
-                (knownFloat(0) ?: 0f) < 0f && knownInt(1)?.rem(2) == 0 -> "An even root requires x >= 0"
-                else -> null
-            }
-            "floorDiv", "floorMod" -> if (knownInt(1) == 0) "Division by zero" else null
-            else -> null
-        }
+        val reason = if (operation == "isqrt" && (knownInt(0) ?: 0) < 0) "isqrt requires x >= 0"
+            else MathProvider.find(operation)?.argumentError(::knownFloat, ::knownInt)
         if (reason != null) LogProcessor.error(reason)
         return reason == null
     }
 
     private fun integer(args: List<Var<*>>, operation: String): MCInt {
         if (FloatProviders.enabled && operation != "isqrt") {
-            val values = args.map(::ip)
-            val expression = when (operation) {
-                "absInt" -> provider("abs", "input" to values[0])
-                "minInt", "maxInt" -> inputs(if (operation == "minInt") "min" else "max", values)
-                "powInt" -> provider("pow", "base" to values[0], "exponent" to values[1])
-                "floorDiv", "floorMod" -> provider(if (operation == "floorDiv") "floor_div" else "floor_mod", "left" to values[0], "right" to values[1])
-                else -> error(operation)
-            }
+            val expression = scalarProvider(args, operation)
             return integerResult {
                 emit("scoreboard players set $it 0")
                 emit("execute store result score $it run compute default integer $expression")
@@ -135,40 +112,15 @@ object NativeMathOperations {
         }
     }
 
-    private fun nativeFloat(args: List<Var<*>>, operation: String): MCFloat {
-        val expression = when (operation) {
-            "minFloat", "maxFloat" -> inputs(if (operation == "minFloat") "min" else "max", args.map(::fp))
-            "hypot2", "hypot3" -> inputs("length", args.map(::fp))
-            "powFloat" -> provider("pow", "base" to fp(args[0]), "exponent" to fp(args[1]))
-            "powFloatInt" -> {
-                val x = fp(args[0])
-                val n = ip(args[1])
-                val exponent = provider("from_int", "input" to n)
-                val magnitude = provider("pow", "base" to provider("abs", "input" to x), "exponent" to exponent)
-                // from_int can round away the low bit of a large integer exponent.
-                // Determine parity in the integer provider before restoring a negative base's sign.
-                val negative = "{type:\"minecraft:inverted\",term:{type:\"minecraft:float_value_check\",value:$x,test:{min:0.0}}}"
-                val odd = "{type:\"minecraft:int_value_check\",value:${provider("floor_mod", "left" to n, "right" to "2")},test:1}"
-                provider("conditional", "condition" to "{type:\"minecraft:all_of\",terms:[$negative,$odd]}",
-                    "on_true" to provider("negate", "input" to magnitude),
-                    "on_false" to provider("pow", "base" to x, "exponent" to exponent))
-            }
-            "nroot" -> {
-                val x = fp(args[0])
-                val n = ip(args[1])
-                val root = provider("pow", "base" to provider("abs", "input" to x),
-                    "exponent" to provider("div", "left" to "1.0", "right" to provider("from_int", "input" to n)))
-                val negative = "{type:\"minecraft:inverted\",term:{type:\"minecraft:float_value_check\",value:$x,test:{min:0.0}}}"
-                val odd = "{type:\"minecraft:int_value_check\",value:${provider("mod", "left" to n, "right" to "2")},test:1}"
-                val valid = "{type:\"minecraft:any_of\",terms:[{type:\"minecraft:inverted\",term:$negative},$odd]}"
-                // Even roots of negative values and invalid degrees leave the initialized zero.
-                val signed = provider("conditional", "condition" to negative, "on_true" to provider("negate", "input" to root), "on_false" to root)
-                provider("conditional", "condition" to "{type:\"minecraft:all_of\",terms:[{type:\"minecraft:int_value_check\",value:$n,test:{min:2}},$valid]}", "on_true" to signed)
-            }
-            else -> provider(when (operation) { "absFloat" -> "abs"; "trunc" -> "truncate"; else -> operation }, "input" to fp(args[0]))
+    private fun scalarProvider(args: List<Var<*>>, operation: String): String {
+        val provider = requireNotNull(MathProvider.find(operation))
+        val inputs = args.mapIndexed { index, value ->
+            if (provider.inputs[index] == MCFPPBaseType.Int.typeId) ip(value) else fp(value)
         }
-        return evaluate(expression)
+        return FloatProviders.render(provider.expression(), inputs::get)
     }
+
+    private fun nativeFloat(args: List<Var<*>>, operation: String): MCFloat = evaluate(scalarProvider(args, operation))
 
     private fun evaluate(expression: String): MCFloat {
         val result = MCFloat().apply { isTemp = true }

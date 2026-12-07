@@ -8,6 +8,11 @@ import top.mcfpp.analysis.ValueFacts
 import top.mcfpp.analysis.ValueKnowledge
 import top.mcfpp.analysis.ValueState
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.pool.PoolEntryValue
+import top.mcfpp.core.lang.pool.PoolSlot
+import top.mcfpp.core.lang.pool.PoolStateValue
+import top.mcfpp.core.lang.pool.PoolField
+import top.mcfpp.core.lang.pool.PoolTargetValue
 import top.mcfpp.type.MCFPPEntityType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.TypeRelations
@@ -77,12 +82,45 @@ sealed class ContextBorrowPayload {
         }
     }
 
+    internal data class PoolEntry(val slot: PoolSlot, val type: MCFPPType) : ContextBorrowPayload() {
+        override val owner get() = slot.context
+        override val encoder get() = ContextRuntime
+        override val kind get() = "pool-entry:${slot.layout.id}"
+        override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+            if (type != this.type) throw ContextAccessException("Pool entry cannot be erased or stored as '$type'")
+            return PoolEntryValue(name, type, slot)
+        }
+    }
+
+    internal data class PoolState(val slot: PoolSlot, val type: MCFPPType, val prefix: String,
+                         val fields: List<PoolField>) : ContextBorrowPayload() {
+        override val owner get() = slot.context
+        override val encoder get() = ContextRuntime
+        override val kind get() = "pool-state:${slot.layout.id}:$prefix"
+        override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+            if (type != this.type) throw ContextAccessException("Pool state cannot be erased or stored as '$type'")
+            return PoolStateValue(name, type, slot, prefix, fields)
+        }
+    }
+
+    internal data class PoolTarget(override val owner: ExecutionContext, val type: top.mcfpp.type.MCFPPEntityRefType) : ContextBorrowPayload() {
+        override val encoder get() = ContextRuntime
+        override val kind get() = "pool-target"
+        override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+            if (type != this.type) throw ContextAccessException("Pool target cannot be erased or stored as '$type'")
+            return PoolTargetValue(name, this.type, owner)
+        }
+    }
+
     companion object {
         fun direct(value: Var<*>): ContextBorrowPayload? = when (value) {
             is ExecutionContextVar -> value.context?.let { Context(it, value.encoder) }
             is BoundExecutorVar -> Executor(value.binding, value.encoder)
             is BoundPositionVar -> value.binding?.let { Position(it, value.encoder) }
             is BoundComponentVar -> value.context?.let { Component(it, value.encoder, value.type as MCFPPBoundComponentType) }
+            is PoolEntryValue -> PoolEntry(value.slot, value.type)
+            is PoolStateValue -> PoolState(value.slot, value.type, value.prefix, value.fields)
+            is PoolTargetValue -> PoolTarget(value.context, value.type as top.mcfpp.type.MCFPPEntityRefType)
             else -> null
         }
     }

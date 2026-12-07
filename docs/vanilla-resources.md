@@ -54,12 +54,15 @@ func showEffect() {
 ```
 
 ```mcfpp
+@Run
 func handleUse() {
     /function demo:effects
 }
 ```
 
-入口左侧是稳定的原版函数 ID，右侧是工程内 MCFPP 函数的命名空间和声明名（保留大小写）。目标必须是唯一、公开、无参数、返回 void 的普通顶层函数。泛型、扩展函数、原生函数和成员函数不能作为此类入口。入口 ID 须与生成函数 ID 不同；例如 MCFPP `handleUse` 会生成 `demo:handle_use`，可将它导出为 `demo:on_use`。
+项目源码中，`@Load`、`@Tick`、`@Run` 和 `@Test` 标记入口函数。链接器沿入口和原版资源的引用保留需要的辅助函数。
+
+入口左侧是稳定的原版函数 ID，右侧是工程内 MCFPP 函数的命名空间和声明名（保留大小写）。目标必须是唯一、公开、无参数、返回 void 的普通顶层函数，并带有入口注解。手动调用的目标通常使用 `@Run`。入口 ID 须与生成函数 ID 不同，以上示例将 `demo:handle_use` 导出为 `demo:on_use`。
 
 包装器使用编译器的普通函数调用流程设置和清理帧。进度奖励、函数标签、schedule 和手写 mcfunction 均可调用公开 ID，执行者和位置沿用原版调用上下文。MCFPP 调用手写函数可使用已有原版命令 `/function demo:effects`。
 
@@ -89,6 +92,8 @@ func example() {
 `@Resource` 可以标记普通 `string` 形参。注解接受一个资源类型字符串，例如 `effect`、`dimension`、`loot_table` 或 `function`。省略命名空间时使用 `minecraft`。`#` 前缀引用同类型的标签，例如 `@Resource("block")` 形参可接受 `"#minecraft:logs"`。
 
 编译器检查显式传入且可以在编译期确定的实参，并在找不到对应资源时发出警告。运行时才能确定的字符串仍可传入。IDEA 和 LSP 在字符串字面量中按类型补全，对有对应文件或声明的资源提供定义跳转。
+
+在普通形参开头键入 `@` 可以补全 `@Resource`。注解括号内会显示 `kind: string` 参数提示，字符串内可补全当前目标版本和工程中的资源种类。
 
 编译器可查找工程资源、随工程打包的库资源以及目标版本的原版注册项。随编译器提供的原版目录覆盖 1.21.8、26.1、26.2 和 26.3。目标版本或资源类型缺少原版目录时，编译器跳过对格式有效的 `minecraft` ID 的缺失检查。
 

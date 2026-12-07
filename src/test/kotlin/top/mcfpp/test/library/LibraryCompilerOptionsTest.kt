@@ -21,6 +21,14 @@ import java.nio.file.Path
 import kotlin.test.*
 
 class LibraryCompilerOptionsTest {
+    @Test fun compilerCapabilitiesDescribeTheCurrentProtocol() {
+        val capabilities = top.mcfpp.api.library.LibraryCompilerApi.capabilities()
+        assertEquals(listOf(top.mcfpp.library.format.LibraryWire.CURRENT_VERSION.toInt()), capabilities["formats"])
+        assertEquals(listOf(top.mcfpp.library.model.LibraryManifest.CURRENT_SEMANTICS), capabilities["semantics"])
+        assertEquals(listOf(top.mcfpp.library.model.LibraryManifest.CURRENT_RUNTIME_ABI), capabilities["runtimeAbis"])
+        assertEquals(25, capabilities["minimumJava"])
+    }
+
     private fun isolated(action: (Path) -> Unit) {
         val originalConfig = Project.config
         val flags = listOf(CompileSettings.isDebug, CompileSettings.ignoreStdLib, CompileSettings.isLib, CompileSettings.printAll)

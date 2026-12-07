@@ -20,9 +20,10 @@ internal object DatapackSandbox263 {
         val options = arrayOf("run", "--strict", "--version", "26.3", "--pack", pack.toString(),
             "--command-file", input.toString(), "--snapshot-file", snapshot.toString(), "--report-file", report.toString())
         run(root, *(if (load) options + "--load" else options), *extra)
-        val result = JSON.parseObject(report.readText())
-        assertTrue(result.getBooleanValue("passed"), result.toString())
-        assertEquals(0, result.getInteger("diagnosticCount"), result.toString())
+        val reportText = report.readText()
+        val result = JSON.parseObject(reportText)
+        assertTrue(result.getBooleanValue("passed"), reportText)
+        assertEquals(0, result.getInteger("diagnosticCount"), reportText)
         return JSON.parseObject(snapshot.readText())
     }
 

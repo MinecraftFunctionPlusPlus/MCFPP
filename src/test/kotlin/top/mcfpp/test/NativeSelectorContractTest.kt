@@ -258,7 +258,7 @@ class NativeSelectorContractTest {
             StorageAccess.bindIncomingParameter(input)
             Function.addCommand(Commands.dataSetValue(input.nbtPath, StringTag("outer_word")))
             val selected = SelectorVar(EntitySelector('e'))
-            val tag = selected.getMemberFunction("tag", emptyList(), listOf(input), Member.AccessModifier.PUBLIC).first as NativeFunction
+            val tag = selected.getMemberFunction("tag", emptyList(), listOf(input), Member.AccessModifier.PUBLIC).candidate as NativeFunction
             val outer = tag.invoke(emptyList(), listOf(input), selected) as SelectorVar
             val cached = StorageAccess.read(outer) as SelectorVar
             Function.addCommand(Commands.stackIn())
@@ -352,9 +352,9 @@ class NativeSelectorContractTest {
             val methods=listOf("name","tag","team").associateWith { name -> box.templateType.scope.functions.getValue(name).single() }
             val inputBindings=methods.mapValues { (_,method) -> assertNotNull(method.scope.getVar("input")?.storageBinding) }
             val functions=exportedFunctions(output.resolve("guard-$fresh"))
-            val known=(if(fresh) GlobalScope.libNamespaces else GlobalScope.localNamespaces).getValue("fixture.guards").scope.functions.getValue("known").single()
-            val knownMachine=ScoreCommandExecutor(listOf(Commands.stackIn().analyze())+functions.getValue(known.namespaceID.toString()),functions)
-            val knownReader=StringReader(knownMachine.messages.single().substringAfter("name=").dropLast(1))
+            val knownMachine=ScoreCommandExecutor(functions.getValue(main.namespaceID.toString()),functions)
+            val knownMessage=knownMachine.messages.single { it.startsWith("@e[name=") && "quote" in it }
+            val knownReader=StringReader(knownMessage.substringAfter("name=").dropLast(1))
             assertEquals("quote \" slash \\",knownReader.readString());assertFalse(knownReader.canRead())
             for((name,method) in methods) {
                 val values=if(name=="name") listOf("","space: colon","quote\"","slash\\","line\n","line\r")

@@ -33,7 +33,7 @@ internal object IrTextDump {
                 appendLine("  }\n}")
             }
             Project.macroFunction.toSortedMap().forEach { (id, body) ->
-                appendLine("\nmacro function mcfpp:dynamic/$id {")
+                appendLine("\nmacro function ${top.mcfpp.command.macroResourceId(id)} {")
                 body.lineSequence().forEach { appendLine("  $it") }
                 appendLine("}")
             }
@@ -93,6 +93,9 @@ internal object IrTextDump {
                     val line = when (instruction) {
                         is SourceMark -> "source " + (instruction.site?.context?.start?.line ?: "none")
                         is EntityAddress -> result(instruction.result) + "entity address " + (instruction.field ?: "score")
+                        is NbtAddress -> result(instruction.result) + "nbt address " + instruction.operation.name.lowercase() +
+                            " " + instruction.inputs.joinToString(", ") { value(it) }
+                        is NbtCopy -> "nbt copy " + value(instruction.destination) + " from " + value(instruction.source)
                         is ContextRegion -> "context region ${instruction.operation}"
                         is BorrowedContextCall -> "context call ${instruction.target}"
                         is Instruction.Declare -> "declare ${symbol(instruction.symbol.id)}: ${type(instruction.symbol.declaredType)}" + if (instruction.symbol.forceRuntime) " [runtime]" else ""
@@ -104,8 +107,11 @@ internal object IrTextDump {
                         is Instruction.Binary -> "%${instruction.result} = ${instruction.operation} ${value(instruction.left)}, ${value(instruction.right)}: ${type(instruction.type)}" +
                             if (instruction.result in ir.fusedFloatResults) " [fused provider input]" else ""
                         is Instruction.Promote -> "%${instruction.result} = promote ${value(instruction.value)} to ${type(instruction.type)}"
+                        is VectorOperation -> "%${instruction.result} = vector ${instruction.operator} " +
+                            instruction.operands.joinToString(", ") { value(it) } + ": ${type(instruction.type)}"
                         is NumberProvider -> "%${instruction.result} = provider " +
-                            top.mcfpp.command.FloatProviders.render(instruction.expression) { value(instruction.inputs[it]) }
+                            top.mcfpp.command.FloatProviders.render(instruction.expression) { value(instruction.inputs[it]) } +
+                            if (instruction.materialize) " [stored provider result]" else ""
                         is Instruction.Convert -> "%${instruction.result} = convert ${value(instruction.value)} to ${type(instruction.type)}"
                         is Instruction.EnumProjection -> "%${instruction.result} = enum.${instruction.field.sourceName} ${value(instruction.value)}"
                         is Instruction.StaticRead -> "%${instruction.result} = read-static ${instruction.storage.source} ${instruction.storage.path}"
@@ -120,6 +126,8 @@ internal object IrTextDump {
                             instruction.receiver?.let { " receiver=${value(it)}" }.orEmpty() +
                             instruction.receiverDestination?.let { " writeback=${place(it)}" }.orEmpty() + " effect=${instruction.effect.javaClass.simpleName}"
                         is Instruction.ReferenceWrite -> "reference-write ${value(instruction.reference)}, ${value(instruction.value)}"
+                        is Instruction.ScoreValue -> result(instruction.result) + "score-value ${value(instruction.reference)}"
+                        is ScoreUpdate -> "score-update ${value(instruction.reference)} ${instruction.operation.symbol} ${value(instruction.value)}"
                         is Instruction.ReferenceRead -> result(instruction.result) +
                             "reference-read ${value(instruction.reference)}, ${functions[instruction.callback] ?: symbol(instruction.callback)}" +
                             instruction.captures.joinToString(prefix = " captures=[", postfix = "]", transform = ::value)

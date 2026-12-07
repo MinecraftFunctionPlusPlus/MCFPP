@@ -269,10 +269,12 @@ internal fun ImportedUnit.bindEnvironments() {
                 (item.resolvedPackages.isEmpty() || unit.identity.library in item.resolvedPackages) &&
                 item.targetNamespace in unit.namespaceNames }
             if (sources.isEmpty()) problem("LIB_DEPENDENCY", "Author import has no staged package namespace: ${item.targetNamespace}")
-            val scope = NamespaceScope("@library/$privatePrefix/environment/${id.value}/import/$ordinal")
+            val scope = if (item.member == null) NamespaceScope("@library/$privatePrefix/environment/${id.value}/import/$ordinal")
+            else file.field.importField.getOrPut(item.targetNamespace) {
+                NamespaceScope("@library/$privatePrefix/environment/${id.value}/import/$ordinal")
+            }
             sources.forEach { it.fillScope(scope, item.targetNamespace, item.member, if (item.member != null) item.alias else null) }
             if (item.member == null) file.field.importedNamespaceField[item.alias ?: item.targetNamespace] = scope
-            else file.field.importField[item.targetNamespace] = scope
             file.unsolvedImports[item.targetNamespace] = item.member ?: "*"
         }
     }
@@ -411,7 +413,7 @@ internal fun ImportedUnit.restoreDeclaration(reference: DeclarationReference): S
                 val template = unit.compounds.owner(requireNotNull(record.common.owner))
                 val receiver = frame.scope.getVar("this") as? DataTemplateObject
                 if (frame.accessorField == record.common.name) frame.scope.getVar("field")
-                else if (receiver != null) receiver.getMemberVar(record.common.name, Member.AccessModifier.PRIVATE).first
+                else if (receiver != null) receiver.getMemberVar(record.common.name, Member.AccessModifier.PRIVATE).candidate
                 else template?.scope?.getVar(record.common.name)
             } else {
                 require(unit === this) { "Private/value declarations cannot be captured across packages" }
@@ -447,12 +449,11 @@ internal fun ImportedUnit.restoreName(use: NameUse, role: NameRole): ProjectedNa
         ProjectedName(unit.heads[id]?.function?.identifier ?: unit.name(id), binding = declaration(use.target))
     }
     is NameUse.Lookup -> if (role == NameRole.VALUE && use.namespace == null && use.candidates.isEmpty() &&
-        top.mcfpp.core.lang.context.ContextCallbacks.recognizesGlobal(use.name)) {
+        (top.mcfpp.core.lang.context.ContextCallbacks.recognizesGlobal(use.name) ||
+            MCFPPVectorType.fromSpelling(use.name) != null)) {
         ProjectedName(use.name)
     } else if (role == NameRole.TYPE && use.candidates.isEmpty()) {
-        val type = (if (use.namespace == null || use.namespace == "mcfpp.minecraft.entity")
-            top.mcfpp.type.EntityTypes.named(use.name) else null)
-            ?: LibraryBuiltinTypes.restore(if (use.name == "type") "Type" else use.name)
+        val type = LibraryBuiltinTypes.restore(if (use.name == "type") "Type" else use.name)
         ProjectedName(use.name, use.namespace, StructuredNameBinding.Type(type))
     } else run {
         val references = use.candidates.map { session.resolve(this, it) }

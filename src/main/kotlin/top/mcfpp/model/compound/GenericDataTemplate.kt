@@ -1,5 +1,6 @@
 package top.mcfpp.model.compound
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompilerValue
@@ -11,6 +12,7 @@ import top.mcfpp.analysis.SpecializationKeys
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.SymbolId
 import top.mcfpp.antlr.MCFPPGenericDataTemplateFieldVisitor
+import top.mcfpp.antlr.fieldName
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.core.lang.Var
 import top.mcfpp.mni.api.SourceSpan
@@ -21,9 +23,7 @@ import top.mcfpp.model.property.Property
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPDataTemplateType
-import top.mcfpp.type.MCFPPGenericDataTemplateType
 import top.mcfpp.type.MCFPPType
-import top.mcfpp.type.TypeId
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.StringHelper.splitNamespaceID
 import java.util.Collections
@@ -52,20 +52,7 @@ interface GenericTemplateSession {
         error("LIB_BODY_UNSUPPORTED: Generic template session has no operator materializer")
     }
 }
-
-/**
- * 结构体是一种和类的语法极为相似的数据结构。在结构体中，只能有int类型的数据，或者说记分板的数据作为结构体的成员。
- *
- * 结构体通过记分板的命名来区分“内存”区域。
- *
- * 例如命名空间为test下的结构体foo，有成员mem，那么mcfpp就会创建一个名字为`test_struct_foo_mem`的记分板。
- * 这个结构体的实例则会根据实例变量的名字（在Minecraft中的标识符）来记分板上记录对应的值，例如`foo a`，在记分板上对应的值就是`前缀_a`
- *
- * 如果一个结构体的对象作为类的成员被引用，那么mcfpp会创建一个名字为`<namespace>_class_<classname>_<classMember>_struct_<structMember>`
- *的记分板，并让实体指针在相应的记分板上拥有值
- *
- * 除此之外，结构体是一种值类型的变量，而不是引用类型。因此在赋值的时候会把整个结构体进行一次赋值。
- */
+/** A template prototype whose readonly parameters identify a canonical specialization. */
 open class GenericDataTemplate : DataTemplate {
 
     @Transient var structuredSession: GenericTemplateSession? = null
@@ -170,11 +157,12 @@ open class GenericDataTemplate : DataTemplate {
         val preparation: RawPreparationFact
     )
     private fun captureMaterializations(retained: List<Materialization> = emptyList()): MaterializationCheckpoint {
+        val closed = ClosedFactCapture()
         val entries = (materializations as Map<*, *>).entries.map { (key, value) ->
             check(key is SpecializationKey && value is Materialization)
             (key.arguments as List<*>).forEach { argument ->
                 check(argument is SpecializationArgument.Constant)
-                checkSpecializationPayload(argument.value)
+                closed.closed(argument.value)
             }
             check(key.declaration == declarationId && value.key == key && value.model.originTemplate === this)
             key to value
@@ -200,7 +188,7 @@ open class GenericDataTemplate : DataTemplate {
         val preparation = RawPreparationFact.unordered(
             entries.map { (key, value) ->
                 RawPreparationFact.row(
-                    preparationKey(key),
+                    preparationKey(key, closed),
                     RawPreparationFact.identity(value.model),
                     RawPreparationFact.identity(value.origins),
                     RawPreparationFact.identity(value.context)
@@ -217,12 +205,13 @@ open class GenericDataTemplate : DataTemplate {
 
     /** Retain detached entries as well as entries now reachable through the private cache. */
     private fun captureHeaderState(retained: List<PreparedTemplateReservation> = emptyList()): HeaderCheckpoint {
+        val closed = ClosedFactCapture()
         val entries = (preparedHeaders as Map<*, *>).entries.map { (key, value) ->
             check(key is SpecializationKey && value is PreparedTemplateReservation) { "Invalid prepared header cache entry" }
             check(key.declaration == declarationId && value.prototype === this) { "Invalid prepared header owner" }
             (key.arguments as List<*>).forEach { argument ->
                 check(argument is SpecializationArgument.Constant) { "Prepared headers require closed readonly arguments" }
-                checkSpecializationPayload(argument.value)
+                closed.closed(argument.value)
             }
             check(key == value.key) { "Prepared header key does not match its record" }
             key to value
@@ -234,7 +223,7 @@ open class GenericDataTemplate : DataTemplate {
         val preparation = RawPreparationFact.unordered(
             entries.map { (key, value) ->
                 RawPreparationFact.row(
-                    preparationKey(key),
+                    preparationKey(key, closed),
                     RawPreparationFact.identity(value),
                     RawPreparationFact.identity(value.model),
                     RawPreparationFact.identity(value.type),
@@ -333,7 +322,7 @@ open class GenericDataTemplate : DataTemplate {
         }, preparationFacts)
     }
 
-    private fun preparationKey(key: SpecializationKey): RawPreparationFact = RawPreparationFact.row(
+    private fun preparationKey(key: SpecializationKey, closed: ClosedFactCapture): RawPreparationFact = RawPreparationFact.row(
         RawPreparationFact.scalar(key.declaration.value),
         RawPreparationFact.scalar(key.options.targetVersion),
         RawPreparationFact.scalar(key.options.maxWhileInline),
@@ -341,8 +330,8 @@ open class GenericDataTemplate : DataTemplate {
         RawPreparationFact.sequence(
             (key.arguments as List<*>).map { argument ->
                 when (argument) {
-                    is SpecializationArgument.Constant -> RawPreparationFact.closed(argument.value)
-                    is SpecializationArgument.Borrow -> RawPreparationFact.closed(argument.identity)
+                    is SpecializationArgument.Constant -> closed.closed(argument.value)
+                    is SpecializationArgument.Borrow -> closed.closed(argument.identity)
                     SpecializationArgument.Unknown -> RawPreparationFact.scalar("unknown")
                     SpecializationArgument.Error -> RawPreparationFact.scalar("error")
                     else -> error("Template checkpoint cannot capture specialization argument")
@@ -352,7 +341,7 @@ open class GenericDataTemplate : DataTemplate {
     )
 
     private fun checkSpecializationPayload(value: Any?) {
-        RawPreparationFact.closed(value)
+        top.mcfpp.analysis.requireCompilerIdentity(value)
     }
 
     @Suppress("ConvertSecondaryConstructorToPrimary")
@@ -646,21 +635,19 @@ open class GenericDataTemplate : DataTemplate {
             val prototype = ctx.templateMemberDeclaration().getOrNull(ordinal)
             val member = declaration.templateMember()
             member.templateFieldDeclaration()?.let { source ->
-                val field = template.scope.getVar(source.Identifier().text)
-                val property = template.scope.getProperty(source.Identifier().text)
+                val field = template.scope.getVar(source.fieldName)
+                val property = template.scope.getProperty(source.fieldName)
                 if (field == null || property == null || field.declaredParentTemplate !== template) {
-                    Project.withCompilationContext(source) { LogProcessor.error("Missing local field materialization: ${source.Identifier().text}") }
-                } else {
-                    fields[source] = field
-                    properties[source] = property
-                    prototype?.templateMember()?.templateFieldDeclaration()?.let {
-                        fields[it] = field
-                        properties[it] = property
-                    }
+                    Project.withCompilationContext(source) { LogProcessor.error("Missing local field materialization: ${source.fieldName}") }
+                    return@let
+                }
+                for (site in listOfNotNull(source, prototype?.templateMember()?.templateFieldDeclaration())) {
+                    fields[site] = field
+                    properties[site] = property
                 }
             }
             member.templateFunctionDeclaration()?.let { source ->
-                val name = source.functionDeclarationPart().Identifier().text
+                val name = source.functionDeclarationPart().Identifier().canonicalName
                 val index = offsets.getOrDefault(name, 0)
                 offsets[name] = index + 1
                 val function = template.scope.functions[name].orEmpty().filter { it.owner === template }.getOrNull(index)
@@ -680,60 +667,5 @@ open class GenericDataTemplate : DataTemplate {
             }
         }
         entry.origins = MaterializedOrigins(fields, properties, functions)
-    }
-}
-
-class DataTemplateParam(
-
-    /**
-     * 参数类型标识符
-     */
-    var typeIdentifier: String,
-
-    /**
-     * 参数的名字
-     */
-    var identifier: String,
-
-    /**
-     * 参数类型在首次 prepareHeader 后解析；从库恢复的参数已保存该类型。
-     */
-    var type: MCFPPType? = null,
-
-    /**
-     * 协变，逆变和不变
-     */
-    val variance: DeclarationVariance = DeclarationVariance.INVARIANT
-)
-
-enum class DeclarationVariance { INVARIANT, OUT, IN }
-
-open class CompiledGenericDataTemplate(
-    identifier: String,
-    namespace: String = Project.currNamespace,
-    var originTemplate: GenericDataTemplate,
-    args: List<Var<*>>,
-    argumentValues: List<CompilerValue>
-) : DataTemplate(identifier, namespace) {
-    init { document = originTemplate.document.copy() }
-
-    val args: List<Var<*>>
-        get() = originTemplate.readOnlyParams.map { parameter ->
-            requireNotNull(scope.getVar(parameter.identifier)) { "Missing readonly binding '${parameter.identifier}'" }
-        }
-    protected val identity = TypeId.Specialized(
-        originTemplate.nominalIdentity,
-        argumentValues
-    )
-
-    internal override val inheritanceIdentity: TypeId
-        get() = identity
-
-    override val nominalIdentity: TypeId
-        get() = identity
-
-    override fun getType(): MCFPPDataTemplateType {
-        val t = super.getType()
-        return MCFPPGenericDataTemplateType(t.template, t.parentType, identity)
     }
 }

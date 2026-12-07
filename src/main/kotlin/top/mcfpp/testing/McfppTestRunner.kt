@@ -95,9 +95,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         cases = emptyList()
         val register: () -> Unit = {
             val namespace = Namespace("mcfpp.test")
-            listOf(Test::class.java, BeforeEach::class.java, AfterEach::class.java, Disabled::class.java).forEach {
-                namespace.scope.addAnnotation(it.simpleName, it)
-            }
+            registerTestAnnotations(namespace)
             GlobalScope.stdNamespaces["mcfpp.test"] = namespace
         }
         val collect: () -> Unit = { cases = discover(origins) }

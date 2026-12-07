@@ -1,5 +1,6 @@
 package top.mcfpp.antlr
 
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.analysis.TypeUsage
 
 import top.mcfpp.Project
@@ -73,7 +74,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
     
     override fun visitFunctionDeclaration(ctx: mcfppParser.FunctionDeclarationContext): Any? = withCompilationContext(ctx) {
         //创建函数对象
-        val identifier = ctx.functionDeclarationPart().Identifier().text
+        val identifier = ctx.functionDeclarationPart().Identifier().canonicalName
         val f = if(ctx.functionDeclarationPart().functionParams()?.readOnlyParams() != null && ctx.functionDeclarationPart().functionParams().readOnlyParams().readOnlyParameterList().readOnlyParameter().size != 0){
             GenericFunction(identifier, Project.currNamespace, ctx.curlBlock())
         }else {
@@ -83,11 +84,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         f.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
         ctx.functionDeclarationPart().functionParams()?.let { f.addParamsFromContext(it) }
         f.contextParams
-        f.returnType = if(ctx.functionDeclarationPart().functionReturnType()?.type() != null){
-            f.parseDeclaredReturnType(ctx.functionDeclarationPart().functionReturnType().type())
-        }else{
-            MCFPPPrivateType.Void
-        }
+        f.bindReturnType(ctx.functionDeclarationPart().functionReturnType(), ctx.functionDeclarationPart().typePredicate())
         //解析参数
         //不是类的成员
         f.ownerType = Function.Companion.OwnerType.NONE
@@ -102,13 +99,6 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         } else{
             namespace.scope.addFunction(f,false)
         }
-        if (f.isEntrance
-            && ctx.functionDeclarationPart().functionParams().normalParams().parameterList().parameter().isNotEmpty()
-            && (ctx.functionDeclarationPart().functionParams().readOnlyParams() == null
-                || ctx.functionDeclarationPart().functionParams().readOnlyParams().readOnlyParameterList().readOnlyParameter().isNotEmpty())
-            ) {
-            LogProcessor.error("Entrance function shouldn't have parameter:" + f.namespaceID)
-        }
         return null
     }
 
@@ -116,15 +106,14 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         //创建函数对象
         val f: Function
         //是否是内联函数
-        val identifier : String = ctx.functionDeclarationPart().Identifier().text
+        val identifier : String = ctx.functionDeclarationPart().Identifier().canonicalName
         f = InlineFunction(identifier, Project.currNamespace, ctx.curlBlock())
         f.sourceDeclarationContext = ctx.functionDeclarationPart()
         f.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
         //解析参数
         f.addParamsFromContext(ctx.functionDeclarationPart().functionParams())
         f.contextParams
-        f.returnType = ctx.functionDeclarationPart().functionReturnType()?.type()?.let(f::parseDeclaredReturnType)
-            ?: MCFPPPrivateType.Void
+        f.bindReturnType(ctx.functionDeclarationPart().functionReturnType(), ctx.functionDeclarationPart().typePredicate())
         //不是类的成员
         f.ownerType = Function.Companion.OwnerType.NONE
         //写入域
@@ -135,13 +124,6 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
             LogProcessor.error("Already defined function:" + f.namespaceID)
             Function.currFunction = Function.nullFunction
         }
-        if (f.isEntrance
-            && ctx.functionDeclarationPart().functionParams().normalParams().parameterList().parameter().isNotEmpty()
-            && (ctx.functionDeclarationPart().functionParams().readOnlyParams() == null || ctx.functionDeclarationPart()
-                .functionParams().readOnlyParams().readOnlyParameterList().readOnlyParameter().isNotEmpty())
-        ) {
-            LogProcessor.error("Entrance function shouldn't have parameter:" + f.namespaceID)
-        }
         return null
     }
 
@@ -149,21 +131,17 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         //创建函数对象
         val f: Function
         //是否是编译时函数
-        val identifier : String = ctx.functionDeclarationPart().Identifier().text
+        val identifier : String = ctx.functionDeclarationPart().Identifier().canonicalName
         f = CompileTimeFunction(
             identifier,Project.currNamespace,
             ctx.curlBlock()
         )
         f.sourceDeclarationContext = ctx.functionDeclarationPart()
         f.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
-        f.returnType = if(ctx.functionDeclarationPart().functionReturnType()?.type() != null){
-            f.parseDeclaredReturnType(ctx.functionDeclarationPart().functionReturnType().type())
-        }else{
-            MCFPPPrivateType.Void
-        }
         //解析参数
         f.addParamsFromContext(ctx.functionDeclarationPart().functionParams())
         f.contextParams
+        f.bindReturnType(ctx.functionDeclarationPart().functionReturnType(), ctx.functionDeclarationPart().typePredicate())
         //不是类的成员
         f.ownerType = Function.Companion.OwnerType.NONE
         //写入域
@@ -174,13 +152,6 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         } else {
             LogProcessor.error("Already defined function:" + f.namespaceID)
             Function.currFunction = Function.nullFunction
-        }
-        if (f.isEntrance
-            && ctx.functionDeclarationPart().functionParams().normalParams().parameterList().parameter().isNotEmpty()
-            && (ctx.functionDeclarationPart().functionParams().readOnlyParams() == null || ctx.functionDeclarationPart()
-                .functionParams().readOnlyParams().readOnlyParameterList().readOnlyParameter().isNotEmpty())
-        ) {
-            LogProcessor.error("Entrance function shouldn't have parameter:" + f.namespaceID)
         }
         return null
     }
@@ -208,9 +179,9 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         val f = if(ctx.functionParams().readOnlyParams() != null && ctx.functionParams().readOnlyParams()
                 .readOnlyParameterList().readOnlyParameter().isNotEmpty()
         ){
-            GenericExtensionFunction(ctx.Identifier().text, data, Project.currNamespace, ctx.curlBlock())
+            GenericExtensionFunction(ctx.Identifier().canonicalName, data, Project.currNamespace, ctx.curlBlock())
         }else{
-            ExtensionFunction(ctx.Identifier().text, data, Project.currNamespace, ctx.curlBlock())
+            ExtensionFunction(ctx.Identifier().canonicalName, data, Project.currNamespace, ctx.curlBlock())
         }
         f.sourceDeclarationContext = ctx
         f.document = top.mcfpp.doc.SourceDocumentation.document(ctx)
@@ -218,16 +189,12 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         f.accessModifier = AccessModifier.PUBLIC
         f.addParamsFromContext(ctx.functionParams())
         f.contextParams
-        f.returnType = if(ctx.functionReturnType()?.type() != null){
-            f.parseDeclaredReturnType(ctx.functionReturnType().type())
-        }else{
-            MCFPPPrivateType.Void
-        }
+        f.bindReturnType(ctx.functionReturnType(), ctx.typePredicate())
         f.ownerType = ownerType
         val field = data.scope
         //注册函数
         if (!field.addFunction(f,false)) {
-            LogProcessor.error("Already defined function:" + ctx.Identifier().text + "in type " + type.typeName)
+            LogProcessor.error("Already defined function:" + ctx.Identifier().canonicalName + "in type " + type.typeName)
             Function.currFunction = Function.nullFunction
         }
         return null
@@ -283,7 +250,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
 
     override fun visitObjectTemplateDeclaration(ctx: mcfppParser.ObjectTemplateDeclarationContext): Any? = withCompilationContext(ctx) {
         //注册模板
-        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().text
+        val id = ctx.compoundDeclaration().declarationName().classWithoutNamespace().canonicalName
         val namespace1 = GlobalScope.localNamespaces[Project.currNamespace]!!
         val objectTemplate = namespace1.scope.getObject(id)
         if(objectTemplate !is DataTemplate || objectTemplate !is ObjectCompoundData){
@@ -394,13 +361,13 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         //创建函数对象
         val f = if(ctx.functionDeclarationPart().functionParams().readOnlyParams() != null && ctx.functionDeclarationPart().functionParams().readOnlyParams().readOnlyParameterList().readOnlyParameter().size != 0){
             GenericFunction(
-                ctx.functionDeclarationPart().Identifier().text,
+                ctx.functionDeclarationPart().Identifier().canonicalName,
                 DataTemplate.currTemplate!!,
                 ctx.curlBlock()
             )
         }else {
             Function(
-                ctx.functionDeclarationPart().Identifier().text,
+                ctx.functionDeclarationPart().Identifier().canonicalName,
                 DataTemplate.currTemplate!!,
                 ctx.curlBlock()
             )
@@ -413,18 +380,14 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         f.isAbstract = ctx.ABSTRACT() != null
         f.addParamsFromContext(ctx.functionDeclarationPart().functionParams())
         f.contextParams
-        f.returnType = if(ctx.functionDeclarationPart().functionReturnType()?.type() != null){
-            f.parseDeclaredReturnType(ctx.functionDeclarationPart().functionReturnType().type())
-        }else{
-            MCFPPPrivateType.Void
-        }
+        f.bindReturnType(ctx.functionDeclarationPart().functionReturnType(), ctx.functionDeclarationPart().typePredicate())
         if(ctx.OVERRIDE() != null){
             f.isOverride = true
         }
         //解析参数
         //检测重复定义
         if (DataTemplate.currTemplate!!.scope.hasFunction(f, false)) {
-            LogProcessor.error("Already defined function:" + ctx.functionDeclarationPart().Identifier().text + "in template " + DataTemplate.currTemplate!!.identifier)
+            LogProcessor.error("Already defined function:" + ctx.functionDeclarationPart().Identifier().canonicalName + "in template " + DataTemplate.currTemplate!!.identifier)
             Function.currFunction = Function.nullFunction
         }
         return f
@@ -432,11 +395,11 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
 
     override fun visitTemplateFieldDeclaration(ctx: mcfppParser.TemplateFieldDeclarationContext): Pair<Var<*>?, Property?> = withCompilationContext(ctx) {
         if(DataTemplate.currTemplate is TypeDataTemplate){
-            LogProcessor.error("TypeDataTemplate cannot have field: " + ctx.Identifier().text)
+            LogProcessor.error("TypeDataTemplate cannot have field: " + ctx.fieldName)
             return null to null
         }
         val template = DataTemplate.currTemplate!!
-        val name = ctx.Identifier().text
+        val name = ctx.fieldName
         if (template.scope.containVar(name) || template.deferredFields.containsKey(name)) {
             LogProcessor.error("Duplicate defined variable name: $name")
             return null to null
@@ -448,7 +411,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
                     LogProcessor.error(diagnostic)
                     return null to null
                 }
-                type.buildUnConcrete(ctx.Identifier().text).apply {
+                type.buildUnConcrete(name).apply {
                     nullable = it.singleTemplateFieldType().QUEST() != null
                 }
             } else {
@@ -463,14 +426,14 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
                 }
                 val union = if (Project.shouldDeferTypeCompositions) TypeCompositions.deferUnion(unionTypes)
                     else TypeCompositions.union(unionTypes)
-                union.buildUnConcrete(ctx.Identifier().text).apply {
+                union.buildUnConcrete(name).apply {
                     nullable = it.unionTemplateFieldType().QUEST() != null
                 }
             }
         }
 
         if(`var` == null && ctx.expression() == null){
-            LogProcessor.error("Template field ${ctx.Identifier().text} must have a type or an initializer")
+            LogProcessor.error("Template field $name must have a type or an initializer")
             return null to null
         }else if(`var` == null){
             val member = ctx.parent.parent as mcfppParser.TemplateMemberDeclarationContext
@@ -564,7 +527,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
                         if (name in declared) {
                             val origin = (template as? top.mcfpp.model.compound.CompiledGenericDataTemplate)?.originTemplate ?: template
                             fun declarationText(node: org.antlr.v4.runtime.tree.ParseTree): String? {
-                                if (node is mcfppParser.TemplateFieldDeclarationContext && node.Identifier().text == name)
+                                if (node is mcfppParser.TemplateFieldDeclarationContext && node.fieldName == name)
                                     return node.templateType()?.singleTemplateFieldType()?.type()?.text
                                 for (index in 0..<node.childCount) declarationText(node.getChild(index))?.let { return it }
                                 return null
@@ -611,7 +574,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
     internal fun completeTemplateField(template: DataTemplate, declaration: DataTemplate.DeferredFieldDeclaration, type: MCFPPType): Var<*>? {
         TypeUsage.ordinaryDiagnostic(type)?.let {
             LogProcessor.error(it)
-            val name = declaration.context.Identifier().text
+            val name = declaration.context.Identifier().canonicalName
             template.deferredFields.remove(name)
             template.preInit.remove(name)
             return null
@@ -623,7 +586,7 @@ open class MCFPPFieldVisitor : mcfppParserBaseVisitor<Any?>() {
         try {
             val context = declaration.context
             val inferredType = type
-            val fieldValue = inferredType.buildUnConcrete(context.Identifier().text)
+            val fieldValue = inferredType.buildUnConcrete(context.Identifier().canonicalName)
             val (field, property) = buildTemplateField(context, fieldValue)
             field.accessModifier = declaration.access
             property.accessModifier = declaration.access

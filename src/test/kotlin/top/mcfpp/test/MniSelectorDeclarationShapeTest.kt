@@ -23,10 +23,13 @@ class MniSelectorDeclarationShapeTest {
         val caller = Function("selector_shape", "fixture.selector", null)
         caller.runInFunction {
             val selector = SelectorVar(EntitySelector('e'))
-            val (member, accessible) = selector.getMemberVar("dat", Member.AccessModifier.PUBLIC)
+            val lookup = selector.getMemberVar("dat", Member.AccessModifier.PUBLIC)
+            val member = lookup.candidate
+            val accessible = lookup.accessible
             assertTrue(accessible)
             val data = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(member)
-            val declaration = (data.type as MCFPPDataTemplateType).template
+            assertIs<top.mcfpp.type.MCFPPNBTViewType>(data.type)
+            val declaration = (data.valueType as MCFPPDataTemplateType).template
             assertTrue(SelectorVar.isOwnedDeclaration(declaration))
             kotlin.test.assertNotSame(selector, data.target)
             assertEquals(top.mcfpp.analysis.StorageAccess.snapshot(selector), top.mcfpp.analysis.StorageAccess.snapshot(data.target))

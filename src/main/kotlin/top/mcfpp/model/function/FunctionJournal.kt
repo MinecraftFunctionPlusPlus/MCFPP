@@ -45,7 +45,7 @@ internal fun Function.captureFunctionState(
         save(this::contextParametersPrepared), save(this::boundContextArguments), save(this::callbackContextArguments), save(this::callbackFrameType),
         save(this::contextRegion), save(this::contextGenerated), save(this::scoreReadCallback),
         save(this::nbtReadCallback), save(this::nativeResultSlots),
-        save(this::returnType), save(this::returnVar), save(this::commands),
+        save(this::returnType), save(this::typePredicate), save(this::returnVar), save(this::commands),
         save(this::identifier), save(this::namespace), save(this::normalParams), save(this::scope),
         save(this::isReturned), save(this::isEnded), save(this::isAbstract), save(this::isEntityMember), save(this::receiverless), save(this::hasReturnStatement),
         save(this::accessModifier), save(this::owner), save(this::excludedArgIndex), save(hasDefaultValue),
@@ -61,9 +61,9 @@ internal fun Function.captureFunctionState(
     val indices = excludedArgIndex.toSet()
     val originalIndices = excludedArgIndex
     val originalReadonly = boundReadonlyNames
-    check(originalReadonly.javaClass in setOf<Class<*>>(java.util.HashSet::class.java, java.util.LinkedHashSet::class.java) || originalReadonly.javaClass.name in setOf(
-        "kotlin.collections.EmptySet", "java.util.Collections\$EmptySet", "java.util.Collections\$SingletonSet"
-    )) { "Function journal cannot capture readonly-name set ${originalReadonly.javaClass.name}" }
+    check(originalReadonly.javaClass in top.mcfpp.compiler.CompilerCollectionShapes.sets) {
+        "Function journal cannot capture readonly-name set ${originalReadonly.javaClass.name}"
+    }
     val readonly = originalReadonly.toSet()
     val contents = listOf(
         list(tags), list(normalParams), list(declaredContextParameters), list(child), list(parent), list(innerFunction),

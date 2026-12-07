@@ -54,4 +54,9 @@ annotation class MNIFunction(
      * 当参数都是常量时，是否返回常量。默认为false
      */
     val returnsConstWhenArgsConst: Boolean = false,
+
+    /**
+     * 普通参数的公开名称，顺序与 [normalParams] 一致。省略时使用自动生成的名称。
+     */
+    val parameterNames: Array<String> = [],
 )

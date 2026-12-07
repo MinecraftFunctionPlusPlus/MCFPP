@@ -17,12 +17,11 @@ import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
 import kotlin.test.*
 import kotlin.test.Test
 
 class MniLegacyInvocationTest {
-    @Test fun invokesEveryLegacyShapeAndContextWithReadonlyNormalAndReceiverInOrder() {
+    @Test fun invokesEveryNativeShapeWithReadonlyNormalAndReceiverInOrder() {
         Project.init()
         val namespace = Namespace("fixture.legacy").apply { injectedBy(LegacyInvocationProvider::class.java) }
         assertEquals(0, Project.errorCount)
@@ -72,25 +71,19 @@ class MniLegacyInvocationTest {
         )
     }
 
-    @Test fun receiverWritesUseTheOriginalStorageAndWrapperPropertyMethodsRemainBinaryCompatible() {
+    @Test fun receiverWritesUseTheOriginalStorage() {
         Project.init()
         val body = Function("receiver", "fixture.legacy", null)
         lateinit var receiver: MCInt
         body.runInFunction {
             receiver = MCInt("actual").apply { bindDeclaration(forceRuntime = true) }
             receiver.assignedBy(MCInt(4))
-            val native = NativeFunction("mutate", javaMethod = LegacyReceiverInvocationProvider::class.java.getMethod("mutate", MCInt::class.java))
+            val native = NativeFunction("mutate", javaMethod = LegacyReceiverInvocationProvider::class.java.getMethod("mutate", NativeCallContext::class.java))
                 .apply { caller = top.mcfpp.type.MCFPPBaseType.Int }
             assertFalse(native.invoke(emptyList(), emptyList(), receiver).isError)
         }
         assertEquals(0, Project.errorCount)
         assertEquals(9, execute(body).read(receiver))
-        val wrapper = ValueWrapper(MCInt(1))
-        val type = ValueWrapper::class.java
-        assertEquals(1, (type.getMethod("getValue").invoke(wrapper) as MCInt).value)
-        type.getMethod("setValue", Var::class.java).invoke(wrapper, MCInt(2))
-        assertEquals(2, wrapper.get().value)
-        assertNotNull(type.getConstructor(Var::class.java))
     }
 
     @Test fun unpublishedWrongTypeThrownAndDiagnosedResultsNeverEscapeAsSuccess() {
@@ -98,7 +91,7 @@ class MniLegacyInvocationTest {
         val body = Function("failures", "fixture.legacy", null)
         body.runInFunction {
             for (name in listOf("unpublished", "wrongResult", "failed", "thrown")) {
-                val native = NativeFunction(name, javaMethod = LegacyInvocationProvider::class.java.getMethod(name, ValueWrapper::class.java))
+                val native = NativeFunction(name, javaMethod = LegacyInvocationProvider::class.java.getMethod(name, NativeCallContext::class.java))
                     .apply { returnType = top.mcfpp.type.MCFPPBaseType.Int }
                 val errors = Project.errorCount
                 val commands = body.commands.size
@@ -120,49 +113,57 @@ class MniLegacyInvocationTest {
 object LegacyInvocationProvider {
     val calls = arrayListOf<String>()
     @JvmStatic @MNIFunction
-    fun free() {
+    fun free(context: NativeCallContext) {
         calls.add("free")
     }
     @JvmStatic
     @MNIFunction(returnType = "int")
-    fun result(result: ValueWrapper<MCInt>) {
+    fun result(context: NativeCallContext) {
         calls.add("result")
-        result.assign(MCInt(7))
+        context.publishResult(MCInt(7))
     }
     @JvmStatic
     @MNIFunction(caller = "int")
-    fun receiver(caller: MCInt) {
+    fun receiver(context: NativeCallContext) {
         calls.add("receiver")
     }
     @JvmStatic
     @MNIFunction(caller = "int", returnType = "int")
-    fun receiverResult(caller: MCInt, result: ValueWrapper<MCInt>) {
+    fun receiverResult(context: NativeCallContext) {
+        val caller = context.receiverValue() as MCInt
         calls.add("receiverResult")
-        result.set(caller.plus(MCInt(1)) as MCInt)
+        context.publishResult(caller.plus(MCInt(1)) as MCInt)
     }
     @JvmStatic
     @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"])
-    fun args(constant: MCInt, value: MCInt) {
+    fun args(context: NativeCallContext) {
+        val constant = context.argument(0) as MCInt
         calls.add("args")
         assertEquals(5, constant.value)
     }
     @JvmStatic
     @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], returnType = "int")
-    fun argsResult(constant: MCInt, value: MCInt, result: ValueWrapper<MCInt>) {
+    fun argsResult(context: NativeCallContext) {
+        val constant = context.argument(0) as MCInt
+        val value = context.argument(1) as MCInt
         calls.add("argsResult")
-        result.value = constant.plus(value) as MCInt
+        context.publishResult(constant.plus(value))
     }
     @JvmStatic
     @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int")
-    fun argsReceiver(constant: MCInt, value: MCInt, caller: MCInt) {
+    fun argsReceiver(context: NativeCallContext) {
+        val constant = context.argument(0) as MCInt
         calls.add("argsReceiver")
         assertEquals(5, constant.value)
     }
     @JvmStatic
     @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int", returnType = "int")
-    fun argsReceiverResult(constant: MCInt, value: MCInt, caller: MCInt, result: ValueWrapper<MCInt>) {
+    fun argsReceiverResult(context: NativeCallContext) {
+        val constant = context.argument(0) as MCInt
+        val value = context.argument(1) as MCInt
+        val caller = context.receiverValue() as MCInt
         calls.add("argsReceiverResult")
-        result.get().assignedBy((constant.plus(value) as MCInt).plus(caller))
+        context.publishResult((constant.plus(value) as MCInt).plus(caller))
     }
     @JvmStatic
     @MNIFunction(readOnlyParams = ["int"], normalParams = ["int"], caller = "int", returnType = "int")
@@ -172,23 +173,24 @@ object LegacyInvocationProvider {
             context.publishResult(((arguments[0] as MCInt).plus(arguments[1]) as MCInt).plus(caller))
         }
     }
-    @JvmStatic fun unpublished(result: ValueWrapper<MCInt>) {}
-    @JvmStatic fun wrongResult(result: ValueWrapper<Var<*>>) {
-        result.set(ScoreBool(true))
+    @JvmStatic fun unpublished(context: NativeCallContext) {}
+    @JvmStatic fun wrongResult(context: NativeCallContext) {
+        context.publishResult(ScoreBool(true))
     }
-    @JvmStatic fun failed(result: ValueWrapper<MCInt>) {
-        result.set(MCInt(7))
+    @JvmStatic fun failed(context: NativeCallContext) {
+        context.publishResult(MCInt(7))
         LogProcessor.error("Legacy native rejected input")
     }
-    @JvmStatic fun thrown(result: ValueWrapper<MCInt>) {
-        result.set(MCInt(7))
+    @JvmStatic fun thrown(context: NativeCallContext) {
+        context.publishResult(MCInt(7))
         error("Legacy native failed")
     }
 }
 
 object LegacyReceiverInvocationProvider {
     @JvmStatic @WritesReceiver
-    fun mutate(caller: MCInt) {
+    fun mutate(context: NativeCallContext) {
+        val caller = context.receiverValue() as MCInt
         caller.assignedBy(caller.plus(MCInt(5)))
     }
 }

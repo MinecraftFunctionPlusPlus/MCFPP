@@ -3,6 +3,7 @@ package top.mcfpp.test
 import top.mcfpp.CompileSettings
 import top.mcfpp.Project
 import top.mcfpp.analysis.Effect
+import top.mcfpp.analysis.CallOutput
 import top.mcfpp.analysis.Instruction
 import top.mcfpp.analysis.ReturnTypeAnalysis
 import top.mcfpp.analysis.TypeKnowledge
@@ -154,8 +155,7 @@ class CallShapeIRTest {
         assertNotNull(spin.typedIR)
         val graph = functions.values.flatten().mapNotNull { function -> function.typedIR?.let { function.declarationId to it } }.toMap()
         val summary = ReturnTypeAnalysis.summarize(
-            Instruction.Call(0, spin.declarationId, emptyList(), Effect.Pure,
-                MCFPPBaseType.Any.typeId), graph, emptyList())
+            Instruction.Call(CallOutput.Value(0, MCFPPBaseType.Any.typeId), spin.declarationId, emptyList(), Effect.Pure), graph, emptyList())
         assertFalse(summary.canReturn)
         assertNull(summary.returned)
     }

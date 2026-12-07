@@ -107,18 +107,18 @@ sealed interface TypeSyntax : SemanticNode {
     data class Name(override val scope: ScopeId, val use: NameUse, val resolved: TypeRef? = null) : TypeSyntax {
         override val tag: Int get() = 0x0201
     }
+    data class Literal(override val scope: ScopeId, val primitive: TypeRef, val constant: ConstantRef) : TypeSyntax {
+        override val tag: Int get() = 0x020d
+    }
     data class Apply(
         override val scope: ScopeId, val base: TypeSyntax, val readonly: List<Expression>, val resolved: TypeRef? = null
     ) : TypeSyntax { override val tag: Int get() = 0x0202 }
     data class Container(override val scope: ScopeId, val kind: ContainerKind, val argument: TypeSyntax) : TypeSyntax {
         override val tag: Int get() = 0x0203
     }
-    data class Vector(override val scope: ScopeId, val dimensions: Long) : TypeSyntax {
+    data class Vector(override val scope: ScopeId, val dimensions: Long, val floating: Boolean = false) : TypeSyntax {
         init { require(dimensions in 1..0xffff_ffffL) }
-        override val tag: Int get() = 0x0204
-    }
-    data class Entity(override val scope: ScopeId, val limit: ConstantRef?, val names: List<String>) : TypeSyntax {
-        override val tag: Int get() = 0x0205
+        override val tag: Int get() = if (floating) 0x020e else 0x0204
     }
     data class Union(override val scope: ScopeId, val alternatives: List<TypeSyntax>) : TypeSyntax {
         init { require(alternatives.isNotEmpty()) }

@@ -599,6 +599,8 @@ class MniPreparedHeaderInheritanceTest {
     }
 
     class Probe : Annotation("HeaderInheritanceProbe", "header.inheritance") {
+        override fun stateShell() = Probe()
+        override fun stateFields() = state(::calls)
         var calls = 0
         override fun forFunction(function: Function) {
             calls++

@@ -95,7 +95,7 @@ class StandardLibraryRuntimeTest {
                 var modifier = {id: "fixture:set_count"} as ItemModifier;
                 var modified = itemModify(targets, slot, modifier);
                 var blockModified = itemModify(2 70 0, chestSlot, modifier);
-                var block:BlockState = {name: "minecraft:stone", properties: {} as nbt};
+                var block:BlockState = {Name: "minecraft:stone", Properties: {} as nbt};
                 var outlined = fillOutline(Area(0 80 0, 2 82 2), block);
                 var killed = @e.tag("stdlib_subject").limit(1).kill();
                 var remaining = targets.count();

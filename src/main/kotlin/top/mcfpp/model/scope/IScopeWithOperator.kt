@@ -11,7 +11,7 @@ interface IScopeWithOperator : IScope {
 
     fun removeOperator(identifier: String, type: MCFPPType?): Function?
 
-    fun getOperator(identifier: String, type: MCFPPType?): Function?
+    fun getOperator(identifier: String, type: MCFPPType?): top.mcfpp.model.MemberLookup<Function>
 
     fun hasOperator(identifier: String, type: MCFPPType?):Boolean
 

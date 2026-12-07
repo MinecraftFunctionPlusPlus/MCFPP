@@ -2,7 +2,7 @@
 /// 蝌蚪的实体数据。继承的字段由各父数据类型提供。
 data TadpoleData: EntityData, CreatureData, AIMobData {
     /// 年龄值。
-    @Name("Age") var age: int
+    var Age: int
     /// 是否通过桶放出。
-    @Name("FromBucket") var fromBucket: bool
+    var FromBucket: bool
 }

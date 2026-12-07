@@ -1,5 +1,6 @@
 package top.mcfpp.debug
 
+import top.mcfpp.lib.offsetStackFrameAddress
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONArray
 import com.alibaba.fastjson2.JSONObject
@@ -91,7 +92,7 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             compile(project.root, commands)
             val sidecar = project.output.resolve(if (test) "tests/mcfpp/compiled/debug/mcfpp.debug.json" else "debug/mcfpp.debug.json")
             metadata = JSON.parseObject(Files.readString(sidecar))
-            require(metadata.getIntValue("schema") == 1) { "Unsupported MCFPP debug metadata schema" }
+            require(metadata.getIntValue("schema") == 2) { "Unsupported MCFPP debug metadata schema" }
             functions = metadata.getJSONObject("functions")
             validateMetadata()
             val sequence = if (test) {
@@ -101,11 +102,8 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
                 require(selected["disabled"] == null) { "Test is disabled: ${selected["disabled"]}" }
                 selected.getJSONArray("before").map { it.toString() } + selected.getString("function") + selected.getJSONArray("after").map { it.toString() }
             } else {
-                val selected = if (functions.containsKey(function!!)) function else functions.entries.singleOrNull { (id, info) ->
-                    id.substringBefore(':') + ":" + (info as JSONObject).getString("name") == function
-                }?.key
-                require(selected != null) { "Function '$function' is not in this debug build" }
-                require(functions.getJSONObject(selected).getBooleanValue("entry")) { "Select a top-level function without parameters" }
+                val selected = metadata.getJSONObject("entrypoints").getString(function!!)
+                require(selected != null) { "Select an @Run function: '$function' is not a manual entrypoint" }
                 listOf(selected)
             }
             val jar = Path.of(args["dsbJar"]?.toString() ?: System.getenv("DSB_JAR") ?: error("Set dsbJar or DSB_JAR"))
@@ -121,9 +119,9 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             val wrapper = buildString {
                 if (test) append("scoreboard objectives add mcfpp_test dummy\nscoreboard players set #failures mcfpp_test 0\n")
                 sequence.forEach {
-                    append("data modify storage mcfpp:system stack_frame prepend value {}\n")
+                    if (test) append("data modify storage mcfpp:system stack_frame prepend value {}\n")
                     append("function $it\n")
-                    append("data remove storage mcfpp:system stack_frame[0]\n")
+                    if (test) append("data remove storage mcfpp:system stack_frame[0]\n")
                 }
             }
             val version = metadata.getString("version")
@@ -350,11 +348,10 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
     private fun address(path: String, depth: Int, source: String? = null, context: JSONObject): Any? {
         val full = if (path.startsWith("storage ") || path.startsWith("entity ") || path.startsWith("block ")) path else "$source $path"
         if (full.startsWith("entity ") || full.startsWith("block ")) return inspectRead("data get $full", context)
-        val parts = full.split(' ', limit = 3)
+        val parts = offsetStackFrameAddress(full, depth).split(' ', limit = 3)
         require(parts.size == 3 && parts[0] == "storage") { "This value's storage address is unavailable" }
         val data = snapshot.getJSONObject("storage")?.get(parts[1]) ?: error("Storage ${parts[1]} is not initialized")
-        val adjusted = parts[2].replace(Regex("^stack_frame\\[(\\d+)]")) { "stack_frame[${it.groupValues[1].toInt() + depth}]" }
-        return runCatching { DebugValuePaths.read(data, adjusted) }.getOrElse { inspectRead("data get ${parts[0]} ${parts[1]} $adjusted", context) }
+        return runCatching { DebugValuePaths.read(data, parts[2]) }.getOrElse { inspectRead("data get ${parts[0]} ${parts[1]} ${parts[2]}", context) }
     }
 
     override fun variables(args: VariablesArguments): CompletableFuture<VariablesResponse> = query {

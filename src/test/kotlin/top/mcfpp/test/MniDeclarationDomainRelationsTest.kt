@@ -1,5 +1,6 @@
 package top.mcfpp.test
 
+import top.mcfpp.model.scope.FieldOrigin
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
 import top.mcfpp.Project
@@ -163,7 +164,7 @@ class MniDeclarationDomainRelationsTest {
         val shared = arrayListOf(Function("method", "domain.raw", null))
         scope.functions["method"] = shared
         @Suppress("UNCHECKED_CAST")
-        val erased = shared as List<CompoundDataScope.FieldOrigin>
+        val erased = shared as List<FieldOrigin>
         scope.fieldOrigins["field"] = erased
         assertTrue(assertFailsWith<IllegalStateException> { scope.preparationRelations() }.message!!.contains("invalid ORIGINS"))
         shared.clear()

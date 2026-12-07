@@ -13,21 +13,11 @@ internal class ContextLowerer(private val arena: CodeArena, private val scope: (
     private fun site(code: Code) = (code as OwnedCode).metadata.origin.let { PlanSite(it.callSite, it.generatedFrom, it.expansionFrames) }
     private fun component(id: ExecutionContextId) = identities.getOrPut(id) { PlanContextId(identities.size) }
 
-    /** Opaque legacy IDs keep their existing lookup identity, without inventing frame components. */
     fun frame(id: ExecutionContextId?, useScope: ScopeId, code: Code): PlanExecutionFrame? {
-        if (id == null || !arena.hasContextFrame(id, code.source())) return null
+        if (id == null) return null
         val actual = arena.contextFrame(id, useScope, code.source())
         return frames.getOrPut(id) {
-            var declaration = useScope
-            while (true) {
-                val parent = arena.scopeParent(declaration) ?: break
-                try {
-                    arena.contextFrame(id, parent, code.source())
-                } catch (_: CodeModelException) {
-                    break
-                }
-                declaration = parent
-            }
+            val declaration = arena.contextDeclarationScope(id, useScope, code.source())
             PlanExecutionFrame(
                 component(actual.id),
                 actual.id,

@@ -31,7 +31,6 @@ internal fun visitCompilerIdentityChildren(identity: Any?, visit: (Any) -> Unit)
             values(identity.arguments)
         }
         is TypeId.Union -> types(identity.alternatives)
-        is TypeId.Selector -> check(identity.entities == null || (identity.entities as List<*>).all { it is String })
         is CompilerValue.TypeValue -> visit(identity.id)
         is CompilerValue.Typed -> {
             visit(identity.type)
@@ -46,6 +45,23 @@ internal fun visitCompilerIdentityChildren(identity: Any?, visit: (Any) -> Unit)
     }
 }
 
-internal fun requireCompilerIdentity(identity: Any?) {
-    visitCompilerIdentityChildren(identity, ::requireCompilerIdentity)
+/** A synchronous capture validates each immutable identity graph once. */
+internal class CompilerIdentityValidator {
+    private val validated = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+
+    fun validate(identity: Any?) {
+        val root = identity ?: error("Unsupported compiler identity")
+        if (root in validated) return
+        val pending = ArrayDeque<Any>()
+        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val next = pending.removeLast()
+            if (next in validated || !visited.add(next)) continue
+            visitCompilerIdentityChildren(next, pending::add)
+        }
+        validated.addAll(visited)
+    }
 }
+
+internal fun requireCompilerIdentity(identity: Any?) = CompilerIdentityValidator().validate(identity)

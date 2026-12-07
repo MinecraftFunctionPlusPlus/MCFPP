@@ -18,13 +18,13 @@
 | `type/MCFPPType.kt:48–58,122–124` | 类型由 `typeId` 标识；类型对象及成员 scope 可变 | `TypeRef` 是只读投影，类型相等使用规范身份，不能把 `MCFPPType` 暴露给宏 |
 | `model/function/Function.kt:1264–1271` | `runInFunction` 用 try/finally 恢复全局当前函数 | 仅内部 `CompilerBridge` 可以借用此机制；不能将当前 Function 传给新宏作者 |
 | `model/Namespace.kt:153–223` 与 `model/compound/CompoundData.kt:325–394` | 两条旧 MNI 注册路径检查不一致 | `N_VALIDATE` 共享旧协议验证，`R_ENTRY` 只为 namespace 新增独立宏注册器 |
-| `model/function/NativeFunction.kt:70–129`、`mni/NativeCallContext.kt` | 编写时快照中调用只接受单个 NativeCallContext，并通过 resultAdapter 返回；N_ABI 正在恢复双协议 | 新宏不复用 NativeFunction 的 eager 实参调用；生成树对旧 MNI 的调用留到降低阶段 |
+| `model/function/NativeFunction.kt`、`mni/NativeCallContext.kt` | 原生函数统一使用单个 `NativeCallContext` 参数，通过 `publishResult` 发布非 void 结果 | 宏生成树中的原生函数调用在降低阶段处理 |
 | `Project.kt:345–353`、`model/Namespace.kt` 的类注册入口 | 配置 JAR 加入 Project.classLoader，类进入 namespace 注册 | 新宏与处理器使用同一 classloader 和现有类发现链；不另做 Kotlin 执行器或无条件扫描整 JAR |
 | `io/MCFPPFile.kt:182–188`、`antlr/MCFPPAnnotationVisitor.kt:77–93` | annotation 阶段记录/执行旧注解 | 在已有次序中收集新处理器请求，不能绕过所有文件的声明完成屏障 |
 | `Project.kt:616–657,730–733`、`model/compound/DataTemplate.kt:105–132` | 字段推断和 pending annotations 在 completeTemplateDeclarations 内完成，再检查函数体 | 新声明处理器在完整字段视图可用后运行、提交生成签名，然后检查源和生成体；与继承完成节点共同协调 |
 | `Project.kt:58–88` | 错误位置依赖 ANTLR context 栈，withCompilationContext 对未捕获异常会退出进程 | 新会话自行转为结构化诊断；调用边界捕获宏/验证/降低异常，保留 SourceSpan 和展开链 |
 
-旧协议差异必须记录：原计划 8.2 描述的历史位置参数数量为 readonly + normal + 非 void caller + 非 void 返回 wrapper；编写时快照已迁移到 `NativeCallContext`，当时不存在 `ValueWrapper` 源文件。协调者已新增 `N_ABI`，恢复历史 `ValueWrapper` 与双协议 invoke 的工作正在进行；分别用真实 fixture 验证位置 ABI 与 context ABI，`N_VALIDATE` 仅统一两种入口的注册校验。上述缺失是编写时事实，不是后续实现必须保持的限制。不要为新宏回退或覆盖当前未提交的 context 迁移。
+原生函数统一注册 `public static void method(NativeCallContext context)`。只读参数、普通参数和接收者均由上下文提供，非 void 结果通过 `publishResult` 发布。`N_VALIDATE` 负责统一校验声明与 JVM 入口的签名。
 
 ## 2. 模块依赖、交付所有者和 Java ABI
 
@@ -414,7 +414,7 @@ score 映射示例：int 对应整数分数，bool 写 0/1，读取非零为真�
 | C_INLINE | 增加 `R_SOURCE_BODY` 叶负责 lambda/静态函数 body 的纯语句绑定；依赖 R_SOURCE_EXPR；C_INLINE 只消费 BoundCallback | 原图没有实际承接源 callback body→不可变树的实现任务 |
 | C_CONTEXT | 增加 API 上下文句柄定义和 builder 适配实现路径；可分上下文模型/验证与降低两个叶 | EntitySet、self、位置与射线 block 查询不能仅有方法外壳 |
 | D_INTEGRATE | 增加 MCFPPAnnotationVisitor.kt、Project.kt、io/MCFPPFile.kt、Namespace.kt/显式处理器映射接点；图依赖共同声明屏障 | 当前 writePaths 不包含真正 annotation 调度/多文件屏障，继承 worker 也会改这些点，需串行集成 |
-| N_VALIDATE / 新增 N_ABI | N_VALIDATE 统一注册校验；协调者已新增 N_ABI 恢复 ValueWrapper 与 NativeFunction 双协议 invoke | 编写时 ValueWrapper 缺失；恢复正在进行，不能由简单数量公式覆盖原计划兼容目标 |
+| N_VALIDATE | 统一原生函数与宏的注册校验 | 原生函数的 JVM 签名固定为单个 `NativeCallContext` 参数 |
 
 拆分时保留现有 35 节点的验收 ID，新增叶依赖边后由原节点汇合验收；不要通过删减原目标使“小任务”表面完成。协调者为重叠文件顺序安排接入，所有 worker 保留已有未提交修改。
 
@@ -475,7 +475,7 @@ score 映射示例：int 对应整数分数，bool 写 0/1，读取非零为真�
 | DOC_API | Java/Kotlin 教程和 API 独立实验版本 | 生成期/运行时、参数求值、context、展开查看与兼容规则 |
 | V_FINAL | 原计划最终标准和继承审查逐项证据 | 现有修改保留；缺口如实记录及五轴自评 |
 
-协调者在原35节点之外新增的 `N_ABI` 承担历史 ValueWrapper 与双协议 invoke；它与 N_VALIDATE 分开验收后汇入 N_KOTLIN。其实际调用 fixture 必须覆盖 readonly/normal/caller/return 的零与非零组合。
+`N_VALIDATE` 的实际调用 fixture 覆盖 readonly、normal、caller、return 的零与非零组合，并验证非 void 返回值的发布与声明类型约束。
 
 ## 13. 测试接点与完成证据
 

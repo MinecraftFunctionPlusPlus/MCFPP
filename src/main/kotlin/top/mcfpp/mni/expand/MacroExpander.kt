@@ -504,13 +504,6 @@ internal class MacroExpander(
     ): Map<SymbolId, Ref<*>> {
         val body = callback.target as? InlineTarget.Body
             ?: fail(session, site, "INLINE callback has no bound source body")
-        if (body.captures.isEmpty()) return emptyMap()
-        if (body.captureReferences.keys != body.captures)
-            fail(
-                session,
-                site,
-                "INLINE callback capture capability is missing or incomplete; bind it with InlineBinder"
-            )
         body.captureReferences.forEach { (root, reference) ->
             val owned = reference as? OwnedCode
                 ?: fail(session, site, "INLINE capture reference has no expansion-session owner")
@@ -583,13 +576,8 @@ internal class MacroExpander(
         return macro
     }
 
-    private fun referenceLocation(session: ExpansionSession, reference: Ref<*>): NodeLocation = when (reference) {
-        is ImmutableRef<*> -> reference.location
-        is ImmutableLocal<*> -> reference.location
-        is ImmutableMinecraftScoreRef ->
-            fail(session, reference.source(), "A score reference cannot be captured as a symbol location")
-    }
-
+    private fun referenceLocation(session: ExpansionSession, reference: Ref<*>): NodeLocation =
+        reference.symbolLocationOrNull() ?: fail(session, reference.source(), "A score reference cannot be captured as a symbol location")
     /**
      * Validate that a generated score REF can be transported without rebinding its address. The
      * child receives a same-typed alias whose root is mapped back to this exact reference during

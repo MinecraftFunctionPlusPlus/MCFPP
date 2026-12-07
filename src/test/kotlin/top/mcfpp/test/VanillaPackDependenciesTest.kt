@@ -45,6 +45,7 @@ class VanillaPackDependenciesTest {
         put(root, "external/data/ext/function/setup.mcfunction", "say external\n")
         put(root, "src/main/mcfpp/main.mcfpp", """
             func use(@Resource("function") id: string) {}
+            @Run
             func main() {
                 use("ext:setup")
                 /function vendor:paint
@@ -94,7 +95,7 @@ class VanillaPackDependenciesTest {
         assertEquals("say conflict\n", Files.readString(datapack.resolve("data/vendor/function/paint.mcfunction")))
         assertFalse(Files.exists(datapack.resolve("mcfpp_dep_vendor/data/vendor/function/paint.mcfunction")))
         Files.writeString(root.resolve("mcfpp.toml"), config + declarations.replaceAfter("path = \"vendor\"", ""))
-        put(root, "src/main/mcfpp/main.mcfpp", "func main() {}\n")
+        put(root, "src/main/mcfpp/main.mcfpp", "@Run\nfunc main() {}\n")
         Files.delete(root.resolve("src/main/resources/data/vendor/function/paint.mcfunction"))
         val removed = build(root)
         assertEquals(0, removed.first, removed.second)
@@ -114,7 +115,7 @@ class VanillaPackDependenciesTest {
             "data/vendor/function/call.mcfunction" to "scoreboard players set #loaded foreign 42\n",
             "data/minecraft/tags/function/load.json" to """{"values":["vendor:boot"]}""",
         ))
-        put(root, "src/main/mcfpp/main.mcfpp", "func main() {\n    /function vendor:call\n}\n")
+        put(root, "src/main/mcfpp/main.mcfpp", "@Run\nfunc main() {\n    /function vendor:call\n}\n")
         pack(121)
         val first = build(root)
         assertEquals(0, first.first, first.second)
@@ -125,7 +126,7 @@ class VanillaPackDependenciesTest {
             assertTrue(Files.isRegularFile(flat.path().resolve("data/vendor/function/call.mcfunction")))
             DatapackSandbox263.snapshot(root, flat.path(), listOf("function demo:main", "scoreboard players get #loaded foreign"), load = true)
         }
-        put(root, "src/main/mcfpp/main.mcfpp", "func main() {\n    /function vendor:missing\n}\n")
+        put(root, "src/main/mcfpp/main.mcfpp", "@Run\nfunc main() {\n    /function vendor:missing\n}\n")
         val missing = build(root)
         assertNotEquals(0, missing.first)
         assertContains(missing.second, "missing function vendor:missing")

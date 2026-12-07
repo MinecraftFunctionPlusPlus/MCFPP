@@ -1,7 +1,6 @@
 package top.mcfpp.mni.expand
 
 import top.mcfpp.compiler.CompilationSession
-import top.mcfpp.compiler.CompilerSavepoint
 import top.mcfpp.Project
 import top.mcfpp.analysis.CompletionTarget
 import top.mcfpp.analysis.DeclarationCompletionRequest
@@ -11,6 +10,7 @@ import top.mcfpp.analysis.PreparationDiagnostic
 import top.mcfpp.analysis.PreparationFactCode
 import top.mcfpp.analysis.PreparationFactFailure
 import top.mcfpp.analysis.PreparedHeaderBatch
+import top.mcfpp.analysis.PreparedCompletion
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.mni.api.SourceSpan
 import top.mcfpp.model.compound.DataTemplate
@@ -59,100 +59,79 @@ internal class CompilerDeclarationPreparation {
                 )
             )
         }
-        var restoreReservations: List<() -> Unit> = emptyList()
-        var journal: CompilerSavepoint? = null
+        var completion: PreparedCompletion? = null
         try {
             batch.requireOpen()
             check(requests.size == batch.requests.size && requests.indices.all { requests[it] === batch.requests[it] }) {
                 "Declaration completion requires the batch's complete request set"
             }
-            val capabilities = batch.domainStamps().map { it.forCompletion() }
-            check(capabilities.isNotEmpty()) { "Declaration completion requires its original declaration domains" }
-            val before = CompilationSession.currentState.checkpointDomains(
-                capabilities,
-                batch.headers.flatMap { listOf(it.prototype, it.model) }
-            )
-            journal = before
-            restoreReservations = batch.headers.map { it.checkpoint() }
-            val targets = ArrayList<DeclarationCompletionRequest>()
             val seen = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-            requests.forEach { if (seen.add(it.target.identity)) targets.add(it) }
+            val targets = requests.filter { seen.add(it.target.identity) }
             check(targets.isNotEmpty() || batch.headers.isNotEmpty()) { "Declaration completion has no pending requests" }
             check(
-                batch.headers.any { it.phase != HeaderPhase.COMPLETE } ||
-                    targets.any { request ->
-                        when (val target = request.target) {
-                            is CompletionTarget.Header -> target.reservation.phase != HeaderPhase.COMPLETE
-                            is CompletionTarget.Alias -> target.alias.cachedTarget == null
-                            is CompletionTarget.Declaration -> !target.template.hasCompletedDeclaration
-                        }
+                batch.headers.any { it.phase != HeaderPhase.COMPLETE } || targets.any { request ->
+                    when (val target = request.target) {
+                        is CompletionTarget.Header -> target.reservation.phase != HeaderPhase.COMPLETE
+                        is CompletionTarget.Alias -> target.alias.cachedTarget == null
+                        is CompletionTarget.Declaration -> !target.template.hasCompletedDeclaration
                     }
+                }
             ) { "Declaration completion made no progress: all requested declarations are already complete" }
 
-            var revision: DeclarationRevision? = null
-            var completedReservations: List<() -> Unit> = emptyList()
+            val work = batch.beginCompletion(CompilationSession.currentState)
+            completion = work
+            val adopted = work.adopted
             val errorsBefore = Project.errorCount
-            val commit = before.prepare {
-                val diagnostic = LogProcessor.beginDiagnosticCapture()
-                var successful = false
-                try {
-                    val adopted = batch.adoptForCompletion()
-                    // Adoption has changed the domain. Do not validate its old stamp again.
-                    Project.completePreparedTemplateDeclarations {
-                        val roots = arrayListOf<DataTemplate>()
-                        adopted.headers.forEach { reservation ->
-                            roots.add(reservation.prototype.materializePreparedHeader(reservation))
-                        }
-                        targets.forEach { request ->
-                            when (val target = request.target) {
-                                is CompletionTarget.Header -> {
-                                    check(adopted.headers.any { it === target.reservation }) { "Completion header is outside its adopted batch" }
-                                }
-                                is CompletionTarget.Declaration -> roots.add(target.template)
-                                is CompletionTarget.Alias -> resolveAlias(target.alias, request)
-                            }
-                        }
-                        roots
+            val diagnostic = LogProcessor.beginDiagnosticCapture()
+            val revision: DeclarationRevision
+            var successful = false
+            try {
+                Project.completePreparedTemplateDeclarations {
+                    val roots = arrayListOf<DataTemplate>()
+                    adopted.headers.forEach { reservation ->
+                        roots.add(reservation.prototype.materializePreparedHeader(reservation))
                     }
-                    check(Project.errorCount == errorsBefore) { "Declaration completion reported compiler errors" }
                     targets.forEach { request ->
                         when (val target = request.target) {
-                            is CompletionTarget.Header -> check(target.reservation.phase == HeaderPhase.COMPLETE) {
-                                "Declaration completion made no progress for its canonical header"
+                            is CompletionTarget.Header -> check(adopted.headers.any { it === target.reservation }) {
+                                "Completion header is outside its adopted batch"
                             }
-                            is CompletionTarget.Alias -> check(target.alias.cachedTarget != null) {
-                                "Declaration completion made no progress resolving its alias"
-                            }
-                            is CompletionTarget.Declaration -> check(target.template.hasCompletedDeclaration) {
-                                "Declaration completion made no progress for its declaration"
-                            }
+                            is CompletionTarget.Declaration -> roots.add(target.template)
+                            is CompletionTarget.Alias -> resolveAlias(target.alias, request)
                         }
                     }
-                    revision = DeclarationRevision(capabilities.map { it.refresh() })
-                    completedReservations = adopted.headers.map { it.checkpoint() }
-                    successful = true
-                } finally {
-                    val publication = diagnostic.seal()
-                    compilerDiagnostics = publication.diagnostics.filter { it.level == top.mcfpp.util.LogLevel.ERROR }.map {
-                        PreparationDiagnostic(PreparationFactCode.UNPREPARED_TYPE, source, it.message, it.originalThrowable)
-                    }
-                    if (successful) publication.publishLogs()
+                    roots
                 }
+                check(Project.errorCount == errorsBefore) { "Declaration completion reported compiler errors" }
+                targets.forEach { request ->
+                    when (val target = request.target) {
+                        is CompletionTarget.Header -> check(target.reservation.phase == HeaderPhase.COMPLETE) {
+                            "Declaration completion made no progress for its canonical header"
+                        }
+                        is CompletionTarget.Alias -> check(target.alias.cachedTarget != null) {
+                            "Declaration completion made no progress resolving its alias"
+                        }
+                        is CompletionTarget.Declaration -> check(target.template.hasCompletedDeclaration) {
+                            "Declaration completion made no progress for its declaration"
+                        }
+                    }
+                }
+                revision = DeclarationRevision(work.checkpoint.capabilities.map { it.refresh() })
+                successful = true
+            } finally {
+                val publication = diagnostic.seal()
+                compilerDiagnostics = publication.diagnostics.filter { it.level == top.mcfpp.util.LogLevel.ERROR }.map {
+                    PreparationDiagnostic(PreparationFactCode.UNPREPARED_TYPE, source, it.message, it.originalThrowable)
+                }
+                if (successful) publication.publishLogs()
             }
-            // Unpublished reservations were not in the before prototype cache. Their phase/name
-            // savepoints compose with the deep journal for both successful and failed capture.
-            restoreReservations.forEach { it() }
-            try {
-                commit.apply()
-                completedReservations.forEach { it() }
-                return DeclarationCompletionResult.Completed(checkNotNull(revision))
-            } catch (problem: Throwable) {
-                commit.rollback()
-                throw problem
-            }
+            return DeclarationCompletionResult.Completed(revision)
         } catch (problem: Throwable) {
-            journal?.restore()
-            restoreReservations.forEach { it() }
+            try {
+                completion?.rollback()
+            } catch (rollback: Throwable) {
+                problem.addSuppressed(rollback)
+            }
             return rejected(problem)
         }
     }

@@ -16,17 +16,18 @@ interface CanSelectMember{
      *
      * @param key 成员的mcfpp标识符
      * @param accessModifier 访问者的访问权限
-     * @return 返回一个值对。第一个值是成员变量或null（如果成员变量不存在），第二个值是访问者是否能够访问此变量。
+     * @return The member lookup result, including missing, inaccessible and rejected members.
      */
-    fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean>
+    fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>>
 
-    fun getMemberVar(key: String, function: Function): Pair<Var<*>?, Boolean> {
+    fun getMemberVar(key: String, function: Function): MemberLookup<Var<*>> {
         val selected = getMemberVar(key, Member.AccessModifier.PUBLIC)
-        val candidate = selected.first ?: return selected
+        val candidate = selected.candidate ?: return selected
+        if (selected is MemberLookup.Rejected) return selected
         val owner = if (candidate is PropertyVar) candidate.property.declaredParentTemplate
             else candidate.declaredParentTemplate
         val access = if (candidate is PropertyVar) candidate.property.accessModifier else candidate.accessModifier
-        return if (owner == null) selected else candidate to (function.accessTo(owner) >= access)
+        return if (owner == null) selected else candidate withAccess (function.accessTo(owner) >= access)
     }
 
     /**
@@ -36,14 +37,14 @@ interface CanSelectMember{
      * @param readOnlyArgs 成员方法的只读参数
      * @param normalArgs 成员方法的普通参数
      * @param accessModifier 访问者的访问权限
-     * @return 返回一个值对。第一个值是成员变量或null（如果成员方法不存在），第二个值是访问者是否能够访问此变量。
+     * @return The member lookup result, including missing, inaccessible and rejected members.
      */
-    fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, accessModifier: Member.AccessModifier): Pair<Function, Boolean>
+    fun getMemberFunction(key: String, readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, accessModifier: Member.AccessModifier): MemberLookup<Function>
 
     /**
      * 某函数能对此变量/域的访问权限
      * @param function 访问者函数
-     * @return 访问者的访问权限
+     * @return Access available to the given function.
      */
     fun getAccess(function: Function): Member.AccessModifier
 

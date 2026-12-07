@@ -24,7 +24,7 @@ entity StoneDisplay: BlockDisplay {
 func main() {
     var template = StoneDisplay({data: {qwq: 1}})
     template.initialCount = 20
-    var ref = template.summon()
+    var ref = template.summon({})
     var another = template.summon({block_state: {Name: "minecraft:granite"}})
     ref.sayImStone()
     ref.consume()

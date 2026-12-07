@@ -2,6 +2,8 @@ package top.mcfpp.test
 
 import top.mcfpp.mni.api.*
 import top.mcfpp.mni.expand.CodeArena
+import top.mcfpp.mni.expand.importTree
+import top.mcfpp.mni.expand.importChildTree
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -203,8 +205,8 @@ class MniCodeArenaTest {
         assertSame(view.load(), view.load())
         assertEquals(1, count - before)
 
-        val firstContext = parent.freshExecutionContext()
-        val secondContext = parent.freshExecutionContext()
+        val firstContext = parent.rootContext(parent.rootScope).id
+        val secondContext = parent.rootContext(parent.rootScope).id
         fun contextual(context: ExecutionContextId) = parent.ref(
             parent.metadata(parent.rootScope, origin, context),
             intType,
@@ -235,7 +237,7 @@ class MniCodeArenaTest {
                 externalBindings = mapOf(original.location.root to destination)
             )
         }
-        val childContext = child.freshExecutionContext()
+        val childContext = child.rootContext(child.rootScope).id
         val contextualChild = child.ref(
             child.metadata(child.rootScope, origin, childContext),
             intType,
@@ -266,7 +268,7 @@ class MniCodeArenaTest {
                 rootMeta,
                 FunctionSignature.of(emptyList(), intType),
                 CallbackId(1, "invalid-capture"),
-                InlineTarget.Body(emptyList(), body, setOf(hidden.symbol), arena.freshRegion())
+                InlineTarget.Body(emptyList(), body, arena.freshRegion(), mapOf(hidden.symbol to hidden))
             )
         }
     }
@@ -337,7 +339,7 @@ class MniCodeArenaTest {
             meta,
             FunctionSignature.of(listOf(ParameterView.of("argument", intType, ParamMode.VALUE)), intType),
             CallbackId(1, "body"),
-            InlineTarget.Body(listOf(parameter.symbol), callbackBody, setOf(captured.symbol), region)
+            InlineTarget.Body(listOf(parameter.symbol), callbackBody, region, mapOf(captured.symbol to captured))
         )
         val invoke = arena.expr(meta, intType, ExprNode.InlineCall(callback, listOf(InlineArgument.value(literal(arena)))))
         val block = arena.block(

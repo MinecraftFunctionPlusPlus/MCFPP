@@ -1,7 +1,9 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
+import top.mcfpp.antlr.BranchNarrowing
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.context.ContextCallbacks
@@ -11,19 +13,22 @@ import top.mcfpp.model.compound.DataTemplate
 import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
+import top.mcfpp.model.scope.IScopeWithType
 import top.mcfpp.type.*
+
+private sealed interface DeclarationBindingMode {
+    class Live(val function: Function, val scope: IScopeWithType, val captureValues: Boolean,
+               val literalDefaultsOnly: Boolean) : DeclarationBindingMode
+    class Prepared(val context: DeclarationPreparationContext,
+                   val calls: Map<Parser.FunctionCallContext, ParameterMatcher.PreparedCallFacts>) : DeclarationBindingMode
+}
 
 /** Type binding uses declaration signatures, never an executable value visitor. */
 internal class DeclarationBinding private constructor(
-    internal val declarationFunction: Function?,
+    private val mode: DeclarationBindingMode,
     internal val fields: Map<String, MCFPPType>,
     internal val values: Map<String, Bound>,
     internal val typeBindings: Map<String, MCFPPType>,
-    internal val declarationScope: top.mcfpp.model.scope.IScopeWithType?,
-    private val captureValues: Boolean,
-    private val literalDefaultsOnly: Boolean,
-    internal val preparation: DeclarationPreparationContext?,
-    internal val preparedCalls: Map<Parser.FunctionCallContext, ParameterMatcher.PreparedCallFacts> = emptyMap(),
     internal val contextPlans: MutableList<ContextCallbacks.Plan> = arrayListOf(),
     internal val ambientExecutorFacts: top.mcfpp.lib.EntityFacts? =
         top.mcfpp.core.lang.context.ContextBorrowing.currentContext?.takeIf {
@@ -36,17 +41,24 @@ internal class DeclarationBinding private constructor(
                 lookupScope: top.mcfpp.model.scope.IScopeWithType = function.scope,
                 captureValues: Boolean = false, literalDefaultsOnly: Boolean = false,
                 contextDeclarations: Map<DeclarationId, Bound> = emptyMap()) :
-        this(function, fields, values, typeBindings, lookupScope, captureValues, literalDefaultsOnly, null,
+        this(DeclarationBindingMode.Live(function, lookupScope, captureValues, literalDefaultsOnly), fields, values, typeBindings,
             contextDeclarations = contextDeclarations)
 
     constructor(preparation: DeclarationPreparationContext) :
-        this(null, emptyMap(), emptyMap(), emptyMap(), null, false, false, preparation)
+        this(DeclarationBindingMode.Prepared(preparation, emptyMap()), emptyMap(), emptyMap(), emptyMap())
 
     /** Identity-keyed source calls retain independent readonly specializations in the same tree. */
     constructor(preparation: DeclarationPreparationContext,
                 preparedCalls: Map<Parser.FunctionCallContext, ParameterMatcher.PreparedCallFacts>) :
-        this(null, emptyMap(), emptyMap(), emptyMap(), null, false, false, preparation,
-            java.util.Collections.unmodifiableMap(java.util.IdentityHashMap(preparedCalls)))
+        this(DeclarationBindingMode.Prepared(preparation,
+            java.util.Collections.unmodifiableMap(java.util.IdentityHashMap(preparedCalls))), emptyMap(), emptyMap(), emptyMap())
+
+    internal val declarationFunction: Function? = (mode as? DeclarationBindingMode.Live)?.function
+    internal val declarationScope: IScopeWithType? = (mode as? DeclarationBindingMode.Live)?.scope
+    private val captureValues = (mode as? DeclarationBindingMode.Live)?.captureValues == true
+    private val literalDefaultsOnly = (mode as? DeclarationBindingMode.Live)?.literalDefaultsOnly == true
+    internal val preparation: DeclarationPreparationContext? = (mode as? DeclarationBindingMode.Prepared)?.context
+    internal val preparedCalls = (mode as? DeclarationBindingMode.Prepared)?.calls.orEmpty()
 
     internal val function: Function get() = checkNotNull(declarationFunction) { "Pure binding cannot enter legacy function lookup" }
 
@@ -63,8 +75,8 @@ internal class DeclarationBinding private constructor(
         return context.variable(formal.name, site)
     }
 
-    internal val lookupScope: top.mcfpp.model.scope.IScopeWithType get() =
-        checkNotNull(declarationScope) { "Pure binding cannot enter legacy scope lookup" }
+    internal val lookupScope: IScopeWithType get() =
+        declarationScope ?: error("Pure binding cannot enter live scope lookup")
 
     data class Bound(val type: MCFPPType, val constant: CompilerValue? = null,
                      val dependencies: Set<String> = emptySet(), val declaredTypeText: String? = null,
@@ -72,9 +84,14 @@ internal class DeclarationBinding private constructor(
                      val superOwner: DataTemplate? = null,
                      val headerReceiver: PreparedTemplateReservation? = null,
                      val entityFacts: top.mcfpp.lib.EntityFacts? = null,
-                     val entityAddress: Boolean = false)
+                     val literalIdentity: Boolean = true,
+                     val optionalField: Boolean = false) {
+        val literalConstant: CompilerValue? get() = constant.takeIf { literalIdentity }
+    }
 
-    class Failure(message: String) : RuntimeException(message)
+    open class Failure(message: String) : RuntimeException(message)
+
+    class DeferredEnumMember(name: String) : Failure("Enum member '$name' is not available during declaration binding")
 
     internal val template = declarationFunction?.owner as? DataTemplate
 
@@ -104,11 +121,12 @@ internal class DeclarationBinding private constructor(
     }
 
     internal fun memberMacroType(receiver: MCFPPType, selector: Parser.SelectorContext,
-                                 trailing: Parser.InlineLambdaContext? = selector.inlineLambda()): MCFPPType? {
+                                 trailing: Parser.InlineLambdaContext? = selector.inlineLambda(),
+                                 expectedResult: MCFPPType? = null): MCFPPType? {
         if (preparation != null) return null
         val selection = top.mcfpp.mni.expand.MemberMacroSyntax.selection(selector, trailing) ?: return null
-        if (trailing == null) top.mcfpp.mni.expand.CollectionRuntimeCall.contextual(receiver,
-            selection.selector().last().`var`().functionCall(), this)?.let { return it.second.result }
+        top.mcfpp.mni.expand.CollectionRuntimeCall.contextual(receiver,
+            selection.selector().last().`var`().functionCall(), this, trailing, expectedResult)?.let { return it.second.result }
         return top.mcfpp.mni.expand.MacroCallPipeline.declaredMemberResultType(selection, receiver, function, values, contextDeclarations, trailing)
     }
 
@@ -129,7 +147,9 @@ internal class DeclarationBinding private constructor(
         }
 
     internal fun readonly(context: Parser.ExpressionContext, expected: MCFPPType? = null): Bound =
-        preparationGuard(context) { requireClosed(readonlyObjectType(context, expected) ?: bind(context), context) }
+        preparationGuard(context) {
+            requireClosed(readonlyLiteralType(context, expected) ?: readonlyObjectType(context, expected) ?: bind(context), context)
+        }
 
     internal fun readonlyValue(context: Parser.ValueContext): Bound = requireClosed(value(context), context)
 
@@ -151,30 +171,31 @@ internal class DeclarationBinding private constructor(
     }
 
     internal fun constrain(value: Bound, target: MCFPPType, declaration: String? = null): Bound {
-        val literalTargetProof = if (target is MCFPPLiteralType && value.constant != null) {
-            val sourceLiteral = value.type as? MCFPPLiteralType
-                ?: TypeCompositions.literalOrNull(value.type, value.constant)
-            if (sourceLiteral?.typeId == target.typeId) CompilerValue.Typed(target.typeId, target.value) else null
-        } else null
+        val literal = TypeCompositions.matchingLiteral(value.type, target) { value.literalConstant }
+        val literalTargetProof = literal?.let { CompilerValue.Typed(it.typeId, it.value) }
+        val descriptors = literal?.let { value.descriptors + (it.typeId to it) } ?: value.descriptors
         if (preparation != null) {
             val proof = when {
                 value.type.typeId == target.typeId -> value.constant
                 literalTargetProof != null -> literalTargetProof
                 value.type is MCFPPLiteralType && target.typeId == value.type.primitive.typeId && value.constant != null ->
-                    CompilerValue.Typed(target.typeId, value.type.value)
+                    CompilerValue.Typed(target.typeId, value.type.widenedValue())
                 else -> top.mcfpp.mni.expand.SourceConstantFacts.compilerConvert(value.constant, value.type.typeId, target.typeId)
                     ?.let { CompilerValue.Typed(target.typeId, it) }
             }
-            return value.copy(type = target, constant = proof, declaredTypeText = declaration ?: value.declaredTypeText)
+            return value.copy(type = target, constant = proof, declaredTypeText = declaration ?: value.declaredTypeText,
+                descriptors = descriptors)
         }
         val snapshot = when {
             value.type == target -> value.constant
             literalTargetProof != null -> literalTargetProof
             target == MCFPPBaseType.Any || target == MCFPPBaseType.Object ->
                 value.constant?.let { CompilerValue.Typed(target.typeId, it) }
+            value.type is MCFPPLiteralType && target == value.type.primitive ->
+                value.constant?.let { CompilerValue.Typed(target.typeId, value.type.widenedValue()) }
             value.type is MCFPPLiteralType && TypeRelations.isSubtype(value.type, target) ->
                 value.constant?.let { CompilerValue.Typed(target.typeId, (it as? CompilerValue.Typed)?.payload ?: it) }
-            target is MCFPPUnionType && target.types.any { value.type.isSubOf(it) } -> value.constant
+            target is MCFPPUnionType && TypeRelations.isSubtype(value.type, target) -> value.constant
             TypeCompositions.objectShape(value.type) != null && TypeCompositions.objectShape(target) != null &&
                 TypeRelations.isSubtype(value.type, target) -> value.constant?.let {
                     CompilerValue.Typed(target.typeId, (it as? CompilerValue.Typed)?.payload ?: it)
@@ -186,7 +207,8 @@ internal class DeclarationBinding private constructor(
                 }
             else -> null
         }
-        return value.copy(type = target, constant = snapshot, declaredTypeText = declaration ?: value.declaredTypeText)
+        return value.copy(type = target, constant = snapshot, declaredTypeText = declaration ?: value.declaredTypeText,
+            descriptors = descriptors)
     }
 
     internal fun compoundLiteral(node: ParserRuleContext, expected: MCFPPType?): Bound =
@@ -214,7 +236,7 @@ internal class DeclarationBinding private constructor(
                 StructuredBindings.frame(function).normalParams.any { it.identifier == binding.identifier }
             return Bound(value.type, if (captureValues || !ordinaryParameter) ConstantBinding.semanticSnapshot(value) else null,
                 dependencies = if (name in readonly) setOf(name) else emptySet(),
-                descriptors = StorageAccess.boundTypes(value))
+                descriptors = StorageAccess.boundTypes(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value)).withReadType(value)
         }
         preparation?.let { return it.variable(name, checkNotNull(site)) }
         if (literalDefaultsOnly && (name == "this" || name == "field" || name == "value" ||
@@ -231,23 +253,31 @@ internal class DeclarationBinding private constructor(
                 is Parser.FunctionDeclarationPartContext -> declaration.functionParams().normalParams()
                 else -> null
             }
-            val text = params?.parameterList()?.parameter()?.firstOrNull { it.Identifier()?.text == name }?.type()?.text
-            return Bound(it.type, declaredTypeText = text ?: it.typeName, entityFacts = lookupVariable(name)?.let(::entityFacts))
+            val text = params?.parameterList()?.parameter()?.firstOrNull { it.Identifier()?.canonicalName == name }?.type()?.text
+            val variable = lookupVariable(name)
+            return Bound(it.type, declaredTypeText = text ?: it.typeName, entityFacts = variable?.let(::entityFacts))
+                .let { bound -> variable?.let { bound.withReadType(it) } ?: bound }
         }
         if (name in readonly) lookupVariable(name)?.let { value ->
             return Bound(value.type, ConstantBinding.semanticSnapshot(value), setOf(name), descriptors = StorageAccess.boundTypes(value), entityFacts = entityFacts(value))
+                .withReadType(value)
         }
         fields[name]?.let { return Bound(it, declaredTypeText = fieldDeclarationText(name)) }
         val value = lookupVariable(name)
         if (value != null) return Bound(value.type, ConstantBinding.semanticSnapshot(value),
-            if (name in readonly) setOf(name) else emptySet(), descriptors = StorageAccess.boundTypes(value), entityFacts = entityFacts(value))
+            if (name in readonly) setOf(name) else emptySet(), descriptors = StorageAccess.boundTypes(value),
+            entityFacts = entityFacts(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value)).withReadType(value)
         GlobalScope.getObject(null, name)?.let { return Bound(it.getType()) }
-        (lookupScope.getType(name) ?: GlobalScope.getTemplate(null, name)?.getType() ?: GlobalScope.getEnum(null, name)?.let { MCFPPEnumType(it) }
-            ?: EntityTypes.named(name))?.let { type ->
+        (lookupScope.getType(name) ?: GlobalScope.getTemplate(null, name)?.getType() ?: GlobalScope.getEnum(null, name)?.let { MCFPPEnumType(it) })?.let { type ->
             return Bound(MCFPPConcreteType.Type, CompilerValue.Typed(MCFPPConcreteType.Type.typeId,
                 CompilerValue.TypeValue(type.typeId)), descriptors = mapOf(type.typeId to type))
         }
         throw Failure("Cannot bind declaration name '$name'")
+    }
+
+    private fun Bound.withReadType(variable: Var<*>): Bound {
+        val narrowed = BranchNarrowing.readType(variable) ?: return this
+        return copy(type = narrowed, declaredTypeText = null, descriptors = descriptors + (narrowed.typeId to narrowed))
     }
 
     internal fun entityFacts(value: Var<*>): top.mcfpp.lib.EntityFacts? {
@@ -261,19 +291,19 @@ internal class DeclarationBinding private constructor(
     }
 
     internal fun lookupVariable(name: String): Var<*>? {
-        val (value, accessible) = when (val scope = lookupScope) {
+        val selected = when (val scope = lookupScope) {
             is top.mcfpp.model.scope.FunctionScope -> scope.getVar(name, function)
             is top.mcfpp.model.scope.CompoundDataScope -> {
                 val value = scope.getVar(name)
                 val property = scope.getProperty(name)
                 val owner = property?.declaredParentTemplate ?: value?.declaredParentTemplate
                 val access = property?.accessModifier ?: value?.accessModifier
-                value to (owner == null || access == null || function.accessTo(owner) >= access)
+                top.mcfpp.model.MemberLookup.of(value, owner == null || access == null || function.accessTo(owner) >= access)
             }
-            else -> (scope as? top.mcfpp.model.scope.IScopeWithVar)?.getVar(name) to true
+            else -> top.mcfpp.model.MemberLookup.of((scope as? top.mcfpp.model.scope.IScopeWithVar)?.getVar(name), true)
         }
-        if (!accessible) throw Failure("Cannot access declaration name '$name'")
-        return value
+        if (selected is top.mcfpp.model.MemberLookup.Inaccessible) throw Failure("Cannot access declaration name '$name'")
+        return selected.candidate ?: top.mcfpp.antlr.EnumEvaluation.current.variable(name, function)
     }
 
     internal fun bind(node: ParseTree): Bound = bind(node, null)
@@ -293,8 +323,7 @@ internal class DeclarationBinding private constructor(
                                   ambient: top.mcfpp.lib.EntityFacts? = ambientExecutorFacts,
                                   declarations: Map<DeclarationId, Bound> = emptyMap(),
                                   ambientType: MCFPPType = ambientContextType) =
-        DeclarationBinding(declarationFunction, fields, values + extra, typeBindings, declarationScope,
-            captureValues, literalDefaultsOnly, preparation, preparedCalls, plans, ambient, contextDeclarations + declarations, ambientType)
+        DeclarationBinding(mode, fields, values + extra, typeBindings, plans, ambient, contextDeclarations + declarations, ambientType)
 
     internal fun type(context: Parser.TypeContext): MCFPPType =
         typeImpl(context)

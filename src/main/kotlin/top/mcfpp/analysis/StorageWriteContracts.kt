@@ -1,10 +1,42 @@
 package top.mcfpp.analysis
 
 import top.mcfpp.core.lang.Var
+import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.type.*
+import top.mcfpp.util.LogProcessor
+import top.mcfpp.util.TextTranslator
+import top.mcfpp.util.TextTranslator.translate
 
 /** Contracts belong to the location, independently of the adapter used to reach it. */
 internal object StorageWriteContracts {
+    /** Check the declared value contract before allocating a conversion or touching storage. */
+    class Assignment internal constructor(private val source: Var<*>, private val type: MCFPPType) {
+        fun convert(): Var<*> = when {
+            source.type == MCFPPPrivateType.Null || source.type == type -> source
+            else -> source.implicitCast(type)
+        }
+    }
+
+    fun prepare(target: Var<*>, source: Var<*>, type: MCFPPType = target.type): Assignment? {
+        if (source.isError) return null
+        if (source.type == MCFPPPrivateType.Null) {
+            if (!target.nullable) {
+                LogProcessor.error("Cannot assign null value to a non-nullable variable.")
+                return null
+            }
+        } else {
+            if (!accepts(source, type)) {
+                LogProcessor.error(TextTranslator.ASSIGN_ERROR.translate(source.type.typeName, type.typeName))
+                return null
+            }
+            if (target.symbol?.forceRuntime == true && !StorageAccess.hasRuntimeRepresentation(source)) {
+                LogProcessor.error("Compiler-only value '${StorageAccess.actualType(source)}' cannot be materialized by a dynamic declaration")
+                return null
+            }
+        }
+        return Assignment(source, type)
+    }
+
     /** A copied mutable record owns the destination's field contracts, including optionality. */
     fun copiedType(target: Var<*>, producer: MCFPPType): MCFPPType {
         if (producer !is MCFPPObjectType || target.isConst || target.symbol?.mutable == false ||
@@ -23,21 +55,13 @@ internal object StorageWriteContracts {
         return if (target.type is MCFPPUnionType && !result.isSubOf(target.type)) producer else result
     }
 
-    fun accepts(value: Var<*>, target: MCFPPType): Boolean {
-        if (target is MCFPPLiteralType) {
-            val primitive = (value.type as? MCFPPLiteralType)?.primitive ?: value.type
-            if (!primitive.isSubOf(target.primitive)) return false
-            var payload = StorageAccess.snapshot(value) ?: return false
-            while (payload is CompilerValue.Typed) payload = payload.payload
-            return payload == target.value
-        }
-        return top.mcfpp.model.function.ParameterMatcher.accepts(value, target) && knownOptionalCompatible(value, target)
-    }
+    fun accepts(value: Var<*>, target: MCFPPType): Boolean =
+        ParameterMatcher.accepts(value, target) && knownOptionalCompatible(value, target)
 
     /** Open source contracts can hide extra fields; present producer fields still keep their types. */
     private fun knownOptionalCompatible(value: Var<*>, target: MCFPPType): Boolean {
         if (target is MCFPPUnionType) {
-            val applicable = target.types.filter { top.mcfpp.model.function.ParameterMatcher.accepts(value, it) }
+            val applicable = target.types.filter { ParameterMatcher.accepts(value, it) }
             return applicable.isEmpty() || applicable.any { knownOptionalCompatible(value, it) }
         }
         val required = TypeCompositions.objectShape(target) ?: return true
@@ -101,7 +125,9 @@ internal object StorageWriteContracts {
         return result.distinctBy { it.typeId }
     }
 
-    fun rejection(target: Var<*>, value: Var<*>): MCFPPType? = requirements(target).firstOrNull { !accepts(value, it) }
+    fun sharedRejection(target: Var<*>, value: Var<*>): MCFPPType? = requirements(target).firstOrNull {
+        it.typeId != target.type.typeId && !accepts(value, it)
+    }
 
     fun accessRejection(target: Var<*>, write: Boolean): String? =
         accessRejection(target, (target.storageBinding ?: StorageAccess.ensure(target)).place, write)

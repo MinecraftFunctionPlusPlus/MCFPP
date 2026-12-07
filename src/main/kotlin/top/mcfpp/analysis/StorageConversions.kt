@@ -1,15 +1,16 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.backend.NbtEncoding
 import top.mcfpp.command.Command
-import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.context.ContextAccessException
 import top.mcfpp.core.lang.context.ContextBorrowing
 import top.mcfpp.lib.EncodedChatComponent
 import top.mcfpp.lib.ListChatComponent
-import top.mcfpp.lib.NBTPath
 import top.mcfpp.nbt.tags.Tag
 import top.mcfpp.nbt.tags.collection.ListTag
 import top.mcfpp.type.*
@@ -22,26 +23,27 @@ import top.mcfpp.analysis.StorageBindings.updateEntityTarget
 import top.mcfpp.analysis.StorageLiterals.initializeLiteral
 import top.mcfpp.analysis.StorageLiterals.literal
 import top.mcfpp.analysis.StoragePathEncoding.emit
-import top.mcfpp.analysis.StoragePathEncoding.encodeTo
 import top.mcfpp.analysis.StoragePathEncoding.hasRuntimeRepresentation
 import top.mcfpp.analysis.StoragePathEncoding.runtimeSnapshot
 import top.mcfpp.analysis.StoragePathEncoding.snapshotTag
 import top.mcfpp.analysis.StoragePayloads.hasActualPayload
+import top.mcfpp.analysis.StorageReads.closedVector
 import top.mcfpp.analysis.StorageReads.constantLayoutMatches
 import top.mcfpp.analysis.StorageReads.read
 import top.mcfpp.analysis.StorageReads.snapshot
 import top.mcfpp.analysis.StorageReads.staticLayoutAccessible
 import top.mcfpp.analysis.StorageTempAllocation.publishBoolean
-import top.mcfpp.analysis.StorageWrites.materialize
 
 internal object StorageConversions {
-    fun binary(left: Var<*>, right: Var<*>, operation: String): Var<*> {
+    fun binary(left: Var<*>, right: Var<*>, operation: String): Var<*> =
+        ConstantBinding.preserveLiteralIdentity(
+            ConstantBinding.preserveLiteralIdentity(evaluateBinary(left, right, operation), left), right)
+
+    private fun evaluateBinary(left: Var<*>, right: Var<*>, operation: String): Var<*> {
         if (left is OptionalExpression || right is OptionalExpression)
             return binary(OptionalExpressions.require(left), OptionalExpressions.require(right), operation)
         if (left.isError) return left
         if (right.isError) return right
-        if (left.type is MCFPPLiteralType || right.type is MCFPPLiteralType)
-            return binary(primitiveView(left), primitiveView(right), operation)
         if (operation in setOf("==", "!=") && (left.type == MCFPPPrivateType.Null || right.type == MCFPPPrivateType.Null)) {
             val other = if (left.type == MCFPPPrivateType.Null) right else left
             fun nullPayload(value: CompilerValue): Boolean = value == CompilerValue.NullValue ||
@@ -53,7 +55,7 @@ internal object StorageConversions {
             val source = ensure(other)
             if (!hasRuntimeRepresentation(other)) {
                 LogProcessor.error("Nullable compiler-only value has no runtime presence representation")
-                return UnknownVar(other.identifier).apply { type = MCFPPBaseType.Bool; isError = true }
+                return UnknownVar(other.identifier, MCFPPBaseType.Bool)
             }
             source.data.materialize(source.place)
             val result = ScoreBool()
@@ -62,20 +64,25 @@ internal object StorageConversions {
                 "run scoreboard players set ${result.name} ${result.boolObject} 1"))
             return publishBoolean(result, StorageLayout.Scoreboard(result.name, result.boolObject.toString()))
         }
+        if (TypeRelations.isHeterogeneousUnionEquality(operation, left.type.typeId, right.type.typeId))
+            return StorageComparisons.compareNbt(left, right, operation == "!=")
+        val first = primitiveView(left)
+        val second = primitiveView(right)
+        if (operation in setOf("==", "!=") && first.type == second.type &&
+            first.type in setOf(MCFPPNBTType.Long, MCFPPNBTType.Double) &&
+            TypeRelations.resolveOperator(operation, left.type.typeId, right.type.typeId) != null)
+            return StorageComparisons.compareNbt(left, right, operation == "!=")
+        if (first !== left || second !== right) return evaluateBinary(first, second, operation)
+        if (left.type is MCFPPVectorType || right.type is MCFPPVectorType)
+            return top.mcfpp.backend.VectorCommands.evaluate(operation, listOf(left, right))
+        if (left.type is MCFPPUnionType || right.type is MCFPPUnionType)
+            return unsupportedOperation(left, operation, right)
+        if (left.type == MCFPPScoreRefType || right.type == MCFPPScoreRefType)
+            return scoreBinary(left, right, operation, leftScoreAlreadyRead = false)
         if (left is top.mcfpp.core.lang.obj.EnumVar && right is top.mcfpp.core.lang.obj.EnumVar &&
             operation in setOf("==", "!=")) {
             if (left.type != right.type) return error(MCFPPBaseType.Bool, "Cannot compare '${left.type}' and '${right.type}'")
-            val a = snapshot(left)
-            val b = snapshot(right)
-            if (a != null && b != null) return ScoreBool((a == b) == (operation == "=="))
-            val probe = NBTPath.stack.intIndex(0).memberIndex(TempPool.getVarIdentify())
-            encodeTo(probe, left)
-            materialize(right)
-            val changed = ScoreBool()
-            emit(Command("execute store success score ${changed.name} ${changed.boolObject} run")
-                .build(Commands.dataSetFrom(probe, ensure(right).path)))
-            publishBoolean(changed, StorageLayout.Scoreboard(changed.name, changed.boolObject.toString()))
-            return if (operation == "!=") changed else binary(changed, ScoreBool(false), "==")
+            return StorageComparisons.compareNbt(left, right, operation == "!=")
         }
         if (left.type == right.type && left.type in setOf(MCFPPNBTType.Byte, MCFPPNBTType.Short)) {
             val first = top.mcfpp.backend.NumericConversions.convert(left, MCFPPBaseType.Int)
@@ -97,11 +104,32 @@ internal object StorageConversions {
         return left.binaryComputation(right, operation)
     }
 
-    fun unary(value: Var<*>, operation: String): Var<*> {
+    fun scoreBinary(left: Var<*>, right: Var<*>, operation: String, leftScoreAlreadyRead: Boolean): Var<*> {
+        if (left.isError) return left
+        if (right.isError) return right
+        val operand = primitiveView(right)
+        val leftType = if (leftScoreAlreadyRead) MCFPPScoreRefType else left.type
+        if (TypeRelations.resolveScoreOperator(operation, leftType.typeId, operand.type.typeId) == null)
+            return error(leftType, "Unsupported operation '$operation' between '$leftType' and '${operand.type}'")
+        val first = if (!leftScoreAlreadyRead && left.type == MCFPPScoreRefType)
+            top.mcfpp.core.lang.ref.ReferenceAccess.scoreValue(left) else left
+        val second = if (operand.type == MCFPPScoreRefType)
+            top.mcfpp.core.lang.ref.ReferenceAccess.scoreValue(operand) else operand
+        return binary(first, second, operation)
+    }
+
+    fun unary(value: Var<*>, operation: String): Var<*> =
+        ConstantBinding.preserveLiteralIdentity(evaluateUnary(value, operation), value)
+
+    private fun evaluateUnary(value: Var<*>, operation: String): Var<*> {
         if (value is OptionalExpression) return unary(OptionalExpressions.require(value), operation)
-        if (value is top.mcfpp.core.lang.bool.PresenceBool && operation == "!") return value.negation()
+        if (value is top.mcfpp.core.lang.bool.RuntimePredicate && operation == "!") return value.negation()
         if (value.isError) return value
-        if (value.type is MCFPPLiteralType) return unary(primitiveView(value), operation)
+        val base = primitiveView(value)
+        if (base !== value) return evaluateUnary(base, operation)
+        if (value.type is MCFPPVectorType)
+            return top.mcfpp.backend.VectorCommands.evaluate(if (operation == "-") "negation" else operation, listOf(value))
+        if (value.type is MCFPPUnionType) return unsupportedOperation(value, operation)
         if (operation == "-" && value.symbol?.isLiteral == true) {
             val payload = (snapshot(value) as? CompilerValue.Typed)?.payload
             val negated = when {
@@ -109,7 +137,7 @@ internal object StorageConversions {
                     CompilerValue.FloatBits(payload.bits xor Int.MIN_VALUE)
                 value.type == MCFPPNBTType.Long && payload is CompilerValue.Integral -> CompilerValue.Integral(-payload.value)
                 value.type == MCFPPNBTType.Double && payload is CompilerValue.DoubleBits ->
-                    CompilerValue.DoubleBits((-Double.fromBits(payload.bits)).toRawBits())
+                    CompilerValue.DoubleBits(payload.bits xor Long.MIN_VALUE)
                 else -> null
             }
             if (negated != null) return literal(value.type, negated)
@@ -128,14 +156,34 @@ internal object StorageConversions {
         return value.unaryComputation(operation)
     }
 
-    fun primitiveView(value: Var<*>): Var<*> = (value.type as? MCFPPLiteralType)?.let {
-        view(value, it.primitive, diagnose = false)
-    } ?: value
+    fun primitiveView(value: Var<*>): Var<*> {
+        val base = TypeCompositions.runtimeBase(value.type) ?: return value
+        return if (base == value.type) value else view(value, base, diagnose = false).apply {
+            parent = value.parent
+            nullable = value.nullable
+            isStatic = value.isStatic
+        }
+    }
+
+    private fun unsupportedOperation(left: Var<*>, operation: String, right: Var<*>? = null): Var<*> {
+        val operands = if (right == null) "for '${left.type}'" else "between '${left.type}' and '${right.type}'"
+        LogProcessor.error("Unsupported operation '$operation' $operands")
+        return UnknownVar(left.identifier)
+    }
 
     fun satisfiesContract(value: Var<*>, target: MCFPPType): Boolean = StorageWriteContracts.accepts(value, target)
 
     fun view(source: Var<*>, target: MCFPPType, diagnose: Boolean = true): Var<*> {
         if (source.isError) return source
+        if (source is top.mcfpp.core.lang.pool.PoolStateValue && source.type != target) {
+            return try { source.narrow(target) }
+            catch (failure: ContextAccessException) { error(target, failure.message.orEmpty()) }
+        }
+        if (target == MCFPPNBTType.NBT && PositionPayload.supportsProjection(source.type)) {
+            val position = (snapshot(source) as? CompilerValue.Typed)?.takeIf { PositionPayload.isPosition(it.type) }
+                ?.let(PositionPayload::encode)
+            if (position != null) return literal(target, CompilerValue.Nbt(NbtEncoding.snbt(position)))
+        }
         ContextBorrowing.payload(source)?.let { payload ->
             return try {
                 ContextBorrowing.requireUsable(payload)
@@ -143,7 +191,9 @@ internal object StorageConversions {
             } catch (failure: ContextAccessException) { error(target, failure.message.orEmpty()) }
         }
         val compatibility = TypeRelations.checkReinterpretation(source.type, target)
-        if (diagnose && compatibility is ReinterpretationCompatibility.Result.Unproven && (source !is MCAny || source is MCObject))
+        val provenVector = target is MCFPPVectorType && (source.type is MCFPPListType || source.type is MCFPPImmutableListType) &&
+            snapshot(source)?.let { closedVector(it, target) } != null
+        if (diagnose && !provenVector && compatibility is ReinterpretationCompatibility.Result.Unproven && (source !is MCAny || source is MCObject))
             LogProcessor.warn("Unproven reinterpretation from '${source.type}' to '$target': ${compatibility.reason}")
         if (!hasRuntimeRepresentation(source) && !hasActualPayload(source)) {
             return error(target, "Compiler-only value has no complete immutable value accessible as '$target'")
@@ -152,9 +202,9 @@ internal object StorageConversions {
         if (binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly && !staticLayoutAccessible(actualType(source), target) ||
             binding.data.layoutAt(binding.place) != StorageLayout.CompilerOnly && !target.hasRuntimeRepresentation)
             return error(target, "Source layout cannot be accessed as '$target'")
-        val ref = ValueRef.TypedView(target.typeId, ValueRef.Read(source.type.typeId, binding.place), binding.place)
+        val ref = ValueRef.TypedView(target.typeId, ValueRef.Read(source.type.typeId, binding.place), binding.location)
         val trusted = binding.trustConstants && (target in erasedTypes || binding.data.layoutAt(binding.place) == StorageLayout.CompilerOnly || actualType(source) == target ||
-            source !is MCAny && compatibility is ReinterpretationCompatibility.Result.Compatible || closedMapEncoding(binding, target) ||
+            source !is MCAny && compatibility is ReinterpretationCompatibility.Result.Compatible || provenVector || closedMapEncoding(binding, target) ||
             snapshot(source)?.let { constantLayoutMatches(it, target) } == true)
         val re = adapter(target, source.identifier, binding.copy(view = ref, trustConstants = trusted))
         re.symbol = source.symbol
@@ -196,14 +246,14 @@ internal object StorageConversions {
         value.storageBinding = if (binding.view != null) binding.copy(view = ValueRef.TypedView(type.typeId,
             if (binding.view.place == binding.place) binding.view.source else ValueRef.Read(
                 (binding.data.facts.read(binding.place)?.type as? TypeKnowledge.Exact)?.type ?: type.typeId, binding.place),
-            binding.place)) else binding
+            binding.location)) else binding
         value.nbtPath = binding.path.clone()
         return value
     }
 
-    fun unionMember(owner: Var<*>, key: String, accessModifier: top.mcfpp.model.Member.AccessModifier): Pair<Var<*>?, Boolean> {
-        val union = owner.type as? MCFPPUnionType ?: return null to true
-        val fields = union.types.map { TypeCompositions.objectShape(it)?.fieldsByName?.get(key) ?: return null to true }
+    fun unionMember(owner: Var<*>, key: String, accessModifier: top.mcfpp.model.Member.AccessModifier): MemberLookup<Var<*>> {
+        val union = owner.type as? MCFPPUnionType ?: return null withAccess true
+        val fields = union.types.map { TypeCompositions.objectShape(it)?.fieldsByName?.get(key) ?: return null withAccess true }
         val accessible = union.types.all { alternative ->
             val template = (alternative as? MCFPPDataTemplateType)?.template
             val access = template?.scope?.getProperty(key)?.accessModifier
@@ -225,7 +275,7 @@ internal object StorageConversions {
             parent = owner
             nullable = field.nullable
             isConst = field.isConst
-        } to accessible
+        } withAccess accessible
     }
 
     fun actualType(value: Var<*>): MCFPPType {
@@ -238,9 +288,7 @@ internal object StorageConversions {
     internal fun restore(type: MCFPPType, snapshot: CompilerValue, name: String,
                         types: Map<TypeId, MCFPPType> = emptyMap()): Var<*>? {
         if (type is MCFPPLiteralType) {
-            var payload = snapshot
-            while (payload is CompilerValue.Typed) payload = payload.payload
-            if (payload != type.value) return null
+            if (!type.matches(snapshot)) return null
             return initializeLiteral(type.buildUnConcrete(name), CompilerValue.Typed(type.typeId, type.value), types)
         }
         if (type is MCFPPDataTemplateType && snapshot is CompilerValue.Typed && snapshot.type == type.typeId) {
@@ -259,7 +307,7 @@ internal object StorageConversions {
             val restored = restore(producer, actual, name, types) ?: return null
             val binding = ensure(restored)
             return adapter(type, name, binding.copy(view = ValueRef.TypedView(type.typeId,
-                ValueRef.Read(producer.typeId, binding.place), binding.place)))
+                ValueRef.Read(producer.typeId, binding.place), binding.location)))
         }
         if (type is MCFPPDataTemplateType && snapshot is CompilerValue.Typed && snapshot.type != type.typeId) {
             val producer = types[snapshot.type] as? MCFPPDataTemplateType ?: return null
@@ -268,7 +316,7 @@ internal object StorageConversions {
             val binding = ensure(restored)
             binding.data.types.putAll(types)
             return adapter(type, name, binding.copy(view = ValueRef.TypedView(type.typeId,
-                ValueRef.Read(producer.typeId, binding.place), binding.place)))
+                ValueRef.Read(producer.typeId, binding.place), binding.location)))
         }
         val payload = if (snapshot is CompilerValue.Typed) snapshot.payload else snapshot
         if (type is MCFPPReferenceType) {
@@ -276,18 +324,12 @@ internal object StorageConversions {
             // captured projections. Their language identity validates T; copying a descriptor
             // must not impose the field schema of an ordinary data template or dictionary.
             if (snapshot !is CompilerValue.Typed || snapshot.type != type.typeId || payload !is CompilerValue.Record ||
-                !runtimeSnapshot(snapshot, types) || snapshotTag(snapshot) == null) return null
+                !runtimeSnapshot(snapshot, types) || snapshotTag(snapshot, types = types) == null) return null
             return initializeLiteral(type.buildUnConcrete(name), snapshot, types)
         }
         if (type is MCFPPVectorType) {
-            if (snapshot !is CompilerValue.Typed || snapshot.type != type.typeId || payload !is CompilerValue.Sequence ||
-                payload.elements.size != type.dimension) return null
-            if (payload.elements.any { part ->
-                val typed = part as? CompilerValue.Typed ?: return null
-                val number = typed.payload as? CompilerValue.Integral ?: return null
-                typed.type != MCFPPBaseType.Int.typeId || number.value !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
-            }) return null
-            return initializeLiteral(type.buildUnConcrete(name), snapshot, types)
+            if (snapshot !is CompilerValue.Typed || snapshot.type != type.typeId) return null
+            return initializeLiteral(type.buildUnConcrete(name), closedVector(snapshot, type) ?: return null, types)
         }
         if (type == MCFPPPrivateType.MCFPPCoordinateDimension || type == MCFPPBaseType.Pos2 || type == MCFPPBaseType.Pos3) {
             if (snapshot !is CompilerValue.Typed || snapshot.type != type.typeId || payload !is CompilerValue.Sequence) return null
@@ -359,7 +401,7 @@ internal object StorageConversions {
             }
             return type.buildUnConcrete(name).also { initializeLiteral(it, snapshot, types) }
         }
-        if (type == MCFPPNBTType.NBT) return snapshotTag(snapshot, type.typeId)?.let { type.build(name, it) }
+        if (type == MCFPPNBTType.NBT) return snapshotTag(snapshot, type.typeId, types)?.let { type.build(name, it) }
         if (type == MCFPPBaseType.Range && payload is CompilerValue.Record) {
             fun endpoint(name: String): Number? {
                 val part = payload.fields[name] ?: return null
@@ -382,7 +424,7 @@ internal object StorageConversions {
             binding.data.types.putAll(types)
             binding.data.types[actualType.typeId] = actualType
             return adapter(type, name, binding.copy(view = ValueRef.TypedView(type.typeId,
-                ValueRef.Read(actualType.typeId, binding.place), binding.place)))
+                ValueRef.Read(actualType.typeId, binding.place), binding.location)))
         }
         if (payload is CompilerValue.Sequence && (type is MCFPPListType || type is MCFPPImmutableListType)) {
             val generic = (type as MCFPPTypeWithGeneric).generic.single()
@@ -459,6 +501,6 @@ internal object StorageConversions {
 
     fun error(type: MCFPPType, message: String): Var<*> {
         LogProcessor.error("Cannot generate reinterpretation access: $message; use a conversion function when a value conversion is intended")
-        return UnknownVar(TempPool.getVarIdentify()).apply { this.type = type; isError = true }
+        return UnknownVar(TempPool.getVarIdentify(), type)
     }
 }

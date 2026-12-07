@@ -30,6 +30,7 @@ sealed interface LibraryType {
         init { require(kind.isNotEmpty() && name.isNotEmpty()) { "Unresolved nominal kind/name must be non-empty" } }
     }
     data class Object(val fields: List<LibraryObjectField>) : LibraryType
+    /** For an enum member, the base references the enum and the constant is its member name. */
     data class Literal(val primitive: TypeRef, val value: ConstantRef) : LibraryType
 }
 

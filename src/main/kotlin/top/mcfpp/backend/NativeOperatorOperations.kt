@@ -4,6 +4,7 @@ import top.mcfpp.core.lang.MCFloat
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.MCFPPTypeVar
 import top.mcfpp.core.lang.RangeVar
+import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.mni.NativeCallContext
 import top.mcfpp.type.MCFPPUnionType
@@ -17,41 +18,26 @@ object NativeOperatorOperations {
     }
 
     fun integer(context: NativeCallContext, operator: String) = context.withAdapters { receiver, arguments ->
-        val left = receiver as MCInt
-        val right = arguments[0] as MCInt
-        context.publishResult(when (operator) {
-            "+" -> left.plus(right)
-            "-" -> left.minus(right)
-            "*" -> left.times(right)
-            "/" -> left.div(right)
-            "%" -> left.rem(right)
-            ">" -> left.isBigger(right)
-            "<" -> left.isSmaller(right)
-            ">=" -> left.isBiggerOrEqual(right)
-            "<=" -> left.isSmallerOrEqual(right)
-            "==" -> left.isEqual(right)
-            "!=" -> left.isNotEqual(right)
-            else -> error("Unsupported native int operator '$operator'")
-        })
+        context.publishResult(arithmetic(receiver as MCInt, arguments[0] as MCInt, operator))
     }
 
     fun floating(context: NativeCallContext, operator: String) = context.withAdapters { receiver, arguments ->
-        val left = receiver as MCFloat
-        val right = arguments[0] as MCFloat
-        context.publishResult(when (operator) {
-            "+" -> left.plus(right)
-            "-" -> left.minus(right)
-            "*" -> left.times(right)
-            "/" -> left.div(right)
-            "%" -> left.rem(right)
-            ">" -> left.isBigger(right)
-            "<" -> left.isSmaller(right)
-            ">=" -> left.isBiggerOrEqual(right)
-            "<=" -> left.isSmallerOrEqual(right)
-            "==" -> left.isEqual(right)
-            "!=" -> left.isNotEqual(right)
-            else -> error("Unsupported native float operator '$operator'")
-        })
+        context.publishResult(arithmetic(receiver as MCFloat, arguments[0] as MCFloat, operator))
+    }
+
+    internal fun arithmetic(left: Var<*>, right: Var<*>, operator: String): Var<*> = when (operator) {
+        "+" -> left.plus(right)
+        "-" -> left.minus(right)
+        "*" -> left.times(right)
+        "/" -> left.div(right)
+        "%" -> left.rem(right)
+        ">" -> left.isBigger(right)
+        "<" -> left.isSmaller(right)
+        ">=" -> left.isBiggerOrEqual(right)
+        "<=" -> left.isSmallerOrEqual(right)
+        "==" -> left.isEqual(right)
+        "!=" -> left.isNotEqual(right)
+        else -> error("Unsupported native arithmetic operator '$operator'")
     }
 
     fun logical(context: NativeCallContext, operator: String) = context.withAdapters { receiver, arguments ->

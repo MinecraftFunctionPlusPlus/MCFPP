@@ -21,7 +21,7 @@ import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.util.LogLevel
 import top.mcfpp.util.LogProcessor
 import top.mcfpp.util.TempPool
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import java.util.function.Consumer
 import kotlin.test.*
 import kotlin.test.Test
@@ -105,7 +105,7 @@ class MniCompilerBridgeIntegrationTest {
             native = NativeFunction(
                 "transactional",
                 namespace.identifier,
-                TransactionalMniProvider::class.java.getMethod("mutate", ValueWrapper::class.java)
+                TransactionalMniProvider::class.java.getMethod("mutate", NativeCallContext::class.java)
             ).apply {
                 declarationFile = file
                 returnType = MCFPPBaseType.Int

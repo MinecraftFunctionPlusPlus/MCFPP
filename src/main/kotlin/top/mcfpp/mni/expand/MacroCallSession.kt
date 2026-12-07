@@ -1,14 +1,17 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.api.resources.MinecraftNames
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
+import top.mcfpp.analysis.SymbolId
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.mni.api.*
 import top.mcfpp.model.function.Function
 import top.mcfpp.util.LogProcessor
 
 internal sealed interface TypedMacroCall {
-    data class Ready(val cached: CachedMacroPlan.Expanded, val functions: Map<FunctionKey, Function>) : TypedMacroCall
+    data class Ready(val cached: CachedMacroPlan.Expanded, val functions: Map<FunctionKey, Function>,
+                     val references: Set<SymbolId>) : TypedMacroCall
     object NotMacro : TypedMacroCall
     object Failed : TypedMacroCall
     object Unsupported : TypedMacroCall
@@ -16,7 +19,6 @@ internal sealed interface TypedMacroCall {
 }
 
 internal object MacroCallSession {
-    private val resourceNamespace = Regex("[a-z0-9_.-]+")
     private val cache get() = CompilationSession.currentState.macroExpansionCache
 
     fun forTypedIR(
@@ -42,7 +44,10 @@ internal object MacroCallSession {
                         when (cached) {
                             is CachedMacroPlan.Failed -> TypedMacroCall.Failed
                             is CachedMacroPlan.Expanded -> TypedMacroCall.Ready(cached,
-                                cached.bindings.functions.keys.associateWith(requireNotNull(bindings)::function))
+                                cached.bindings.functions.keys.associateWith(requireNotNull(bindings)::function),
+                                prepared.call.arguments.filterIsInstance<BoundCallArgument.Reference>().mapNotNullTo(hashSetOf()) {
+                                    prepared.environment.compilerSymbols[it.location.root.symbol]?.symbol?.id
+                                })
                         }
                     }
                 }
@@ -111,7 +116,7 @@ internal object MacroCallSession {
         val site = site(caller, syntax)
         val key = call.cacheKey(site, prepared.environment.binding.types)
         cache[key]?.let { if (it is CachedMacroPlan.Failed) return consume(it, null) }
-        val namespace = caller.namespace.takeIf(resourceNamespace::matches) ?: "mcfpp"
+        val namespace = caller.namespace.takeIf(MinecraftNames::isNamespace) ?: "mcfpp"
         val configuration = if (site.callerArguments.isEmpty()) key.configurationKey
             else "${key.configurationKey}/${site.callerArguments}"
         val environment = CompilerSourceBindings.expansionEnvironment(prepared.environment, configuration, namespace)

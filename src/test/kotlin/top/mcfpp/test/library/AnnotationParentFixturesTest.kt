@@ -20,17 +20,6 @@ import top.mcfpp.test.IntersectionTemplateCompletionTest.RestoreProbe
 import kotlin.test.*
 
 class AnnotationParentFixturesTest {
-    private class Codec<A : Annotation>(
-        override val annotationClass: Class<A>,
-        private val capture: (A, PortableAnnotationWriter) -> List<StateField>,
-        private val allocate: () -> A, private val restore: (A, PortableAnnotationReader) -> Unit
-    ) : PortableAnnotationCodec<A> {
-        override val schema = "fixture.parent.${annotationClass.name}"
-        override val version = 1L
-        override fun capture(value: A, writer: PortableAnnotationWriter) = capture.invoke(value, writer)
-        override fun allocateShell(reader: PortableAnnotationReader) = allocate()
-        override fun restore(value: A, reader: PortableAnnotationReader) = restore.invoke(value, reader)
-    }
     companion object {
         internal val providerPackage = PackageKey("fixture:parent-codecs", "1")
         internal val sourceProviders = listOf(Marker::class.java, GeneratingAnnotation::class.java,
@@ -40,13 +29,13 @@ class AnnotationParentFixturesTest {
             override fun provider(owner: Class<*>) = sourceProviders[owner.name]
         }
         internal fun registry() = PortableAnnotationCodecs.builtins().apply {
-            register(Codec(Marker::class.java, { _, _ -> emptyList() }, ::Marker, { _, _ -> }), providerPackage, managed)
-            register(Codec(GeneratingAnnotation::class.java, { value, writer -> writer.fields("applications" to value.applications) },
-                ::GeneratingAnnotation, { value, reader -> value.applications = reader.integer("applications") }), providerPackage, managed)
-            register(Codec(ParentProbe::class.java, { value, writer -> writer.fields("applications" to value.applications) },
-                ::ParentProbe, { value, reader -> value.applications = reader.integer("applications") }), providerPackage, managed)
-            register(Codec(RestoreProbe::class.java, { value, writer -> writer.fields("applications" to value.applications) },
-                ::RestoreProbe, { value, reader -> value.applications = reader.integer("applications") }), providerPackage, managed)
+            fun <A : Annotation> include(type: Class<A>, shell: () -> A) {
+                register(AnnotationStateCodec(type, "fixture.parent.${type.name}") { shell() }, providerPackage, managed)
+            }
+            include(Marker::class.java, ::Marker)
+            include(GeneratingAnnotation::class.java, ::GeneratingAnnotation)
+            include(ParentProbe::class.java, ::ParentProbe)
+            include(RestoreProbe::class.java, ::RestoreProbe)
         }
     }
 

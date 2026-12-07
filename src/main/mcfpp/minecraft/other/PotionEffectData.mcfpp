@@ -9,11 +9,9 @@ data PotionEffectData {
     /// 资源标识符。
     var id: string
 
-    @Name("show_icon")
     /// 是否显示状态效果图标。
-    var showIcon: bool?
+    var show_icon: bool?
 
-    @Name("show_particles")
     /// 是否显示状态效果粒子。
-    var showParticles: bool?
+    var show_particles: bool?
 }

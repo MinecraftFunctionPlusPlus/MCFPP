@@ -5,6 +5,7 @@ import top.mcfpp.backend.NativeMinecraftCommandOperations
 import top.mcfpp.mni.NativeCallContext
 
 /** Implements entity mounting and dismounting. */
+@top.mcfpp.mni.annotation.NoExternalWrites
 object EntityRideData {
     /**
      * Makes the receiver mount the supplied entity. Publishes the command result and success status through

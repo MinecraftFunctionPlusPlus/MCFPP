@@ -25,6 +25,10 @@ internal fun ImportedUnit.createCompounds(): CompoundImporter = CompoundImporter
     }
     override fun type(reference: TypeRef) = types.type(reference)
     override fun constant(reference: ConstantRef) = restoredConstant(reference)
+    override fun callableResolver(reference: ConstantRef): top.mcfpp.core.lang.FunctionTargetResolver? {
+        val typed = model.tables.constant(reference) as? ConstantValue.Typed ?: return null
+        return session.functionTargets.takeIf { model.tables.constant(typed.value) is ConstantValue.FunctionValue }
+    }
     override fun environment(reference: EnvironmentId) = files.getValue(reference)
     override fun annotation(reference: AnnotationId): Annotation = restoredAnnotations.annotation(reference)
     override fun template(owner: DeclarationId): top.mcfpp.antlr.mcfppParser.TemplateBodyContext =

@@ -1,12 +1,17 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.api.resources.MinecraftNames
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.antlr.singleExpression
 import top.mcfpp.antlr.KeywordMemberCalls
 import top.mcfpp.core.lang.context.*
 import top.mcfpp.core.lang.entity.EntityMembers
+import top.mcfpp.core.lang.entity.EntityReadCallbacks
 import top.mcfpp.lib.EntityFacts
 import top.mcfpp.lib.EntityTargetText
 import top.mcfpp.lib.SelectorExpression
@@ -15,6 +20,7 @@ import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.model.function.ParameterMatcher
 import top.mcfpp.type.*
+
 
 /** Compiler capabilities and closed command literals have no runtime frame slot. */
 internal sealed interface EntityOperand {
@@ -45,10 +51,11 @@ internal fun PrimitiveLowering.selectedExpression(
     trailing: Parser.InlineLambdaContext? = null,
 ): ValueRef {
     if (selectors.isNotEmpty()) {
-        for (count in minOf(selectors.size - 1, 1) downTo 0) {
+        for (count in minOf(selectors.size - 1, 2) downTo 0) {
             val borrowed = borrowedOperand(syntax, selectors.take(count)) ?: continue
             val remaining = selectors.drop(count)
             contextSelection(borrowed, remaining, trailing)?.let { return it }
+            contextBlockSelection(borrowed, remaining)?.let { return selectValue(it, remaining.drop(1), trailing) }
             entityAddress(borrowed, remaining)?.let { (address, consumed) ->
                 return selectValue(address, remaining.drop(consumed), trailing)
             }
@@ -134,7 +141,7 @@ private fun PrimitiveLowering.borrowedOperand(
 ): EntityOperand.Borrow? {
     val root = singleExpression<Parser.VarWithSuffixContext>(syntax) ?: return null
     if (root.identifierSuffix().isNotEmpty()) return null
-    val name = root.Identifier().text
+    val name = root.Identifier().canonicalName
     if (name in visible || name in localNames) return null
     val source = function.scope.vars[name] ?: (function.scope as? top.mcfpp.analysis.lambda.LambdaCaptureScope)
         ?.lexicalBorrow(name) ?: return null
@@ -147,13 +154,13 @@ private fun PrimitiveLowering.borrowedOperand(
     if (selectors.isEmpty()) return bindBorrow(source.type, payload)
     if (selectors.size > 2 || selectors.any { it.SAFE_DOT() != null || it.EXCL().isNotEmpty() }) return null
     val member = selectors.first().`var`()?.varWithSuffix()
-        ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text ?: return null
+        ?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName ?: return null
     val type = ContextTypes.memberType(source.type, member) ?: return null
     val component = payload.member(member) ?: return null
     val transform = selectors.getOrNull(1) ?: return bindBorrow(type, component)
     val position = component as? ContextBorrowPayload.Position ?: return null
     val offset = transform.`var`()?.functionCall() ?: return null
-    if (offset.namespaceID().text != "offset" || offset.arguments().readOnlyArgs() != null) return null
+    if (offset.namespaceID().lookupName != "offset" || offset.arguments().readOnlyArgs() != null) return null
     val arguments = offset.arguments().normalArgs().expressionList()?.expression() ?: return null
     if (arguments.size != 3) return null
     val coordinates = arguments.map { input ->
@@ -191,8 +198,8 @@ internal fun PrimitiveLowering.scopedCall(
         if (target != null && candidates.size == 1) {
             val explicit = linkedMapOf<String, EntityOperand.Borrow>()
             for (argument in named) {
-                if (argument.ASSIGNMENT() == null || argument.REF() != null) unsupported(Fallback.CONTEXT_PARAMETER, site)
-                val name = argument.Identifier().text
+                if (argument.ASSIGNMENT() == null) unsupported(Fallback.CONTEXT_PARAMETER, site)
+                val name = argument.Identifier().canonicalName
                 val value = argument.expression()?.let(::borrowedOperand)
                     ?: unsupported(Fallback.CONTEXT_PARAMETER, argument)
                 if (contextBorrows[value.slot] !is ContextBorrowPayload.Context || explicit.put(name, value) != null)
@@ -232,13 +239,13 @@ private fun contextNative(function: Function): Boolean {
     return literalTeleport(function) ||
         method.declaringClass == top.mcfpp.mni.minecraft.EntityTeleportData::class.java &&
         method.name == "teleportEntitiesToContextPosition" ||
-        method.declaringClass == top.mcfpp.mni.minecraft.StdCommands::class.java && method.name == "summonAtContext"
+        method.declaringClass.name == top.mcfpp.mni.minecraft.STD_COMMANDS_PROVIDER && method.name == "summonAtContext"
 }
 
 internal fun PrimitiveLowering.contextRegion(
     receiver: EntityOperand?, call: ContextCallbacks.Call,
 ): ValueRef {
-    if (initializerFields != null) unsupported(Fallback.LAMBDA_CALL, call.site)
+    if (initializerFields != null || call.first) unsupported(Fallback.LAMBDA_CALL, call.site)
     val lambda: Parser.InlineLambdaContext
     val operands: List<EntityOperand>
     try {
@@ -264,8 +271,8 @@ internal fun PrimitiveLowering.contextRegion(
 }
 
 private fun org.antlr.v4.runtime.tree.ParseTree.mentions(names: Set<String>): Boolean {
-    if (this is Parser.VarWithSuffixContext && Identifier().text in names ||
-        this is Parser.FunctionCallContext && namespaceID().text in names) return true
+    if (this is Parser.VarWithSuffixContext && Identifier().canonicalName in names ||
+        this is Parser.FunctionCallContext && namespaceID().lookupName in names) return true
     return (0 until childCount).any { getChild(it).mentions(names) }
 }
 
@@ -274,44 +281,66 @@ internal fun PrimitiveLowering.entityAddress(
 ): Pair<ValueRef, Int>? {
     if (target.type !is MCFPPEntityType) return null
     fun selected(index: Int) = selectors.getOrNull(index)?.`var`()?.varWithSuffix()
-    val projection = selected(0) ?: return null
+    val call = selectors.firstOrNull()?.`var`()?.functionCall()?.takeIf { it.namespaceID().lookupName == "dat" }
+    if (call != null && target !is EntityOperand.Borrow &&
+        (selectors.size < 3 || selected(1)?.identifierSuffix()?.isEmpty() != true ||
+            EntityReadCallbacks.memberName(selectors[2]) != "tryRead")) return null
+    val projection = selected(0)
+    val site = call ?: projection ?: return null
     val path: String?
     val objective: ValueRef?
     val type: MCFPPReferenceType
     val consumed: Int
-    when (projection.Identifier().text) {
+    when (if (call != null) "dat" else projection?.Identifier()?.canonicalName) {
         "score" -> {
-            val index = projection.identifierSuffix().singleOrNull()?.expression()
+            val index = checkNotNull(projection).identifierSuffix().singleOrNull()?.expression()
                 ?: unsupported(Fallback.MEMBER_ACCESS, projection)
             objective = boundValue(expression(index))
             if (objective.type != MCFPPBaseType.String.typeId) unsupported(Fallback.MEMBER_ACCESS, index)
             val name = ((objective as? ValueRef.Constant)?.value as? CompilerValue.Text)?.value
-            if (name != null && !name.matches(Regex("[A-Za-z0-9_.+\\-]+"))) unsupported(Fallback.MEMBER_ACCESS, index)
+            if (name != null && !MinecraftNames.isSimpleName(name)) unsupported(Fallback.MEMBER_ACCESS, index)
             path = null
             type = MCFPPScoreRefType
             consumed = 1
         }
         "dat" -> {
-            if (projection.identifierSuffix().isNotEmpty()) unsupported(Fallback.MEMBER_ACCESS, projection)
+            if (call == null) return null
+            val args = call.arguments()
+            if (args.normalArgs().callArgumentList() != null || !args.normalArgs().expressionList()?.expression().isNullOrEmpty())
+                invalid("dat takes no value arguments")
+            val selectedSchema = args.readOnlyArgs()?.let {
+                val syntax = it.expressionList()?.expression()?.singleOrNull() ?: invalid("dat requires one schema type argument")
+                val bound = readonlyArgument(syntax, MCFPPConcreteType.Type)
+                val payload = (bound.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
+                    ?: unsupported(Fallback.GENERIC_CALL, syntax)
+                bound.descriptors[payload.id] ?: MCFPPType.resolveTypeId(payload.id)
+                    ?: unsupported(Fallback.GENERIC_CALL, syntax)
+            }
             val fieldSyntax = selected(1)?.takeIf { it.identifierSuffix().isEmpty() }
-                ?: unsupported(Fallback.MEMBER_ACCESS, projection)
+                ?: unsupported(Fallback.MEMBER_ACCESS, site)
             val facts = entityFacts(target)
-            val schema = EntityMembers.dataForFacts(facts)
-            val field = schema.scope.getVar(fieldSyntax.Identifier().text)
+            val schema = try {
+                top.mcfpp.core.lang.ref.NbtHostAddresses.viewType(target.type, facts, selectedSchema, null).valueType
+            } catch (_: IllegalArgumentException) {
+                unsupported(Fallback.MEMBER_ACCESS, call)
+            } catch (_: ContextAccessException) {
+                unsupported(Fallback.MEMBER_ACCESS, call)
+            }
+            val field = top.mcfpp.core.lang.ref.NbtSchemaResolver.field(schema, fieldSyntax.Identifier().canonicalName)
                 ?: unsupported(Fallback.MEMBER_ACCESS, fieldSyntax)
-            if (function.accessTo(schema) < field.accessModifier) unsupported(Fallback.MEMBER_ACCESS, fieldSyntax)
-            path = top.mcfpp.core.lang.entity.entityNbtName(field)
+            val owner = field.declaredParentTemplate
+            if (owner != null && function.accessTo(owner) < field.accessModifier) unsupported(Fallback.MEMBER_ACCESS, fieldSyntax)
+            path = field.identifier
             objective = null
             type = MCFPPNBTRefType(field.type)
             consumed = 2
         }
         else -> return null
     }
-    if (!entityFacts(target).selectingSingleEntity) unsupported(Fallback.MEMBER_ACCESS, projection)
-    val next = selectors.getOrNull(consumed)
-    val member = next?.`var`()
-    if (member?.functionCall()?.namespaceID()?.text != "tryRead" &&
-        member?.varWithSuffix()?.Identifier()?.text != "tryRead") unsupported(Fallback.MEMBER_ACCESS, projection)
+    if (!entityFacts(target).selectingSingleEntity) unsupported(Fallback.MEMBER_ACCESS, site)
+    val next = selectors.getOrNull(consumed) ?: unsupported(Fallback.MEMBER_ACCESS, site)
+    if (top.mcfpp.core.lang.entity.EntityReadCallbacks.provider(type, next) == null)
+        unsupported(Fallback.MEMBER_ACCESS, site)
     register(type)
     val result = nextResult++
     runtimeResults += result
@@ -319,7 +348,7 @@ internal fun PrimitiveLowering.entityAddress(
     return ValueRef.Result(type.typeId, result) to consumed
 }
 
-private fun PrimitiveLowering.entityFacts(target: EntityOperand): EntityFacts = when (target) {
+internal fun PrimitiveLowering.entityFacts(target: EntityOperand): EntityFacts = when (target) {
     is EntityOperand.Borrow -> (contextBorrows[target.slot] as? ContextBorrowPayload.Executor)?.binding?.facts ?: EntityFacts.UNKNOWN
     is EntityOperand.Literal -> SelectorExpression.restore(CompilerValue.Typed(target.type.typeId, target.value.value))
         ?.let { expression ->

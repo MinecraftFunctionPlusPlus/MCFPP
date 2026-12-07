@@ -10,7 +10,6 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.nbt.tags.CompoundTag
 import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.StringHelper.toNamespaceID
 import java.io.Serializable
 
 @Suppress("MemberVisibilityCanBePrivate", "unused")
@@ -80,7 +79,7 @@ class EntitySelector(selectorType: SelectorType): Serializable {
         if(hasTypePredicate){
             for (predicate in predicates) {
                 if(predicate is TypePredicate){
-                    knownResourceId(predicate.type)?.let { map[it.toNamespaceID()] = predicate.reverse }
+                    knownResourceId(predicate.type)?.let { map[NamespaceID.parse(it)] = predicate.reverse }
                 }
             }
         }

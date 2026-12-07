@@ -53,7 +53,7 @@ class Document @JvmOverloads constructor(
             fun finishTag() {
                 val name = tagName ?: return
                 val value = content.joinToString("\n").trimEnd('\n')
-                val parsed = DocumentTag.parse("$name $value")
+                val parsed = DocumentTag.parse(name, value)
                 tags += parsed
                 if (name in DocumentTag.knownTags && value.isBlank())
                     problems += DocumentProblem(tagLine, "@$name requires content")

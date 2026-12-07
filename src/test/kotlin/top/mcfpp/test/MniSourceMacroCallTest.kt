@@ -30,7 +30,7 @@ import top.mcfpp.type.MCFPPListType
 import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import java.lang.reflect.Proxy
 import java.util.function.Consumer
 import kotlin.test.Test
@@ -175,10 +175,11 @@ class MniSourceMacroCallTest {
 
             @JvmStatic
             @MNIFunction(identifier = "effect", normalParams = ["int"], returnType = "int")
-            fun effect(order: MCInt, result: ValueWrapper<MCInt>) {
+            fun effect(context: NativeCallContext) {
+                val order = context.argument(0) as MCInt
                 effects += order.value
                 if (warnOnEffect) LogProcessor.warn("source macro effect warning")
-                result.set(MCInt(order.value))
+                context.publishResult(MCInt(order.value))
             }
         }
     }

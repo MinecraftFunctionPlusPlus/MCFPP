@@ -71,7 +71,7 @@ internal fun CompilerPlanEmitter.specializeHelper(
     return bindings.specializing(helper.key) {
         val name = bindings.session.reserveCompilerName("helper_ref", "backend")
         val namespace = namespace(name.substringBefore(':'))
-        val function = NoStackFunction(name.substringAfter(':'), bindings.target).apply {
+        val function = NoStackFunction(name.substringAfter(':'), bindings.target, nestResource = false).apply {
             this.namespace = name.substringBefore(':')
             bodyCompiled = true
         }
@@ -311,7 +311,7 @@ internal class CompilerPlanEmitter(
             ?: GlobalScope.localNamespaces.getOrPut(namespaceName) { Namespace(namespaceName) }
         for (block in plan.blocks) {
             val resource = blockNames.getValue(block.id)
-            val function = NoStackFunction(resource.substringAfter(':'), target).apply {
+            val function = NoStackFunction(resource.substringAfter(':'), target, nestResource = false).apply {
                 this.namespace = resource.substringBefore(':')
                 bodyCompiled = true
             }

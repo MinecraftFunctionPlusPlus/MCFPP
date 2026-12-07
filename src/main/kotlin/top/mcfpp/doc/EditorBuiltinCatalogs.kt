@@ -4,9 +4,7 @@ import top.mcfpp.analysis.lambda.LambdaCollections
 import top.mcfpp.core.lang.context.ContextCallbackLowering
 import top.mcfpp.core.lang.context.ContextCallbacks
 import top.mcfpp.core.lang.context.ContextCallbacks.Operation.*
-import top.mcfpp.core.lang.entity.EntityReadCallbacks
-import top.mcfpp.core.lang.ref.ReferenceReadCallbacks
-import top.mcfpp.mni.minecraft.GameRuleData
+import top.mcfpp.core.lang.pool.PoolCallbacks
 import java.lang.reflect.Method
 
 /** Source intrinsics use compiler lowering entry points instead of @MNIFunction registration. */
@@ -43,6 +41,15 @@ internal object EditorBuiltinCatalogs {
             "callback" to "(Self) -> R").copy(generics = listOf("R")), plan, sources))
         add(member("*", emptyList(), signature("also", "Self", "Calls the callback with the receiver and returns the receiver.",
             "callback" to "(Self) -> void"), plan, sources))
+        val copy = top.mcfpp.core.lang.ref.ReferenceAccess::class.java.getDeclaredMethod(
+            "copyNbt", top.mcfpp.core.lang.Var::class.java, top.mcfpp.lib.NBTPath::class.java)
+        for (owner in listOf("any", "nbt")) {
+            add(member(owner, emptyList(), signature("copyFrom", "void",
+                "Copies the reference's raw NBT into this variable or field. A missing source leaves the destination unchanged.",
+                "source" to "NBTRef<T>").copy(generics = listOf("T")), copy, sources))
+        }
+        add(member("float", emptyList(), signature("copyFrom", "void", "Copies a float tag from the reference.",
+            "source" to "NBTRef<float>"), copy, sources))
         for (owner in listOf("int", "float")) {
             add(member(owner, emptyList(), signature("coerceIn", owner, "Clamps the value to the given bounds.",
                 "bound" to owner, "upper" to owner), plan, sources))
@@ -54,20 +61,24 @@ internal object EditorBuiltinCatalogs {
         val invoke = collection.declaredMethods.single { it.name == "invoke" }
         add(member("string", emptyList(), signature("toIntOrElse", "int", "Parses a compile-time string as an integer, or calls the fallback.",
             "fallback" to "() -> int"), invoke, sources, constantReceiver = true))
-        for (signature in listOf(
-            signature("get", "V", "Reads the current game rule value."),
-            signature("set", "mcfpp.minecraft.std:CommandResult", "Sets the game rule value.", "newValue" to "V"),
-        )) {
-            val method = GameRuleData::class.java.declaredMethods.single { it.name == signature.name }
-            add(member("mcfpp.minecraft:GameRule", listOf("V"), signature, method, sources))
-        }
-        val read = ReferenceReadCallbacks::class.java.declaredMethods.single { it.name == EntityReadCallbacks.memberName }
-        for ((owner, value) in listOf("ScoreRef" to "int", "NBTRef" to "E")) {
-            add(member(owner, if (owner == "NBTRef") listOf("E") else emptyList(),
-                signature(EntityReadCallbacks.memberName, "bool", EntityReadCallbacks.documentation, "callback" to "($value) -> void"),
-                read, sources, inlineCallback = true))
-        }
         addAll(contextMembers(sources))
+        addAll(poolMembers(sources))
+        val dat = top.mcfpp.core.lang.ref.NbtHostAddresses::class.java.declaredMethods.single { it.name == "view" }
+        val signature = signature("dat", "NBTView<S>", "Returns a view of the target's NBT using an optional compound schema.")
+            .copy(generics = listOf("S"))
+        for (owner in listOf("entity", "BlockRef", "mcfpp.minecraft.resource:Storage"))
+            add(member(owner, emptyList(), signature, dat, sources) + ("readOnlyParams" to listOf("type")))
+    }
+
+    private fun poolMembers(sources: EditorKotlinSources): List<Map<String, Any>> {
+        val invoke = PoolCallbacks::class.java.declaredMethods.single { it.name == "invoke" }
+        return PoolCallbacks.Operation.entries.map { operation ->
+            val generics = if (operation == PoolCallbacks.Operation.QUERY) listOf("R") else emptyList()
+            member(operation.owner, listOf("T", "S"),
+                Signature(operation.sourceName, operation.resultType, operation.parameters, operation.documentation, generics),
+                invoke, sources, inlineCallback = operation != PoolCallbacks.Operation.REMOVE) +
+                mapOf("validateInlineCallbacks" to true, "callbackRequiresValue" to (operation == PoolCallbacks.Operation.QUERY))
+        }
     }
 
     private fun listSignatures(): List<Signature> = buildList {
@@ -165,6 +176,12 @@ internal object EditorBuiltinCatalogs {
             for (owner in listOf("ExecutionContext", "EntityExecutionContext", "RelationContext")) {
                 register(owner, name, "RelationContext", "Runs the callback as an entity related to the current executor.")
             }
+        }
+        for (owner in listOf("ExecutionContext", "EntityExecutionContext", "RelationContext")) {
+            add(member(owner, emptyList(), signature(ContextCallbacks.FIRST_PASSENGER, "bool",
+                "Runs the action for the first matching direct passenger and reports whether one matched.",
+                "predicate" to "(RelationContext) -> bool", "action" to "(RelationContext) -> void"),
+                implementation, sources, inlineCallback = true))
         }
     }
 

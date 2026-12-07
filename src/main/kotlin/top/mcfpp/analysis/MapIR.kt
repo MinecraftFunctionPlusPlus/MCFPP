@@ -98,13 +98,14 @@ object MapFacts {
         val entries = receiver.field("entries")
         when (instruction.operation) {
             MapOperation.PUT -> put(state, receiver, instruction.type, key, argument!!, source, from)
-            MapOperation.CLEAR -> ListFacts.edit(state, Instruction.ListMember(ListOperation.CLEAR, Location(entries), entriesType), null, null, null)
+            MapOperation.CLEAR -> ListFacts.edit(state, Instruction.ListMember(ListAction.Clear, Location(entries), entriesType), null, null, null)
             MapOperation.REMOVE -> {
                 val names = keys(state, entries)
                 if (key != null && names != null) {
                     val index = names.indexOf(key)
-                    if (index >= 0) ListFacts.edit(state, Instruction.ListMember(ListOperation.REMOVE_AT,
-                        Location(entries), entriesType, knownIndex = index), null, null, null)
+                    if (index >= 0) ListFacts.edit(state, Instruction.ListMember(
+                        ListAction.RemoveAt(ListIndex(ValueRef.Constant(PrimitiveTypes.int, CompilerValue.Integral(index.toLong())), index)),
+                        Location(entries), entriesType), null, null, null)
                 } else invalidate(state, receiver, valueType(state, receiver, instruction.type))
             }
             MapOperation.MERGE -> {

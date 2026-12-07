@@ -2,6 +2,7 @@ package top.mcfpp.optimization
 
 import top.mcfpp.analysis.*
 import top.mcfpp.type.MCFPPBaseType
+import top.mcfpp.type.TypeCompositions
 
 internal object StorageLiveness {
     fun atCalls(ir: TypedIR): Map<Pair<Int, Int>, Set<Place>> =
@@ -18,12 +19,13 @@ internal object StorageLiveness {
             val symbol = write.declaration
             symbol != null && !symbol.mutable && !symbol.forceRuntime &&
                 symbol.id !in ir.parameters && symbol.id !in ir.externalRoots &&
-                write.location == Location(Place(symbol.id)) && write.place == write.location.place &&
-                symbol.declaredType == MCFPPBaseType.Float.typeId && write.value is ValueRef.Constant
+                write.location == Location(Place(symbol.id)) &&
+                TypeCompositions.runtimeBase(symbol.declaredType) == MCFPPBaseType.Float.typeId &&
+                write.value is ValueRef.Constant
         }.groupBy { it.place.root }.mapNotNull { (root, writes) -> writes.singleOrNull()?.let { root to it } }.toMap()
         if (constants.isEmpty() || instructions.any {
                 it is Instruction.RawCommand || it is Instruction.Call || it is Instruction.ReferenceWrite ||
-                    it is Instruction.ReferenceRead || it.isContextBoundary()
+                    it is Instruction.ReferenceRead || it is Instruction.ScoreValue || it is ScoreUpdate || it.isContextBoundary()
             }) return emptySet()
 
         val unused = constants.keys.toMutableSet()
@@ -68,7 +70,7 @@ internal object StorageLiveness {
                         }
                         is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown)
                             live.addAll(ir.declarations.keys.map(::Place)) else observe.instruction(instruction)
-                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead,
+                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is ScoreUpdate, is Instruction.ScoreValue,
                         is ContextRegion, is BorrowedContextCall ->
                             live.addAll(ir.declarations.keys.map(::Place))
                         is Instruction.Call -> if (instruction.effect == Effect.Unknown)

@@ -31,7 +31,7 @@ internal fun Function.prepareFunctionReceiver(target: Function, boundReceiver: D
         if (template is ObjectCompoundData) template.scope.allVars.forEach { field ->
             val fieldOwner = field.declaredParentTemplate as? ObjectCompoundData
             if (fieldOwner != null && field.isStatic) {
-                field.nbtPath = fieldOwner.nbtPath.memberIndex(field.identifier)
+                field.nbtPath = fieldOwner.nbtPath.fieldIndex(field.identifier)
                 top.mcfpp.analysis.StorageAccess.bindStaticField(field)
             }
         }
@@ -45,10 +45,11 @@ internal fun Function.prepareFunctionReceiver(target: Function, boundReceiver: D
     }
     val receiver = boundReceiver ?: incomingReceiver(target, template)
     target.scope.putVar("this", receiver, true)
-    if (boundReceiver != null || this is DataTemplateConstructor || !top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(receiver))
+    if (receiver is DataTemplateObject && (boundReceiver != null || this is DataTemplateConstructor ||
+            !StorageAccess.hasRuntimeRepresentation(receiver)))
         target.constructedReceiver = receiver
     target.accessorField?.let { name ->
-        receiver.getMemberVar(name, Member.AccessModifier.PRIVATE).first?.let { selected ->
+        receiver.getMemberVar(name, Member.AccessModifier.PRIVATE).candidate?.let { selected ->
             val field = if (selected is top.mcfpp.core.lang.PropertyVar) selected.field else selected
             target.scope.putVar("field", field, true)
         }
@@ -62,13 +63,13 @@ private fun reassignsThis(node: org.antlr.v4.runtime.tree.ParseTree?): Boolean {
 }
 
 internal fun Function.incomingReceiver(target: Function, template: DataTemplate,
-                             declaration: top.mcfpp.analysis.Symbol? = null): DataTemplateObject =
-    (FunctionParam(template.getType(), "this", target).buildVar() as DataTemplateObject).apply {
+                             declaration: top.mcfpp.analysis.Symbol? = null): Var<*> =
+    FunctionParam(template.getType(), "this", target).buildVar().apply {
         nbtPath = NBTPath.stack.intIndex(0).memberIndex("this")
         storageBinding = null
         if (declaration != null) symbol = declaration
         if (this@incomingReceiver is DataTemplateConstructor)
-            top.mcfpp.analysis.StorageAccess.initializeTemplateReceiver(this)
+            top.mcfpp.analysis.StorageAccess.initializeTemplateReceiver(this as DataTemplateObject)
         else top.mcfpp.analysis.StorageAccess.bindIncomingParameter(this)
     }
 

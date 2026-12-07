@@ -267,7 +267,7 @@ class MniCompilerObjectJournalTest {
         val field = assertIs<MCInt>(cache.getVar("field"))
         val command = Command("before", "slot").also { function.commands.add(it) }
         function.scope = FunctionScope(FunctionScope(null).apply { vars["external"] = field })
-        val native = NativeFunction("mutate", javaMethod = ObjectJournalNative::class.java.getMethod("mutate"))
+        val native = NativeFunction("mutate", javaMethod = ObjectJournalNative::class.java.getMethod("mutate", top.mcfpp.mni.NativeCallContext::class.java))
         ObjectJournalNative.action = {
             command.replace("slot" to "prepared")
             StorageAccess.write(field, MCInt(23))
@@ -303,7 +303,7 @@ class MniCompilerObjectJournalTest {
         val cache = value.instanceField
         val field = assertIs<MCInt>(cache.getVar("field"))
         function.scope = FunctionScope(FunctionScope(null).apply { vars["external"] = field })
-        val native = NativeFunction("mutate", javaMethod = ObjectJournalNative::class.java.getMethod("mutate"))
+        val native = NativeFunction("mutate", javaMethod = ObjectJournalNative::class.java.getMethod("mutate", top.mcfpp.mni.NativeCallContext::class.java))
         ObjectJournalNative.calls = 0
         ObjectJournalNative.action = {
             StorageAccess.write(field, MCInt(29))
@@ -615,7 +615,7 @@ object ObjectJournalNative {
     var action: () -> Unit = {}
     var calls = 0
     @JvmStatic @NoExternalWrites
-    fun mutate() {
+    fun mutate(context: top.mcfpp.mni.NativeCallContext) {
         calls++
         action()
     }

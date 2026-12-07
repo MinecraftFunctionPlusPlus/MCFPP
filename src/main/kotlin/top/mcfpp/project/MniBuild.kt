@@ -11,6 +11,8 @@ import java.security.MessageDigest
 import java.io.PrintWriter
 import java.util.zip.ZipInputStream
 
+private val javaReleaseVersion = Regex("JAVA_VERSION=\"(\\d+)")
+
 /** Gradle owns JVM resolution and compilation; the CLI owns the MCFPP compilation. */
 class MniBuild(private val log: PrintWriter) {
     fun execute(project: ProjectDefinition, lock: Path, mode: String, offline: Boolean, locked: Boolean, update: Boolean = false): List<Path> {
@@ -18,10 +20,9 @@ class MniBuild(private val log: PrintWriter) {
         val home = gradleHome(offline, log)
         val generated = project.generated.resolve("gradle")
         Files.createDirectories(generated)
-        val scripts = (project.mni["extensions"] as? List<*>)?.map {
-            require(it is String) { "mni.extensions must contain paths" }
+        val scripts = project.mni.extensions.map {
             project.root.resolve(it).normalize().also { path -> require(Files.isRegularFile(path)) { "Missing Gradle extension: $path" } }
-        }.orEmpty()
+        }
         val fingerprint = sha(("kotlin25-v1:$GRADLE:$KOTLIN\n" + JSON.toJSONString(project.packages.mni.map { it.json() }) +
             JSON.toJSONString(project.mni) + scripts.joinToString { Files.readString(it) }).toByteArray())
         val marker = "# mcfpp-input-sha256=$fingerprint"
@@ -33,12 +34,11 @@ class MniBuild(private val log: PrintWriter) {
         val request = linkedMapOf<String, Any>("root" to project.root.toString(), "build" to project.output.resolve(".mcfpp/mni").toString(),
             "lock" to lock.toString(), "classpath" to compilerClasspath().map { it.toString() },
             "dependencies" to project.packages.mni.map { mapOf("id" to it.id, "configuration" to it.configuration) },
-            "repositories" to (project.mni["repositories"] ?: listOf("https://repo.maven.apache.org/maven2/")),
+            "repositories" to project.mni.repositories,
             "extensions" to scripts.map { it.toString() }, "result" to result.toString(),
             "ideModel" to generated.resolve("ide-model.json").toString())
-        val plugins = mapOf("org.jetbrains.kotlin.jvm" to KOTLIN) + table(project.mni["plugins"], "mni.plugins")
-        require(plugins.values.all { it is String && it.isNotBlank() }) { "mni.plugins must map plugin IDs to versions" }
-        val pluginText = plugins.entries.joinToString("\n") { "    id(${quote(it.key)}) version ${quote(it.value as String)}" }
+        val plugins = mapOf("org.jetbrains.kotlin.jvm" to KOTLIN) + project.mni.plugins
+        val pluginText = plugins.entries.joinToString("\n") { "    id(${quote(it.key)}) version ${quote(it.value)}" }
         atomicWrite(generated.resolve("settings.gradle.kts"), "rootProject.name = \"mcfpp-mni\"\n".toByteArray())
         atomicWrite(generated.resolve("request.json"), JSON.toJSONBytes(request))
         atomicWrite(generated.resolve("build.gradle.kts"), script.replace("// EXTRA_PLUGINS", pluginText).toByteArray())
@@ -83,7 +83,7 @@ class MniBuild(private val log: PrintWriter) {
             if (!Files.isRegularFile(home.resolve("bin/${executable("javac")}")) || !Files.isRegularFile(home.resolve("release"))) {
                 return false
             }
-            val match = Regex("JAVA_VERSION=\"(\\d+)").find(Files.readString(home.resolve("release"))) ?: return false
+            val match = javaReleaseVersion.find(Files.readString(home.resolve("release"))) ?: return false
             val major = match.groupValues[1].toIntOrNull() ?: return false
             return major >= minMajor
         }

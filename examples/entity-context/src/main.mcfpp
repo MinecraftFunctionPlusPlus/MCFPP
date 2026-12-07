@@ -18,7 +18,7 @@ func main() {
 // Invoke with an entity executor. Reads preserve the caller's space.
 func inspect() {
     @s.withEntityCtx { ctx ->
-        var airFound = ctx.executor.dat.air.tryRead { air ->
+        var airFound = ctx.executor.dat().Air.tryRead { air ->
             if (toInt(air) > 0) {
                 /say air-present
             }

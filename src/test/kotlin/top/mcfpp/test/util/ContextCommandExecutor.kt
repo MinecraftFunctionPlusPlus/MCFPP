@@ -788,32 +788,33 @@ class ContextCommandExecutor(
             values[key] = (values[key] ?: 0) + delta
             return CommandResult(result = values.getValue(key))
         }
-        Regex("scoreboard players operation (\\S+) (\\S+) (=|\\+=|-=|\\*=|/=|%=|><) (\\S+) (\\S+)")
-            .matchEntire(command)?.let {
-                val target = scoreKey("${it.groupValues[1]} ${it.groupValues[2]}", context)
-                val source = scoreKey("${it.groupValues[4]} ${it.groupValues[5]}", context)
-                if (it.groupValues[3] == "><") {
-                    val left = values[target] ?: 0
-                    values[target] = values.getValue(source)
-                    values[source] = left
-                    return CommandResult(result = values.getValue(target))
-                }
-                val left = values[target] ?: 0
-                val right = values.getValue(source)
-                if (it.groupValues[3] in setOf("/=", "%=") && right == 0) {
-                    return CommandResult(result = 0, success = false)
-                }
-                values[target] = when (it.groupValues[3]) {
-                    "=" -> right
-                    "+=" -> left + right
-                    "-=" -> left - right
-                    "*=" -> left * right
-                    "/=" -> Math.floorDiv(left, right)
-                    "%=" -> Math.floorMod(left, right)
-                    else -> error(command)
-                }
+        if (command.startsWith("scoreboard players operation ")) {
+            val (parts, tail) = take(command.removePrefix("scoreboard players operation "), 5)
+            check(tail.isEmpty()) { "Unsupported score operation: $command" }
+            val (holder, objective, operator, sourceHolder, sourceObjective) = parts
+            val target = scoreKey("$holder $objective", context)
+            val source = scoreKey("$sourceHolder $sourceObjective", context)
+            val left = values[target] ?: 0
+            val right = values.getValue(source)
+            if (operator == "><") {
+                values[target] = right
+                values[source] = left
                 return CommandResult(result = values.getValue(target))
             }
+            if (operator in setOf("/=", "%=") && right == 0) return CommandResult(result = 0, success = false)
+            values[target] = when (operator) {
+                "=" -> right
+                "+=" -> left + right
+                "-=" -> left - right
+                "*=" -> left * right
+                "/=" -> Math.floorDiv(left, right)
+                "%=" -> Math.floorMod(left, right)
+                "<" -> minOf(left, right)
+                ">" -> maxOf(left, right)
+                else -> error(command)
+            }
+            return CommandResult(result = values.getValue(target))
+        }
         if (command.startsWith("scoreboard players get ")) {
             val (parts, after) = take(command.removePrefix("scoreboard players get "), 2)
             check(after.isEmpty()) { "Unsupported score query: $command" }
@@ -893,13 +894,17 @@ class ContextCommandExecutor(
             mergeEntityData(entity, source)
             return CommandResult(result = 1)
         }
-        Regex("^data modify entity (\\S+) ($NBT_PATH) set value (.*)$").matchEntire(command)?.let {
-            val entity = select(it.groupValues[1], context).singleOrNull() ?: return CommandResult(success = false)
-            val source = "entity:${entity.name}"
-            val value = literalTag(it.groupValues[3])
-            val old = try { readNbt(source, it.groupValues[2]) } catch (_: IllegalStateException) { null }
-            writeNbt(source, it.groupValues[2], value)
-            return CommandResult(result = if (old != value) 1 else 0, success = old != value)
+        if (command.startsWith("data modify entity ")) {
+            val (target, operation) = token(command.removePrefix("data modify entity "))
+            Regex("^($NBT_PATH) set value (.*)$").matchEntire(operation)?.let { match ->
+                val entity = select(target, context).singleOrNull() ?: return CommandResult(success = false)
+                val source = "entity:${entity.name}"
+                val (path, literal) = match.destructured
+                val value = literalTag(literal)
+                val old = try { readNbt(source, path) } catch (_: IllegalStateException) { null }
+                writeNbt(source, path, value)
+                return CommandResult(result = if (old != value) 1 else 0, success = old != value)
+            }
         }
         val pushFrame = "data modify storage mcfpp:system stack_frame prepend value "
         if (command.startsWith(pushFrame)) {

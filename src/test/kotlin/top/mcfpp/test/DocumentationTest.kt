@@ -19,7 +19,7 @@ import top.mcfpp.project.ProjectTemplates
 import top.mcfpp.project.ProjectDefinition
 import top.mcfpp.project.toml
 import top.mcfpp.cli.ProjectCli
-import top.mcfpp.util.ValueWrapper
+import top.mcfpp.mni.NativeCallContext
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
@@ -40,7 +40,7 @@ class DocumentationTest {
         val restored = Document.parse(document.toSource())
         assertEquals(document.markdown, restored.markdown)
         assertEquals(document.tags, restored.tags)
-        for (tag in DocumentTag.knownTags) DocumentTag.parse(tag)
+        for (tag in DocumentTag.knownTags) assertEquals(tag, DocumentTag.parse(tag, "").tag)
         assertEquals("/// literal", Document.parseText(Document.parse("/// /// literal").toSource()).markdown)
     }
 
@@ -329,7 +329,7 @@ class DocumentationTest {
 object DocumentationProvider {
     var calls = 0
     @JvmStatic @MNIFunction(returnType = "int")
-    fun nativeAnswer(result: ValueWrapper<MCInt>) { calls++; result.value = MCInt(1) }
+    fun nativeAnswer(context: NativeCallContext) { calls++; context.publishResult(MCInt(1)) }
     @JvmStatic @MNIMacro(returnType = "int")
     fun macroAnswer(context: MacroContext): Expr<IntT> { calls++; return context.quote.expression(context.types().intType()) { yield(literal(1)) } }
 }

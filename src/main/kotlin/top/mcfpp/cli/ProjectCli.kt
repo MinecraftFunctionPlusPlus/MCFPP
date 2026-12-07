@@ -5,13 +5,16 @@ import picocli.CommandLine.*
 import top.mcfpp.CompilerFlags
 import top.mcfpp.CompilerOptions
 import top.mcfpp.MCFPP
+import top.mcfpp.ProjectConfig
 import top.mcfpp.api.library.LibraryCompilerApi
+import top.mcfpp.cli.repl.ReplCommand
 import top.mcfpp.library.api.LibraryCompilerSession
 import top.mcfpp.library.mcfpm.McfpmCliCompiler
 import top.mcfpp.compilerCommandLine
 import top.mcfpp.util.LogLevel
 import top.mcfpp.project.*
 import java.io.PrintWriter
+import java.io.InputStream
 import java.net.URLClassLoader
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -20,11 +23,16 @@ import java.nio.file.StandardOpenOption
 import java.util.concurrent.Callable
 
 object ProjectCli {
-    fun run(args: Array<String>, out: PrintWriter, err: PrintWriter, directory: Path = Path.of("")): Int {
+    fun run(args: Array<String>, out: PrintWriter, err: PrintWriter, directory: Path = Path.of("")): Int =
+        run(args, out, err, directory, System.`in`, interactive = true)
+
+    internal fun run(args: Array<String>, out: PrintWriter, err: PrintWriter, directory: Path,
+        input: InputStream, interactive: Boolean = false): Int {
         val root = Root(directory.toAbsolutePath().normalize())
         val cli = CommandLine(root).setOut(out).setErr(err)
         cli.addSubcommand("init", Init(root))
         cli.addSubcommand("build", Build(root))
+        cli.addSubcommand("repl", Repl(root, input, interactive))
         cli.addSubcommand("doc", Documentation(root))
         cli.addSubcommand("test", TestSources(root))
         cli.addSubcommand("debug", Debug(root))
@@ -140,7 +148,8 @@ object ProjectCli {
                         it.stackLeakCheck = flags.stackLeakCheck
                         it.macroMaxDepth = flags.macroMaxDepth; it.macroMaxNodes = flags.macroMaxNodes; it.dumpMacroExpansion = flags.dumpMacroExpansion
                     }
-                    val exit = if (cached) 0 else McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err)
+                    val exit = if (cached) 0 else McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), root.err,
+                        project.generated.resolve("annotations.json"))
                     if (exit == 0) {
                         if (!cached) cache?.store(input, artifacts())
                         root.out.println(if (cached) "Build is up-to-date: $output" else "Built $output")
@@ -154,6 +163,47 @@ object ProjectCli {
             }
         }
     }
+
+    @Command(description = ["Compile MCFPP interactively and display generated Minecraft functions."], mixinStandardHelpOptions = true)
+    private class Repl(val root: Root, val input: InputStream, val interactive: Boolean) : Callable<Int> {
+        @Option(names = ["--mc-version"], description = ["Minecraft target for a standalone session."])
+        var version: String? = null
+
+        @Option(names = ["-O", "--optimization-level"], description = ["Optimization level: 0, 1 or 2."])
+        var level: Int? = null
+
+        override fun call(): Int {
+            if (root.project == null)
+                return ReplCommand.run(version ?: ProjectConfig.DEFAULT_VERSION, level, null, null, input, root.out, root.err, interactive)
+            require(version == null) { "--project selects the Minecraft target; use --mc-version for a standalone session" }
+            require(level == null || level in 0..2) { "Expected optimization level 0, 1 or 2" }
+            val context = root.withProject { project ->
+                ProjectPackages(root.err).prepare(project, root.offline, root.locked, mode = "build").use { prepared ->
+                    val loader = URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), LibraryCompilerApi::class.java.classLoader)
+                    try {
+                        val request = prepared.compilerRequest(loader)
+                        prepared.commit()
+                        val options = CompilerOptions().also {
+                            it.file = project.file.toFile()
+                            it.optimizationLevel = level
+                            it.debugInfo = false
+                            it.renderInfo = false
+                            it.runInfo = false
+                        }
+                        ReplProject(project.values["version"] as? String ?: ProjectConfig.DEFAULT_VERSION, options, request, loader)
+                    } catch (failure: Throwable) {
+                        runCatching { loader.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                        throw failure
+                    }
+                }
+            }
+            return context.loader.use {
+                ReplCommand.run(context.version, level, context.options, context.request, input, root.out, root.err, interactive)
+            }
+        }
+    }
+
+    private data class ReplProject(val version: String, val options: CompilerOptions, val request: Map<String, Any>, val loader: URLClassLoader)
 
     @Command(name = "doc", description = ["Export API documentation after declaration checking."], mixinStandardHelpOptions = true)
     private class Documentation(val root: Root) : Callable<Int> {
@@ -295,13 +345,10 @@ object ProjectCli {
                 next = next.copy(mcfpp = entries)
             }
             val enable = mni && !remove && !project.mniEnabled
-            val values = if (enable) LinkedHashMap(project.values).apply {
-                put("mni", LinkedHashMap(project.mni).apply { put("enabled", true) })
-            } else project.values
-            val candidate = project.copy(values = values, packages = next)
+            val candidate = (if (enable) project.withMniEnabled() else project).copy(packages = next)
             ProjectPackages(root.err).prepare(candidate, root.offline, false).use { prepared ->
                 val writes = linkedMapOf(project.root.resolve("mcfpp-packages.json") to next.bytes())
-                if (enable) writes[project.file] = project.enableMni().toByteArray()
+                if (enable) writes[project.file] = toml(candidate.values).toByteArray()
                 prepared.commit(writes)
             }
             if (enable) Files.createDirectories(project.root.resolve("src/main/java"))

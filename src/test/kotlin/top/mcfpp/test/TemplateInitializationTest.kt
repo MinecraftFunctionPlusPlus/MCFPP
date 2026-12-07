@@ -243,6 +243,8 @@ class TemplateInitializationTest {
     }
 
     @Test fun restoredTemplateMethodsKeepOwnersAndIndependentReceivers() = withLibrary { output ->
+        val optimization = Project.config.optimization
+        Project.config.optimization = optimization.copy(disabledPasses = optimization.disabledPasses + top.mcfpp.optimization.PassIds.INLINE)
         write("""
             namespace fixture.members
             data Box {

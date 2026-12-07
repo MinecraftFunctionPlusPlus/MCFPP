@@ -51,8 +51,11 @@ object FloatProviders {
     fun storageProvider(storage: String, path: String) =
         "{type:\"minecraft:storage\",storage:${quoted(storage)},path:${quoted(path)}}"
 
-    fun scoreProvider(name: String, objective: String) =
-        "{type:\"minecraft:score\",target:{type:\"minecraft:fixed\",name:${quoted(name)}},score:${quoted(objective)}}"
+    fun scoreProvider(name: String, objective: String): String {
+        val target = if (name == "@s") "{type:\"minecraft:context\",target:\"this\"}"
+            else "{type:\"minecraft:fixed\",name:${quoted(name)}}"
+        return "{type:\"minecraft:score\",target:$target,score:${quoted(objective)}}"
+    }
 
     fun arithmeticProvider(left: String, right: String, operation: String): String = when (operation) {
         "+" -> "{type:\"minecraft:add\",inputs:[$left,$right]}"
@@ -93,7 +96,10 @@ object FloatProviders {
             when (node.name) {
                 "+", "-", "*", "/", "%" -> arithmeticProvider(args[0], args[1], node.name)
                 "floor_div", "floor_mod" -> provider(node.name, "left:${args[0]},right:${args[1]}")
-                "from_int", "from_float", "negate" -> provider(node.name, "input:${args[0]}")
+                "from_int", "from_float", "negate", "abs", "floor", "ceil", "truncate", "round", "sqrt", "sin", "cos" ->
+                    provider(node.name, "input:${args.single()}")
+                "pow" -> provider(node.name, "base:${args[0]},exponent:${args[1]}")
+                "min", "max", "length" -> provider(node.name, "inputs:${args.joinToString(",", "[", "]")}")
                 "inverted" -> provider("inverted", "term:${args[0]}")
                 "all_of", "any_of" -> provider(node.name, "terms:${args.joinToString(",", "[", "]")}")
                 "conditional" -> provider("conditional", "condition:${args[0]},on_true:${args[1]},on_false:${args[2]}")
@@ -205,9 +211,13 @@ object FloatProviders {
     }
 
     fun fromInt(value: MCInt): MCFloat {
-        if (value is MCInt && top.mcfpp.analysis.StorageAccess.snapshot(value) != null) return MCFloat(value.value.toFloat())
+        if (top.mcfpp.analysis.StorageAccess.snapshot(value) != null) return MCFloat(value.value.toFloat())
         val source = StorageAccess.intRegister(value)
-        val input = scoreProvider(source.player, source.objective)
+        val input = if (source.player == "@s" || !source.player.startsWith('@')) scoreProvider(source.player, source.objective) else {
+            val copied = MCInt()
+            Function.addCommand("scoreboard players operation ${copied.name} ${copied.sbObject} = ${source.player} ${source.objective}")
+            scoreProvider(copied.name, copied.sbObject.toString())
+        }
         return evaluate("{type:\"minecraft:from_int\",input:$input}")
     }
 

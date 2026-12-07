@@ -514,7 +514,7 @@ class MniInlineCallbackTest {
                 metadata,
                 signature,
                 CallbackId(703, "recursive"),
-                InlineTarget.Body(emptyList(), empty, emptySet(), arena.freshRegion())
+                InlineTarget.Body(emptyList(), empty, arena.freshRegion())
             )
             val recursiveBody = arena.block(
                 metadata,
@@ -535,7 +535,7 @@ class MniInlineCallbackTest {
                 metadata,
                 signature,
                 CallbackId(703, "recursive"),
-                InlineTarget.Body(emptyList(), recursiveBody, emptySet(), arena.freshRegion())
+                InlineTarget.Body(emptyList(), recursiveBody, arena.freshRegion())
             )
             val failure = assertFailsWith<ExpansionFailure> {
                 expand(session, inlineCall(session, recursive, emptyList()))

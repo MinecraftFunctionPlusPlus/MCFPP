@@ -25,7 +25,7 @@ internal object StorageLiterals {
         val payload = (value as? CompilerValue.Typed)?.payload ?: value
         if (type == MCFPPBaseType.Float && payload is CompilerValue.FloatBits && !Float.fromBits(payload.bits).isFinite()) {
             LogProcessor.error("Float values must be finite")
-            return UnknownVar(name).apply { this.type = type; isError = true }
+            return UnknownVar(name, type)
         }
         val adapter = if (type == MCFPPPrivateType.Null) Null else type.buildUnConcrete(name)
         return initializeLiteral(adapter, value, types)
@@ -34,11 +34,8 @@ internal object StorageLiterals {
     fun <T : Var<*>> initializeLiteral(adapter: T, value: CompilerValue, types: Map<TypeId, MCFPPType> = emptyMap()): T {
         val type = adapter.type
         val name = adapter.identifier
-        if (type is MCFPPLiteralType) {
-            var payload = value
-            while (payload is CompilerValue.Typed) payload = payload.payload
-            require(payload == type.value) { "Literal value does not match its literal type" }
-        }
+        if (type is MCFPPLiteralType)
+            require(type.matches(value)) { "Literal value does not match its literal type" }
         val closed = if (type is MCFPPLiteralType) CompilerValue.Typed(type.typeId, type.value) else if (value is CompilerValue.Typed) {
             require(value.type == type.typeId || type in erasedTypes || type is MCFPPUnionType &&
                 type.types.any { it.typeId == value.type }) { "Literal type does not match its payload" }
@@ -70,13 +67,20 @@ internal object StorageLiterals {
     }
 
     fun seedSnapshot(data: StoredData, place: Place, value: CompilerValue) {
-        if (value is CompilerValue.Typed && data.types[value.type] is MCFPPFunctionType) {
+        seedSnapshot(data.facts, data.types, place, value) { callable, target ->
+            data.callableTargets[callable] = setOf(target)
+        }
+    }
+
+    fun seedSnapshot(facts: FlowFacts, types: Map<TypeId, MCFPPType>, place: Place, value: CompilerValue,
+                     onCallableTarget: (Place, String) -> Unit = { _, _ -> }) {
+        if (value is CompilerValue.Typed && types[value.type] is MCFPPFunctionType) {
             val target = ((value.payload as? CompilerValue.Record)?.fields?.get("target") as? CompilerValue.Text)?.value
-            if (target != null) data.callableTargets[place] = setOf(target)
+            if (target != null) onCallableTarget(place, target)
         }
         var payload = value
         while (payload is CompilerValue.Typed) payload = payload.payload
-        if (payload is CompilerValue.Sequence) data.facts.setLength(place, payload.elements.size)
+        if (payload is CompilerValue.Sequence) facts.setLength(place, payload.elements.size)
         val children = when (payload) {
             is CompilerValue.Sequence -> payload.elements.mapIndexed { index, child -> place.index(index) to child }
             is CompilerValue.Record -> payload.fields.map { (key, child) -> place.field(key) to child }
@@ -87,17 +91,17 @@ internal object StorageLiterals {
             while (actual is CompilerValue.Typed && actual.type in erasedTypes.map { it.typeId } && actual.payload is CompilerValue.Typed)
                 actual = actual.payload
             val type = (actual as? CompilerValue.Typed)?.type
-            data.facts.initialize(childPlace, ValueFacts(type?.let(TypeKnowledge::Exact) ?: TypeKnowledge.Unknown,
-                ValueKnowledge.Constant(child), reference = type?.let { data.types[it] ?: MCFPPType.resolveTypeId(it) }
+            facts.initialize(childPlace, ValueFacts(type?.let(TypeKnowledge::Exact) ?: TypeKnowledge.Unknown,
+                ValueKnowledge.Constant(child), reference = type?.let { types[it] ?: MCFPPType.resolveTypeId(it) }
                     ?.let { previousReferenceMetadata(it, child) }))
-            seedSnapshot(data, childPlace, child)
+            seedSnapshot(facts, types, childPlace, child, onCallableTarget)
         }
     }
 
     private fun previousReferenceMetadata(type: MCFPPType, value: CompilerValue): top.mcfpp.core.lang.ref.ReferenceMetadata? =
         if (type is MCFPPReferenceType || value is CompilerValue.Typed &&
             (value.type == MCFPPScoreRefType.typeId || value.type is TypeId.Applied &&
-                value.type.constructor == TypeId.Builtin("NBTRef")))
+                value.type.constructor in setOf(TypeId.Builtin("NBTRef"), TypeId.Builtin("NBTView"))))
             top.mcfpp.core.lang.ref.ReferenceValues.metadataFromSnapshot(value)
         else if (value is CompilerValue.Typed && value.payload is CompilerValue.Typed)
             previousReferenceMetadata(type, value.payload) else null
@@ -126,7 +130,7 @@ internal object StorageLiterals {
         }
         if (elements.any { it.isError || !hasRuntimeRepresentation(it) }) {
             LogProcessor.error("Runtime list literal requires physically encodable elements")
-            return UnknownVar(name).apply { this.type = type }
+            return UnknownVar(name, type)
         }
         val result = type.buildUnConcrete(name)
         val binding = ensure(result)
@@ -160,7 +164,7 @@ internal object StorageLiterals {
         }
         if (elements.values.any { it.isError || !hasRuntimeRepresentation(it) }) {
             LogProcessor.error("Runtime dictionary literal requires physically encodable fields")
-            return UnknownVar(name).apply { this.type = type }
+            return UnknownVar(name, type)
         }
         val result = type.buildUnConcrete(name)
         val binding = ensure(result)
@@ -170,7 +174,7 @@ internal object StorageLiterals {
         for ((key, element) in elements) {
             val captured = capture(element)
             if (captured.isError) { result.isError = true; return result }
-            encodeTo(binding.path.memberIndex(key), captured)
+            encodeTo(binding.path.fieldIndex(key), captured)
             val source = ensure(captured)
             binding.data.facts.copyFrom(source.data.facts, source.place, binding.place.field(key))
             copyCallableEvidence(source, binding.field(key))

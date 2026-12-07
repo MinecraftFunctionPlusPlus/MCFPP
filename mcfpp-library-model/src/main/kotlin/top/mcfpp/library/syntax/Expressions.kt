@@ -27,7 +27,7 @@ sealed interface Expression : SemanticNode {
     data class Binary(
         override val scope: ScopeId, val operator: String, val left: Expression, val right: Expression
     ) : Expression {
-        init { require(operator in binaryOperators || languageIdentifier.matches(operator)) }
+        init { require(operator in binaryOperators || isLanguageIdentifier(operator)) }
         override val tag: Int get() = 0x0108
     }
     data class Cast(override val scope: ScopeId, val value: Expression, val target: TypeSyntax) : Expression {
@@ -92,6 +92,8 @@ sealed interface Expression : SemanticNode {
 }
 
 private val binaryOperators = setOf("*", "/", "%", "+", "-", "<", ">", "<=", ">=", "==", "!=", "~=", "&&", "||", "|", "?:")
+fun isLanguageIdentifier(text: String): Boolean = languageIdentifier.matches(text)
+
 private val languageIdentifier = Regex("[\\p{L}_][\\p{L}\\p{Nd}_]*")
 
 data class Argument(val expression: Expression, val name: String? = null) { val kind: Int get() = 1 }

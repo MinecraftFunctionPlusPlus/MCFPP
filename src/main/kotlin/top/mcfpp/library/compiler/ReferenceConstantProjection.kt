@@ -47,7 +47,7 @@ internal class ReferenceConstantProjection(
                     components != null -> components.forEach(visit)
                     id is TypeId.Applied -> when ((id.constructor as? TypeId.Builtin)?.key) {
                         "vector" -> Unit
-                        "NBTRef" -> id.arguments.forEach(visit)
+                        "NBTRef", "NBTView" -> id.arguments.forEach(visit)
                         TypeId.FUNCTION_CONSTRUCTOR -> {
                             (id.arguments[1] as TypeId.Applied).arguments.forEach(visit)
                             visit(id.arguments[2])
@@ -68,7 +68,8 @@ internal class ReferenceConstantProjection(
                     ReferenceTargetShape.PlayerName -> u8(1)
                     ReferenceTargetShape.UUIDText -> u8(2)
                     ReferenceTargetShape.UUIDValue -> u8(4)
-                    ReferenceTargetShape.BoundExecutor -> error("Invocation-owned executor helpers cannot be published")
+                    ReferenceTargetShape.BoundExecutor, ReferenceTargetShape.BoundPosition ->
+                        error("Invocation-owned context helpers cannot be published")
                     is ReferenceTargetShape.Selector -> {
                         u8(3); string(shape.kind.name)
                         list(shape.filters) { string(it.name); bool(it.reverse); bytes(TypeTableCodec.keyBytes(keyType(it.type))) }
@@ -90,8 +91,8 @@ internal class ReferenceConstantProjection(
         projected[value]?.let { return it }
         val result = when (value) {
             is CompilerValue.Typed -> {
-                val referenceType = value.type == TypeId.Builtin("ScoreRef") ||
-                    (value.type as? TypeId.Applied)?.constructor == TypeId.Builtin("NBTRef")
+                val referenceType = value.type in setOf(TypeId.Builtin("ScoreRef"), TypeId.Builtin("BlockRef")) ||
+                    (value.type as? TypeId.Applied)?.constructor in setOf(TypeId.Builtin("NBTRef"), TypeId.Builtin("NBTView"))
                 val descriptor = if (referenceType) ReferenceValues.metadataFromSnapshot(value)?.staticDescriptor else null
                 val recipe = descriptor?.fields?.fields?.get("write")?.let(::text)?.let(byWrite::get)
                 if (recipe == null) value.copy(payload = project(value.payload)) else {

@@ -7,6 +7,12 @@ import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.core.lang.*
 import top.mcfpp.lib.SbObject
+import top.mcfpp.lib.NBTPath
+import top.mcfpp.lib.StorageSource
+import top.mcfpp.lib.isStackFramePath
+import top.mcfpp.lib.offsetStackFrame
+import top.mcfpp.lib.offsetStackFrameAddress
+import top.mcfpp.lib.stackFrameDepth
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
@@ -16,6 +22,22 @@ import kotlin.test.*
 import kotlin.test.Test
 
 class VarIdentityTest {
+    @Test fun frameOffsetsOnlyApplyToTheCompilerStack() {
+        val value = MCInt("slot")
+        val frame = NBTPath.getNormalStackPath(value)
+        val shifted = frame.offsetStackFrame(2)
+        assertEquals(2, shifted.stackFrameDepth)
+        assertEquals(0, frame.stackFrameDepth)
+        val userData = NBTPath(StorageSource("demo:data")).memberIndex("stack_frame").intIndex(3).memberIndex("field")
+        assertTrue(frame.isStackFramePath)
+        assertFalse(userData.isStackFramePath)
+        assertFalse(NBTPath(StorageSource("mcfpp:system")).memberIndex("stack_frame_cache").isStackFramePath)
+        assertFalse(NBTPath(StorageSource("mcfpp:system")).memberIndex("user").memberIndex("stack_frame").isStackFramePath)
+        assertEquals(userData.toCommandPart().toString(), userData.offsetStackFrame(2).toCommandPart().toString())
+        assertEquals("storage demo:data stack_frame[3].field", offsetStackFrameAddress("storage demo:data stack_frame[3].field", 2))
+        assertEquals("storage mcfpp:system stack_frame[12].field", offsetStackFrameAddress("storage mcfpp:system stack_frame[9].field", 3))
+    }
+
     private fun compile(source: String): Function {
         MCFPPStringTest.readFromString(source.trimIndent(), version = "26.3")
         assertEquals(0, Project.errorCount)

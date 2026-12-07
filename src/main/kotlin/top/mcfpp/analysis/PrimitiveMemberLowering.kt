@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
@@ -22,7 +24,7 @@ import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.type.*
 
 internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writing: Boolean = false, readFinal: Boolean = true, initialValue: ValueRef? = null): ValueRef {
-    val name = node.Identifier().text
+    val name = node.Identifier().canonicalName
     if (initialValue == null && !writing && node.identifierSuffix().isEmpty())
         readonlyConstant(node)?.let { return it }
     if (initialValue == null && !writing && node.identifierSuffix().isEmpty() && name !in visible &&
@@ -30,25 +32,40 @@ internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writin
         closedCapture(name)?.let { return it }
         runtimeCapture(name, node)?.let { return it }
     }
+    if (initialValue == null && !writing && node.identifierSuffix().isEmpty() && name !in visible)
+        fileFloatConstant(name, node)?.let { return it }
     val backing = if (initialValue == null) backingField(node) else null
     var value = initialValue ?: backing?.let { read(backingLocation(), register(it.type).typeId, node) }
-        ?: read(lookup(name, node), node)
+        ?: read(lookup(name, node), node, writing)
+    if (!writing && top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(types[value.type]))
+        return nbtIndices(value, node.identifierSuffix())
     val declaration = (value as? ValueRef.Result)?.let { accessDeclarations[it.instruction] }
     for ((index, suffix) in node.identifierSuffix().withIndex()) {
-        val key = boundValue(expression(suffix.expression() ?: unsupported(Fallback.INDEX_ACCESS, suffix)))
+        val key = runtimeOperand(boundValue(expression(suffix.expression() ?: unsupported(Fallback.INDEX_ACCESS, suffix))))
         val container = if (value.type == any) {
             if (!exploratory) invalid("Actual type of any is unknown; use 'as' before indexed access")
             register(if (key.type == MCFPPBaseType.String.typeId) MCFPPDictType(MCFPPBaseType.Any) else MCFPPListType(MCFPPBaseType.Any))
         } else types[value.type] ?: unsupported(Fallback.INDEX_ACCESS, suffix)
+        if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(container))
+            unsupported(Fallback.INDEX_ACCESS, suffix)
         if (writing && index == node.identifierSuffix().lastIndex && container is MCFPPImmutableListType)
             invalid("ImmutableList elements cannot be assigned")
-        val arrayElement = TypeRelations.arrayElementType(container.typeId)
+        val vector = container as? MCFPPVectorType
+        val arrayElement = vector?.componentType ?: TypeRelations.arrayElementType(container.typeId)
         val element = arrayElement ?: (container as? MCFPPTypeWithGeneric)?.generic?.single()
             ?: unsupported(Fallback.INDEX_ACCESS, suffix)
         val constant = when (key) {
             is ValueRef.Constant -> key.value
             is ValueRef.Result -> provenConstants[key.instruction]
             else -> null
+        }
+        val modernVector = vector != null && top.mcfpp.command.FloatProviders.enabled
+        if (vector != null) {
+            val component = (constant as? CompilerValue.Integral)?.value
+            val first = if (modernVector) -vector.dimension.toLong() else 0
+            if (key.type != int || component == null && !modernVector ||
+                component != null && component !in first until vector.dimension.toLong())
+                invalid("Vector index requires an int within its declared dimension")
         }
         if (container is MCFPPMapType) {
             if (key.type != MCFPPBaseType.String.typeId && !(exploratory && key.type == any)) invalid("Map index must be string")
@@ -72,7 +89,8 @@ internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writin
             mapDestinations[result] = MapDestination(source, key, container.typeId)
             continue
         }
-        val knownSize = valueLengths[if (index == 0) node.start.tokenIndex else node.identifierSuffix()[index - 1].start.tokenIndex]
+        val knownSize = vector?.dimension ?:
+            valueLengths[if (index == 0) node.start.tokenIndex else node.identifierSuffix()[index - 1].start.tokenIndex]
         val segment = when {
             container is MCFPPListType || container is MCFPPImmutableListType || arrayElement != null -> {
                 if (key.type != int && !(exploratory && key.type == any)) invalid("Sequence index must be int")
@@ -107,7 +125,7 @@ internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writin
         val source = locations[(value as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.INDEX_ACCESS, suffix)
         val captured = if (segment == PathSegment.UnknownIndex && container !is MCFPPDictType) {
             val result = nextResult++
-            instructions += Instruction.CaptureIndex(result, key, source)
+            instructions += Instruction.CaptureIndex(result, key, source, normalizeNegative = !modernVector)
             result
         } else null
         val destination = source.child(segment, captured)
@@ -119,7 +137,7 @@ internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writin
             ValueRef.Result(element.typeId, result)
         } else read(destination, element.typeId, suffix)
         parentTypes[(value as ValueRef.Result).instruction] = container.typeId
-        declaration?.let { accessDeclarations[(value as ValueRef.Result).instruction] = it }
+        declaration?.let { accessDeclarations[value.instruction] = it }
     }
     return value
 }
@@ -150,7 +168,7 @@ private fun PrimitiveLowering.staticFieldBinding(node: Parser.VarWithSelectorCon
     if (StructuredBindings.isBound(selected)) return null
     val owner = staticOwner(node) ?: return null
     val storageOwner = owner as? top.mcfpp.model.compound.ObjectCompoundData ?: return null
-    val name = selected.Identifier().text
+    val name = selected.Identifier().canonicalName
     val field = owner.scope.getVar(name) ?: return null
     val property = owner.scope.getProperty(name)
     if (field.nullable || field.isConst || owner.deferredFields.containsKey(name) ||
@@ -162,7 +180,7 @@ private fun PrimitiveLowering.staticFieldBinding(node: Parser.VarWithSelectorCon
     // need the declaration's flow contract to establish that slot on every path.
     val binding = field.storageBinding ?: return null
     if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED) return null
-    val storage = StorageLayout.Nbt("mcfpp:system", storageOwner.nbtPath.memberIndex(name).pathToCommandPart().toString())
+    val storage = StorageLayout.Nbt("mcfpp:system", storageOwner.nbtPath.fieldIndex(name).pathToCommandPart().toString())
     staticFieldOwners.add(owner)
     return StaticFieldBinding(storage, register(field.type).typeId)
 }
@@ -187,12 +205,17 @@ internal fun PrimitiveLowering.writeStaticField(node: Parser.VarWithSelectorCont
     val destination = staticFieldBinding(node, selected, writing = true) ?: return false
     val operation = assignment.assignmentOperator().text
     val previous = if (operation == "=") null else readStaticField(destination, selected)
-    val operand = boundValue(expression(assignment.expression()))
+    if (previous?.type == MCFPPScoreRefType.typeId) {
+        updateScore(previous, assignment)
+        return true
+    }
+    val expected = if (previous == null) types[destination.type] else null
+    val operand = boundValue(contextualExpression(assignment.expression(), expected))
     val result = if (previous == null) operand else binary(operation.dropLast(1), previous, operand)
     val value = promote(result, destination.type)
     checkOrdinary(value)
     if (!assignable(value, destination.type))
-        invalid("Assignment type mismatch for ${selected.Identifier().text}")
+        invalid("Assignment type mismatch for ${selected.Identifier().canonicalName}")
     instructions += Instruction.StaticWrite(destination.storage, destination.type, value)
     return true
 }
@@ -201,8 +224,9 @@ internal fun PrimitiveLowering.enumMember(node: Parser.VarWithSelectorContext): 
     val selector = node.selector().firstOrNull()?.`var`()?.varWithSuffix() ?: return null
     if (selector.identifierSuffix().isNotEmpty()) return null
     val type = staticQualifier(node) as? MCFPPEnumType ?: return null
-    val member = type.enum.members[selector.Identifier().text] ?: unsupported(Fallback.MEMBER_ACCESS, selector)
-    return ValueRef.Constant(register(type).typeId, type.snapshot(member).payload)
+    val member = type.enum.getMember(selector.Identifier().canonicalName) ?: unsupported(Fallback.MEMBER_ACCESS, selector)
+    val literal = register(MCFPPLiteralType(type, CompilerValue.Text(member.identifier)))
+    return ValueRef.Constant(literal.typeId, type.snapshot(member).payload)
 }
 
 private fun PrimitiveLowering.staticQualifier(node: Parser.VarWithSelectorContext): MCFPPType? {
@@ -211,7 +235,7 @@ private fun PrimitiveLowering.staticQualifier(node: Parser.VarWithSelectorContex
     val primary = property.primary()
     return primary.type()?.let(::type) ?: primary.`var`()?.varWithSuffix()?.let { name ->
         if (name.identifierSuffix().isNotEmpty()) return null
-        val identifier = name.Identifier().text
+        val identifier = name.Identifier().canonicalName
         when (val binding = StructuredBindings.name(name, function)) {
             is StructuredNameBinding.Type -> binding.type
             null -> if (identifier in visible || function.scope.getVar(identifier) != null) null
@@ -225,8 +249,10 @@ private fun PrimitiveLowering.staticQualifier(node: Parser.VarWithSelectorContex
 
 internal fun PrimitiveLowering.projection(source: ValueRef, context: Parser.VarWithSuffixContext): ValueRef {
     val receiver = boundValue(source)
-    val name = context.Identifier().text
+    val name = context.Identifier().canonicalName
     val declared = types[receiver.type]
+    if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(declared))
+        return nbtField(receiver, context)
     if (declared == MCFPPBaseType.JsonText) {
         val style = TextStyle.named(name) ?: unsupported(Fallback.MEMBER_ACCESS, context)
         val result = nextResult++
@@ -235,19 +261,23 @@ internal fun PrimitiveLowering.projection(source: ValueRef, context: Parser.VarW
         instructions += Instruction.TextStyleRead(result, receiver, style, place)
         return indexed(context, initialValue = ValueRef.Result(type, result))
     }
-    if (declared is MCFPPEnumType) {
+    val enumType = declared?.let(TypeCompositions::runtimeBase) as? MCFPPEnumType
+    if (enumType != null) {
         val field = EnumField.entries.firstOrNull { it.sourceName == name }
             ?: unsupported(Fallback.MEMBER_ACCESS, context)
+        val member = (declared as? MCFPPLiteralType)?.let { enumType.member(it.widenedValue()) }
+            ?: enumType.member((receiver as? ValueRef.Constant)?.value)
+        val type = register(field.type(enumType, member.takeUnless { declared is MCFPPUnionType })).typeId
         val result = nextResult++
-        val place = memberResult(context, result, field.type, runtime(receiver))
-        instructions += Instruction.EnumProjection(result, receiver, field, place)
-        return indexed(context, initialValue = ValueRef.Result(field.type, result))
+        val place = memberResult(context, result, type, runtime(receiver))
+        instructions += Instruction.EnumProjection(result, receiver, field, type, place)
+        return indexed(context, initialValue = ValueRef.Result(type, result))
     }
     if (declared is MCFPPObjectType) {
         val contract = declared.fieldsByName[name] ?: unsupported(Fallback.MEMBER_ACCESS, context)
         if (!contract.readable) unsupported(Fallback.MEMBER_ACCESS, context)
         val location = locations[(receiver as? ValueRef.Result)?.instruction] ?: unsupported(Fallback.MEMBER_ACCESS, context)
-        if (contract.optional && (location.place.path.isNotEmpty() || location != Location(location.place)))
+        if (contract.optional && location != Location(location.place))
             unsupported(Fallback.OPTIONAL_OPERATOR, context)
         val field = location.child(PathSegment.Field(name))
         return indexed(context, initialValue = read(field, register(contract.type).typeId, context,
@@ -285,7 +315,7 @@ internal fun PrimitiveLowering.projection(source: ValueRef, context: Parser.VarW
 
 internal fun PrimitiveLowering.readTemplateField(location: Location, type: MCFPPDataTemplateType, name: String, site: ParserRuleContext): ValueRef {
     val field = storedTemplateField(type, name, site,
-        allowOptional = location.place.path.isEmpty() && location == Location(location.place))
+        allowOptional = location == Location(location.place))
     return read(location.child(PathSegment.Field(name)), register(field.type).typeId, site,
         requiresPresence = field.nullable)
 }
@@ -308,10 +338,15 @@ internal fun PrimitiveLowering.storedTemplateField(
 
 internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
     val receiver = boundValue(source)
+    nbtMember(receiver, context)?.let { return it }
+    if (types[receiver.type] is MCFPPVectorType && context.namespaceID().text == "length")
+        return call(context, receiver = receiver)
+    if (TypeCompositions.runtimeBase(receiver.type) == MCFPPBaseType.String.typeId && runtime(receiver))
+        return call(context, receiver = runtimeOperand(receiver))
     if (types[receiver.type]?.let { top.mcfpp.mni.expand.MacroCallPipeline.isPotentialMember(context, function, it) } == true)
         unsupported(Fallback.MACRO_CALL, context)
     if (context.arguments().readOnlyArgs() != null) unsupported(Fallback.GENERIC_CALL, context)
-    val name = context.namespaceID().text
+    val name = context.namespaceID().lookupName
     val container = types[receiver.type].let { declared ->
         if (receiver.type != any) declared else if (exploratory) {
             val place = (receiver as? ValueRef.Result)?.let { origins[it.instruction] }
@@ -339,15 +374,13 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
         else nativeCandidates)
         .map { it.replaceGenericParams(mapOf("E" to (container as MCFPPTypeWithGeneric).generic.single())) }
     val arguments = context.arguments().normalArgs().expressionList()?.expression().orEmpty().mapIndexed { index, argument ->
-        val previous = expectedLiteral
-        expectedLiteral = candidates.singleOrNull()?.normalParams?.getOrNull(index)?.type?.let { expected ->
-            literalToken(argument)?.let { it to expected }
-        }
-        try { boundValue(expression(argument)) } finally { expectedLiteral = previous }
+        val expected = candidates.singleOrNull()?.normalParams?.getOrNull(index)?.type
+        boundValue(contextualExpression(argument, expected))
     }.toMutableList()
     // Frozen candidates already identify the author's declarations and may have private runtime names.
     val selected = when (val selection = ParameterMatcher.selectDeclaredTypes(candidates, name.takeIf { frozen == null }, emptyList(),
-        arguments.map { types[it.type] ?: unsupported(Fallback.UNSUPPORTED_TYPE, context) }, receiver = container)) {
+        arguments.map { types[it.type] ?: unsupported(Fallback.UNSUPPORTED_TYPE, context) }, receiver = container,
+        normalConstants = arguments.map(::literalEvidence))) {
         is ParameterMatcher.TypeSelection.Selected -> selection.function as NativeFunction
         is ParameterMatcher.TypeSelection.Ambiguous -> invalid("Ambiguous member '$name'")
         ParameterMatcher.TypeSelection.Missing -> if (exploratory && arguments.any { it.type == any })
@@ -377,73 +410,67 @@ internal fun PrimitiveLowering.emitCollectionMember(
     val method = selected.javaMethod
     val intrinsic = method.getAnnotation(top.mcfpp.annotations.MNIFunction::class.java)
         ?.identifier?.ifEmpty { method.name } ?: unsupported(Fallback.COLLECTION_OPERATION, context)
-    if (method.declaringClass == top.mcfpp.mni.NBTMapData::class.java) {
-        val operation = when (intrinsic) {
-            "clear" -> MapOperation.CLEAR
-            "remove" -> MapOperation.REMOVE
-            "merge" -> MapOperation.MERGE
-            "containsKey" -> MapOperation.CONTAINS_KEY
-            "size" -> MapOperation.SIZE
-            "isEmpty" -> MapOperation.IS_EMPTY
-            else -> unsupported(Fallback.COLLECTION_OPERATION, context)
-        }
-        val result = if (operation.query) nextResult++ else null
-        val type = if (operation == MapOperation.SIZE) int else bool
-        val resultPlace = result?.let { resultPlace(it, type, runtime(receiver) || arguments.any(::runtime)) }
-        val key = arguments.singleOrNull()?.takeIf { operation == MapOperation.REMOVE || operation == MapOperation.CONTAINS_KEY }
-        instructions += Instruction.MapMember(operation, location, container.typeId, key,
-            arguments.singleOrNull()?.takeIf { operation == MapOperation.MERGE }, result, resultPlace,
-            declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
-        return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
+    val declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] }
+    fun output(type: TypeId, runtime: Boolean = runtime(receiver) || arguments.any(::runtime)): CollectionOutput {
+        val id = nextResult++
+        return CollectionOutput(id, resultPlace(id, type, runtime))
     }
-    if (method.declaringClass in setOf(top.mcfpp.mni.NBTListData::class.java, top.mcfpp.mni.ImmutableListData::class.java)) {
-        val operation = when (intrinsic) {
-            "clear" -> ListOperation.CLEAR
-            "add" -> ListOperation.APPEND
-            "prepend" -> ListOperation.PREPEND
-            "addAll" -> ListOperation.APPEND_ALL
-            "prependAll" -> ListOperation.PREPEND_ALL
-            "insert" -> ListOperation.INSERT
-            "removeAt" -> ListOperation.REMOVE_AT
-            "indexOf" -> ListOperation.INDEX_OF
-            "lastIndexOf" -> ListOperation.LAST_INDEX_OF
-            "contains" -> ListOperation.CONTAINS
-            "remove" -> ListOperation.REMOVE
-            "size" -> ListOperation.SIZE
+    fun result(output: CollectionOutput?, type: TypeId): ValueRef =
+        ValueRef.Result(if (output == null) MCFPPPrivateType.Void.typeId else type, output?.result ?: -1)
+    if (method.declaringClass == top.mcfpp.mni.NBTMapData::class.java) {
+        val action = when (intrinsic) {
+            "clear" -> MapAction.Clear
+            "remove" -> MapAction.Remove(arguments.single())
+            "merge" -> MapAction.Merge(arguments.single())
+            "containsKey" -> MapAction.ContainsKey(arguments.single(), output(bool))
+            "size" -> MapAction.Size(output(int))
+            "isEmpty" -> MapAction.IsEmpty(output(bool))
             else -> unsupported(Fallback.COLLECTION_OPERATION, context)
         }
-        val index = arguments.firstOrNull()?.takeIf { operation == ListOperation.INSERT || operation == ListOperation.REMOVE_AT }
-        val constant = if (index is ValueRef.Constant) index.value else (index as? ValueRef.Result)?.let { provenConstants[it.instruction] }
-        val argument = arguments.lastOrNull()?.takeUnless { operation == ListOperation.REMOVE_AT }
-        val result = if (operation.query) nextResult++ else null
-        val type = if (operation == ListOperation.CONTAINS) bool else int
-        val resultPlace = result?.let { resultPlace(it, type, runtime(receiver) || arguments.any(::runtime)) }
-        instructions += Instruction.ListMember(operation, location, container.typeId, argument,
-            (argument as? ValueRef.Result)?.let { origins[it.instruction] }, index,
-            (constant as? CompilerValue.Integral)?.value?.toInt(), result, resultPlace,
-            declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
+        instructions += Instruction.MapMember(action, location, container.typeId, declaration)
+        return result(action.output, if (action is MapAction.Size) int else bool)
+    }
+    if (method.declaringClass == top.mcfpp.mni.NBTListData::class.java || method.declaringClass == top.mcfpp.mni.ImmutableListData::class.java) {
+        fun operand(value: ValueRef) = ListOperand(value, (value as? ValueRef.Result)?.let { origins[it.instruction] })
+        fun index(value: ValueRef): ListIndex {
+            val constant = if (value is ValueRef.Constant) value.value else (value as? ValueRef.Result)?.let { provenConstants[it.instruction] }
+            return ListIndex(value, (constant as? CompilerValue.Integral)?.value?.toInt())
+        }
+        val action = when (intrinsic) {
+            "clear" -> ListAction.Clear
+            "add" -> ListAction.Append(operand(arguments.single()))
+            "prepend" -> ListAction.Prepend(operand(arguments.single()))
+            "addAll" -> ListAction.AppendAll(operand(arguments.single()))
+            "prependAll" -> ListAction.PrependAll(operand(arguments.single()))
+            "insert" -> ListAction.Insert(index(arguments.first()), operand(arguments.last()))
+            "removeAt" -> ListAction.RemoveAt(index(arguments.single()))
+            "indexOf" -> ListAction.IndexOf(operand(arguments.single()), output(int))
+            "lastIndexOf" -> ListAction.LastIndexOf(operand(arguments.single()), output(int))
+            "contains" -> ListAction.Contains(operand(arguments.single()), output(bool))
+            "remove" -> ListAction.Remove(operand(arguments.single()))
+            "size" -> ListAction.Size(output(int))
+            else -> unsupported(Fallback.COLLECTION_OPERATION, context)
+        }
+        instructions += Instruction.ListMember(action, location, container.typeId, declaration)
         // A loop can build a runtime list from a concrete empty initializer.
-        if (!operation.query && (loops.isNotEmpty() || arguments.any(::runtime))) runtimeSymbols.add(location.place.root)
-        return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else type, result ?: -1)
+        if (!action.operation.query && (loops.isNotEmpty() || arguments.any(::runtime))) runtimeSymbols.add(location.place.root)
+        return result(action.output, if (action is ListAction.Contains) bool else int)
     }
     if (method.declaringClass != top.mcfpp.mni.NBTDictionaryData::class.java) unsupported(Fallback.COLLECTION_OPERATION, context)
-    val operation = when (intrinsic) {
-        "clear" -> DictionaryOperation.CLEAR
-        "remove" -> DictionaryOperation.REMOVE
-        "merge" -> DictionaryOperation.MERGE
-        "containsKey" -> DictionaryOperation.CONTAINS_KEY
-        else -> unsupported(Fallback.COLLECTION_OPERATION, context)
-    }
-    val key = if (operation == DictionaryOperation.REMOVE || operation == DictionaryOperation.CONTAINS_KEY) {
+    fun key(): DictionaryKey {
         val value = arguments.single()
         val constant = if (value is ValueRef.Constant) value.value else (value as? ValueRef.Result)?.let { provenConstants[it.instruction] }
-        (constant as? CompilerValue.Text)?.value.also {
-            if (it == null && !exploratory) invalid("Cannot generate dictionary access with an unknown string key: no verified NBT-path escaping backend is available")
-        }
-    } else null
-    val result = if (operation == DictionaryOperation.CONTAINS_KEY) nextResult++ else null
-    val resultPlace = result?.let { resultPlace(it, bool, true) }
-    instructions += Instruction.DictionaryMember(operation, location, container.typeId, arguments.singleOrNull(), key, result, resultPlace,
-        declaration = (receiver as? ValueRef.Result)?.let { accessDeclarations[it.instruction] })
-    return ValueRef.Result(if (result == null) MCFPPPrivateType.Void.typeId else bool, result ?: -1)
+        val text = (constant as? CompilerValue.Text)?.value
+        if (text == null && !exploratory) invalid("Cannot generate dictionary access with an unknown string key: no verified NBT-path escaping backend is available")
+        return DictionaryKey(value, text)
+    }
+    val action = when (intrinsic) {
+        "clear" -> DictionaryAction.Clear
+        "remove" -> DictionaryAction.Remove(key())
+        "merge" -> DictionaryAction.Merge(arguments.single())
+        "containsKey" -> DictionaryAction.ContainsKey(key(), output(bool, true))
+        else -> unsupported(Fallback.COLLECTION_OPERATION, context)
+    }
+    instructions += Instruction.DictionaryMember(action, location, container.typeId, declaration)
+    return result(action.output, bool)
 }

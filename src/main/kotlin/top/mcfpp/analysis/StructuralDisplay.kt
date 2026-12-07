@@ -24,8 +24,6 @@ internal object StructuralDisplay {
                     is TypeId.Applied -> shape("Applied", children = listOf(value.constructor) + value.arguments)
                     is TypeId.Specialized -> shape("Specialized", children = listOf(value.constructor) + value.arguments)
                     is TypeId.Union -> shape("Union", children = value.alternatives.toList())
-                    is TypeId.Selector -> shape("Selector", listOf(value.limit.toString(), value.isName.toString(),
-                        if (value.entities == null) "absent" else "present") + value.entities.orEmpty())
                     is TypeId.Opaque -> shape("Opaque", listOf(value.declaration.toString()))
                     CompilerValue.NullValue -> shape("Null")
                     is CompilerValue.Integral -> shape("Integral", listOf(value.value.toString()))

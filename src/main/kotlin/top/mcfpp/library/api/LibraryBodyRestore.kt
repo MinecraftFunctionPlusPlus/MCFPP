@@ -170,7 +170,8 @@ internal fun ImportedUnit.restoreLocal(declaration: DeclarationId): LocalDeclara
         ValueStorage.VAR -> LocalStorage.VAR; ValueStorage.CONST -> LocalStorage.CONST
         ValueStorage.EXTERNAL -> LocalStorage.EXTERNAL; ValueStorage.IMPORT_VAR -> LocalStorage.IMPORT_VAR
         else -> problem("LIB_BODY_UNSUPPORTED", "Parameter cannot be projected as a local statement")
-    }, record.declaredType?.let { model.syntax.node(it) as TypeSyntax }, statement?.initializer)
+    }, record.declaredType?.let { model.syntax.node(it) as TypeSyntax }, statement?.initializer,
+        record.common.flags and DeclarationFlags.NULLABLE != 0L)
 }
 
 internal fun ImportedUnit.restoreLambdaParameter(declaration: DeclarationId): LambdaParameterSyntax {
@@ -196,7 +197,8 @@ internal fun ImportedUnit.typeSyntax(reference: TypeRef, environment: Environmen
         }
     }
     is LibraryType.Dependent -> model.syntax.node(type.syntax) as TypeSyntax
-    is LibraryType.Object, is LibraryType.Literal -> TypeSyntax.Name(scope,
+    is LibraryType.Literal -> TypeSyntax.Literal(scope, type.primitive, type.value)
+    is LibraryType.Object -> TypeSyntax.Name(scope,
         NameUse.Lookup("__structural_type__", null, environment, emptyList()), reference)
     is LibraryType.Specialized -> TypeSyntax.Apply(scope, typeSyntax(type.constructor, environment, scope), type.arguments.map { Expression.Literal(scope, it) }, reference)
     is LibraryType.Union -> TypeSyntax.Union(scope, type.alternatives.map { typeSyntax(it, environment, scope) })
@@ -239,7 +241,8 @@ internal fun ImportedUnit.restoreTemplateDeclaration(declaration: DeclarationId)
                 }
             }
             is LibraryType.Dependent -> model.syntax.node(type.syntax) as TypeSyntax
-            is LibraryType.Object, is LibraryType.Literal -> TypeSyntax.Name(scope,
+            is LibraryType.Literal -> TypeSyntax.Literal(scope, type.primitive, type.value)
+            is LibraryType.Object -> TypeSyntax.Name(scope,
                 NameUse.Lookup("__structural_type__", null, record.common.environment, emptyList()), reference)
             is LibraryType.Specialized -> TypeSyntax.Apply(scope, boundType(type.constructor), type.arguments.map { Expression.Literal(scope, it) }, reference)
             is LibraryType.Union -> TypeSyntax.Union(scope, type.alternatives.map(::boundType))
@@ -285,15 +288,19 @@ internal fun ImportedUnit.restoreTemplateDeclaration(declaration: DeclarationId)
     return when (record) {
         is ValueDeclaration -> {
             val property = propertiesByBacking[declaration]
+            val optional = record.common.flags and DeclarationFlags.NULLABLE != 0L
             ProjectionTemplateDeclaration.Field(record.common.name, record.storage == ValueStorage.CONST,
-                record.declaredType?.let { declaredType(it, record.type) }, record.common.flags and DeclarationFlags.NULLABLE != 0L,
-                record.defaultBody ?: frozenBodies[declaration], property?.getter?.let(::accessor), property?.setter?.let(::accessor), access,
+                record.declaredType?.let { declaredType(it, record.type) }, optional,
+                record.defaultBody ?: frozenBodies[declaration],
+                property?.getter?.takeUnless { optional && it == LibraryAccessor.Simple }?.let(::accessor),
+                property?.setter?.takeUnless { optional && it == LibraryAccessor.Simple }?.let(::accessor), access,
                 record.common.flags and DeclarationFlags.ENTITY != 0L)
         }
         is FunctionDeclaration -> ProjectionTemplateDeclaration.Function(record.common.name, record.readonly.map(::parameter), record.normal.map(::parameter),
             declaredType(null, record.result), record.body, record.common.flags and DeclarationFlags.OVERRIDE != 0L,
             record.common.flags and DeclarationFlags.ABSTRACT != 0L, access, record.contexts.map(::parameter),
-            record.common.flags and DeclarationFlags.ENTITY != 0L, record.common.flags and DeclarationFlags.FACTORY != 0L)
+            record.common.flags and DeclarationFlags.ENTITY != 0L, record.common.flags and DeclarationFlags.FACTORY != 0L,
+            record.typePredicate?.let { name(record.normal[it.parameter]) to declaredType(null, it.target) })
         is ConstructorDeclaration -> ProjectionTemplateDeclaration.Constructor(record.normal.map(::parameter), requireNotNull(record.body), access)
         is OperatorDeclaration -> {
             val (unit, id) = session.resolve(this, record.implementation)

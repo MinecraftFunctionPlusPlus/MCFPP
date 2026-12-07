@@ -29,7 +29,7 @@ private val activeActualCalls get() = CompilationSession.currentState.functions.
 
 internal fun Function.needsCallSiteBindings(): Boolean = !actualCallBody &&
     (contextParams.isNotEmpty() || normalParams.any { !it.type.hasRuntimeRepresentation || it.type is MCFPPFunctionType ||
-        containsReferenceType(it.type) } ||
+        containsReferenceType(it.type) || top.mcfpp.core.lang.pool.PoolTypes.entry(it.type) != null } ||
         compilerOnlyOwner() || this is DataTemplateConstructor &&
         (owner as? DataTemplate)?.scope?.allVars?.any {
             it.type in setOf(MCFPPBaseType.Any, MCFPPBaseType.Object)
@@ -131,7 +131,7 @@ internal fun Function.bindCallSiteBody(
         currFunction.recordCall(reentrant)
         return reentrant
     }
-    val body = Function(this)
+    val body = OwnedFunction(this)
     do {
         body.identifier = TempPool.getFunctionIdentify(identifier + "-call-")
     } while ((owner?.scope ?: GlobalScope.getOrCreateNamespace(namespace).scope).getFunctionCandidates(body.identifier).isNotEmpty())
@@ -208,7 +208,7 @@ internal fun Function.bindCallSiteBody(
                     value.storageBinding = binding.copy(trustConstants = false,
                         view = top.mcfpp.analysis.ValueRef.TypedView(parameter.type.typeId,
                             top.mcfpp.analysis.ValueRef.Read(StorageAccess.actualType(incoming).typeId, binding.place),
-                            binding.place))
+                            binding.location))
                 }
             }
             else bind(parameter.type, parameter.identifier, incoming) ?: return null
@@ -293,6 +293,7 @@ private fun Function.referenceEvidenceKey(value: Var<*>): CompilerValue? {
                 top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDText -> CompilerValue.Text("uuid_text")
                 top.mcfpp.core.lang.ref.ReferenceTargetShape.UUIDValue -> CompilerValue.Text("uuid_value")
                 top.mcfpp.core.lang.ref.ReferenceTargetShape.BoundExecutor -> CompilerValue.Text("bound_executor")
+                top.mcfpp.core.lang.ref.ReferenceTargetShape.BoundPosition -> CompilerValue.Text("bound_position")
                 null -> CompilerValue.NullValue
             }
             CompilerValue.Record(mapOf("kind" to CompilerValue.Text(descriptor.kind.key),

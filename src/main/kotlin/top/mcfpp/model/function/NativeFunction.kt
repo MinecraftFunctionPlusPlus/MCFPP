@@ -13,11 +13,8 @@ import top.mcfpp.type.MCFPPPrivateType
 import top.mcfpp.type.MCFPPType
 import top.mcfpp.type.MCFPPTypeWithGeneric
 import top.mcfpp.util.LogProcessor
-import top.mcfpp.util.ValueWrapper
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
-import java.util.stream.Collectors
-import java.util.stream.Stream
 
 
 /**
@@ -65,8 +62,7 @@ class NativeFunction : Function, Native {
         val methodName = javaMethodString.substringAfterLast(".")
         val clazzObject = Project.classLoader.loadClass(clazz)
         val methods = clazzObject.methods.filter { it.name == methodName && !it.isBridge && !it.isSynthetic }
-        javaMethod = methods.singleOrNull { it.parameterTypes.contentEquals(arrayOf(NativeCallContext::class.java)) }
-            ?: methods.single()
+        javaMethod = methods.single { it.parameterTypes.contentEquals(arrayOf(NativeCallContext::class.java)) }
         this.javaMethodName = name
     }
 
@@ -74,18 +70,24 @@ class NativeFunction : Function, Native {
         return invoke(ArrayList(), normalArgs.values.toList(), caller)
     }
 
-    fun invoke(readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, caller: CanSelectMember?): Var<*> {
+    fun invoke(readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, caller: CanSelectMember?): Var<*> =
+        invoke(readOnlyArgs, normalArgs, caller, discardResult = false, ownedArguments = false)
+
+    internal fun invoke(readOnlyArgs: List<Var<*>>, normalArgs: List<Var<*>>, caller: CanSelectMember?,
+                        discardResult: Boolean, ownedArguments: Boolean): Var<*> {
         librarySessionGuard?.invoke()
-        fun failed() = UnknownVar(identifier).apply { type = returnType; isError = true }
+        fun failed() = UnknownVar(identifier, returnType)
         if (!NativeSignatureValidator.validate(this)) return failed()
         if (readOnlyArgs.size > readOnlyParams.size || normalArgs.size > normalParams.size) {
             LogProcessor.error("Too many arguments for native function '$identifier'")
             return failed()
         }
+        if (!acceptsOperandShapes(caller, normalArgs)) return failed()
         val bindingErrors = Project.errorCount
         val list = argPass(readOnlyArgs, normalArgs, caller)
         return invokePrepared(list, observedArguments(readOnlyArgs, normalArgs), caller, bindingErrors,
-            receiverAlreadyAdapted = false)
+            receiverAlreadyAdapted = false, discardResult = discardResult,
+            ownedArgumentCount = if (ownedArguments) normalArgs.size else 0)
     }
 
     /**
@@ -100,7 +102,7 @@ class NativeFunction : Function, Native {
                                          normalArgs: LinkedHashMap<String, Var<*>>,
                                          caller: CanSelectMember?): Var<*> {
         librarySessionGuard?.invoke()
-        fun failed() = UnknownVar(identifier).apply { type = returnType; isError = true }
+        fun failed() = UnknownVar(identifier, returnType)
         if (!NativeSignatureValidator.validate(this)) return failed()
         val missing = readOnlyParams.map { it.identifier }.filter { it !in readOnlyArgs } +
             normalParams.map { it.identifier }.filter { it !in normalArgs }
@@ -111,6 +113,7 @@ class NativeFunction : Function, Native {
         require(readOnlyArgs.size == readOnlyParams.size && normalArgs.size == normalParams.size) {
             "Complete call to '$identifier' carries arguments outside its declared readonly+normal signature"
         }
+        if (!acceptsOperandShapes(caller, normalArgs.values)) return failed()
         val errors = Project.errorCount
         val list = ArrayList<Var<*>>(readOnlyParams.size + normalParams.size)
         for (parameter in readOnlyParams) list.add(completeArgument(parameter, readOnlyArgs.getValue(parameter.identifier)))
@@ -138,16 +141,19 @@ class NativeFunction : Function, Native {
         else value.implicitCast(parameter.type)
 
     private fun invokePrepared(list: List<Var<*>>, observedArguments: List<Var<*>>, caller: CanSelectMember?,
-                               bindingErrors: Int, receiverAlreadyAdapted: Boolean): Var<*> {
-        fun failed() = UnknownVar(identifier).apply { type = returnType; isError = true }
+                               bindingErrors: Int, receiverAlreadyAdapted: Boolean, discardResult: Boolean = false,
+                               ownedArgumentCount: Int = 0): Var<*> {
+        fun failed() = UnknownVar(identifier, returnType)
         val noWrites = javaMethod.isAnnotationPresent(top.mcfpp.mni.annotation.NoExternalWrites::class.java) ||
             javaMethod.declaringClass.isAnnotationPresent(top.mcfpp.mni.annotation.NoExternalWrites::class.java)
         val writesReceiver = javaMethod.isAnnotationPresent(top.mcfpp.mni.annotation.WritesReceiver::class.java)
+        // Address operators leave the descriptor intact. ReferenceAccess applies their alias barriers.
+        val writesThroughAddress = top.mcfpp.mni.ReferenceData.mutatesAddress(javaMethod)
         val preliminary = top.mcfpp.analysis.EffectAnalysis.previewCall(this, caller as? Var<*>)
         val protectedBeforeRead = listOfNotNull(caller as? Var<*>) + list.take(readOnlyParams.size) +
             top.mcfpp.analysis.StorageAccess.callGlobals() +
                 top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
-        if (!top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, preliminary, protectedBeforeRead)) return failed()
+        if (!writesThroughAddress && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, preliminary, protectedBeforeRead, caller as? Var<*>)) return failed()
         val actualCaller = if (this.caller == MCFPPPrivateType.Void) null
             else if (receiverAlreadyAdapted) caller as? Var<*>
             else if (caller is top.mcfpp.core.lang.MCAny && caller !is top.mcfpp.core.lang.MCObject)
@@ -157,27 +163,30 @@ class NativeFunction : Function, Native {
         val protectedValues = listOfNotNull(actualCaller as? Var<*>) +
             top.mcfpp.analysis.StorageAccess.callGlobals() +
                 top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope).filter { it.isStatic }
-        if (!top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues)) return failed()
+        if (!writesThroughAddress && !top.mcfpp.analysis.StorageAccess.checkCallWrites(identifier, callEffect, protectedValues, actualCaller as? Var<*>)) return failed()
         top.mcfpp.analysis.EffectAnalysis.recordEffect(callEffect)
-        val observed = if (noWrites || writesReceiver) emptyList() else top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope) +
+        val observed = if (noWrites || writesReceiver || writesThroughAddress) emptyList() else top.mcfpp.analysis.StorageAccess.visibleValues(currFunction.scope) +
             top.mcfpp.analysis.StorageAccess.callGlobals() + observedArguments + listOfNotNull(actualCaller as? Var<*>)
-        val usesContext = javaMethod.parameterTypes.contentEquals(arrayOf(NativeCallContext::class.java))
         val receiver = if (this.caller == MCFPPPrivateType.Void) null else {
             if (actualCaller !is Var<*>) {
                 LogProcessor.error("Native function '$identifier' requires a receiver")
-                return UnknownVar(identifier).apply { type = returnType; isError = true }
+                return UnknownVar(identifier, returnType)
             }
             actualCaller
         }
         if (Project.errorCount != bindingErrors || list.any { it.isError } || receiver?.isError == true)
             return failed()
+        top.mcfpp.core.lang.ref.ReferenceAccess.invalidateNarrowedArguments(list.subList(readOnlyParams.size, list.size))
         top.mcfpp.analysis.StorageAccess.flush(observed)
         val contexts = try { top.mcfpp.core.lang.context.ContextParameters.resolve(this) }
         catch (failure: top.mcfpp.core.lang.context.ContextAccessException) {
             LogProcessor.error(failure.message.orEmpty()); return failed()
         }
         val arguments = list.mapIndexed { index, value ->
-            if (index < readOnlyParams.size) value else top.mcfpp.analysis.StorageAccess.capture(value).also { copy ->
+            if (index < readOnlyParams.size) return@mapIndexed value
+            val owned = index - readOnlyParams.size < ownedArgumentCount && value.isTemp &&
+                value.storageBinding?.let { it.place == it.data.root && it.view == null } == true
+            (if (owned) value else top.mcfpp.analysis.StorageAccess.capture(value)).also { copy ->
                 if (!copy.isError) {
                     val binding = top.mcfpp.analysis.StorageAccess.ensure(copy)
                     copy.type = value.type
@@ -191,43 +200,25 @@ class NativeFunction : Function, Native {
             }
         }
         if (arguments.any { it.isError }) return failed()
-        val context = NativeCallContext(Function.currFunction, receiver, arguments, returnType, contexts)
-        val legacyResult = if (!usesContext && returnType != MCFPPPrivateType.Void)
-            ValueWrapper(returnType.buildUnConcrete(top.mcfpp.util.TempPool.getVarIdentify()).also {
-                top.mcfpp.analysis.StorageAccess.declareReturnSlot(it)
-            }) else null
+        val resultType = if (returnType is top.mcfpp.type.UnresolvedType ||
+            readOnlyParams.isNotEmpty() && (returnType is MCFPPTypeWithGeneric || returnType is top.mcfpp.type.MCFPPGenericParamType)) {
+            val supplied = arguments.take(readOnlyParams.size).map {
+                top.mcfpp.analysis.DeclarationBinding.Bound(ParameterMatcher.argumentType(it),
+                    top.mcfpp.analysis.StorageAccess.snapshot(it), descriptors = top.mcfpp.analysis.StorageAccess.boundTypes(it))
+            }
+            SpecializationPolicy.resolveDeclaredSignature(this, readOnlyParams, supplied)?.returnType
+                ?: run {
+                    LogProcessor.error("Cannot resolve the result type for native function '$identifier'")
+                    return failed()
+                }
+        } else returnType
+        val context = NativeCallContext(Function.currFunction, receiver, arguments, resultType, contexts,
+            discardResult = discardResult)
         val errors = Project.errorCount
-        val invocationArgs: List<Any?> = if (usesContext) listOf(context) else buildList {
-            context.withArguments { addAll(it) }
-            if (receiver != null) context.withAdapters { adapted, _ -> add(adapted) }
-            legacyResult?.let { add(it) }
-        }
-        //一定是静态的
         try {
             top.mcfpp.core.lang.context.ContextParameters.inNative(contexts.values) {
-                javaMethod.invoke(null, *invocationArgs.toTypedArray())
+                javaMethod.invoke(null, context)
             }
-            if (Project.errorCount == errors && legacyResult != null) {
-                val result = legacyResult.get()
-                when {
-                    result.isError -> LogProcessor.error("Native function '$identifier' produced an invalid result")
-                    !ParameterMatcher.accepts(result, returnType) ->
-                        LogProcessor.error("Native function '$identifier' produced ${result.type}, expected $returnType")
-                    else -> context.publishResult(result.implicitCast(returnType))
-                }
-            }
-        } catch (e: IllegalArgumentException) {
-            // 参数类型或数量不匹配
-            val expected = javaMethod.parameterTypes.map { it.typeName }
-            val providedTypes = invocationArgs.map { it?.javaClass?.typeName ?: "null" }
-            val msg = StringBuilder().apply {
-                appendLine("Error when invoking native function: ${this@NativeFunction.identifier}")
-                appendLine("Reason: parameter mismatch (IllegalArgumentException)")
-                appendLine("Method: ${javaMethod.declaringClass.name}.${javaMethod.name}")
-                appendLine("Expected parameter types (${expected.size}): ${expected.joinToString(", ")}")
-                append("Provided parameter types (${providedTypes.size}): ${providedTypes.joinToString(", ")}")
-            }.toString()
-            LogProcessor.error(msg, e)
         } catch (e: InvocationTargetException) {
             // 被调用方法内部抛出异常
             val target = e.targetException
@@ -239,12 +230,19 @@ class NativeFunction : Function, Native {
                 top.mcfpp.analysis.StorageAccess.applyEffect(observed, callEffect)
         }
         if (Project.errorCount != errors)
-            return UnknownVar(identifier).apply { type = returnType; isError = true }
-        returnVar = if (returnType == MCFPPPrivateType.Void) returnVar
-        else context.resultAdapter() ?: run {
+            return UnknownVar(identifier, returnType)
+        if (context.omittedResult) return top.mcfpp.core.lang.Void
+        if (resultType == MCFPPPrivateType.Void) return returnVar
+        val result = context.resultAdapter()
+        if (result == null) {
             LogProcessor.error("Native function '$identifier' did not publish its result")
-            UnknownVar(identifier).apply { type = returnType; isError = true }
+            return failed()
         }
+        if (!ParameterMatcher.accepts(result, resultType)) {
+            LogProcessor.error("Native function '$identifier' produced ${result.type}, expected $resultType")
+            return failed()
+        }
+        returnVar = if (result.type == resultType || resultType is MCFPPNotCompiledGenericType) result else result.implicitCast(resultType)
         return returnVar
     }
 
@@ -260,7 +258,7 @@ class NativeFunction : Function, Native {
             val param = readOnlyParams[index]
             val bindings=readOnlyParams.take(index).mapIndexed { previous,parameter -> parameter.identifier to list[previous] }.toMap()
             val arg = if (index < readOnlyArgs.size) readOnlyArgs[index] else readonlyDefault(param,bindings)
-                ?: UnknownVar(param.identifier).apply { isError=true }
+                ?: UnknownVar(param.identifier)
             list.add(if (param.type is MCFPPNotCompiledGenericType) arg else arg.implicitCast(param.type))
 
         }
@@ -414,51 +412,27 @@ class NativeFunction : Function, Native {
             }
         }
 
-        private val primitiveTypes: MutableMap<String, Class<*>> = HashMap()
-        init {
-            primitiveTypes["boolean"] = Boolean::class.java
-            primitiveTypes["byte"] = Byte::class.java
-            primitiveTypes["char"] = Char::class.java
-            primitiveTypes["short"] = Short::class.java
-            primitiveTypes["int"] = Int::class.java
-            primitiveTypes["long"] = Long::class.java
-            primitiveTypes["float"] = Float::class.java
-            primitiveTypes["double"] = Double::class.java
-            primitiveTypes["void"] = Void::class.java
-        }
+        private val primitiveTypes = listOf(Boolean::class.java, Byte::class.java, Char::class.java,
+            Short::class.java, Int::class.java, Long::class.java, Float::class.java, Double::class.java, Void.TYPE)
+            .associateBy { it.name }
 
         @Suppress("UNUSED_PARAMETER")
         internal fun defaultNativeFunction(context: NativeCallContext){
             LogProcessor.error("A nativeFunction hadn't linked to a java method.")
         }
 
-        fun methodToString(method: Method): String {
-            val params = Stream.of(*method.parameterTypes)
-                .map { obj: Class<*> -> obj.name }
-                .collect(Collectors.joining(","))
-            return method.declaringClass.name + "#" + method.name + "(" + params + ")"
-        }
+        fun methodToString(method: Method): String =
+            method.declaringClass.name + "#" + method.name + method.parameterTypes.joinToString(",", "(", ")") { it.name }
 
         fun stringToMethod(methodString: String): Method {
-            val parts = methodString.split("#".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
-            val className = parts[0]
-            val methodSignature = parts[1]
-
-            val paramStart = methodSignature.indexOf('(')
-            val paramEnd = methodSignature.indexOf(')')
-
-            val methodName = methodSignature.substring(0, paramStart)
-            val paramTypeNames =
-                methodSignature.substring(paramStart + 1, paramEnd).split(",".toRegex()).dropLastWhile { it.isEmpty() }
-                    .toTypedArray()
-
-            val clazz = Project.classLoader.loadClass(className)
-            val paramTypes: Array<Class<*>?> = arrayOfNulls(paramTypeNames.size)
-            for (i in paramTypeNames.indices) {
-                paramTypes[i] = primitiveTypes[paramTypeNames[i]]?: Class.forName(paramTypeNames[i])
-            }
-
-            return clazz.getMethod(methodName, *paramTypes)
+            val (className, signature) = methodString.split('#', limit = 2)
+            val loader = Project.classLoader
+            val owner = loader.loadClass(className)
+            val parameters = signature.substringAfter('(').removeSuffix(")")
+            val types = if (parameters.isEmpty()) emptyArray() else parameters.split(',').map {
+                primitiveTypes[it] ?: Class.forName(it, false, loader)
+            }.toTypedArray()
+            return owner.getMethod(signature.substringBefore('('), *types)
         }
 
     }

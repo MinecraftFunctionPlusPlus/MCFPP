@@ -20,7 +20,9 @@ class LibraryPublishedFixtureTest {
     @Test
     fun productionV1BytesRequireRebuildingForTheCurrentDataAndFactoryContract() {
         val bytes = fixture("bin.mclib", "f3b28effbe2722d7c0c4dade5280b90fc35fbcc2cf800f7d9e386984ae5d27c9")
-        assertEquals(1L, LibraryWire.decode(bytes).formatVersion)
+        val wireFailure = assertFailsWith<LibraryFormatException> { LibraryWire.decode(bytes) }
+        assertEquals(LibraryFormatCode.UNSUPPORTED, wireFailure.code)
+        assertEquals(8L, wireFailure.byteOffset)
         val failure = assertFailsWith<LibraryFormatException> {
             codec.decode(bytes, LibraryCompatibility(minecraftVersion = "26.3"))
         }

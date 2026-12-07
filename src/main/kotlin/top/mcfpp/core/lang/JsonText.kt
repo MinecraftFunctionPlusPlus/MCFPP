@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang
 
+import top.mcfpp.model.MemberLookup
+import top.mcfpp.model.withAccess
+
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.TextStyle
@@ -38,7 +41,7 @@ class JsonText : NBTBasedData {
     override fun doAssignedBy(b: Var<*>): NBTBasedData { StorageAccess.write(this, b); return this }
     override fun clone() = JsonText(this)
     override fun getTempVar() = StorageAccess.capture(this) as JsonText
-    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): Pair<Var<*>?, Boolean> {
+    override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         val style = TextStyle.named(key) ?: return super.getMemberVar(key, accessModifier)
         val field = style.type.buildUnConcrete(key)
         field.isConst = isConst
@@ -52,7 +55,7 @@ class JsonText : NBTBasedData {
                 return if (changed.isError) changed else StorageAccess.capture(b)
             }
         })
-        return PropertyVar(property, field, this) to true
+        return PropertyVar(property, field, this) withAccess true
     }
     override fun getByIndex(index: Var<*>): PropertyVar {
         val element = getByIntIndex(index as MCInt)

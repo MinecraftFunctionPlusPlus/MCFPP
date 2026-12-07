@@ -1,12 +1,12 @@
-# MCFPP 0.1.0 安装 / Installation
+# MCFPP 安装 / Installation
 
-这是供早期用户试用的首个测试版本。编译器和 Kotlin MNI 使用 JDK 25。首次使用 MNI 需要联网下载 Gradle、Kotlin 插件和依赖；缓存完整后可使用 `--offline`。
+编译器和 Kotlin MNI 使用 JDK 25。首次使用 MNI 需要联网下载 Gradle、Kotlin 插件和依赖；缓存完整后可使用 `--offline`。
 
-This is the first experimental test release. Install JDK 25 before running the CLI. The first MNI build downloads Gradle, the Kotlin plugin and dependencies; subsequent builds can use `--offline` with a complete cache.
+Install JDK 25 before running the CLI. The first MNI build downloads Gradle, the Kotlin plugin and dependencies; subsequent builds can use `--offline` with a complete cache.
 
 ## Windows
 
-1. 将 `mcfpp-0.1.0.zip` 完整解压，例如得到 `C:\Tools\mcfpp-0.1.0`。保留 `bin` 和 `lib` 的相对位置。
+1. 在release中下载最新的`mcfpp`包（`mcfpp-0.1.0.zip`）并完整解压。保留 `bin` 和 `lib` 的相对位置。
 2. 打开“编辑账户的环境变量”，设置用户变量 `JAVA_HOME` 为 JDK 25 的安装目录，例如 `C:\Java\jdk-25`。
 3. 在用户 `Path` 中添加 `C:\Tools\mcfpp-0.1.0\bin` 和 `%JAVA_HOME%\bin`，然后重新打开终端。
 4. 执行 `mcfpp --version`，应显示 `MCFPP 0.1.0 (toolchain java25-v1)`。

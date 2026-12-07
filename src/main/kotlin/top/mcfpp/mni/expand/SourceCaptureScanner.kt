@@ -1,5 +1,6 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.mni.api.*
@@ -78,7 +79,7 @@ private class SourceCaptureScanner(private val request: SourceCallbackBodyReques
             // The initializer is evaluated before the declared name becomes visible, exactly as in
             // the real body binder (so a declaration cannot capture itself).
             declaration.expression()?.let(::expression)
-            scopes.last().add(declaration.Identifier().text)
+            scopes.last().add(declaration.Identifier().canonicalName)
             return
         }
         tree.statementExpression()?.let { statement ->
@@ -109,11 +110,11 @@ private class SourceCaptureScanner(private val request: SourceCallbackBodyReques
     }
 
     private fun expression(tree: P.ExpressionContext) {
-        tree.primary()?.let(::visit) ?: tree.commonBinaryOperatorExpression()?.let(::visit)
+        tree.commonBinaryOperatorExpression()?.let(::visit)
     }
 
     private fun condition(tree: P.ConditionExpressionContext) {
-        tree.primary()?.let(::visit) ?: tree.commonBinaryOperatorExpression()?.let(::visit)
+        tree.commonBinaryOperatorExpression()?.let(::visit)
     }
 
     private fun location(tree: P.VarWithSelectorContext) = selector(tree)
@@ -198,7 +199,7 @@ private class SourceCaptureScanner(private val request: SourceCallbackBodyReques
     }
 
     private fun read(tree: P.VarWithSuffixContext) {
-        val name = tree.Identifier().text
+        val name = tree.Identifier().canonicalName
         if (scopes.none { name in it }) {
             environment.symbol(name)?.let { symbol -> free.putIfAbsent(symbol.symbol, symbol) }
         }
@@ -214,11 +215,11 @@ private class SourceCaptureScanner(private val request: SourceCallbackBodyReques
     }
 
     private fun lambda(tree: P.InlineLambdaContext) {
-        scopes += LinkedHashSet(tree.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().text }.orEmpty())
+        scopes += LinkedHashSet(tree.lambdaParameterList()?.lambdaParameter()?.map { it.Identifier().canonicalName }.orEmpty())
         try {
             val body = tree.lambdaBody()
-            body.statement().forEach(::statement)
-            body.lambdaTailExpression()?.expression()?.let(::expression)
+            top.mcfpp.syntax.LambdaBodySyntax.statements(body).forEach(::statement)
+            top.mcfpp.syntax.LambdaBodySyntax.tail(body)?.let(::expression)
         } finally {
             scopes.removeAt(scopes.lastIndex)
         }

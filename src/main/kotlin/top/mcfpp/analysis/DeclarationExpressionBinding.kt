@@ -1,13 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
-import org.antlr.v4.runtime.BaseErrorListener
-import org.antlr.v4.runtime.RecognitionException
-import org.antlr.v4.runtime.Recognizer
-import org.antlr.v4.runtime.Token
-import top.mcfpp.antlr.mcfppLexer
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.context.ContextCallbacks
@@ -46,12 +40,8 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
         result
     }
     is Parser.InlineLambdaContext -> bindInlineLambda(node, expected)
-    is Parser.ExpressionContext -> when {
-        node.lambdaCallExpression() != null -> bindLambdaCall(checkNotNull(node.lambdaCallExpression()))
-        node.primary()?.inlineLambda() != null -> bindInlineLambda(checkNotNull(node.primary()?.inlineLambda()), expected)
-        else -> node.primary()?.let { bind(it, expected) }
-            ?: bind(node.commonBinaryOperatorExpression(), expected)
-    }
+    is Parser.ExpressionContext -> node.lambdaCallExpression()?.let { bindLambdaCall(it, expected) }
+        ?: bind(node.commonBinaryOperatorExpression(), expected)
     is Parser.CastExpressionContext -> if (node.type() != null) {
         val source = bind(node.unaryExpression())
         val target = type(node.type())
@@ -67,27 +57,39 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 CompilerValue.Typed(target.typeId, if (represented is CompilerValue.Typed) represented.payload else represented)
             else null
         }
-        Bound(target, snapshot, source.dependencies + dependencies(node.type()), node.type().text, source.descriptors)
+        Bound(target, snapshot, source.dependencies + dependencies(node.type()), node.type().text, source.descriptors,
+            literalIdentity = source.literalIdentity)
     } else bind(node.unaryExpression(), expected)
-    is Parser.UnaryExpressionContext -> integralLiteral(node) ?: node.rightVarExpression()?.let { bind(it, expected) }
+    is Parser.UnaryExpressionContext -> integralLiteral(node) ?: contextualDecimalLiteral(node, expected)
+        ?: node.rightVarExpression()?.let { bind(it, expected) }
         ?: bind(node.unaryExpression()).let {
-        val operandType = (it.type as? MCFPPLiteralType)?.primitive ?: it.type
+        val operation = if (node.EXCL() != null) "!" else "-"
+        val operandType = TypeCompositions.runtimeBase(it.type)
+        if (operandType == null || (operandType != it.type || operandType is MCFPPVectorType) &&
+            TypeRelations.resolveUnaryOperator(operation, it.type.typeId) == null)
+            throw Failure("No declared unary operator '$operation' for '${it.type}'")
+        val value = primitivePayload(it.constant)
+        val type = if (node.EXCL() != null) MCFPPBaseType.Bool else operandType
+        if (node.SUB() != null && (value is CompilerValue.FloatBits || value is CompilerValue.DoubleBits)) {
+            val negated = when (value) {
+                is CompilerValue.FloatBits -> CompilerValue.FloatBits(value.bits xor Int.MIN_VALUE)
+                is CompilerValue.DoubleBits -> CompilerValue.DoubleBits(value.bits xor Long.MIN_VALUE)
+            }
+            return@let it.copy(type = type, constant = CompilerValue.Typed(type.typeId, negated))
+        }
         if (preparation != null) {
             val operator = if (node.EXCL() != null) top.mcfpp.mni.api.UnaryOperator.NOT else top.mcfpp.mni.api.UnaryOperator.NEGATE
             val result = top.mcfpp.mni.expand.SourceConstantFacts.compilerUnary(operator, it.constant)
-            val type = if (node.EXCL() != null) MCFPPBaseType.Bool else operandType
             return@let Bound(type, result?.let { value -> CompilerValue.Typed(type.typeId, value) }, it.dependencies,
-                descriptors = it.descriptors)
+                descriptors = it.descriptors, literalIdentity = it.literalIdentity)
         }
-        val value = (it.constant as? CompilerValue.Typed)?.payload
-        val type = if (node.EXCL() != null) MCFPPBaseType.Bool else operandType
         val constant = when {
             node.EXCL() != null && value is CompilerValue.Bool -> CompilerValue.Bool(!value.value)
             node.EXCL() == null && operandType == MCFPPBaseType.Int && value is CompilerValue.Integral -> CompilerValue.Integral((-value.value.toInt()).toLong())
-            node.EXCL() == null && operandType == MCFPPBaseType.Float && value is CompilerValue.FloatBits && Float.fromBits(value.bits).isFinite() -> CompilerValue.FloatBits((-Float.fromBits(value.bits)).toRawBits())
             else -> null
         }
-        Bound(type, constant?.let { payload -> CompilerValue.Typed(type.typeId, payload) }, it.dependencies)
+        Bound(type, constant?.let { payload -> CompilerValue.Typed(type.typeId, payload) }, it.dependencies,
+            literalIdentity = it.literalIdentity)
     }
     is Parser.VarWithSelectorContext -> {
         if (preparation != null && node.jvmAccessExpression().propertyOperator().propertyOperatorExpression().isNotEmpty())
@@ -106,10 +108,8 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 continue
             }
             val variable = selector.`var`()
-            if (selector.memberKeyword()?.text == "text" && selector.arguments() == null) {
-                val member = top.mcfpp.core.lang.entity.DisplayProperties.memberType(result.type, "text")
-                    ?: throw Failure("Unknown display property 'text'")
-                result = Bound(member, dependencies = result.dependencies)
+            if (top.mcfpp.core.lang.pool.PoolCallbacks.selector(result.type, selector) != null) {
+                result = bindSelector(result, selector)
                 continue
             }
             val context = ContextCallbacks.selector(selector, receiver = result.type)
@@ -117,12 +117,13 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 result = Bound(contextPlan(result.type, context, result.entityFacts).result)
                 continue
             }
-            val macro = memberMacroType(result.type, selector)
+            val expectedSelection = expected.takeIf { index == node.selector().lastIndex }
+            val macro = memberMacroType(result.type, selector, expectedResult = expectedSelection)
             if (macro != null) {
                 result = Bound(macro)
                 continue
             }
-            val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector)
+            val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector)?.copy(expectedResult = expectedSelection)
             if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(result.type, collection.name)) {
                 result = Bound(collectionPlan(result.type, collection).result)
                 continue
@@ -131,12 +132,12 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 result = bindSelector(result, selector)
                 continue
             }
-            val name = variable.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.text
+            val name = variable.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
             if (index == node.selector().lastIndex && expected is MCFPPFunctionType && name != null &&
                 top.mcfpp.analysis.lambda.LambdaMemberReference.hasMethod(result.type, name)) {
                 top.mcfpp.analysis.lambda.LambdaMemberReference.resolve(result.type, name, expected, selector, function)
                 result = Bound(expected)
-            } else result = member(result, variable)
+            } else result = member(result, variable, expected.takeIf { index == node.selector().lastIndex })
         }
         result
     }
@@ -164,20 +165,20 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
         else -> bind(node.`var`(), expected)
     }
     is Parser.VarContext -> when {
-        node.functionCall() != null -> call(node.functionCall())
+        node.functionCall() != null -> call(node.functionCall(), expectedResult = expected)
         node.bucketExpression() != null -> node.bucketExpression().expression()?.let { bind(it, expected) }
             ?: throw Failure("An empty expression cannot initialize a declaration")
         else -> {
             val suffixNode = node.varWithSuffix()
             val enumTarget = expected as? MCFPPEnumType
             if (enumTarget != null && suffixNode.identifierSuffix().isEmpty()) {
-                val memberName = suffixNode.Identifier().text
+                val memberName = suffixNode.Identifier().canonicalName
                 val enumMember = try { variable(memberName, node) } catch (_: Failure) { null }
                 if (enumMember != null) suffix(enumMember, suffixNode)
-                else enumTarget.enum.members[memberName]?.let { member ->
+                else enumTarget.enum.getMember(memberName)?.let { member ->
                     Bound(enumTarget, enumTarget.snapshot(member))
                 } ?: suffix(variable(memberName, node), suffixNode)
-            } else suffix(variable(suffixNode.Identifier().text, node), suffixNode)
+            } else suffix(variable(suffixNode.Identifier().canonicalName, node), suffixNode)
         }
     }
     is Parser.RightVarExpressionContext -> bind(node.varWithSelector(), expected)
@@ -187,33 +188,14 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
         if (children.size == 1) bind(children.single(), expected)
         else if (node is Parser.EqualityExpressionContext && children.size == 2) {
             val left = bind(children.first())
-            binary(node, listOf(left, bind(children.last(), left.type as? MCFPPEnumType)))
+            binary(node, listOf(left, bind(children.last(), TypeCompositions.runtimeBase(left.type) as? MCFPPEnumType)))
         } else binary(node, children.map(::bind))
     }
 }
 
 /** Optional source spelling is not authoritative; debug type text must not emit diagnostics. */
-internal fun DeclarationBinding.sourceTypeBody(text: String): Parser.TypeBodyContext? {
-    var invalid = false
-    val errors = object : BaseErrorListener() {
-        override fun syntaxError(recognizer: Recognizer<*, *>?, offendingSymbol: Any?, line: Int,
-                                 charPositionInLine: Int, msg: String?, e: RecognitionException?) {
-            invalid = true
-        }
-    }
-    val lexer = mcfppLexer(CharStreams.fromString(text)).apply {
-        removeErrorListeners()
-        addErrorListener(errors)
-    }
-    val tokens = CommonTokenStream(lexer).apply { fill() }
-    val parser = Parser(tokens).apply {
-        removeErrorListeners()
-        addErrorListener(errors)
-    }
-    val parsed = parser.type()
-    return if (invalid || parser.numberOfSyntaxErrors != 0 || tokens.LA(1) != Token.EOF) null
-        else parsed.typeBody()
-}
+internal fun DeclarationBinding.sourceTypeBody(text: String): Parser.TypeBodyContext? =
+    TypeSyntaxResolver.parseSyntax(text)?.typeBody()
 
 internal fun DeclarationBinding.suffix(value: Bound, node: Parser.VarWithSuffixContext): Bound {
     if (preparation != null && node.identifierSuffix().isNotEmpty())
@@ -224,7 +206,12 @@ internal fun DeclarationBinding.suffix(value: Bound, node: Parser.VarWithSuffixC
         val key = keyBinding?.constant?.let { if (it is CompilerValue.Typed) it.payload else it }
         val payload = (result.constant as? CompilerValue.Typed)?.payload
         val constant = when {
-            payload is CompilerValue.Sequence && key is CompilerValue.Integral -> payload.elements.getOrNull(key.value.toInt())
+            payload is CompilerValue.Sequence && key is CompilerValue.Integral -> {
+                val index = key.value.toInt()
+                val offset = if (index < 0 && result.type is MCFPPVectorType && top.mcfpp.command.FloatProviders.enabled)
+                    payload.elements.size + index else index
+                payload.elements.getOrNull(offset)
+            }
             payload is CompilerValue.Record && key is CompilerValue.Text -> payload.fields[key.value]
             else -> null
         }
@@ -232,27 +219,21 @@ internal fun DeclarationBinding.suffix(value: Bound, node: Parser.VarWithSuffixC
             if (body.LIST() != null || body.DICT() != null || body.MAP() != null || body.IMMUTABLE_LIST() != null) body.type()?.text else null
         }
         result = when (val type = result.type) {
-            is MCFPPNBTRefType -> {
-                if (!result.entityAddress) throw Failure("Only explicit entity NBT addresses support address projection")
-                val element = when (val stored = type.valueType) {
-                    is MCFPPListType, is MCFPPImmutableListType -> {
-                        if (keyBinding?.type != MCFPPBaseType.Int) throw Failure("Entity list address requires an int index")
-                        (stored as MCFPPTypeWithGeneric).generic.single()
-                    }
-                    is MCFPPDictType -> {
-                        if (keyBinding?.type != MCFPPBaseType.String) throw Failure("Entity dictionary address requires a string key")
-                        stored.generic.single()
-                    }
-                    else -> TypeRelations.arrayElementType(stored.typeId)
-                        ?: throw Failure("Entity NBT address '$stored' cannot be indexed")
-                }
-                Bound(MCFPPNBTRefType(element), dependencies = result.dependencies, entityAddress = true)
+            is MCFPPNBTRefType, is MCFPPNBTViewType -> {
+                val projection = top.mcfpp.core.lang.ref.NbtSchemaResolver.index(type)
+                    ?: throw Failure("NBT address '$type' cannot be indexed")
+                if (keyBinding == null || keyBinding.type != projection.keyType)
+                    throw Failure("NBT address '$type' requires a '${projection.keyType}' index")
+                Bound(MCFPPNBTRefType(projection.valueType), dependencies = result.dependencies + keyBinding.dependencies)
             }
             is top.mcfpp.type.MCFPPVectorType -> {
                 val offset = (key as? CompilerValue.Integral)?.value
-                if (keyBinding?.type != MCFPPBaseType.Int || offset == null || offset !in 0L until type.dimension.toLong())
-                    throw Failure("Vector index requires a complete int within its declared dimension")
-                Bound(MCFPPBaseType.Int, dependencies = result.dependencies)
+                val modern = top.mcfpp.command.FloatProviders.enabled
+                val first = if (modern) -type.dimension.toLong() else 0L
+                if (keyBinding?.type != MCFPPBaseType.Int || offset == null && !modern ||
+                    offset != null && offset !in first until type.dimension.toLong())
+                    throw Failure("Vector index requires an int within its declared dimension")
+                Bound(type.componentType, dependencies = result.dependencies + keyBinding.dependencies)
             }
             is MCFPPListType -> Bound(type.generic.single(), dependencies = result.dependencies)
             is MCFPPImmutableListType -> Bound(type.generic.single(), dependencies = result.dependencies)
@@ -260,7 +241,8 @@ internal fun DeclarationBinding.suffix(value: Bound, node: Parser.VarWithSuffixC
             is MCFPPMapType -> Bound(type.generic.single(), dependencies = result.dependencies)
             else -> TypeRelations.arrayElementType(type.typeId)?.let { Bound(it, dependencies = result.dependencies) }
                 ?: throw Failure("Declaration type '${result.type}' cannot be indexed")
-        }.copy(constant = constant, declaredTypeText = source, descriptors = result.descriptors)
+        }.copy(constant = constant, declaredTypeText = source, descriptors = result.descriptors,
+            literalIdentity = result.literalIdentity && keyBinding?.literalIdentity == true)
     }
     return result
 }
@@ -271,33 +253,37 @@ private fun DeclarationBinding.binary(node: ParseTree, operands: List<Bound>): B
     var result = operands.first()
     for ((index, next) in operands.drop(1).withIndex()) {
         val operation = operators.getOrNull(index) ?: throw Failure("Cannot bind binary declaration expression '${node.text}'")
-        val leftType = (result.type as? MCFPPLiteralType)?.primitive ?: result.type
-        val rightType = (next.type as? MCFPPLiteralType)?.primitive ?: next.type
+        val leftType = TypeCompositions.runtimeBase(result.type)
+        val rightType = TypeCompositions.runtimeBase(next.type)
         val enumEquality = leftType is MCFPPEnumType && leftType == rightType && operation in setOf("==", "!=")
+        val resolved = TypeRelations.resolveScoreOperator(operation, result.type.typeId, next.type.typeId)
+            ?: TypeRelations.resolveOperator(operation, result.type.typeId, next.type.typeId)
+        val presenceTest = operation in setOf("==", "!=") &&
+            (result.optionalField && next.type == MCFPPPrivateType.Null ||
+                next.optionalField && result.type == MCFPPPrivateType.Null)
         val type = when {
-            enumEquality -> MCFPPBaseType.Bool
+            enumEquality || presenceTest -> MCFPPBaseType.Bool
+            resolved != null -> checkNotNull(MCFPPType.resolveTypeId(resolved))
             operation == "|" && result.type == MCFPPConcreteType.Type && next.type == MCFPPConcreteType.Type -> MCFPPConcreteType.Type
-            operation in setOf("==", "!=", "<", ">", "<=", ">=") &&
-                leftType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) &&
-                rightType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) -> MCFPPBaseType.Bool
-            operation in setOf("==", "!=", "&&", "||") &&
-                leftType == MCFPPBaseType.Bool && rightType == MCFPPBaseType.Bool -> MCFPPBaseType.Bool
-            leftType == MCFPPBaseType.Int && rightType == MCFPPBaseType.Int -> MCFPPBaseType.Int
-            leftType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) && rightType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) -> MCFPPBaseType.Float
-            operation == "+" && leftType == MCFPPBaseType.String && rightType == MCFPPBaseType.String -> MCFPPBaseType.String
             else -> {
                 if (preparation != null) unsupported(node as ParserRuleContext, "Operator requires prepared declaration facts")
-                val selected = result.type.instanceData.getOperator(operation, next.type)
-                if (selected == null || selected is UnknownFunction) throw Failure("No declared operator '$operation' for '${result.type}' and '${next.type}'")
+                val selected = leftType?.instanceData?.getOperator(operation, rightType ?: next.type)?.candidate
+                    ?.takeIf { rightType != null }
+                    ?: throw Failure("No declared operator '$operation' for '${result.type}' and '${next.type}'")
                 selected.returnType
             }
         }
-        val left = (result.constant as? CompilerValue.Typed)?.payload
-        val right = (next.constant as? CompilerValue.Typed)?.payload
+        val left = primitivePayload(result.constant)
+        val right = primitivePayload(next.constant)
         val descriptors = (result.descriptors + next.descriptors).toMutableMap()
         val constant = if (enumEquality) {
-            val a = (left as? CompilerValue.Record)?.fields?.get("ordinal") as? CompilerValue.Integral
-            val b = (right as? CompilerValue.Record)?.fields?.get("ordinal") as? CompilerValue.Integral
+            val enum = leftType as MCFPPEnumType
+            val a = enum.member(left)
+            val b = enum.member(right)
+            if (a == null || b == null) null else CompilerValue.Bool((a.value == b.value) == (operation == "=="))
+        } else if (TypeRelations.isHeterogeneousUnionEquality(operation, result.type.typeId, next.type.typeId)) {
+            val a = result.constant?.let { StorageAccess.snapshotTag(it, result.type.typeId, descriptors) }
+            val b = next.constant?.let { StorageAccess.snapshotTag(it, next.type.typeId, descriptors) }
             if (a == null || b == null) null else CompilerValue.Bool((a == b) == (operation == "=="))
         } else if (preparation != null && operation != "|") {
             top.mcfpp.mni.expand.SourceConstantFacts.compilerBinary(operation, type.typeId, result.constant, next.constant)
@@ -310,8 +296,13 @@ private fun DeclarationBinding.binary(node: ParseTree, operands: List<Bound>): B
                     TypeCompositions.deferUnion(listOf(a, b)) else TypeCompositions.union(a, b)
                 descriptors[union.typeId] = union
                 CompilerValue.TypeValue(union.typeId)
-            } else if (operation == "+" && leftType == MCFPPBaseType.String && rightType == MCFPPBaseType.String &&
-                left is CompilerValue.Text && right is CompilerValue.Text) CompilerValue.Text(left.value + right.value)
+            } else if (leftType == MCFPPBaseType.String && rightType == MCFPPBaseType.String &&
+                left is CompilerValue.Text && right is CompilerValue.Text) when (operation) {
+                "+" -> CompilerValue.Text(left.value + right.value)
+                "==" -> CompilerValue.Bool(left.value == right.value)
+                "!=" -> CompilerValue.Bool(left.value != right.value)
+                else -> null
+            }
             else if (leftType == MCFPPBaseType.Int && rightType == MCFPPBaseType.Int ||
                 leftType == MCFPPBaseType.Bool && rightType == MCFPPBaseType.Bool ||
                 leftType in setOf(MCFPPBaseType.Int, MCFPPBaseType.Float) &&
@@ -326,7 +317,11 @@ private fun DeclarationBinding.binary(node: ParseTree, operands: List<Bound>): B
                 PrimitiveEvaluation.binary(operation, promoted(left), promoted(right))
             } else null
         } else null
-        result = Bound(type, constant?.let { CompilerValue.Typed(type.typeId, it) }, result.dependencies + next.dependencies, descriptors = descriptors)
+        result = Bound(type, constant?.let { CompilerValue.Typed(type.typeId, it) }, result.dependencies + next.dependencies,
+            descriptors = descriptors, literalIdentity = result.literalIdentity && next.literalIdentity)
     }
     return result
 }
+
+private tailrec fun primitivePayload(value: CompilerValue?): CompilerValue? =
+    if (value is CompilerValue.Typed) primitivePayload(value.payload) else value

@@ -76,10 +76,10 @@ object LibraryWire {
         }.toByteArray()
     }
 
-    fun decode(bytes: ByteArray, minimumVersion: Long = 1L): LibraryContainer = read(ByteArrayInputStream(bytes), minimumVersion)
+    fun decode(bytes: ByteArray): LibraryContainer = read(ByteArrayInputStream(bytes))
 
     /** The caller owns [input]; this method reads exactly one complete file including its EOF. */
-    fun read(input: InputStream, minimumVersion: Long = 1L): LibraryContainer {
+    fun read(input: InputStream): LibraryContainer {
         val source = ContainerInput(input)
         try {
             val prefix = source.exact(4)
@@ -94,8 +94,8 @@ object LibraryWire {
             when {
                 version > CURRENT_VERSION -> throw LibraryFormatException(LibraryFormatCode.NEWER,
                     "Library format $version is newer than supported format $CURRENT_VERSION; upgrade the compiler", 8)
-                version !in minimumVersion..CURRENT_VERSION -> throw LibraryFormatException(LibraryFormatCode.UNSUPPORTED,
-                    "Unsupported published library format $version; rebuild the library for the current data/const contract", 8)
+                version != CURRENT_VERSION -> throw LibraryFormatException(LibraryFormatCode.UNSUPPORTED,
+                    "Unsupported library format $version; rebuild the library with this compiler", 8)
             }
             val fileLength = LibraryBinaryReader(source.exact(8), 12).u64()
             if (fileLength < HEADER_BYTES.toULong() || fileLength > Int.MAX_VALUE.toULong())

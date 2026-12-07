@@ -45,6 +45,7 @@ object NumericConversions {
         if (value.isError) return target.buildUnConcrete(TempPool.getVarIdentify()).apply { isError = true }
         if (value.type == target) return value
         if (!top.mcfpp.analysis.NumericConversion.supported(value.type.typeId, target.typeId)) return unsupported(value, target)
+        if (target == MCFPPBaseType.Float && value.type == MCFPPBaseType.Int) return promoteToFloat(value as MCInt)
         if (target == MCFPPBaseType.Int) return toInt(value)
         if (value.type == MCFPPBaseType.Float && target in setOf(MCFPPNBTType.Byte, MCFPPNBTType.Short)) {
             val integer = toInt(value)

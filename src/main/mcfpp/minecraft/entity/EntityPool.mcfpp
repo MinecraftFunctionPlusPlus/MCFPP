@@ -1,0 +1,31 @@
+namespace mcfpp.minecraft.entity
+
+/// Copyable reference to a named entity task pool.
+@From("top.mcfpp.mni.EntityPoolData")
+data EntityPool<T, S> {
+    var id: string { get }
+    new(id: string) { return { id } }
+}
+
+/// Identifies a slot by UUID. The same slot can hold a different task after reuse.
+data PoolHandle {
+    var slot: UUID { get }
+}
+
+/// A failed registration leaves handle absent.
+data PoolRegistration {
+    var handle: PoolHandle?
+}
+
+/// An unavailable target leaves value absent.
+data PoolQuery<R> {
+    var value: R?
+}
+
+/// Scoped entry passed to a pool traversal or lookup callback.
+data PoolEntry<T, S> {
+    var state: S
+}
+
+/// Declares a pool with stable identity. Initialize its carrier location from a load hook.
+func entityPool<T, S>(id: string): EntityPool<T, S> = top.mcfpp.mni.EntityPoolFactory.create

@@ -280,7 +280,6 @@ internal class TemplateProcessorRegistry(val namespace: String) {
                     (input.arguments as List<*>).forEach { value(it, depth + 1) }
                 }
                 is TypeId.Union -> (input.alternatives as Set<*>).forEach { identity(it, depth + 1) }
-                is TypeId.Selector -> (input.entities as List<*>?)?.forEach { require(it is String) { "Selector entity must be a string" } }
                 else -> throw IllegalArgumentException("Processor annotation argument contains an unsupported type identity")
             }
         }

@@ -109,7 +109,7 @@ internal class CompilerCommitBackend(private val enclosing: CompilerEnclosingPre
             bindings.requireDomain(plan.domain)
             val name = helper.function.name()
             val namespace = namespace(name.substringBefore(':'))
-            val function = NoStackFunction(name.substringAfter(':'), bindings.target).apply {
+            val function = NoStackFunction(name.substringAfter(':'), bindings.target, nestResource = false).apply {
                 this.namespace = name.substringBefore(':')
                 bodyCompiled = true
             }

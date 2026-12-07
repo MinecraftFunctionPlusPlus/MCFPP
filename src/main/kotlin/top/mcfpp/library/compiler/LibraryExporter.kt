@@ -127,7 +127,9 @@ internal class ExportNodeRemapper(private val canonical: CanonicalLibraryTables,
         return when (value) {
             is NamespaceDeclaration -> value.copy(common = common, members = value.members.map(::declaration).sortedBy { it.value })
             is FunctionDeclaration -> value.copy(common = common, receiver = value.receiver?.let(::type), readonly = value.readonly.map(::declaration),
-                normal = value.normal.map(::declaration), contexts = value.contexts.map(::declaration), result = value.result?.let(::type), body = value.body?.let(::body), native = value.native?.let(::native))
+                normal = value.normal.map(::declaration), contexts = value.contexts.map(::declaration), result = value.result?.let(::type),
+                body = value.body?.let(::body), native = value.native?.let(::native),
+                typePredicate = value.typePredicate?.let { it.copy(target = type(it.target)) })
             is ValueDeclaration -> value.copy(common = common, type = value.type?.let(::type), declaredType = value.declaredType?.let(::n),
                 defaultBody = value.defaultBody?.let(::body), frozen = value.frozen?.let(::constant))
             is CompoundDeclaration -> value.copy(common = common, readonly = value.readonly.map(::declaration), parents = value.parents.map { ParentRecord(it.type?.let(::type), it.expression?.let(::n)) },
@@ -139,7 +141,8 @@ internal class ExportNodeRemapper(private val canonical: CanonicalLibraryTables,
             is PropertyDeclaration -> value.copy(common = common, backing = value.backing?.let(::reference), getter = accessor(value.getter), setter = accessor(value.setter))
             is OperatorDeclaration -> value.copy(common = common, operand = value.operand?.let(::type), implementation = reference(value.implementation))
             is EnumDeclaration -> value.copy(common = common, members = value.members.map(::declaration))
-            is EnumMemberDeclaration -> value.copy(common = common, data = constant(value.data))
+            is EnumMemberDeclaration -> value.copy(common = common, data = constant(value.data),
+                dataType = value.dataType?.let(::type), dataValue = value.dataValue?.let(::constant))
             is TypeAliasDeclaration -> value.copy(common = common, target = type(value.target), declaredTarget = value.declaredTarget?.let(::n))
             is MacroDeclaration -> value.copy(common = common, binding = value.binding.copy(native = native(value.binding.native),
                 parameters = value.binding.parameters.map { it.copy(type = macro(it.type)) }, result = macro(value.binding.result),
@@ -188,9 +191,9 @@ internal class ExportNodeRemapper(private val canonical: CanonicalLibraryTables,
             is Expression.NbtArray -> original.copy(values = original.values.map(::constant))
             is Expression.InterpolatedString -> original.copy(parts = parts(original.parts))
             is TypeSyntax.Name -> original.copy(use = name(original.use), resolved = original.resolved?.let(::type))
+            is TypeSyntax.Literal -> original.copy(primitive = type(original.primitive), constant = constant(original.constant))
             is TypeSyntax.Apply -> original.copy(base = t(original.base), readonly = original.readonly.map(::e), resolved = original.resolved?.let(::type))
             is TypeSyntax.Container -> original.copy(argument = t(original.argument))
-            is TypeSyntax.Entity -> original.copy(limit = original.limit?.let(::constant))
             is TypeSyntax.Union -> original.copy(alternatives = original.alternatives.map(::t))
             is TypeSyntax.Intersection -> original.copy(components = original.components.map(::t))
             is TypeSyntax.Object -> original.copy(fields = original.fields.map { it.copy(type = t(it.type)) })
@@ -244,10 +247,10 @@ internal class ExportNodeRemapper(private val canonical: CanonicalLibraryTables,
         is Expression.NbtArray -> node.copy(scope = scope)
         is Expression.InterpolatedString -> node.copy(scope = scope)
         is TypeSyntax.Name -> node.copy(scope = scope)
+        is TypeSyntax.Literal -> node.copy(scope = scope)
         is TypeSyntax.Apply -> node.copy(scope = scope)
         is TypeSyntax.Container -> node.copy(scope = scope)
         is TypeSyntax.Vector -> node.copy(scope = scope)
-        is TypeSyntax.Entity -> node.copy(scope = scope)
         is TypeSyntax.Union -> node.copy(scope = scope)
         is TypeSyntax.Intersection -> node.copy(scope = scope)
         is TypeSyntax.Object -> node.copy(scope = scope)

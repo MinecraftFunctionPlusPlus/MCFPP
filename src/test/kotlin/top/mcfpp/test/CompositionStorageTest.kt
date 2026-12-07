@@ -29,7 +29,7 @@ class CompositionStorageTest {
         StorageAccess.dictionaryLiteral(type, fields, name).also { it.bindDeclaration() }
 
     private fun field(value: Var<*>, name: String): PropertyVar =
-        assertIs(value.getMemberVar(name, Member.AccessModifier.PUBLIC).first)
+        assertIs(value.getMemberVar(name, Member.AccessModifier.PUBLIC).candidate)
 
     private fun propertyTemplate(name: String, readable: Boolean, writable: Boolean): DataTemplate =
         DataTemplate(name, "fixture.access").also { template ->
@@ -128,7 +128,7 @@ class CompositionStorageTest {
         val right = MCFPPObjectType(listOf(ObjectFieldContract("x", MCFPPBaseType.Int), ObjectFieldContract("right", MCFPPBaseType.Int)))
         val original = objectValue(left, mapOf("x" to StorageAccess.literal(one, one.value), "left" to MCInt(3)), "original")
         val union = StorageAccess.view(original, TypeCompositions.union(left, right), diagnose = false)
-        assertNull(union.getMemberVar("left", Member.AccessModifier.PUBLIC).first)
+        assertNull(union.getMemberVar("left", Member.AccessModifier.PUBLIC).candidate)
         val common = field(union, "x")
         assertEquals(MCFPPBaseType.Int, common.type)
         assertNotNull(StorageAccess.snapshot(common.get()))
@@ -306,7 +306,7 @@ class CompositionStorageTest {
         val copied = union.buildUnConcrete("copied")
         assertFalse(StorageAccess.write(copied, returned).isError)
         assertFalse(field(copied, "common").get().isError)
-        assertNull(copied.getMemberVar("left", Member.AccessModifier.PUBLIC).first)
+        assertNull(copied.getMemberVar("left", Member.AccessModifier.PUBLIC).candidate)
         assertEquals(0, Project.errorCount)
         val optional = field(copied, "maybe")
         assertTrue(optional.get().isError)

@@ -187,7 +187,7 @@ class MniCodeLoweringPlanTest {
         }
         assertEquals(PlanExitKind.EXPRESSION to 35L, machine.run())
         assertEquals(listOf("first", "native", "sink"), machine.calls)
-        assertEquals(listOf(PlanCallKind.ORDINARY, PlanCallKind.LEGACY_NATIVE, PlanCallKind.ORDINARY), plan.blocks.flatMap { it.operations }.filterIsInstance<PlanOperation.Call>().map { it.function.kind })
+        assertEquals(listOf(PlanCallKind.ORDINARY, PlanCallKind.NATIVE, PlanCallKind.ORDINARY), plan.blocks.flatMap { it.operations }.filterIsInstance<PlanOperation.Call>().map { it.function.kind })
         assertEquals(f.int.key, plan.resultType!!.key)
         assertEquals(f.site, plan.blocks.first().operations.first().site.callSite)
         assertEquals("test:macro", plan.blocks.first().operations.first().site.frames.single().macroName)
@@ -396,7 +396,7 @@ class MniCodeLoweringPlanTest {
         val ownerKey = TypeKey(1, 20)
         val field = ImmutableFieldRef(FieldKey(ownerKey, 1), "hp", f.int, true, f.site)
         val owner = ImmutableTypeRef<Any>(ownerKey, "PlayerData", fields = listOf(field))
-        val context = f.arena.freshExecutionContext()
+        val context = f.arena.rootContext(f.arena.rootScope).id
         val metadata = f.arena.metadata(f.arena.rootScope, f.origin, context)
         val ref = f.arena.ref(metadata, owner, NodeLocation(f.arena.freshSymbol(), executionContextId = context))
         val expr = ImmutableExpr(metadata, f.int, ExprNode.Field(ref.load(), field))

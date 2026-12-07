@@ -2,7 +2,6 @@ package top.mcfpp.antlr
 
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.analysis.DeclarationBinding
-import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.IScopeWithType
@@ -24,17 +23,13 @@ class MCFPPReadonlyExprVisitor(
                 DeclarationBinding.Bound(type, type.snapshot(member))
             }
         }.orEmpty()
-        val bound = try {
-            DeclarationBinding(caller, emptyMap(), members, lookupScope = scope, captureValues = true)
-                .readonly(ctx, expectedType)
+        try {
+            val binding = DeclarationBinding(caller, emptyMap(), members, lookupScope = scope, captureValues = true)
+            binding.closedValue(binding.readonly(ctx, expectedType))
         } catch (_: DeclarationBinding.Failure) {
-            return@withCompilationContext null
+            null
         } catch (_: top.mcfpp.analysis.PreparationFactFailure) {
-            return@withCompilationContext null
+            null
         }
-        val snapshot = bound.constant ?: return@withCompilationContext null
-        val types = bound.descriptors.toMutableMap().apply { put(bound.type.typeId, bound.type) }
-        MCFPPType.registerSnapshotTypes(snapshot, types)
-        StorageAccess.restore(bound.type, snapshot, "readonly", types)
     }
 }

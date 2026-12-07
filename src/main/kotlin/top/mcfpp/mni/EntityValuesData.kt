@@ -87,6 +87,7 @@ object EntityValuesData {
         }
     }
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["pos3", "nbt"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summon(context: NativeCallContext) = context.withArguments { args ->
         val type = requested(args[0]) ?: return@withArguments
@@ -112,15 +113,19 @@ object EntityValuesData {
         nested.resultAdapter()?.let(context::publishResult)
     }
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["pos3", "any"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summonValue(context: NativeCallContext) = summon(context)
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["ContextPosition", "nbt"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summonAtContext(context: NativeCallContext) = summon(context)
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["ContextPosition", "any"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summonValueAtContext(context: NativeCallContext) = summon(context)
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["pos3"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summonEmpty(context: NativeCallContext) = context.withArguments { args ->
         val empty = StorageAccess.literal(MCFPPNBTType.NBT, CompilerValue.Nbt("{}"))
@@ -129,6 +134,7 @@ object EntityValuesData {
         nested.resultAdapter()?.let(context::publishResult)
     }
 
+    @top.mcfpp.mni.annotation.NoExternalWrites
     @JvmStatic @MNIFunction(readOnlyParams = ["type"], normalParams = ["ContextPosition"], returnType = "mcfpp.minecraft.std:CommandResult")
     fun summonEmptyAtContext(context: NativeCallContext) = summonEmpty(context)
 }
