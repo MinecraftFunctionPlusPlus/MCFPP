@@ -33,6 +33,7 @@ object ProjectCli {
         cli.addSubcommand("init", Init(root))
         cli.addSubcommand("build", Build(root))
         cli.addSubcommand("repl", Repl(root, input, interactive))
+        cli.addSubcommand("submit", Submit(root))
         cli.addSubcommand("doc", Documentation(root))
         cli.addSubcommand("test", TestSources(root))
         cli.addSubcommand("debug", Debug(root))
@@ -93,6 +94,17 @@ object ProjectCli {
             val project = ProjectTemplates.create(root.directory.resolve(directory), mni)
             root.out.println("Created ${project.file}. Run mcfpp build.")
             return 0
+        }
+    }
+
+    @Command(description = ["Package a library for Mcfpm review."], mixinStandardHelpOptions = true)
+    private class Submit(val root: Root) : Callable<Int> {
+        @Option(names = ["--dry-run"], description = ["Build a local submission without uploading or filing an issue."])
+        var dryRun = false
+        @Option(names = ["--create-issue"], description = ["File the issue with gh instead of opening a prefilled form."])
+        var createIssue = false
+        override fun call(): Int = root.withProject { project ->
+            LibrarySubmission(root.out, root.err).run(project, root.offline, root.locked, dryRun, createIssue)
         }
     }
 

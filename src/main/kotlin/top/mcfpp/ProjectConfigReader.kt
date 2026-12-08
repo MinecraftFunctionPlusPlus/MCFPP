@@ -112,7 +112,7 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
     try {
         // 解析工程配置文件
         val values = top.mcfpp.project.ProjectDefinition.readToml(file.toPath()).filterKeys {
-            it !in setOf("schema", "mni", "toolchain", "mcfpm")
+            it !in setOf("schema", "mni", "toolchain", "mcfpm", "publish")
         }
         JSONReader.of(com.alibaba.fastjson2.JSON.toJSONString(values - "packs")).use { reader ->
             require(reader.isObject) { "Project configuration must be an object" }
@@ -165,6 +165,15 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
         config.targetPath = config.targetPath!!.resolve("debug")
     } else if (config.renderInfo) {
         config.targetPath = config.targetPath!!.resolve("preview")
+    }
+    options.submissionOutput?.let {
+        config.targetPath = it
+        config.noDatapack = true
+        config.noMcLib = false
+        config.irOutputPath = null
+        config.runInfo = false
+        config.renderInfo = false
+        config.debugInfo = false
     }
     return config
 }

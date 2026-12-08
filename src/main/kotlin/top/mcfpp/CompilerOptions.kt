@@ -120,6 +120,8 @@ class CompilerOptions : CompilerFlags() {
     @CommandLine.Parameters(index = "0", arity = "1", paramLabel = "FILE", description = ["Project TOML file."])
     lateinit var file: File
 
+    internal var submissionOutput: java.nio.file.Path? = null
+
     internal val hasFile: Boolean get() = ::file.isInitialized
 
     internal lateinit var commandLine: CommandLine
