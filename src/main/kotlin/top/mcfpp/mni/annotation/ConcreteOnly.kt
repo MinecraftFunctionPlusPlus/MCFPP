@@ -14,6 +14,8 @@ open class ConcreteOnly private constructor() : Annotation("ConcreteOnly", "mcfp
         LogProcessor.error("@${identifier}cannot be used on function")
     }
 
+    override fun stateShell(): Annotation = if (javaClass == ConcreteOnly::class.java) restorePortable() else super.stateShell()
+
     companion object {
         /** Restores this marker from a published library annotation record. */
         @JvmStatic fun restorePortable(): ConcreteOnly = ConcreteOnly()

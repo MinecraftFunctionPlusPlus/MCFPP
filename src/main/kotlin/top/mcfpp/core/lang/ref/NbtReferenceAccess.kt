@@ -22,9 +22,7 @@ internal object NbtReferenceAccess {
             ReferenceAccess.writeDynamic(reference, value)
             return
         }
-        // 方块写入切换到目标维度，并从维度无关的 storage 读取已捕获的值。
-        val literal = if (descriptor.kind == ReferenceKind.NBT_BLOCK) null
-            else StorageAccess.constantEncoding(value)?.let(NbtEncoding::snbt)
+        val literal = StorageAccess.constantEncoding(value)?.let(NbtEncoding::snbt)
         val source = if (literal == null) {
             StorageAccess.materialize(value)
             StorageAccess.ensure(value).path
@@ -33,7 +31,7 @@ internal object NbtReferenceAccess {
             ReferenceCommands.writeNbt(reference, descriptor.kind, source, target,
                 multiple = descriptor.kind == ReferenceKind.NBT_ENTITY &&
                     ReferenceValues.metadata(reference)?.targetFacts?.selectingSingleEntity != true,
-                pathShape = descriptor.pathShape, literalValue = literal)
+                literalValue = literal)
         }
     }
 
@@ -53,11 +51,10 @@ internal object NbtReferenceAccess {
             Function.addCommand("scoreboard players set $status 0")
             if (descriptor != null) ReferenceAccess.emitKnown(reference, descriptor) { target ->
                 ReferenceCommands.readNbt(reference, descriptor.kind, path, Command("execute store success score $status run"),
-                    target, descriptor.pathShape)
+                    target)
             } else ReferenceAccess.readDynamic(reference, success) { payload ->
                 Commands.dataSetFrom(path, payload)
             }
-            Function.addCommand(Command("execute if score $status matches 0 run data remove").build(path.toCommandPart()))
             if (enum != null) EnumLookup().decode(enum, path, destinationPath)
         }
         // 对枚举来说，命令读到标签后仍可能查表失败。成功标志取决于解码结果是否存在。

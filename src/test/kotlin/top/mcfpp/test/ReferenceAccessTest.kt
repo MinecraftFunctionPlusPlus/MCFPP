@@ -45,11 +45,11 @@ class ReferenceAccessTest {
         val index = MCInt("captured_index")
         Function.addCommand("scoreboard players set ${index.name} ${index.sbObject} 0")
         StorageAccess.publishScore(index, StorageLayout.Scoreboard(index.name, index.sbObject.toString()))
-        val storage = ReferenceValues.create(MCFPPNBTRefType(MCFPPBaseType.Int), ReferenceKind.NBT_STORAGE,
-            mapOf("storage" to text("test:payload"), "path" to text("payload")),
-            pathSuffix = listOf(ReferencePathPart.Index(index), ReferencePathPart.Field("a.b")))
+        val storageRoot = ReferenceValues.create(MCFPPNBTRefType(MCFPPListType(MCFPPNBTType.NBT)), ReferenceKind.NBT_STORAGE,
+            mapOf("storage" to text("test:payload"), "path" to text("payload")))
+        val storage = NbtAddressProjection.path(storageRoot.getByIndex(index).get(), MCFPPBaseType.Int, text("\"a.b\""))
         StorageAccess.write(index, MCInt(1))
-        val unknownStorage = unknown(storage, "unknown_storage")
+        val unknownStorage = unknown(storage as ReferenceVar, "unknown_storage")
         ReferenceAccess.set(unknownStorage, MCInt(6))
         val stored = read(unknownStorage, "storage_value")
         Function.addCommand("data remove storage test:payload payload[0].\"a.b\"")
@@ -136,7 +136,11 @@ class ReferenceAccessTest {
             assertFailsWith<IllegalStateException> { machine.readStorage("mcfpp:system", path(value)) }
         }
         assertEquals(0, machine.score(missing.name, missing.boolObject.toString()))
-        assertFailsWith<IllegalStateException> { machine.score(missingValue.name, missingValue.sbObject.toString()) }
+        // The success flag, not the scratch register's contents, is the callback contract.
+        assertEquals(99, machine.score(missingValue.name, missingValue.sbObject.toString()))
+        assertTrue(machine.executed.none {
+            it.contains("scoreboard players reset ${missingValue.name} ${missingValue.sbObject}")
+        })
         assertFailsWith<IllegalStateException> { machine.readStorage("mcfpp:system", "reference_access") }
     }
 

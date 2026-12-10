@@ -191,7 +191,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
                 }
                 is JournalList -> {
                     val shape = node.items.javaClass
-                    val mutable = shape == java.util.ArrayList::class.java
+                    val mutable = shape == CompilerCollectionShapes.arrayList
                     val fixed = shape == CompilerCollectionShapes.fixedList
                     val immutable = shape in CompilerCollectionShapes.emptyOrSingletonLists
                     check(mutable || (node.kind == ListKind.ORIGINS && (fixed || immutable))) {
@@ -277,7 +277,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
     }
 
     private fun journalHashList(items: List<*>) {
-        check(items.javaClass == java.util.ArrayList::class.java || items.javaClass == CompilerCollectionShapes.fixedList ||
+        check(items.javaClass == CompilerCollectionShapes.arrayList || items.javaClass == CompilerCollectionShapes.fixedList ||
             items.javaClass in CompilerCollectionShapes.immutableLists) {
             "Compound scope journal cannot inspect identity list ${items.javaClass.name}"
         }
@@ -482,6 +482,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
         if(hasFunction(function, false)){
             if(force){
                 functions[function.identifier]!!.add(function)
+                top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(function)
                 return true
             }
             return false
@@ -490,6 +491,7 @@ class CompoundDataScope(parent: ArrayList<IScope?>) :
             functions[function.identifier] = ArrayList()
         }
         functions[function.identifier]!!.add(function)
+        top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(function)
         return true
     }
 

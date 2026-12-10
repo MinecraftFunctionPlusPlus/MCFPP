@@ -55,7 +55,7 @@ internal object TypePredicateInference {
         }
         val selected = pathType(current, fields) ?: return null
         val literal = literal(caller, constant, selected) ?: return null
-        if (!ControlFlowNarrowing.provesLiteralIdentity(selected, literal, nativeFloat = false)) return null
+        if (!ControlFlowNarrowing.provesLiteralIdentity(selected, literal, nativeFloat = top.mcfpp.command.FloatProviders.enabled)) return null
         val target = if (fields.isEmpty() && equal) ControlFlowNarrowing.narrowEqual(current, literal)
             else if (fields.isEmpty()) {
                 val complement = ControlFlowNarrowing.narrowNotEqual(current, literal)

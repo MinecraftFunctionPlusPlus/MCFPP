@@ -21,11 +21,14 @@ import kotlin.math.floor
 
 /** Root NBT views over the address layouts used by the explicit reference factories. */
 internal object NbtHostAddresses {
+    val catalogOwners = listOf("entity", "BlockRef", "mcfpp.minecraft.resource:Storage")
     private val schemaParameter = MCFPPGenericParamType("S", arrayListOf())
     private val resultPattern = MCFPPNBTViewType(schemaParameter)
 
     fun supports(type: MCFPPType): Boolean =
         type is MCFPPEntityType || type is MCFPPEntityRefType || type == MCFPPBlockRefType || storage(type)
+
+    fun isStorageType(type: MCFPPType?): Boolean = type != null && storage(type)
 
     private fun storage(type: MCFPPType): Boolean =
         (type as? MCFPPDataTemplateType)?.template?.let {

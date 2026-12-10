@@ -141,12 +141,10 @@ internal class CompilerSavepoint private constructor(
         private val syntax: Boolean
         private val restoreImports: () -> Unit
         init {
-            check(file.javaClass == MCFPPFile::class.java) { "Compiler journal requires a compiler source file" }
             namespace = file.namespace
-            check(namespace.javaClass == Namespace::class.java)
             syntax = file.syntaxError
             val table: Map<*, *> = file.unsolvedImports
-            check(table.javaClass == HashMap::class.java) { "Compiler journal cannot capture import map ${table.javaClass.name}" }
+            check(table.javaClass in CompilerCollectionShapes.mutableMaps) { "Compiler journal cannot capture import map ${table.javaClass.name}" }
             val values = table.entries.map { it.key to it.value }
             check(values.all { it.first is String && it.second is String }) { "Compiler journal requires string import names" }
             restoreImports = mapRestoration(table, values)

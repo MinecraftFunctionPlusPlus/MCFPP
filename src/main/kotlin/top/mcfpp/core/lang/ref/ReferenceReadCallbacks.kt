@@ -1,13 +1,9 @@
 package top.mcfpp.core.lang.ref
 
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
 import org.antlr.v4.runtime.ParserRuleContext
-import org.antlr.v4.runtime.misc.Interval
 import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.analysis.lambda.*
-import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.*
@@ -36,62 +32,47 @@ internal object ReferenceReadCallbacks {
     /** tryRead 的回调接收一个目标值，正常返回 void。 */
     fun signature(type: MCFPPType) = MCFPPFunctionType(listOf(type), MCFPPPrivateType.Void)
 
-    /** 在结构化 lambda 暂不支持的场景，把原语句转为可交给普通函数编译器的正文。 */
-    internal fun sourceBody(call: EntityReadCallbacks.Call, binding: LambdaBinding.BoundLambda): P.CurlBlockContext {
-        fun text(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
-        val source = buildString {
-            append("{\n")
-            top.mcfpp.syntax.LambdaBodySyntax.statements(call.lambda().lambdaBody()).forEach { append(text(it)); append("\n;\n") }
-            binding.tailExpression?.let { append(text(it)); append(";\n") }
-            append("}")
-        }
-        val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "reference tryRead callback"))))
-        return parser.curlBlock().also {
-            if (parser.numberOfSyntaxErrors != 0) throw DeclarationBinding.Failure("Cannot lower tryRead callback")
-        }
-    }
-
     /** 从源码绑定 lambda 的参数和捕获值，再交给 MNI 读入口。 */
     fun tryRead(receiver: Var<*>, call: EntityReadCallbacks.Call, cache: ArrayList<Var<*>>): Var<*> {
         val type = (receiver.type as? MCFPPReferenceType)?.valueType
             ?: return fail("tryRead requires ScoreRef or NBTRef<T>")
         val creator = Function.currFunction
-        val preceding = ContextCallbackLowering.registeredFunctions()
         // 当前表达式之后仍可能使用这些临时值，先保存它们以免被回调调用覆盖。
         val spills = StorageAccess.spill(cache)
-        try {
-            ReferenceAccess.requireReadable(receiver)
-            val binding = DeclarationBinding(creator, emptyMap()).entityReadPlan(type, call)
-            val structured = StructuredLambdaBodies.handle(call.lambda(), creator, returnTail = false)
-            val syntax = if (structured != null) null else sourceBody(call, binding)
-            val errors = Project.errorCount
-            val target = Function(TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, syntax).apply {
-                bodyHandle = structured
-                isDerivedImplementation = true
-                returnType = MCFPPPrivateType.Void
-                actualCallBody = true
-                declarationFile = creator.declarationFile
-                declarationEnvironment = creator.declarationEnvironment
+        return ContextCallbackLowering.withRegistrationScope {
+            try {
+                ReferenceAccess.requireReadable(receiver)
+                val binding = DeclarationBinding(creator, emptyMap()).entityReadPlan(type, call)
+                val structured = StructuredLambdaBodies.handle(call.lambda(), creator, returnTail = false)
+                val syntax = if (structured != null) null else LambdaLowering.sourceBody(call.lambda(), binding, returnTail = false)
+                val errors = Project.errorCount
+                val target = Function(TempPool.getFunctionIdentify("reference_read_body"), creator.namespace, syntax).apply {
+                    bodyHandle = structured
+                    isDerivedImplementation = true
+                    returnType = MCFPPPrivateType.Void
+                    actualCallBody = true
+                    declarationFile = creator.declarationFile
+                    declarationEnvironment = creator.declarationEnvironment
+                }
+                val captures = LambdaCaptureScope(target, creator.scope, controlledContext = true)
+                target.scope = captures
+                binding.parameters.forEach { target.appendNormalParam(it.type, it.name) }
+                target.buildParamVar()
+                GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(target, false)
+                target.compileBody()
+                if (Project.errorCount != errors) return@withRegistrationScope fail("Cannot compile tryRead callback")
+                val ordinary = captures.captures().map { result -> when (result) {
+                    is LambdaCaptureResult.Captured -> result.capture
+                    is LambdaCaptureResult.Rejected -> return@withRegistrationScope fail(result.diagnostic.message)
+                } }
+                val callable = FunctionValue(TempPool.getVarIdentify(), signature(type), target)
+                callable.initializeEnvironment(ordinary, synchronous = true)
+                ReferenceData.read(receiver, callable, target, isDiscardedResult(call))
+            } catch (failure: DeclarationBinding.Failure) { fail(failure.message.orEmpty())
+            } catch (failure: ContextAccessException) { fail(failure.message.orEmpty())
+            } finally {
+                StorageAccess.restore(spills)
             }
-            val captures = LambdaCaptureScope(target, creator.scope, controlledContext = true)
-            target.scope = captures
-            binding.parameters.forEach { target.appendNormalParam(it.type, it.name) }
-            target.buildParamVar()
-            GlobalScope.getOrCreateNamespace(creator.namespace).scope.addFunction(target, false)
-            target.compileBody()
-            if (Project.errorCount != errors) return fail("Cannot compile tryRead callback")
-            val ordinary = captures.captures().map { result -> when (result) {
-                is LambdaCaptureResult.Captured -> result.capture
-                is LambdaCaptureResult.Rejected -> return fail(result.diagnostic.message)
-            } }
-            val callable = FunctionValue(TempPool.getVarIdentify(), signature(type), target)
-            callable.initializeEnvironment(ordinary, synchronous = true)
-            return ReferenceData.read(receiver, callable, target, isDiscardedResult(call))
-        } catch (failure: DeclarationBinding.Failure) { return fail(failure.message.orEmpty())
-        } catch (failure: ContextAccessException) { return fail(failure.message.orEmpty())
-        } finally {
-            ContextCallbackLowering.registeredFunctions().filter { it !in preceding }.forEach(ContextCallbackLowering::seal)
-            StorageAccess.restore(spills)
         }
     }
 

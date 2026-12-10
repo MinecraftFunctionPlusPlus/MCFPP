@@ -36,6 +36,12 @@ options {
 @members {
 private boolean editorRecovery;
 
+private boolean isParameterDefault() {
+    org.antlr.v4.runtime.ParserRuleContext context = getContext();
+    if (context instanceof ValueContext) context = context.getParent();
+    return context instanceof ParameterContext || context instanceof ReadOnlyParameterContext;
+}
+
 // Scalar spellings are values in ordinary expressions. A readonly argument
 // with a `type` formal can resolve the same spelling as a type in the binder.
 private boolean startsNonLiteralType() {
@@ -458,7 +464,7 @@ parameterList
     ;
 
 parameter
-    :   (annotation NL*)* Identifier NL* COLON NL* type (NL* ASSIGNMENT NL* value)?
+    :   (annotation NL*)* Identifier NL* COLON NL* type QUEST? (NL* ASSIGNMENT NL* value)?
     ;
 
 //能作为语句的表达式
@@ -848,6 +854,11 @@ value
     |   nbtValue
     |   TargetSelector
     |   NULL
+    |   {isParameterDefault()}? enumDefault
+    ;
+
+enumDefault
+    :   (namespacePath COLON NL*)? Identifier DOT Identifier
     ;
 
 coordinate
@@ -871,7 +882,7 @@ classWithoutNamespace
     ;
 
 annotation
-    :   AT id=Identifier NL* annotationArgs?
+    :   AT id=Identifier (NL* annotationArgs)?
     ;
 
 annotationArgs

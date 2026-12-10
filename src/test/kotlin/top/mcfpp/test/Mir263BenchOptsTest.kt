@@ -81,37 +81,47 @@ class Mir263BenchOptsTest {
         assertEquals(13f, storage.getFloatValue("result"))
     }
 
-    @Test fun foldsAFloatVectorReturnUsingAnAlreadyComputedLength(@TempDir root: Path) {
-        val frame = "storage mcfpp:system stack_frame[0]"
-        val length = top.mcfpp.command.FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].length")
-        val fallback = "data modify $frame.return set value [0f,1f]"
-        val owner = "fixture:normalize"
-        val branch = "fixture:zero"
-        val code = listOf(
-            """execute if predicate {type:"minecraft:float_value_check",value:$length,test:0.0} run return run function $branch""",
-            "data modify $frame.temp_40 set from $frame.input",
-            "data modify $frame.temp_41 set value [0f,0f]",
-        ) + (0..1).map { index ->
-            val input = top.mcfpp.command.FloatProviders.storageProvider("mcfpp:system", "stack_frame[0].temp_40[$index]")
-            """data modify $frame.temp_41[$index] set compute default float {type:"minecraft:div",left:$input,right:$length}"""
-        } + "data modify $frame.return set from $frame.temp_41"
-        val program = LinkedMirProgram.fromBodies(mapOf(owner to code, branch to listOf(fallback))
-            .mapValues { (_, commands) -> commands.map(MirCodec::parse) })
-        MirVectorReturns.run(program, setOf(owner), setOf(branch), MirUnusedReturns(program))
-        val optimized = program.bodies.getValue(owner).map(MirCodec::render)
-        assertEquals(3, optimized.size)
-        assertTrue(optimized.drop(1).all { "minecraft:conditional" in it && "stack_frame[0].input[" in it })
-        val pack = fixturePack(root, mapOf("normalize" to optimized, "zero" to listOf(fallback)))
-        fun result(inputLength: Int): List<Float> {
-            val storage = DatapackSandbox263.snapshot(root, pack, listOf(
-                "data modify storage mcfpp:system stack_frame set value [{length:${inputLength}f,input:[2f,4f]}]",
-                "function fixture:normalize",
-            )).getJSONObject("storage").getJSONObject("mcfpp:system")
-            return storage.getJSONArray("stack_frame").getJSONObject(0).getJSONArray("return")
-                .map { (it as Number).toFloat() }
-        }
-        assertEquals(listOf(0f, 1f), result(0))
-        assertEquals(listOf(1f, 2f), result(2))
+    @Test fun foldsFloatAndIntVectorReturnsInTypedIrAndRunsInSandbox(@TempDir root: Path) {
+        val pack = compile(root, """
+            func normalize2(input: fvec2): fvec2 {
+                var length = input.length()
+                if (length == 0.0) { return [0, 1] }
+                return input / length
+            }
+            func selectInt(x: int, a: ivec2, b: ivec2): ivec2 {
+                if (x < 0) { return a / 2 }
+                return b * 2
+            }
+            @Run
+            func main() {
+                external zero = fvec2(0.0, 0.0)
+                external nonzero = fvec2(3.0, 4.0)
+                external neg = -1
+                external pos = 1
+                external left = ivec2(-9, 6)
+                external right = ivec2(5, -3)
+                var z = normalize2(zero)
+                var n = normalize2(nonzero)
+                var i0 = selectInt(neg, left, right)
+                var i1 = selectInt(pos, left, right)
+                /data modify storage fixture:bench z set from storage mcfpp:system stack_frame[0].z
+                /data modify storage fixture:bench n set from storage mcfpp:system stack_frame[0].n
+                /data modify storage fixture:bench i0 set from storage mcfpp:system stack_frame[0].i0
+                /data modify storage fixture:bench i1 set from storage mcfpp:system stack_frame[0].i1
+            }
+        """)
+        val normalized = body(pack, "normalize2_fvec2")
+        assertEquals(2, normalized.count { "minecraft:conditional" in it }, normalized.joinToString("\n"))
+        assertTrue(normalized.none { " run function " in it || " run return " in it }, normalized.joinToString("\n"))
+        val selected = body(pack, "select_int_int_ivec2_ivec2")
+        assertEquals(2, selected.count { "minecraft:conditional" in it }, selected.joinToString("\n"))
+        assertTrue(selected.none { " run function " in it || " run return " in it }, selected.joinToString("\n"))
+        val storage = DatapackSandbox263.snapshot(root, pack, listOf("function default.test:main"), load = true)
+            .getJSONObject("storage").getJSONObject("fixture:bench")
+        assertEquals(listOf(0f, 1f), storage.getJSONArray("z").map { (it as Number).toFloat() })
+        assertEquals(listOf(0.6f, 0.8f), storage.getJSONArray("n").map { (it as Number).toFloat() })
+        assertEquals(listOf(-5, 3), storage.getJSONArray("i0").map { (it as Number).toInt() })
+        assertEquals(listOf(10, -6), storage.getJSONArray("i1").map { (it as Number).toInt() })
     }
 
     @Test fun forwardsProjectedStaticParameterWithMissingInputFallback(@TempDir root: Path) {

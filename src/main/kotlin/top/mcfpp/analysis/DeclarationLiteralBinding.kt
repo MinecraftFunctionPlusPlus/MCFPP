@@ -116,6 +116,16 @@ internal fun DeclarationBinding.range(context: Parser.RangeContext): Bound {
 internal fun DeclarationBinding.literal(context: Parser.ValueContext, expected: MCFPPType? = null): Bound {
     context.nbtValue()?.nbtCompound()?.let(TemplateLiteralSupport::compoundEntries)
     StructuredBindings.constant(context, declarationFunction)?.let { return it }
+    context.enumDefault()?.let { reference ->
+        val syntax = TypeSyntaxResolver.parseSyntax(reference.text) ?: throw Failure("Invalid enum default '${reference.text}'")
+        val literal = type(syntax) as? MCFPPLiteralType
+        val enum = literal?.primitive as? MCFPPEnumType ?: throw Failure("Expected an enum member, found '${reference.text}'")
+        val name = (literal.value as CompilerValue.Text).value
+        if (top.mcfpp.antlr.EnumEvaluation.current.isDeferredMember(enum.enum, name))
+            throw DeclarationBinding.DeferredEnumMember(name)
+        val member = enum.enum.getMember(name) ?: throw Failure("Unknown enum member '${reference.text}'")
+        return Bound(enum, enum.snapshot(member))
+    }
     context.coordinate()?.let { coordinate ->
         val type = if (coordinate.coordinateDimension().size == 2) MCFPPBaseType.Pos2 else MCFPPBaseType.Pos3
         val dimensions = coordinate.coordinateDimension().map { dimension ->
@@ -212,7 +222,7 @@ internal fun DeclarationBinding.nbtLiteralImpl(value: Parser.NbtValueContext, ex
             else -> expected
         }
         val expectedList = target?.takeIf { it is MCFPPListType || it is MCFPPImmutableListType }
-        val vector = top.mcfpp.antlr.vectorRepresentation(target)
+        val vector = vectorRepresentation(target)
         val expressions = value.nbtList().expression()
         if (vector != null && expressions.size != vector.dimension)
             throw Failure("${target?.typeName} requires ${vector.dimension} components")

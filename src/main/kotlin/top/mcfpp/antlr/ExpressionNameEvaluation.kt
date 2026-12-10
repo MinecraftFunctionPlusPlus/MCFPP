@@ -31,7 +31,7 @@ internal fun MCFPPExprVisitor.evaluateVarWithSuffix(ctx: mcfppParser.VarWithSuff
     } else if (bound != null) {
         val value = top.mcfpp.analysis.StructuredBindings.variable(ctx, Function.currFunction)
             ?: throw top.mcfpp.analysis.DeclarationBinding.Failure("Bound name '$qwq' is not a variable")
-        if (ctx === assignmentTarget) value else BranchNarrowing.read(value)
+        if (ctx === assignmentTarget || (preserveFieldLocations && value.nullable)) value else BranchNarrowing.read(value)
     } else if(currSelector == null) {
         val member = Function.currFunction.scope.getVar(qwq, Function.currFunction)
         if (member is MemberLookup.Inaccessible) {
@@ -40,7 +40,7 @@ internal fun MCFPPExprVisitor.evaluateVarWithSuffix(ctx: mcfppParser.VarWithSuff
         }
         val pwp = member.candidate ?: EnumEvaluation.current.variable(qwq)
         if(pwp != null) {
-            if (ctx === assignmentTarget) {
+            if (ctx === assignmentTarget || (preserveFieldLocations && pwp.nullable)) {
                 pwp
             }else{
                 BranchNarrowing.read(pwp)
@@ -84,11 +84,12 @@ internal fun MCFPPExprVisitor.evaluateVarWithSuffix(ctx: mcfppParser.VarWithSuff
                     accessor != null && target.type == member.type && ctx.isFinalMemberOf(expression)
                 }?.second
                 if (accessor != null && destination != null) accessor.readInto(destination) else member.get()
-        } else top.mcfpp.core.lang.entity.EntityDataAddress.selected(member) ?: top.mcfpp.analysis.StorageAccess.read(member)
+        } else top.mcfpp.analysis.StorageAccess.read(member)
     }
     // Identifier identifierSuffix*
     if (ctx.identifierSuffix() == null || ctx.identifierSuffix().size == 0) {
-        return re
+        return if (ctx === assignmentTarget || preserveFieldLocations) re
+        else (re as? PropertyVar)?.referenceForAssignment() ?: re
     } else {
         if (re.isError) return re
         for (value in ctx.identifierSuffix()) {
@@ -111,7 +112,8 @@ internal fun MCFPPExprVisitor.evaluateVarWithSuffix(ctx: mcfppParser.VarWithSuff
                 //TODO 遍历索引
             }
         }
-        return re
+        return if (ctx === assignmentTarget || preserveFieldLocations) re
+        else (re as? PropertyVar)?.referenceForAssignment() ?: re
     }
 }
 

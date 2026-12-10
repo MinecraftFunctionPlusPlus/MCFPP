@@ -387,9 +387,7 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
             val nominal = nominalShape(targetDescriptor)
             if (!FloatProviders.enabled && target == float && boundValue(source).type in
                 setOf(int, bool, MCFPPNBTType.Byte.typeId, MCFPPNBTType.Short.typeId)) unsupported(Fallback.UNSUPPORTED_CAST, node)
-            if (target !in setOf(int, bool, float, MCFPPBaseType.Range.typeId, MCFPPNBTType.NBT.typeId) &&
-                types[target] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(target) == null && nominal == null
-            ) unsupported(Fallback.UNSUPPORTED_CAST, node)
+            if (!PrimitiveTypes.supportsTypedView(targetDescriptor)) unsupported(Fallback.UNSUPPORTED_CAST, node)
             val place = (source as? ValueRef.Result)?.let { origins[it.instruction] } ?: unsupported(Fallback.UNSUPPORTED_CAST, node)
             val sourceType = (source as? ValueRef.Result)?.let { sourceTypes[it.instruction] } ?: source.type
             if (nbt(target) && !nbt(sourceType)) unsupported(Fallback.UNSUPPORTED_CAST, node)
@@ -495,7 +493,9 @@ internal fun PrimitiveLowering.expression(node: ParserRuleContext): ValueRef {
             CompilerValue.Text(ScalarTypeLiteral.decodeString(node.LineString().symbol)))
         node.nbtList() != null -> {
             val expected = expectedLiteral?.takeIf { it.first == node.start.tokenIndex }?.second
-            if (top.mcfpp.antlr.vectorRepresentation(expected) != null) unsupported(Fallback.UNSUPPORTED_CONSTRUCT, node)
+            vectorRepresentation(expected)?.let { vector ->
+                return vectorLiteral(node, expected!!, vector)
+            }
             val element = (expected as? MCFPPTypeWithGeneric)?.takeIf {
                 it is MCFPPListType || it is MCFPPImmutableListType
             }?.generic?.single()

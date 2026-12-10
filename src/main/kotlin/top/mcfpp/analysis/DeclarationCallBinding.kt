@@ -82,44 +82,21 @@ internal fun DeclarationBinding.bindLambdaCall(syntax: Parser.LambdaCallExpressi
         before.lastOrNull()?.let { memberMacroType(receiver.type, it, syntax.inlineLambda(), expectedResult) }?.let { type ->
             return syntax.selector().drop(before.size).fold(Bound(type), ::bindSelector)
         }
-        before.lastOrNull()?.let { top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(receiver.type, it, syntax.inlineLambda()) }?.let {
-            entityReadPlan(receiver.type, it)
-            receiver = Bound(MCFPPBaseType.Bool, dependencies = receiver.dependencies)
-            for (selector in syntax.selector().drop(before.size)) receiver = bindSelector(receiver, selector)
-            return receiver
-        }
-        before.lastOrNull()?.let { top.mcfpp.core.lang.pool.PoolCallbacks.selector(receiver.type, it, syntax.inlineLambda()) }?.let {
-            val binding = poolCallback(receiver.type, it)
-            return syntax.selector().drop(before.size).fold(Bound(
-                top.mcfpp.core.lang.pool.PoolCallbacks.result(it, binding), dependencies = receiver.dependencies), ::bindSelector)
-        }
-        val context = before.lastOrNull()?.let { ContextCallbacks.selector(it, syntax.inlineLambda(), receiver.type) }
-        if (context != null) {
-            val plan = contextPlan(receiver.type, context, receiver.entityFacts)
-            if (plan.result == MCFPPPrivateType.Void && syntax.selector().size != before.size)
-                throw Failure("Context '${context.name}' returns void; its callback result cannot be selected")
-            return syntax.selector().drop(before.size).fold(Bound(plan.result, dependencies = receiver.dependencies), ::bindSelector)
-        }
-        val collection = before.lastOrNull()?.let {
-            top.mcfpp.analysis.lambda.LambdaCollections.selector(it, syntax.inlineLambda())?.copy(expectedResult = expectedResult)
+        val selected = before.lastOrNull()?.let {
+            InlineCallbackDispatch.bindMember(this, receiver, it, syntax.inlineLambda(), expectedResult,
+                hasRemainingSelectors = syntax.selector().size != before.size)
         } ?: throw Failure("Trailing lambdas on this receiver have no collection target")
-        if (!top.mcfpp.analysis.lambda.LambdaCollections.supports(receiver.type, collection.name))
-            throw Failure("Collection '${collection.name}' requires a list receiver")
-        receiver = Bound(collectionPlan(receiver.type, collection).result)
-        for (selector in syntax.selector().drop(before.size)) receiver = bindSelector(receiver, selector)
-        return receiver
+        return syntax.selector().drop(before.size).fold(selected, ::bindSelector)
     }
     val call = syntax.functionCall()
     if (preparation == null && call != null && syntax.selector().isEmpty())
         top.mcfpp.mni.expand.MacroCallPipeline.declaredResultType(call, function, values, contextDeclarations,
             syntax.inlineLambda())?.let { return Bound(it) }
-    top.mcfpp.analysis.lambda.LambdaCollections.global(call, syntax.inlineLambda(), syntax.varWithSuffix())?.let {
-        var result = Bound(collectionPlan(MCFPPPrivateType.Void, it).result)
+    InlineCallbackDispatch.bindGlobal(this, call, syntax.inlineLambda(), syntax.varWithSuffix())?.let { (kind, initial) ->
+        if (kind is InlineCallbackDispatch.GlobalCallback.Context) return initial
+        var result = initial
         for (selector in syntax.selector()) result = bindSelector(result, selector)
         return result
-    }
-    ContextCallbacks.global(call, syntax.inlineLambda(), syntax.varWithSuffix())?.let {
-        return Bound(contextPlan(MCFPPPrivateType.Void, it).result)
     }
     val name = call?.namespaceID()?.lookupName
         ?: syntax.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
@@ -230,15 +207,9 @@ internal fun DeclarationBinding.lambdaTargetCandidates(lambda: Parser.InlineLamb
                         var receiver = bind(context.jvmAccessExpression().propertyOperator().primary())
                         val before = context.selector().filter { it.start.tokenIndex < context.inlineLambda().start.tokenIndex }
                         for (selector in before.dropLast(1)) receiver = bindSelector(receiver, selector)
-                        before.lastOrNull()?.let { top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(receiver.type, it, context.inlineLambda()) }?.let {
-                            return listOf(it.signature)
-                        }
-                        before.lastOrNull()?.let { top.mcfpp.core.lang.pool.PoolCallbacks.selector(receiver.type, it, context.inlineLambda()) }?.let {
-                            return listOf(poolCallback(receiver.type, it).signature)
-                        }
-                        before.lastOrNull()?.let { ContextCallbacks.selector(it, context.inlineLambda(), receiver.type) }?.let {
-                            return listOf(ContextCallbacks.target(receiver.type, it))
-                        }
+                        before.lastOrNull()?.let {
+                            InlineCallbackDispatch.lambdaTarget(this, receiver.type, it, context.inlineLambda())
+                        }?.let { return listOf(it) }
                         return emptyList()
                     }
                     val call = context.functionCall()
@@ -349,8 +320,7 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
     }
     bindVectorCall(context, receiver)?.let { return it }
     if (preparation != null) return preparedCall(context, receiver)
-    if (receiver != null && context.namespaceID().lookupName == "dat" &&
-        top.mcfpp.core.lang.ref.NbtHostAddresses.supports(receiver.type))
+    if (receiver != null && top.mcfpp.core.lang.ref.NbtAddressCallSyntax.isDatCall(receiver.type, context))
         return nbtDatCall(receiver, context, expectedResult)
     if (receiver != null) nbtAddressCall(receiver, context)?.let { return it }
     val macroType = if (receiver == null)
@@ -365,10 +335,7 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
         arguments.forEach { bind(it) }
         return Bound(ContextTypes.Position, dependencies = receiver.dependencies)
     }
-    if (receiver == null) ContextCallbacks.global(context)?.let { return Bound(contextPlan(MCFPPPrivateType.Void, it).result) }
-    if (receiver == null) top.mcfpp.analysis.lambda.LambdaCollections.global(context)?.let {
-        return Bound(collectionPlan(MCFPPPrivateType.Void, it).result)
-    }
+    if (receiver == null) InlineCallbackDispatch.bindGlobal(this, context)?.let { return it.second }
     val receiverMeta = ((receiver?.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue)?.id?.let {
         receiver.descriptors[it] ?: MCFPPType.resolveTypeId(it)
     }
@@ -453,15 +420,16 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
             earlyReceiverTypes, expectedResult = expectedResult) ?: return@mapNotNull null
         val count = nodes.size
         if (count > signature.normalTypes.size || candidate.normalParams.drop(count).any { !it.hasDefault }) null
-            else signature.normalTypes
+            else candidate to signature.normalTypes
     }
     val arguments = arrayListOf<Bound>()
     for ((index, node) in nodes.withIndex()) {
         val parameterIndex = arguments.size
         val targets = if (callable != null) listOfNotNull(callable.parameters.getOrNull(parameterIndex))
-            else signatures.filter { types -> arguments.indices.all {
-                ParameterMatcher.accepts(arguments[it].type, types[it], arguments[it].literalConstant)
-            } }.mapNotNull { it.getOrNull(parameterIndex) }.distinctBy { it.typeId }
+            else signatures.filter { (candidate, types) -> arguments.indices.all {
+                (arguments[it].type == MCFPPPrivateType.Null && candidate.normalParams.getOrNull(it)?.nullable == true) ||
+                    ParameterMatcher.accepts(arguments[it].type, types[it], arguments[it].literalConstant)
+            } }.mapNotNull { it.second.getOrNull(parameterIndex) }.distinctBy { it.typeId }
         if (targets.size > 1 && top.mcfpp.syntax.ExpressionShape.inlineLambda(node) != null &&
             (TemplateLiteralSupport.unwrapAmbiguousObject(node as? ParserRuleContext) == null ||
                 targets.any { it is MCFPPFunctionType }))
@@ -472,7 +440,11 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
         }
         arguments += argumentTypes?.getOrNull(index)?.let { Bound(it) } ?: bind(node, expectedTarget)
     }
-    arguments.firstNotNullOfOrNull { TypeUsage.ordinaryDiagnostic(it.type, it.constant) }?.let { throw Failure(it) }
+    arguments.forEachIndexed { index, argument ->
+        val allowsNull = callable == null && argument.type == MCFPPPrivateType.Null &&
+            candidateFunctions.any { it.normalParams.getOrNull(index)?.nullable == true }
+        if (!allowsNull) TypeUsage.ordinaryDiagnostic(argument.type, argument.constant)?.let { throw Failure(it) }
+    }
     if (callable != null) {
         if (readonlyArguments.isNotEmpty() || arguments.size != callable.parameters.size || arguments.indices.any {
                 !ParameterMatcher.accepts(arguments[it].type, callable.parameters[it], arguments[it].literalConstant) })
@@ -488,7 +460,8 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
         }
         val delegated = actual is TypeDataTemplate || actual.isEntityTemplate && explicitFactory == null
         val constructorKind = if (actual is TypeDataTemplate) "delegated conversion" else "constructor"
-        val selected = ParameterMatcher.selectDeclaredTypes(if (delegated) actual.constructors else actual.factories,
+        val candidates = if (delegated) actual.constructors else actual.factories
+        val selected = ParameterMatcher.selectDeclaredTypes(candidates,
             if (delegated) "" else "new", emptyList(), arguments.map { it.type },
             normalConstants = arguments.map { it.literalConstant })
         val factory = when (selected) {
@@ -497,7 +470,8 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
                 if (delegated) actual.identifier else "${actual.identifier}.new", selected.functions))
             ParameterMatcher.TypeSelection.Missing -> throw Failure(if (delegated)
                 "Cannot bind $constructorKind '${actual.identifier}' to its declared argument types"
-                else "Cannot bind factory '${actual.identifier}.new' to its declared argument types")
+                else top.mcfpp.model.function.TemplateFactories.mismatch(actual,
+                    arguments.joinToString { it.type.typeName }, function))
         }
         if (function.accessTo(actual) < factory.accessModifier)
             throw Failure(if (delegated) "Cannot access $constructorKind '${actual.identifier}'"
@@ -566,52 +540,48 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
 }
 
 private fun DeclarationBinding.nbtDatCall(receiver: Bound, call: Parser.FunctionCallContext, expected: MCFPPType?): Bound {
-    val args = call.arguments()
-    if (args.normalArgs().callArgumentList() != null || !args.normalArgs().expressionList()?.expression().isNullOrEmpty())
-        throw Failure("dat takes no value arguments")
-    val argument = args.readOnlyArgs()?.let {
-        val syntax = it.expressionList()?.expression()?.singleOrNull() ?: throw Failure("dat requires one schema type argument")
-        readonly(syntax, MCFPPConcreteType.Type)
-    }
-    val schema = argument?.let {
-        val payload = (it.constant as? CompilerValue.Typed)?.payload ?: it.constant
-        val type = (payload as? CompilerValue.TypeValue)?.id ?: throw Failure("dat requires a schema type")
-        it.descriptors[type] ?: MCFPPType.resolveTypeId(type) ?: throw Failure("Cannot resolve dat schema")
-    }
-    return try {
-        Bound(top.mcfpp.core.lang.ref.NbtHostAddresses.viewType(receiver.type, receiver.entityFacts, schema, expected),
-            dependencies = receiver.dependencies + argument?.dependencies.orEmpty())
+    var schemaDependencies = emptySet<String>()
+    val viewType = try {
+        top.mcfpp.core.lang.ref.NbtAddressCallSyntax.parseDat(receiver.type, receiver.entityFacts, call, expected) { syntax ->
+            val argument = readonly(syntax, MCFPPConcreteType.Type)
+            schemaDependencies = argument.dependencies
+            val type = (argument.constant?.unwrapTyped() as? CompilerValue.TypeValue)?.id
+                ?: throw Failure("dat requires a schema type")
+            argument.descriptors[type] ?: MCFPPType.resolveTypeId(type) ?: throw Failure("Cannot resolve dat schema")
+        }
     } catch (error: top.mcfpp.core.lang.context.ContextAccessException) {
         throw Failure(error.message.orEmpty())
     } catch (error: IllegalArgumentException) {
         throw Failure(error.message.orEmpty())
     }
+    return Bound(viewType, dependencies = receiver.dependencies + schemaDependencies)
 }
 
 private fun DeclarationBinding.nbtAddressCall(receiver: Bound, context: Parser.FunctionCallContext): Bound? {
-    val schema = top.mcfpp.core.lang.ref.NbtSchemaResolver
-    val name = context.namespaceID().lookupName
-    if (!schema.isAddress(receiver.type) || name !in setOf("path", "view")) return null
-    val typeSyntax = context.arguments().readOnlyArgs()?.expressionList()?.expression()?.singleOrNull()
-        ?: throw Failure("$name requires one type argument")
-    val argument = readonly(typeSyntax, MCFPPConcreteType.Type)
-    val payload = (argument.constant as? CompilerValue.Typed)?.payload ?: argument.constant
-    val id = (payload as? CompilerValue.TypeValue)?.id ?: throw Failure("$name requires a type argument")
-    val type = argument.descriptors[id] ?: MCFPPType.resolveTypeId(id)
-        ?: throw Failure("Cannot resolve $name type argument")
-    val args = context.arguments().normalArgs()
-    val inputs = args.expressionList()?.expression().orEmpty()
-    if (name == "view") {
-        if (args.callArgumentList() != null || inputs.isNotEmpty()) throw Failure("view takes no value arguments")
-        schema.viewConflict(receiver.type, type)?.let { throw Failure(it) }
-        return Bound(MCFPPNBTViewType(type), dependencies = receiver.dependencies + argument.dependencies)
+    val calls = top.mcfpp.core.lang.ref.NbtAddressCallSyntax
+    if (!calls.isAddressCall(receiver.type, context)) return null
+    var argDependencies = emptySet<String>()
+    val parsed = try {
+        calls.parseAddressCall(receiver.type, context) { typeSyntax, name ->
+            val argument = readonly(typeSyntax, MCFPPConcreteType.Type)
+            argDependencies = argument.dependencies
+            val id = (argument.constant?.unwrapTyped() as? CompilerValue.TypeValue)?.id
+                ?: throw Failure("$name requires a type argument")
+            argument.descriptors[id] ?: MCFPPType.resolveTypeId(id)
+                ?: throw Failure("Cannot resolve $name type argument")
+        }
+    } catch (error: top.mcfpp.core.lang.context.ContextAccessException) {
+        throw Failure(error.message.orEmpty())
     }
-    val input = inputs.singleOrNull()?.let { bind(it, MCFPPBaseType.String) }
-        ?: throw Failure("path requires one string argument")
-    if (input.type != MCFPPBaseType.String) throw Failure("path requires one string argument")
-    if (type !is MCFPPGenericParamType && !type.hasRuntimeRepresentation)
-        throw Failure("NBT path requires a type with a runtime storage layout")
-    return Bound(MCFPPNBTRefType(type), dependencies = receiver.dependencies + argument.dependencies + input.dependencies)
+    return when (parsed) {
+        is top.mcfpp.core.lang.ref.NbtAddressCallSyntax.AddressCall.View ->
+            Bound(parsed.type, dependencies = receiver.dependencies + argDependencies)
+        is top.mcfpp.core.lang.ref.NbtAddressCallSyntax.AddressCall.Path -> {
+            val input = bind(parsed.fragment, MCFPPBaseType.String)
+            if (input.type != MCFPPBaseType.String) throw Failure("path requires one string argument")
+            Bound(parsed.resultType, dependencies = receiver.dependencies + argDependencies + input.dependencies)
+        }
+    }
 }
 
 private fun DeclarationBinding.preparedCall(context: Parser.FunctionCallContext, receiver: Bound?): Bound {

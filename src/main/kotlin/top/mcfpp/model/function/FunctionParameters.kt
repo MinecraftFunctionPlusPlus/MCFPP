@@ -62,6 +62,7 @@ internal fun Function.bindFrameParameters() {
                 ((!top.mcfpp.analysis.StorageAccess.hasRuntimeRepresentation(value) &&
                 top.mcfpp.analysis.StorageAccess.hasActualPayload(value)) ||
                 param.type is MCFPPFunctionType && binding.data.callableTargets[binding.place]?.isNotEmpty() == true ||
+                param.nullable ||
                 hasReferenceEvidence(value) ||
                 param.type is MCFPPDataTemplateType && !binding.trustConstants)
             if (!capturedPayload) top.mcfpp.analysis.StorageAccess.bindIncomingParameter(value)
@@ -104,6 +105,7 @@ internal fun Function.buildDeclaredParameter(
     defaultSyntax: mcfppParser.ValueContext?,
     isReadOnly: Boolean,
     hasDefault: kotlin.reflect.KMutableProperty0<Boolean>,
+    nullable: Boolean = false,
 ): Pair<FunctionParam, Var<*>> {
     val diagnostic = if (isReadOnly) null else top.mcfpp.analysis.TypeUsage.ordinaryDiagnostic(declaredType)
     diagnostic?.let(LogProcessor::error)
@@ -113,7 +115,8 @@ internal fun Function.buildDeclaredParameter(
         name,
         this,
         defaultSyntax != null,
-        isReadOnly
+        isReadOnly,
+        nullable
     )
     val v = param1.buildVar()
     //检查缺省参数是否合法
@@ -133,9 +136,9 @@ internal fun Function.buildDeclaredParameter(
             try {
                 param1.captureConstantDefault(defaultSyntax, declaredType)
             } catch (failure: DeclarationBinding.Failure) {
-                if (isReadOnly) LogProcessor.error(failure.message ?: "Cannot bind default declaration")
-                else if (failure is DeclarationBinding.DeferredEnumMember)
+                if (failure is DeclarationBinding.DeferredEnumMember)
                     MCFPPFile.currFile?.let { EnumEvaluation.current.deferDefault(param1, it) }
+                else if (isReadOnly) LogProcessor.error(failure.message ?: "Cannot bind default declaration")
             }
         }
     }
@@ -143,6 +146,11 @@ internal fun Function.buildDeclaredParameter(
 }
 
 internal fun FunctionParam.captureConstantDefault(syntax: mcfppParser.ValueContext, expected: MCFPPType = type) {
+    if (nullable && syntax.NULL() != null) {
+        defaultValue = top.mcfpp.analysis.CompilerValue.NullValue
+        defaultTypes = emptyMap()
+        return
+    }
     val bound = DeclarationBinding(function, emptyMap(), literalDefaultsOnly = !isReadOnly).value(syntax, expected)
     if (!isReadOnly) TypeUsage.ordinaryDiagnostic(bound.type, bound.constant)?.let { error ->
         LogProcessor.error(error)
@@ -179,6 +187,7 @@ internal fun Function.createFunctionReturnVar(returnType: MCFPPType): Var<*> {
 internal fun Function.validateFunctionDefaults() {
     if (this is Generic<*>) return
     for (parameter in normalParams) parameter.defaultSyntax()?.let { context ->
+        if (parameter.nullable && context.NULL() != null) return@let
         try {
             val bound = top.mcfpp.analysis.DeclarationBinding(this, emptyMap()).value(context, parameter.type)
             top.mcfpp.analysis.TypeUsage.ordinaryDiagnostic(bound.type, bound.constant)?.let(LogProcessor::error)
@@ -213,7 +222,9 @@ internal fun Function.completeFunctionDefaults(
         if (p.identifier !in completedArgs) {
             val default = p.defaultSyntax()
             val expected = boundTypes?.get(normalParams.indexOf(p)) ?: p.type
-            completedArgs[p.identifier] = if (default == null) {
+            completedArgs[p.identifier] = if (p.nullable && (default?.NULL() != null || default == null && p.defaultValue == top.mcfpp.analysis.CompilerValue.NullValue)) {
+                top.mcfpp.core.lang.Null
+            } else if (default == null) {
                 val value = p.defaultVar
                 if (value == null) {
                     LogProcessor.error("Default value for '${p.identifier}' has no complete declaration payload")
@@ -233,7 +244,7 @@ internal fun Function.completeFunctionDefaults(
                         for ((name,value) in completedArgs) {
                             val index=normalParams.indexOfFirst { it.identifier==name }
                             val type=boundTypes?.get(index) ?: normalParams[index].type
-                            putVar(name,if(type is UnresolvedType) value else value.implicitCast(type),true)
+                            putVar(name,if(type is UnresolvedType || value === top.mcfpp.core.lang.Null) value else value.implicitCast(type),true)
                         }
                         if(receiver is Var<*>) putVar("this",receiver,true)
                     }

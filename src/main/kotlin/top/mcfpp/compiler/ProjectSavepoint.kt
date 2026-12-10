@@ -144,8 +144,8 @@ internal class ProjectSavepoint private constructor(
         private fun item(value: Any?, kind: Items) {
             val valid = when (kind) {
                 Items.STRING -> value is String
-                Items.MODULE -> value?.javaClass == Module::class.java
-                Items.PACKAGE -> value?.javaClass == Module.Companion.Package::class.java
+                Items.MODULE -> value is Module
+                Items.PACKAGE -> value is Module.Companion.Package
                 Items.TEMPLATE -> value is DataTemplate
                 Items.FILE -> value is MCFPPFile
                 Items.CONTEXT -> value is org.antlr.v4.runtime.ParserRuleContext
@@ -192,7 +192,7 @@ internal class ProjectSavepoint private constructor(
                     }
                     Keys.FILE -> check(key is MCFPPFile)
                     Keys.STRING -> check(key is String && value is String)
-                    Keys.PACKAGE -> check(key?.javaClass == Module.Companion.Package::class.java && value is Boolean)
+                    Keys.PACKAGE -> check(key is Module.Companion.Package && value is Boolean)
                     Keys.OBJECT_BODY -> check(key is DataTemplate && value is Function)
                     Keys.OBJECT_DEPENDENCY -> check(key is DataTemplate && value is Set<*>)
                 }
@@ -210,10 +210,10 @@ internal class ProjectSavepoint private constructor(
 
         /** These identity sets are private compiler-created initializer relationships. */
         private fun objectSet(target: Set<*>) {
-            check(target.javaClass == Project.InitializerSet::class.java) {
+            check(target is Project.InitializerSet) {
                 "Project journal requires a compiler identity initializer set"
             }
-            val items = target.toList()
+            val items = target.toList<Any?>()
             check(items.all { it is DataTemplate }) { "Project journal requires template initializer elements" }
             retain(target, { it.objectSet(target) }) {
                 restores.add(setRestoration(target, items))

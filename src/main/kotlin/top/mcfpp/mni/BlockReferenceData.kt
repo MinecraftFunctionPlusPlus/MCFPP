@@ -3,7 +3,6 @@ package top.mcfpp.mni
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
-import top.mcfpp.core.lang.context.ContextAccessException
 import top.mcfpp.core.lang.ref.NbtHostAddresses
 import top.mcfpp.mni.annotation.NoExternalWrites
 import top.mcfpp.util.LogProcessor
@@ -21,10 +20,10 @@ object BlockReferenceData {
 
     internal fun block(arguments: List<Var<*>>): Var<*> = try {
         NbtHostAddresses.blockAt(arguments)
-    } catch (failure: ContextAccessException) {
+    } catch (failure: IllegalStateException) {
         LogProcessor.error(failure.message.orEmpty())
         UnknownVar("blockAt")
-    } catch (failure: IllegalStateException) {
+    } catch (failure: IllegalArgumentException) {
         LogProcessor.error(failure.message.orEmpty())
         UnknownVar("blockAt")
     }

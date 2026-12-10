@@ -33,15 +33,12 @@ class VectorVar : Var<VectorVar>, Indexable {
     override fun storeToStack() = StorageAccess.materialize(this)
     override fun getFromStack() { StorageAccess.read(this) }
     override fun getByIndex(index: Var<*>): PropertyVar {
-        var closed = StorageAccess.snapshot(index)
-        while (closed is CompilerValue.Typed) closed = closed.payload
-        val offset = (closed as? CompilerValue.Integral)?.value
-        val modern = top.mcfpp.command.FloatProviders.enabled
-        val range = (if (modern) -dimension.toLong() else 0L) until dimension.toLong()
-        val element = if (index is MCInt && (offset?.let { it in range } ?: modern)) {
-            StorageAccess.element(this, index, (type as MCFPPVectorType).componentType)
+        val vector = type as MCFPPVectorType
+        val error = top.mcfpp.analysis.validateVectorIndex(vector, index is MCInt, StorageAccess.snapshot(index))
+        val element = if (error == null) {
+            StorageAccess.element(this, index, vector.componentType)
         } else {
-            LogProcessor.error("Vector index requires an int within its declared dimension")
+            LogProcessor.error(error)
             UnknownVar("${identifier}_index")
         }
         return PropertyVar(Property.buildSimpleProperty(element), element, this)

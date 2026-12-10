@@ -4,7 +4,9 @@ import java.util.Collections
 
 /** Collection implementations whose contents can be inspected by a compiler savepoint. */
 internal object CompilerCollectionShapes {
-    val mutableLists: Set<Class<*>> = setOf(ArrayList::class.java, java.util.LinkedList::class.java)
+    // Do not use instanceof for these mutable containers: host subclasses can run code on iteration or restore.
+    val arrayList: Class<*> = ArrayList::class.java
+    val mutableLists: Set<Class<*>> = setOf(arrayList, java.util.LinkedList::class.java)
     val fixedList: Class<*> = java.util.Arrays.asList(1, 2).javaClass
     val emptyOrSingletonLists: Set<Class<*>> = setOf(
         emptyList<Any>().javaClass, listOf(1).javaClass, Collections.emptyList<Any>().javaClass

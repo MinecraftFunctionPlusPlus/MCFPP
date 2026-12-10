@@ -46,7 +46,7 @@ object LogProcessor {
     internal data class DiagnosticSource(val file: String?, val line: Int?, val column: Int?)
     internal data class CapturedDiagnostic(
         val level: LogLevel, val message: String, val originalThrowable: Throwable?,
-        val source: DiagnosticSource?
+        val source: DiagnosticSource?, val detail: String = message
     )
     internal sealed interface PublicationEvent { fun publish() }
     internal data class Delivery(
@@ -144,10 +144,10 @@ object LogProcessor {
         private fun record(added: AddedComment) { comments.add(added) }
 
         companion object {
-            internal fun emit(severity: LogLevel, message: String, thrown: Throwable?, attach: Boolean, source: DiagnosticSource?) {
+            internal fun emit(severity: LogLevel, message: String, thrown: Throwable?, attach: Boolean, source: DiagnosticSource?, detail: String = message) {
                 // Keep semantic diagnostics even when output is muted; deferred publication uses
                 // the visibility selected when the compiler produced the diagnostic.
-                val delivery = Delivery(logger, CapturedDiagnostic(severity, message, thrown, source), attach, level <= severity)
+                val delivery = Delivery(logger, CapturedDiagnostic(severity, message, thrown, source, detail), attach, level <= severity)
                 val capture = captures.lastOrNull()
                 if (capture == null) delivery.publish() else capture.record(delivery)
             }
@@ -222,14 +222,14 @@ object LogProcessor {
 
     internal fun warnAt(source: top.mcfpp.mni.api.SourceSpan, message: String) {
         DiagnosticCapture.emit(LogLevel.WARN, "$source: $message", null, false,
-            DiagnosticSource(source.file, source.startLine, source.startColumn - 1))
+            DiagnosticSource(source.file, source.startLine, source.startColumn - 1), detail = message)
         recordProjectWarning()
     }
 
-    @PublishedApi internal fun emitDiagnostic(severity: LogLevel, message: String, thrown: Throwable? = null, attach: Boolean = true) {
+    @PublishedApi internal fun emitDiagnostic(severity: LogLevel, message: String, thrown: Throwable? = null, attach: Boolean = true, detail: String = message) {
         val ctx = Project.ctx.firstOrNull()
         val source = if (ctx == null) null else DiagnosticSource(MCFPPFile.currFile?.absolutePath, ctx.start?.line, ctx.start?.charPositionInLine)
-        DiagnosticCapture.emit(severity, message, thrown, attach, source)
+        DiagnosticCapture.emit(severity, message, thrown, attach, source, detail)
     }
     @PublishedApi internal fun diagnosticComment(message: String, level: CommentLevel) = DiagnosticCapture.comment(message, level)
     @PublishedApi internal fun diagnosticError() { captures.lastOrNull()?.recordError(); Project.errorCount++ }
@@ -265,7 +265,8 @@ object LogProcessor {
             emitDiagnostic(LogLevel.WARN,
                 "Warning while compiling \n" +
                         MCFPPFile.currFile!!.absolutePath + ">>" + msg
-                        + Project.ctx.first().let { "\n" + getLineInfo(it) }
+                        + Project.ctx.first().let { "\n" + getLineInfo(it) },
+                detail = msg
             )
             diagnosticComment(msg, CommentLevel.WARN)
         }else{
@@ -284,11 +285,11 @@ object LogProcessor {
                 "Error while compiling " +
                         MCFPPFile.currFile!!.absolutePath + ">>\n" + msg
                         + Project.ctx.first().let { "\n" + getLineInfo(it) }
-                ,e
+                ,e, detail = msg
             )
             diagnosticComment(msg, CommentLevel.ERROR)
         }else{
-            emitDiagnostic(LogLevel.WARN, "$msg\n${e.stackTraceToString()}", e, false)
+            emitDiagnostic(LogLevel.WARN, "$msg\n${e.stackTraceToString()}", e, false, detail = msg)
         }
         diagnosticComment(msg, CommentLevel.WARN)
         diagnosticWarning()
@@ -334,7 +335,8 @@ object LogProcessor {
             emitDiagnostic(LogLevel.ERROR,
                 "Error while compiling " +
                         MCFPPFile.currFile!!.absolutePath + ">>\n" + msg
-                        + Project.ctx.first().let { "\n" + getLineInfo(it) }
+                        + Project.ctx.first().let { "\n" + getLineInfo(it) },
+                detail = msg
             )
             diagnosticComment(msg, CommentLevel.ERROR)
         }else{
@@ -353,11 +355,11 @@ object LogProcessor {
                 "Error while compiling " +
                         MCFPPFile.currFile!!.absolutePath + ">>\n" + msg
                         + Project.ctx.first().let { "\n" + getLineInfo(it) }
-                ,e
+                ,e, detail = msg
             )
             diagnosticComment(msg, CommentLevel.ERROR)
         }else{
-            emitDiagnostic(LogLevel.ERROR, "$msg\n${e.stackTraceToString()}", e, false)
+            emitDiagnostic(LogLevel.ERROR, "$msg\n${e.stackTraceToString()}", e, false, detail = msg)
         }
         diagnosticComment(msg, CommentLevel.ERROR)
         diagnosticError()
@@ -383,7 +385,8 @@ object LogProcessor {
             "Syntax Error in " +
                     MCFPPFile.currFile!!.absolutePath + ">>\n" + msg + "\n"
                     + getLineInfo(recognizer, line, charPositionInLine),
-            null, true, DiagnosticSource(MCFPPFile.currFile?.absolutePath, line, charPositionInLine)
+            null, true, DiagnosticSource(MCFPPFile.currFile?.absolutePath, line, charPositionInLine),
+            detail = msg
         )
         diagnosticError()
     }

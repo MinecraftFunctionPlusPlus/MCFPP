@@ -4,11 +4,11 @@ import top.mcfpp.backend.NbtEncoding
 
 /** Substitute the inputs of a straight-line function whose only operation stores its result. */
 internal object MirStaticReturns {
-    private val storage = MirLocation.NbtTarget.Storage("mcfpp:frames")
+    private val storage = MirStorageDefinitions.STATIC_FRAME_STORAGE
     private data class Return(val frame: NbtPath, val value: DataSource) {
         val result = MirLocation.Nbt(storage, frame.copy(segments = frame.segments + NbtSegment.Field("return")))
     }
-    private data class Site(val owner: String, val index: Int)
+    private typealias Site = MirSite
     private data class Rewrite(
         val frame: String, val reset: Site, val copy: Site, val observed: Set<Site>, val remove: List<Int>, val value: MirStatement,
     )
@@ -25,17 +25,10 @@ internal object MirStaticReturns {
         }.toMap()
         val frames = staticFrames.values.toSet()
         if (frames.isEmpty()) return
-        val observers = mutableMapOf<String, MutableSet<Site>>()
         val analysis = program.analysis
-        for ((owner, effects) in analysis.instructionEffects) for ((index, effect) in effects.withIndex()) {
-            if (effect.unknown && "mcfpp:frames" in MirCodec.render(program.bodies.getValue(owner)[index])) return
-            for (read in analysis.storageReads(program.bodies.getValue(owner)[index].op)) {
-                val address = read.nbtAddress()?.takeIf { it.target == storage } ?: continue
-                val frame = address.path.firstField() ?: return
-                if (frame != staticFrames[owner] && frame in frames) observers.getOrPut(frame) { hashSetOf() }.add(Site(owner, index))
-            }
-        }
-        if (analysis.resourceEffects.any { effect -> effect.nbtReads.any { it.nbtAddress()?.target == storage } }) return
+        val scan = MirStorageDefinitions.staticFrameObservers(analysis, program.bodies, frames, staticFrames)
+        if (scan.hasBroadRead) return
+        val observers = scan.readers
         val definitions = hashMapOf<String, MirStorageDefinitions>()
         fun storageIn(id: String) = definitions.getOrPut(id) { MirStorageDefinitions(program.bodies.getValue(id), analysis) }
         val plans = mutableListOf<Rewrite>()

@@ -2,7 +2,6 @@ package top.mcfpp.io.info
 
 import top.mcfpp.backend.ReferenceHelperRecipe
 import top.mcfpp.core.lang.ref.ReferenceKind
-import top.mcfpp.core.lang.ref.ReferencePathShape
 import top.mcfpp.core.lang.ref.ReferenceTargetShape
 import top.mcfpp.lib.EntitySelector
 import top.mcfpp.type.MCFPPType
@@ -18,7 +17,6 @@ data class ReferenceHelperInfo(
     val filters: ArrayList<ReferenceFilterInfo>,
     val singleRead: Boolean,
     val operandTypes: HashMap<TypeId, MCFPPType>,
-    val path: ArrayList<ReferencePathInfo>
 ) {
     fun get(): ReferenceHelperRecipe {
         val shape = when (targetKind) {
@@ -31,12 +29,7 @@ data class ReferenceHelperInfo(
             })
             else -> error("Unsupported persisted reference target: $targetKind")
         }
-        val pathShape = path.map { part -> when (part.kind) {
-            "field" -> ReferencePathShape.Field(requireNotNull(part.key))
-            "index" -> ReferencePathShape.Index
-            else -> error("Unsupported persisted reference path: ${part.kind}")
-        } }
-        return ReferenceHelperRecipe(namespace, identifier, kind, shape, singleRead, operandTypes, pathShape)
+        return ReferenceHelperRecipe(namespace, identifier, kind, shape, singleRead, operandTypes)
     }
 
     companion object {
@@ -53,13 +46,9 @@ data class ReferenceHelperInfo(
             val selector = recipe.shape as? ReferenceTargetShape.Selector
             return ReferenceHelperInfo(recipe.namespace, recipe.identifier, recipe.kind, targetKind, selector?.kind,
                 ArrayList(selector?.filters.orEmpty().map { ReferenceFilterInfo(it.name, it.reverse, it.type) }),
-                recipe.singleRead, HashMap(recipe.operandTypes), ArrayList(recipe.pathShape.map { part -> when (part) {
-                    is ReferencePathShape.Field -> ReferencePathInfo("field", part.name)
-                    ReferencePathShape.Index -> ReferencePathInfo("index", null)
-                } }))
+                recipe.singleRead, HashMap(recipe.operandTypes))
         }
     }
 }
 
 data class ReferenceFilterInfo(val name: String, val reverse: Boolean, val type: TypeId)
-data class ReferencePathInfo(val kind: String, val key: String?)

@@ -2,7 +2,7 @@ package top.mcfpp.mni
 
 import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.analysis.StorageAccess
-import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.textValue
 import top.mcfpp.annotations.MNIFunction
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.FunctionValue
@@ -12,6 +12,7 @@ import top.mcfpp.core.lang.ref.*
 import top.mcfpp.model.compound.CompoundData
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.function.NativeFunction
+import top.mcfpp.optimization.mir.NbtPathParser
 import top.mcfpp.type.*
 import top.mcfpp.util.LogProcessor
 
@@ -175,12 +176,11 @@ object ReferenceData {
         }
         fun checkText(index: Int, label: String, valid: (String) -> Boolean) {
             // 编译期能取得的字符串在此校验，运行时操作数则保留到地址记录里。
-            var snapshot = args.getOrNull(index)?.let(StorageAccess::snapshot)
-            while (snapshot is CompilerValue.Typed) snapshot = snapshot.payload
-            (snapshot as? CompilerValue.Text)?.value?.let { require(valid(it)) { "Invalid $label for $name" } }
+            args.getOrNull(index)?.let(StorageAccess::snapshot)?.textValue()
+                ?.let { require(valid(it)) { "Invalid $label for $name" } }
         }
         fun resource(index: Int) = checkText(index, "resource identifier", MinecraftNames::isResource)
-        fun path(index: Int) = checkText(index, "NBT path") { it.isNotBlank() && it.none { character -> character == '\n' || character == '\r' || character == '\u0000' } }
+        fun path(index: Int) = checkText(index, "NBT path") { NbtPathParser.parse(it) != null }
         when (name) {
             "scoreRef" -> {
                 require(args.size == 2)

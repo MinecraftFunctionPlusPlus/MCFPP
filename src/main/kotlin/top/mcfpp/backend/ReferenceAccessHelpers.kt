@@ -20,7 +20,7 @@ import top.mcfpp.util.TempPool
 /** Serializable recipes contain command shapes and type declarations, never operand locations. */
 /**
  * 生成读写 helper 所需的结构信息，可以随库导出。
- * kind、shape 和 pathShape 决定命令形式。每次访问的具体操作数由请求提供。
+ * kind 和 shape 决定命令形式。每次访问的具体操作数由请求提供。
  */
 data class ReferenceHelperRecipe(
     val namespace: String,
@@ -29,7 +29,6 @@ data class ReferenceHelperRecipe(
     val shape: ReferenceTargetShape?,
     val singleRead: Boolean,
     val operandTypes: Map<TypeId, MCFPPType>,
-    val pathShape: List<ReferencePathShape> = emptyList()
 ) {
     val writeId: String get() = "$namespace:${identifier}_write"
     val readId: String? get() = if (singleRead) "$namespace:${identifier}_read" else null
@@ -165,10 +164,10 @@ object ReferenceAccessHelpers {
 
     /** 查找或创建适合该地址形状的配方，然后保证所需函数已生成。 */
     fun register(kind: ReferenceKind, shape: ReferenceTargetShape?, singleRead: Boolean,
-                 types: Map<TypeId, MCFPPType>, pathShape: List<ReferencePathShape> = emptyList()): ReferenceHelperRecipe {
+                 types: Map<TypeId, MCFPPType>): ReferenceHelperRecipe {
         val namespace = Function.currFunction.namespace
         // 同一个形状可以处理不同的持有者、坐标和索引，其实际值随请求传入。
-        registered.values.firstOrNull { it.namespace == namespace && it.kind == kind && it.shape == shape && it.singleRead == singleRead && it.pathShape == pathShape }
+        registered.values.firstOrNull { it.namespace == namespace && it.kind == kind && it.shape == shape && it.singleRead == singleRead }
             ?.let {
                 if (!generated(it)) generate(it)
                 return it
@@ -179,7 +178,7 @@ object ReferenceAccessHelpers {
         } while (registered.containsKey("$namespace:${identifier}_write") ||
             GlobalScope.getUnsolvedImportNamespace(namespace)?.scope?.functions?.containsKey(identifier + "_write") == true)
         val recipe = ReferenceHelperRecipe(namespace, identifier, kind, shape,
-            singleRead, LinkedHashMap(types), pathShape.toList())
+            singleRead, LinkedHashMap(types))
         validateRecipes(listOf(recipe), libraryInput = false)
         registered[recipe.writeId] = recipe
         generate(recipe)
@@ -216,7 +215,7 @@ object ReferenceAccessHelpers {
                 val reference = type.buildUnConcrete("reference_operand").apply { nbtPath = request.memberIndex("reference") }
                 StorageAccess.publishNbt(reference)
                 StorageAccess.ensure(reference).data.types.putAll(recipe.operandTypes)
-                body(reference, ReferenceDescriptor(recipe.kind, CompilerValue.Record(emptyMap()), recipe.shape, recipe.pathShape))
+                body(reference, ReferenceDescriptor(recipe.kind, CompilerValue.Record(emptyMap()), recipe.shape))
                 function.bodyCompiled = true
             }
         }
@@ -225,13 +224,13 @@ object ReferenceAccessHelpers {
                 val input = request.memberIndex("input")
                 if (reference.referenceType == MCFPPScoreRefType) ReferenceCommands.writeScoreFromNbt(reference, input, target)
                 else ReferenceCommands.writeNbt(reference, recipe.kind, input, target,
-                    multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead, pathShape = recipe.pathShape)
+                    multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead)
             }
         }
         if (recipe.removeId != null) helper("_write_remove") { reference, descriptor ->
             emit(reference, descriptor) { target ->
                 ReferenceCommands.remove(reference, recipe.kind, target,
-                    multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead, pathShape = recipe.pathShape)
+                    multiple = recipe.kind == ReferenceKind.NBT_ENTITY && !recipe.singleRead)
             }
         }
         if (recipe.singleRead) helper("_read") { reference, descriptor ->
@@ -241,7 +240,7 @@ object ReferenceAccessHelpers {
                 val value = request.memberIndex("value")
                 if (reference.referenceType == MCFPPScoreRefType)
                     ReferenceCommands.readScore(reference, value.toCommandPart().build("int 1"), success.clone(), target)
-                else ReferenceCommands.readNbt(reference, recipe.kind, value, success.clone(), target, recipe.pathShape)
+                else ReferenceCommands.readNbt(reference, recipe.kind, value, success.clone(), target)
             }
         }
         val holders = request.memberIndex("scoreHolders")

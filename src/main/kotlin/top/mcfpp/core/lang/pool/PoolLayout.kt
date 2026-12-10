@@ -1,6 +1,7 @@
 package top.mcfpp.core.lang.pool
 
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.unwrapTyped
 import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageReads
@@ -57,8 +58,7 @@ internal object PoolTypes {
             StorageReads.constantFor(value.type, binding.copy(trustConstants = true), template = true)
         }
 
-    fun payload(value: CompilerValue?): CompilerValue? =
-        if (value is CompilerValue.Typed) payload(value.payload) else value
+    fun payload(value: CompilerValue?): CompilerValue? = value?.unwrapTyped()
 }
 
 internal class PoolLayout(val id: String, val target: MCFPPDataTemplateType, val state: MCFPPDataTemplateType) {
@@ -80,6 +80,9 @@ internal class PoolLayout(val id: String, val target: MCFPPDataTemplateType, val
             "${it.nbtPath}:${it.type.typeId}:${it.objective}:${it.optional}:${it.presencePaths}"
         }
         fingerprint = hash("1:${target.typeId}:${state.typeId}\n$shape")
+        val prior = top.mcfpp.compiler.CompilationSession.currentState.entityPoolLayouts.putIfAbsent(id, fingerprint)
+        if (prior != null && prior != fingerprint)
+            throw ContextAccessException("EntityPool ID '$id' has conflicting entity or state types")
     }
 
     private fun carrier(role: String): UUID =

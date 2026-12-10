@@ -11,10 +11,11 @@ data class FunctionParamInfo(
     var isReadOnly: Boolean = false,
     var defaultValue: top.mcfpp.analysis.CompilerValue? = null,
     var defaultContext: top.mcfpp.antlr.mcfppParser.ValueContext? = null,
-    var defaultTypes: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap()
+    var defaultTypes: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap(),
+    var nullable: Boolean = false
 ): ModelInfo<FunctionParam>{
     override fun get(): FunctionParam {
-        return FunctionParam(type, identifier, AbstractFunctionInfo.currFunction!!, hasDefault, isReadOnly).apply {
+        return FunctionParam(type, identifier, AbstractFunctionInfo.currFunction!!, hasDefault, isReadOnly, nullable).apply {
             this.defaultValue = this@FunctionParamInfo.defaultValue
             this.defaultContext = this@FunctionParamInfo.defaultContext
             this.defaultTypes = this@FunctionParamInfo.defaultTypes
@@ -30,7 +31,8 @@ data class FunctionParamInfo(
                 param.isReadOnly,
                 param.defaultValue,
                 param.defaultContext,
-                param.defaultTypes
+                param.defaultTypes,
+                param.nullable
             )
         }
     }

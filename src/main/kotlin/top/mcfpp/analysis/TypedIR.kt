@@ -18,7 +18,7 @@ data class BasicBlock(val id: Int, val instructions: List<Instruction>, val term
 
 internal data class SourceMark(val site: top.mcfpp.debug.PrimitiveDebugSite?, val text: String? = null) : Instruction
 
-enum class ReferenceFactory { SCORE, NBT_STORAGE }
+enum class ReferenceFactory { SCORE, NBT_STORAGE, NBT_BLOCK }
 
 /** The argument layout of a call determines which additional operands it can carry. */
 sealed interface CallDispatch {
@@ -27,6 +27,7 @@ sealed interface CallDispatch {
     data class Native(val readonly: List<ValueRef.Constant>, val borrowedArguments: Map<Int, Int>) : CallDispatch
     data object ScoreReference : CallDispatch
     data class StorageReference(val storedType: ValueRef.Constant) : CallDispatch
+    data class BlockReference(val storedType: ValueRef.Constant) : CallDispatch
 }
 
 /** A discarded result retains the function's declared return type. */
@@ -107,7 +108,8 @@ sealed interface Instruction {
     data class ReferenceWrite(val reference: ValueRef, val value: ValueRef) : Instruction
     data class ScoreValue(val result: Int, val reference: ValueRef) : Instruction
     data class ReferenceRead(val result: Int, val reference: ValueRef, val callback: SymbolId,
-                             val captures: List<ValueRef> = emptyList()) : Instruction
+                             val captures: List<ValueRef> = emptyList(),
+                             val effect: Effect = Effect.Unknown) : Instruction
     data class Call(val output: CallOutput, val declaration: SymbolId, val arguments: List<ValueRef>, val effect: Effect,
                     val provisional: Boolean = false, val dispatch: CallDispatch = CallDispatch.Function) : Instruction {
         val result = (output as? CallOutput.Value)?.id
@@ -118,11 +120,13 @@ sealed interface Instruction {
         val nativeReadonly = when (dispatch) {
             is CallDispatch.Native -> dispatch.readonly
             is CallDispatch.StorageReference -> listOf(dispatch.storedType)
+            is CallDispatch.BlockReference -> listOf(dispatch.storedType)
             else -> emptyList()
         }
         val referenceFactory = when (dispatch) {
             CallDispatch.ScoreReference -> ReferenceFactory.SCORE
             is CallDispatch.StorageReference -> ReferenceFactory.NBT_STORAGE
+            is CallDispatch.BlockReference -> ReferenceFactory.NBT_BLOCK
             else -> null
         }
         /** Native parameter index to a capability in the current body's backend bindings. */
@@ -435,19 +439,32 @@ object FlowAnalysis {
                     val returned = summary.type
                     val reference = if (instruction.referenceFactory != null && foldIntrinsics &&
                         instruction.arguments.none { it is ValueRef.Result && it.instruction in ir.runtimeValues }) {
-                        fun text(argument: ValueRef): String? {
-                            var payload = (value(argument).value as? ValueKnowledge.Constant)?.value
-                            while (payload is CompilerValue.Typed) payload = payload.payload
-                            return (payload as? CompilerValue.Text)?.value
-                        }
-                        val first = text(instruction.arguments[0])
-                        val second = text(instruction.arguments[1])
-                        if (first != null && second != null) {
-                            when (instruction.referenceFactory) {
-                                ReferenceFactory.SCORE -> top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(first, second)
-                                ReferenceFactory.NBT_STORAGE -> top.mcfpp.core.lang.ref.ReferenceValues.storageAddressEvidence(first, second)
+                        when (instruction.referenceFactory) {
+                            ReferenceFactory.SCORE -> {
+                                val first = (value(instruction.arguments[0]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                val second = (value(instruction.arguments[1]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                if (first != null && second != null)
+                                    top.mcfpp.core.lang.ref.ReferenceValues.scoreAddressEvidence(first, second)
+                                else null
                             }
-                        } else null
+                            ReferenceFactory.NBT_STORAGE -> {
+                                val first = (value(instruction.arguments[0]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                val second = (value(instruction.arguments[1]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                if (first != null && second != null)
+                                    top.mcfpp.core.lang.ref.ReferenceValues.storageAddressEvidence(first, second)
+                                else null
+                            }
+                            ReferenceFactory.NBT_BLOCK -> {
+                                val dimension = (value(instruction.arguments[0]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                val x = ((value(instruction.arguments[1]).value as? ValueKnowledge.Constant)?.value?.unwrapTyped() as? CompilerValue.Integral)?.value
+                                val y = ((value(instruction.arguments[2]).value as? ValueKnowledge.Constant)?.value?.unwrapTyped() as? CompilerValue.Integral)?.value
+                                val z = ((value(instruction.arguments[3]).value as? ValueKnowledge.Constant)?.value?.unwrapTyped() as? CompilerValue.Integral)?.value
+                                val path = (value(instruction.arguments[4]).value as? ValueKnowledge.Constant)?.value?.textValue()
+                                if (dimension != null && x != null && y != null && z != null && path != null)
+                                    top.mcfpp.core.lang.ref.ReferenceValues.blockAddressEvidence(dimension, x, y, z, path)
+                                else null
+                            }
+                        }
                     } else null
                     val resultFact = ValueFacts(returned, ValueKnowledge.Unknown, reference = reference)
                     when (val effect = instruction.effect) {
@@ -479,26 +496,29 @@ object FlowAnalysis {
                 is Instruction.ScoreValue -> values[instruction.result] =
                     ValueFacts(TypeKnowledge.Exact(PrimitiveTypes.int), ValueKnowledge.Unknown)
                 is Instruction.ReferenceWrite, is ScoreUpdate -> {
+                    beforeWrites[id to position] = state.fork()
                     val reference = if (instruction is Instruction.ReferenceWrite) instruction.reference
                         else (instruction as ScoreUpdate).reference
                     val descriptor = value(reference).reference?.staticDescriptor
                     if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(descriptor)) barrier()
                 }
-                is EntityAddress -> values[instruction.result] =
-                    ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown)
-                is NbtAddress -> {
-                    val inherited = instruction.inputs.firstOrNull()?.let { value(it).reference?.borrows }.orEmpty()
-                    val borrows = inherited + listOfNotNull(instruction.borrow)
-                    values[instruction.result] = ValueFacts(TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown,
-                        reference = top.mcfpp.core.lang.ref.ReferenceMetadata(borrows = borrows))
-                }
+                is EntityAddress -> values[instruction.result] = ValueFacts(
+                    TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown,
+                    reference = ReferenceFlowEvidence.entityAddress(instruction, ::value, boundTypes))
+                is NbtAddress -> values[instruction.result] = ValueFacts(
+                    TypeKnowledge.Exact(instruction.type.typeId), ValueKnowledge.Unknown,
+                    reference = ReferenceFlowEvidence.nbtAddress(instruction, ::value, ::origin, state, boundTypes))
                 is NbtCopy -> {
+                    beforeWrites[id to position] = state.fork()
                     if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(value(instruction.destination).reference?.staticDescriptor))
                         barrier()
                 }
                 is ContextRegion, is BorrowedContextCall -> barrier()
                 is Instruction.ReferenceRead -> {
-                    barrier()
+                    beforeWrites[id to position] = state.fork()
+                    val descriptor = value(instruction.reference).reference?.staticDescriptor
+                    if (top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(descriptor) || instruction.effect == Effect.Unknown)
+                        barrier()
                     values[instruction.result] = ValueFacts(TypeKnowledge.Exact(PrimitiveTypes.bool), ValueKnowledge.Unknown)
                 }
                 is Instruction.RawCommand -> if (instruction.effect == Effect.Unknown) barrier()
@@ -593,7 +613,7 @@ object FlowAnalysis {
                     val known = (field?.value as? ValueKnowledge.Constant)?.value
                     val parent = Place(instruction.source.root, instruction.source.path.dropLast(1))
                     val snapshot = (state.read(parent)?.value as? ValueKnowledge.Constant)?.value
-                    val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
+                    val record = snapshot?.unwrapTyped() as? CompilerValue.Record
                     val name = (instruction.source.path.last() as PathSegment.Field).name
                     val constant = if (!foldIntrinsics) null else when {
                         field?.presence == Presence.Absent -> instruction.select(null)
@@ -630,7 +650,7 @@ object FlowAnalysis {
                     val field = state.read(terminator.source)
                     val parent = state.read(Place(terminator.source.root, terminator.source.path.dropLast(1)))
                     val snapshot = (parent?.value as? ValueKnowledge.Constant)?.value
-                    val record = ((snapshot as? CompilerValue.Typed)?.payload ?: snapshot) as? CompilerValue.Record
+                    val record = snapshot?.unwrapTyped() as? CompilerValue.Record
                     val name = (terminator.source.path.lastOrNull() as? PathSegment.Field)?.name
                     val constant = (field?.value as? ValueKnowledge.Constant)?.value ?: name?.let { record?.fields?.get(it) }
                     val known = when {

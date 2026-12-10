@@ -33,10 +33,37 @@ internal class ReplEditor(
         } else cursor.coerceIn(0, line.length)
         var start = position
         var end = position
-        while (start > 0 && identifierPart(line.codePointBefore(start))) start -= Character.charCount(line.codePointBefore(start))
-        while (end < line.length && identifierPart(line.codePointAt(end))) end += Character.charCount(line.codePointAt(end))
-        if (start > 0 && line[start - 1] == ':' && isReplCommand(line)) start--
+        val backtickRange = backtickIdentifierRange(line, position)
+        if (backtickRange != null) {
+            start = backtickRange.first
+            end = backtickRange.second
+        } else {
+            while (start > 0 && identifierPart(line.codePointBefore(start))) start -= Character.charCount(line.codePointBefore(start))
+            while (end < line.length && identifierPart(line.codePointAt(end))) end += Character.charCount(line.codePointAt(end))
+            if (start > 0 && line[start - 1] == ':' && isReplCommand(line)) start--
+        }
         return Word(line, position, start, end)
+    }
+
+    private fun backtickIdentifierRange(line: String, position: Int): Pair<Int, Int>? {
+        val lineStart = (line.lastIndexOf('\n', (position - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 })
+            .coerceAtMost(position)
+        val lineEnd = line.indexOf('\n', position).let { if (it < 0) line.length else it }
+        var i = lineStart
+        while (i < lineEnd) {
+            if (line[i] == '`') {
+                val close = line.indexOf('`', i + 1)
+                if (close < 0 || close >= lineEnd) {
+                    if (position in (i + 1)..lineEnd) return i to position
+                    break
+                }
+                if (position in (i + 1)..(close + 1)) return i to (close + 1)
+                i = close + 1
+            } else {
+                i++
+            }
+        }
+        return null
     }
 
     override fun highlight(reader: LineReader, buffer: String): AttributedString = styled(buffer)
@@ -68,7 +95,8 @@ internal class ReplEditor(
         val state = symbols()
         val currentLine = before.substringAfterLast('\n')
         val inImport = importPrefix.matches(currentLine)
-        val qualifier = qualified.find(before)?.groupValues?.get(1)
+        val qualifier = qualified.find(before)?.groupValues?.get(1)?.split('.')
+            ?.joinToString(".") { unquote(it) }
         if (qualifier != null) return state.namespaces[qualifier]?.values.orEmpty().toList()
         if (inImport) {
             val namespacePrefix = currentLine.substringAfter("import").trimStart()
@@ -76,10 +104,10 @@ internal class ReplEditor(
                 .mapNotNull { it.removePrefix(namespacePrefix).substringBefore('.').takeIf(String::isNotEmpty) }
                 .map { ReplSymbols.Entry(it, "namespace") }
         }
-        val local = localEntries(buffer.replaceRange(start, end, completionMarker), start)
+        val local = localEntries(buffer.replaceRange(start, end, completionMarker), start, state)
         val receiver = receiverExpression.find(before)?.groupValues?.get(1)
         if (receiver != null) {
-            val chain = receiver.split(chainSeparator)
+            val chain = receiver.split(chainSeparator).map(::unquote)
             var type = (local[chain.first()] ?: state.visible[chain.first()])?.type ?: return emptyList()
             for (member in chain.drop(1)) type = members(type, state, local).firstOrNull { it.name == member }?.type ?: return emptyList()
             return members(type, state, local)
@@ -95,7 +123,7 @@ internal class ReplEditor(
         return state.members[canonical]?.values.orEmpty().toList() + builtins.members(canonical)
     }
 
-    private fun localEntries(source: String, position: Int): Map<String, ReplSymbols.Entry> {
+    private fun localEntries(source: String, position: Int, state: ReplSymbols): Map<String, ReplSymbols.Entry> {
         val lexed = ReplSyntax.lex(source)
         val closers = ArrayDeque<String>()
         for (span in lexed.spans) when (span.type) {
@@ -109,7 +137,8 @@ internal class ReplEditor(
         val entries = linkedMapOf<String, ReplSymbols.Entry>()
         fun add(token: org.antlr.v4.runtime.Token?, kind: String, type: String?) {
             if (token == null || token.tokenIndex < 0 || token.text == completionMarker || closed.start(token) >= position) return
-            entries[token.text] = ReplSymbols.Entry(token.text, kind, type)
+            val name = unquote(token.text)
+            entries[name] = ReplSymbols.Entry(token.text, kind, type)
         }
         fun visit(node: ParserRuleContext) {
             if (closed.start(node.start) > position) return
@@ -117,7 +146,11 @@ internal class ReplEditor(
                 node is P.TemplateBodyContext || node is P.TypeDeclarationContext
             if (scope && node.stop != null && closed.end(node.stop) < position) return
             when (node) {
-                is P.FieldDeclarationContext -> add(node.Identifier()?.symbol, "variable", node.type()?.text ?: node.expression()?.let(::infer))
+                is P.FieldDeclarationContext -> add(
+                    node.Identifier()?.symbol,
+                    "variable",
+                    node.type()?.text ?: node.expression()?.let { infer(it, state, entries) },
+                )
                 is P.ParameterContext -> add(node.Identifier()?.symbol, "parameter", node.type()?.text)
                 is P.ReadOnlyParameterContext -> add(node.Identifier()?.symbol, "parameter", node.type()?.text ?: "type")
                 is P.ContextParameterContext -> add(node.Identifier()?.symbol, "parameter", node.type()?.text)
@@ -129,16 +162,70 @@ internal class ReplEditor(
         return entries
     }
 
-    private fun infer(expression: P.ExpressionContext): String? {
-        val text = expression.text
-        return when {
-            text.startsWith("[") -> "list"
-            text.startsWith("\"") || text.startsWith("'") -> "string"
-            text == "true" || text == "false" -> "bool"
-            text.toIntOrNull() != null -> "int"
-            text.toFloatOrNull() != null -> "float"
-            else -> singleExpression<P.FunctionCallContext>(expression)?.namespaceID()?.lookupName
+    private fun infer(node: ParserRuleContext, state: ReplSymbols, locals: Map<String, ReplSymbols.Entry>): String? {
+        singleExpression<P.ValueContext>(node)?.let { value ->
+            return when {
+                value.LineString() != null || value.multiLineStringLiteral() != null -> "string"
+                value.TargetSelector() != null -> "selector"
+                value.coordinate() != null -> if (value.coordinate().coordinateDimension().size == 2) "pos2" else "pos3"
+                value.nbtValue() != null -> inferNbt(value.nbtValue())
+                else -> null
+            }
         }
+        if (singleExpression<P.RangeContext>(node) != null) return "range"
+        singleExpression<P.CastExpressionContext>(node)?.type()?.let { return it.text }
+        singleExpression<P.UnaryExpressionContext>(node)?.takeIf { it.EXCL() != null }?.let { return "bool" }
+        singleExpression<P.ConditionalOrExpressionContext>(node)?.takeIf { it.DISJ().isNotEmpty() }?.let { return "bool" }
+        singleExpression<P.ConditionalAndExpressionContext>(node)?.takeIf { it.CONJ().isNotEmpty() }?.let { return "bool" }
+        singleExpression<P.EqualityExpressionContext>(node)?.takeIf { it.op.isNotEmpty() }?.let { return "bool" }
+        singleExpression<P.RelationalExpressionContext>(node)?.takeIf { it.op.isNotEmpty() }?.let { return "bool" }
+        singleExpression<P.AdditiveExpressionContext>(node)?.takeIf { it.multiplicativeExpression().size > 1 }?.let { add ->
+            val types = add.multiplicativeExpression().map { infer(it, state, locals) }
+            if (add.ADD().isNotEmpty() && "string" in types) return "string"
+            return widerNumericType(types)
+        }
+        singleExpression<P.MultiplicativeExpressionContext>(node)?.takeIf { it.castExpression().size > 1 }?.let { mul ->
+            return widerNumericType(mul.castExpression().map { infer(it, state, locals) })
+        }
+        singleExpression<P.FunctionCallContext>(node)?.let { return it.namespaceID()?.lookupName }
+        singleExpression<P.VarWithSelectorContext>(node)?.let { selection ->
+            val baseName = selection.jvmAccessExpression()?.propertyOperator()?.primary()?.`var`()
+                ?.varWithSuffix()?.Identifier()?.text?.let(::unquote) ?: return null
+            var type = (locals[baseName] ?: state.visible[baseName])?.type ?: return null
+            for (selector in selection.selector()) {
+                val memberName = selector.`var`()?.let {
+                    it.functionCall()?.namespaceID()?.lookupName
+                        ?: it.varWithSuffix()?.Identifier()?.text?.let(::unquote)
+                } ?: selector.memberKeyword()?.text ?: return null
+                type = members(type, state, locals).firstOrNull { it.name == memberName }?.type ?: return null
+            }
+            return type
+        }
+        return null
+    }
+
+    private fun inferNbt(nbt: P.NbtValueContext): String? = when {
+        nbt.LineString() != null -> "string"
+        nbt.nbtBool() != null -> "bool"
+        nbt.nbtByte() != null -> "byte"
+        nbt.nbtShort() != null -> "short"
+        nbt.nbtInt() != null -> "int"
+        nbt.nbtLong() != null -> "long"
+        nbt.nbtFloat() != null -> "float"
+        nbt.nbtDouble() != null -> "double"
+        nbt.nbtList() != null -> "list"
+        nbt.nbtCompound() != null -> "dict"
+        nbt.nbtByteArray() != null -> "ByteArray"
+        nbt.nbtIntArray() != null -> "IntArray"
+        nbt.nbtLongArray() != null -> "LongArray"
+        else -> null
+    }
+
+    private fun widerNumericType(types: List<String?>): String? {
+        val order = listOf("byte", "short", "int", "long", "float", "double")
+        if (types.any { it == null }) return null
+        val indices = types.map { order.indexOf(it) }
+        return if (indices.any { it < 0 }) null else order[indices.max()]
     }
 
     private fun spans(buffer: String): List<ReplSyntax.Span> {
@@ -170,19 +257,19 @@ internal class ReplEditor(
         private val interpolation = AttributedStyle.DEFAULT.foreground(AttributedStyle.MAGENTA)
         private val nonCodeStyles = setOf(comment, literal, command)
         private const val completionMarker = "__mcfpp_completion__"
-        private const val identifier = "[\\p{L}_][\\p{L}\\p{Nd}_]*"
+        private const val identifier = "(?:[\\p{L}_][\\p{L}\\p{Nd}_]*|`[^`\\r\\n\\u0000]+`)"
         private val qualified = Regex("($identifier(?:\\.$identifier)*):$")
         private val importPrefix = Regex("\\s*import\\s+(?:$identifier(?:\\.$identifier)*\\.?)?")
         private val receiverExpression = Regex("($identifier(?:\\??\\.$identifier)*)\\??\\.\\s*$")
         private val chainSeparator = Regex("\\??\\.")
         private fun identifierPart(code: Int) = code == '_'.code || Character.isLetterOrDigit(code)
+        private fun unquote(name: String): String =
+            if (name.length >= 2 && name.startsWith('`') && name.endsWith('`')) name.substring(1, name.length - 1) else name
 
         private fun style(token: Int): AttributedStyle = when (token) {
-            in L.VEC..L.LONGARRAY, L.VecType -> type
-            in L.TRUE..L.NULL, in L.NBTByte..L.FloatConstant, L.LineString, L.RelativeValue, L.TargetSelector,
-            L.TRIPLE_QUOTE_OPEN, L.TRIPLE_QUOTE_CLOSE, L.MultiLineStrText, L.MultiLineStringQuote,
-            L.DOUBLE_QUOTE_OPEN, L.DOUBLE_QUOTE_CLOSE -> literal
-            in L.THIS..L.NAMESPACE -> keyword
+            in ReplSyntax.typeTokens -> type
+            in ReplSyntax.literalTokens -> literal
+            in ReplSyntax.keywordTokens -> keyword
             L.LINE_COMMENT, L.DOC_COMMENT -> comment
             L.OrgCommandText, L.COMMAND_BLOCK_OPEN -> command
             L.MultiLineStrExprStart, L.OrgCommandExprStart -> interpolation

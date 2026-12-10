@@ -1,6 +1,8 @@
 package top.mcfpp.backend
 
 import top.mcfpp.Project
+import top.mcfpp.analysis.ProviderNode
+import top.mcfpp.analysis.ProviderOp
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.command.Command
@@ -31,11 +33,10 @@ object NativeMathOperations {
         read(address)
         return StorageAccess.publishScore(result, StorageLayout.Scoreboard(result.name, result.sbObject.toString()))
     }
-    private fun provider(type: String, vararg fields: Pair<String, String>) =
-        "{type:\"minecraft:$type\"" + fields.joinToString("") { ",${it.first}:${it.second}" } + "}"
     private fun float(value: Var<*>) = StorageAccess.read(value) as MCFloat
-    private fun fp(value: Var<*>) = FloatProviders.expression(float(value))
-    private fun ip(value: Var<*>) = StorageAccess.intRegister(value as MCInt).let { FloatProviders.scoreProvider(it.player, it.objective) }
+    private fun fp(value: Var<*>): Any = FloatProviders.expressionObject(float(value))
+    private fun ip(value: Var<*>): Any =
+        StorageAccess.intRegister(value as MCInt).let { FloatProviders.scoreProviderObject(it.player, it.objective) }
 
     fun apply(context: NativeCallContext, operation: String) = context.withArguments { args ->
         if (args.any { it.isError }) return@withArguments
@@ -63,10 +64,13 @@ object NativeMathOperations {
         if (FloatProviders.enabled && operation != "isqrt") {
             val expression = scalarProvider(args, operation)
             return integerResult {
-                emit("scoreboard players set $it 0")
                 emit("execute store result score $it run compute default integer $expression")
             }
         }
+        val checked = Project.config.behavior.checkedMath
+        val divisor = if (checked && (operation == "floorDiv" || operation == "floorMod")) {
+            (args[1] as MCInt).takeIf { StorageAccess.snapshot(it) != null }?.value
+        } else null
         val values = args.map { score(it as MCInt) }
         return integerResult { target ->
             when (operation) {
@@ -74,7 +78,7 @@ object NativeMathOperations {
                     emit("scoreboard players operation $target = ${values[0]}")
                     val negativeOne = score(MCInt(-1))
                     emit("execute if score $target matches ..-1 run scoreboard players operation $target *= $negativeOne")
-                    emit("execute if score $target matches -2147483648 run scoreboard players set $target 0")
+                    if (checked) emit("execute if score $target matches -2147483648 run scoreboard players set $target 0")
                 }
                 "minInt", "maxInt" -> {
                     emit("scoreboard players operation $target = ${values[0]}")
@@ -82,9 +86,16 @@ object NativeMathOperations {
                 }
                 "floorDiv", "floorMod" -> {
                     emit("scoreboard players operation $target = ${values[0]}")
-                    emit("execute unless score ${values[1]} matches 0 run scoreboard players operation $target ${if (operation == "floorDiv") "/=" else "%="} ${values[1]}")
-                    emit("execute if score ${values[1]} matches 0 run scoreboard players set $target 0")
-                    if (operation == "floorDiv") emit("execute if score ${values[0]} matches -2147483648 if score ${values[1]} matches -1 run scoreboard players set $target 0")
+                    val operator = if (operation == "floorDiv") "/=" else "%="
+                    val divide = "scoreboard players operation $target $operator ${values[1]}"
+                    if (checked && divisor == null) {
+                        emit("execute unless score ${values[1]} matches 0 run $divide")
+                        emit("execute if score ${values[1]} matches 0 run scoreboard players set $target 0")
+                    } else emit(divide)
+                    if (checked && operation == "floorDiv" && (divisor == null || divisor == -1)) {
+                        val isNegativeOne = if (divisor == null) " if score ${values[1]} matches -1" else ""
+                        emit("execute if score ${values[0]} matches -2147483648$isNegativeOne run scoreboard players set $target 0")
+                    }
                 }
                 "powInt" -> {
                     emit("scoreboard players operation mp_base int = ${values[0]}")
@@ -97,7 +108,12 @@ object NativeMathOperations {
                     emit("scoreboard players set ms_low int 0")
                     emit("scoreboard players set ms_high int 46341")
                     if (FloatProviders.enabled) {
-                        val root = provider("from_float", "input" to provider("sqrt", "input" to provider("from_int", "input" to ip(args[0]))))
+                        val root = FloatProviders.render(
+                            ProviderNode.Operation(
+                                ProviderOp.FROM_FLOAT,
+                                listOf(ProviderNode.Operation(ProviderOp.SQRT, listOf(ProviderNode.Operation(ProviderOp.FROM_INT, listOf(ProviderNode.Input(0)))))),
+                            ),
+                        ) { ip(args[0]) }
                         emit("execute if score ms_input int matches 1.. store result score ms_low int run compute default integer $root")
                         emit("scoreboard players operation ms_high int = ms_low int")
                         emit("scoreboard players add ms_high int 2")
@@ -125,8 +141,7 @@ object NativeMathOperations {
     private fun evaluate(expression: String): MCFloat {
         val result = MCFloat().apply { isTemp = true }
         StorageAccess.ensure(result)
-        emit(Commands.dataSetValue(result.nbtPath, top.mcfpp.nbt.tags.primitive.FloatTag(0f)))
-        emit(Command("data modify").build(result.nbtPath.toCommandPart()).build("set compute default float $expression"))
+        emit(FloatProviders.computeCommand(result.nbtPath, "float", expression))
         return StorageAccess.publishNbt(result)
     }
 
@@ -200,8 +215,8 @@ object NativeMathOperations {
         val s: MCFloat
         val c: MCFloat
         if (FloatProviders.enabled) {
-            s = evaluate(provider("sin", "input" to fp(x)))
-            c = evaluate(provider("cos", "input" to fp(x)))
+            s = nativeFloat(listOf(x), "sin")
+            c = nativeFloat(listOf(x), "cos")
         } else {
             legacySinCos(x)
             s = fromFixed("sin")

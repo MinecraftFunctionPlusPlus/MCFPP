@@ -7,6 +7,8 @@ import top.mcfpp.util.LogProcessor
 
 /** Exposes a source function for manual execution by editor tooling. */
 class Run : FunctionAnnotation("Run", "mcfpp.lang") {
+    override fun stateShell(): top.mcfpp.model.annotation.Annotation = Run()
+
     override fun forFunction(function: Function) {
         if (!accepts(function)) LogProcessor.error(TARGET_ERROR)
     }

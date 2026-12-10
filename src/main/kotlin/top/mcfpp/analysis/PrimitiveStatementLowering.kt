@@ -156,10 +156,8 @@ private fun PrimitiveLowering.lowerStatement(context: Parser.StatementContext) {
         if (modifier == "const" && types[value.type] is MCFPPObjectType) unsupported(Fallback.TEMPLATE_LITERAL, declaration)
         checkOrdinary(boundValue(value))
         val view = value is ValueRef.Result && value.instruction in views
-        if (view && value.type !in setOf(float, MCFPPBaseType.Range.typeId) &&
-            types[value.type] !is MCFPPTypeWithGeneric && TypeRelations.arrayElementType(value.type) == null &&
-            types[value.type]?.let(::nominalShape) == null
-        ) unsupported(Fallback.UNSUPPORTED_CAST, declaration)
+        if (view && types[value.type]?.let(PrimitiveTypes::supportsTypedView) != true)
+            unsupported(Fallback.UNSUPPORTED_CAST, declaration)
         val descriptor = types[value.type] ?: invalid("A void expression cannot initialize a value")
         val inferred = if (modifier == "const")
             literalEvidence(value)?.let { ConstantBinding.literalType(descriptor, it) } ?: descriptor

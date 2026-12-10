@@ -232,6 +232,7 @@ object SpecializationPolicy {
         function.compiledFunctions[cacheKey]?.let { return it to runtimeArgs }
         val compiled = genericBody(function, readonly, signature, function.identifier + "-" + function.compiledFunctions.size)
         function.compiledFunctions[cacheKey] = compiled
+        top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(compiled)
         if (types.all { it.hasRuntimeRepresentation } &&
             (function.owner as? top.mcfpp.model.compound.DataTemplate)?.getType()?.hasRuntimeRepresentation != false)
             function.compileBody(compiled, function.ast)
@@ -252,7 +253,7 @@ object SpecializationPolicy {
         val runtimeParams = ArrayList<FunctionParam>()
         for (i in function.normalParams.indices) {
             val original = function.normalParams[i]
-            val param = FunctionParam(signature.normalTypes[i], original.identifier, compiled, original.hasDefault)
+            val param = FunctionParam(signature.normalTypes[i], original.identifier, compiled, original.hasDefault, original.isReadOnly, original.nullable)
             param.resourceKind = original.resourceKind
             param.defaultValue = original.defaultValue
             param.defaultTypes = original.defaultTypes

@@ -95,12 +95,24 @@ internal object ScoreReferenceAccess {
         if (descriptor == null) ReferenceAccess.readDynamic(reference, null) { payload ->
             Command("execute store result score $target run data get").build(payload.toCommandPart()).build("1")
         } else {
-            if (descriptor.targetShape != null) Function.addCommand("scoreboard players set $target 0")
+            if (descriptor.targetShape != null && !provablySelf(reference, descriptor))
+                Function.addCommand("scoreboard players set $target 0")
             ReferenceAccess.emitKnown(reference, descriptor) {
                 ReferenceCommands.readScore(reference, Command("score $target"), null, it)
             }
         }
         return StorageAccess.publishScore(destination, result)
+    }
+
+    private fun provablySelf(reference: Var<*>, descriptor: ReferenceDescriptor?): Boolean = when (val shape = descriptor?.targetShape) {
+        is ReferenceTargetShape.Selector -> shape.kind == top.mcfpp.lib.EntitySelector.Companion.SelectorType.SELF && shape.filters.isEmpty()
+        ReferenceTargetShape.BoundExecutor -> {
+            val current = top.mcfpp.core.lang.context.ContextBorrowing.currentContext?.executor
+            current != null && ReferenceValues.provenance(reference).any {
+                it is top.mcfpp.core.lang.context.ContextBorrowPayload.Executor && it.binding == current
+            }
+        }
+        else -> false
     }
 
     /**
@@ -118,8 +130,7 @@ internal object ScoreReferenceAccess {
             else requireNotNull(path).toCommandPart().build("int 1")
         val storeSuccess = Command("execute store success score $status run")
         // 实体守卫和 helper 可能跳过读取，先准备失败状态。固定持有者读取总会写出成功标志。
-        if (fixed == null) {
-            if (path != null) Function.addCommand(Command("data remove").build(path.toCommandPart()))
+        if (fixed == null && !provablySelf(reference, descriptor)) {
             Function.addCommand("scoreboard players set $status 0")
         }
         when {
@@ -137,7 +148,6 @@ internal object ScoreReferenceAccess {
         }
         // 命令负责产生值和清理失败槽，publish 负责登记后端选定的物理布局。
         if (result != null) {
-            Function.addCommand("execute if score $status matches 0 run scoreboard players reset ${result.player} ${result.objective}")
             StorageAccess.publishScore(destination as MCInt, result)
         } else {
             Function.addCommand(Command("execute if score $status matches 0 run data remove").build(requireNotNull(path).toCommandPart()))

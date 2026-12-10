@@ -230,18 +230,22 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
         }
         val reference = property?.referenceForAssignment()
         if (reference?.isError == true) return
-        if (property != null && assignment == "=" && ctx.expression().text == "null") {
-            if (reference == null) StorageAccess.removeField(property)
-            else top.mcfpp.core.lang.ref.ReferenceAccess.set(reference, top.mcfpp.core.lang.Null)
+        if (assignment == "=" && ctx.expression().text == "null") {
+            if (property != null) {
+                if (reference == null) StorageAccess.removeField(property)
+                else top.mcfpp.core.lang.ref.ReferenceAccess.set(reference, top.mcfpp.core.lang.Null)
+            } else {
+                top.mcfpp.analysis.NullableStorage.removeVar(left)
+                BranchNarrowing.invalidate(left)
+            }
             return
         }
-        val address = top.mcfpp.core.lang.entity.EntityDataAddress.selected(left)
         if (assignment == "=" && reference != null && top.mcfpp.core.lang.ref.NbtFloatAssignment.assign(reference, ctx.expression())) return
-        val type = address?.valueType ?: (reference?.type as? top.mcfpp.type.MCFPPReferenceType)?.valueType
+        val type = (reference?.type as? top.mcfpp.type.MCFPPReferenceType)?.valueType
             ?: property?.nativeWriteType ?: left.type
         (property?.property?.accessor as? top.mcfpp.core.lang.entity.EntityFieldAccessor)?.freezeWriteTarget()
         if (assignment != "=" && left.type == MCFPPScoreRefType) {
-            val target = address?.bareRead() ?: reference ?: property?.get() ?: left
+            val target = reference ?: property?.get() ?: left
             val receiver = ReferenceAccess.captureScoreOperand(target)
             if (!receiver.isError) {
                 val right = StorageAccess.primitiveView(MCFPPExprVisitor().visitExpression(ctx.expression()))
@@ -249,13 +253,23 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
             }
             return
         }
+        if (assignment != "=" && property == null && left.nullable && !top.mcfpp.analysis.NullableStorage.canRead(left)) return
         val current = if (assignment == "=") null else {
             val value = BranchNarrowing.read(reference ?: property?.get() ?: left)
             val literal = if (value.isTemp) top.mcfpp.analysis.IntegralLiteralSyntax.parse(ctx.expression()) else null
             StorageAccess.capture(value, keepIntScore =
                 (literal as? top.mcfpp.analysis.IntegralLiteralSyntax.Result.Value)?.type == MCFPPBaseType.Int)
         }
-        val right = MCFPPExprVisitor(type as? MCFPPEnumType).visitExpression(ctx.expression(), type)
+        val optionalTarget = assignment == "=" && reference == null &&
+            top.mcfpp.analysis.NullableStorage.isOptional(left)
+        val right = MCFPPExprVisitor(type as? MCFPPEnumType).apply {
+            if (optionalTarget) preserveOptionalOperand = true
+        }.visitExpression(ctx.expression(), type)
+        if (optionalTarget && !right.isError && top.mcfpp.analysis.NullableStorage.isOptional(right)) {
+            BranchNarrowing.invalidate(left)
+            top.mcfpp.analysis.NullableStorage.writeOptional(left, right, keepDestinationIfAbsent = true)
+            return
+        }
         val assigned = current?.let { StorageAccess.binary(it, right, assignment.dropLast(1)) } ?: right
         if (assigned.isError) return
         TypeUsage.ordinaryDiagnostic(assigned.type, StorageAccess.snapshot(assigned))?.let {
@@ -264,7 +278,6 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
         }
         BranchNarrowing.invalidate(left)
         when {
-            address != null -> address.write(assigned)
             reference != null -> top.mcfpp.core.lang.ref.ReferenceAccess.set(reference, assigned)
             property?.nativeWriteType?.let { it != property.type } == true -> property.set(assigned)
             else -> left.replacedBy(left.assignedBy(assigned))

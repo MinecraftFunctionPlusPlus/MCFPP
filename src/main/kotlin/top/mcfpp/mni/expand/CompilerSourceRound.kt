@@ -463,10 +463,12 @@ internal class CompilerSourceRound(
     fun sourceBuffer(syntax: ParserRuleContext): String? = syntax.start.inputStream?.let {
         if (it.size() == 0) "" else it.getText(Interval(0, it.size() - 1))
     }
-    fun sourceSlice(syntax: ParserRuleContext): String = syntax.start.inputStream?.getText(
-        Interval(syntax.start.startIndex, syntax.stop.stopIndex)
-    )
-        ?: throw SourceBindingFailure(preparationSpan(syntax), "A source function requires its original body buffer")
+    fun sourceSlice(syntax: ParserRuleContext): String {
+        val start = syntax.start ?: throw SourceBindingFailure(preparationSpan(syntax), "A source function requires its original body buffer")
+        val stop = syntax.stop?.stopIndex ?: throw SourceBindingFailure(preparationSpan(syntax), "A source function requires its original body buffer")
+        return start.inputStream?.getText(Interval(start.startIndex, stop))
+            ?: throw SourceBindingFailure(preparationSpan(syntax), "A source function requires its original body buffer")
+    }
 
     fun preparationSpan(site: ParserRuleContext): SourceSpan = StructuredSourceFacts.span(site)
 }

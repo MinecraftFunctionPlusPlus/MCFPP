@@ -3,6 +3,8 @@ package top.mcfpp.core.lang.pool
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.command.Command
 import top.mcfpp.core.lang.Var
+import top.mcfpp.core.lang.context.ContextAccessException
+import top.mcfpp.core.lang.context.ContextBorrowPayload
 import top.mcfpp.core.lang.context.ContextRuntime
 import top.mcfpp.core.lang.context.ContextScope
 import top.mcfpp.core.lang.context.ExecutionContext
@@ -12,6 +14,19 @@ import top.mcfpp.core.lang.entity.EntityTargetAccess
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPEntityRefType
+import top.mcfpp.type.MCFPPType
+
+internal data class PoolTargetPayload(override val owner: ExecutionContext, val type: MCFPPEntityRefType) :
+    ContextBorrowPayload.CustomPayload() {
+    override val encoder get() = ContextRuntime
+    override val kind get() = "pool-target"
+    override val borrowType get() = type
+    override fun asExecutor() = Executor(owner.executor, encoder)
+    override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+        if (type != this.type) throw ContextAccessException("Pool target cannot be erased or stored as '$type'")
+        return PoolTargetValue(name, this.type, owner)
+    }
+}
 
 internal class PoolTargetValue(name: String, private val referenceType: MCFPPEntityRefType, val context: ExecutionContext)
     : ScopedContextVar<PoolTargetValue>(name, referenceType), EntityTargetAccess {
@@ -19,6 +34,7 @@ internal class PoolTargetValue(name: String, private val referenceType: MCFPPEnt
     override val entityFacts get() = context.executorFacts
 
     override fun requireUsableIn(scope: ContextScope) = context.requireUsableIn(scope)
+    override fun borrowPayload() = PoolTargetPayload(context, referenceType)
     override fun clone() = PoolTargetValue(identifier, referenceType, context)
     override fun toEntityTargetCommand(): Command = ContextRuntime.executor(context.executor)
     override fun toCommandPart() = toEntityTargetCommand()

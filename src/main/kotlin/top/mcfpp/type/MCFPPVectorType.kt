@@ -17,7 +17,7 @@ class MCFPPVectorType(val dimension: Int, val floating: Boolean = false): MCFPPT
         TypeId.Builtin(if (floating) "float_vector" else "vector"), listOf(TypeId.Builtin(dimension.toString())))
 
     override val instanceData by lazy {
-        CompoundData("vector", "mcfpp")
+        top.mcfpp.mni.VectorData.members(this)
     }
 
     override val typeName: String

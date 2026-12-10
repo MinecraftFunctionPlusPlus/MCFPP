@@ -542,20 +542,9 @@ internal object MirFrameElision {
     private fun temporary(slot: Slot) = slot.frame == 0 && slot.fields.singleOrNull()?.isTemporaryHolder() == true
     private fun temporary(location: MirLocation.FrameSlot) = slot(location)?.let(::temporary) == true
 
-    private fun fixedScore(score: MirLocation.Score) = !score.isSelectorOrWildcard && "$(" !in score.player && "$(" !in score.objective
+    private fun fixedScore(score: MirLocation.Score) = MirStorageDefinitions.fixedScore(score)
 
-    private fun MirInstruction.Execute.loadsStorageScore(): Boolean {
-        val store = clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return false
-        val get = body as? MirInstruction.DataGet ?: return false
-        return store.kind == StoreKind.RESULT && fixedScore(store.score) &&
-            get.target.nbtAddress()?.target is MirLocation.NbtTarget.Storage
-    }
-
-    private fun fixedStorage(location: MirLocation): Boolean {
-        val address = location.nbtAddress() ?: return false
-        return address.target is MirLocation.NbtTarget.Storage && address.path.rootFilter == null &&
-            address.path.segments.all { it is NbtSegment.Field || it is NbtSegment.Index }
-    }
+    private fun fixedStorage(location: MirLocation): Boolean = MirStorageDefinitions.fixedStorage(location)
 
     private fun MirLocation.FrameSlot.child(field: String) = copy(tail = tail.copy(
         segments = tail.segments + NbtSegment.Field(field)))

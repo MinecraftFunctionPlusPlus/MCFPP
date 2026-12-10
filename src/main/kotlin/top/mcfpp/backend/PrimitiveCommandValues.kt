@@ -310,17 +310,18 @@ internal abstract class PrimitiveCommandValues(
             nbtResults[result] = destination
         }
     }
-    protected fun floatProvider(value: ValueRef): String {
-        (value as? ValueRef.Result)?.let { conditionalFloats[it.instruction] }?.let { return providerExpression(it) }
+    protected fun floatProviderObject(value: ValueRef): Any {
+        (value as? ValueRef.Result)?.let { conditionalFloats[it.instruction] }?.let { return providerObject(it) }
         val fused = (value as? ValueRef.Result)?.let { fusedFloats[it.instruction] }
-        if (fused != null) return FloatProviders.arithmeticProvider(
-            floatProvider(fused.left), floatProvider(fused.right), fused.operation)
+        if (fused != null) return FloatProviders.arithmeticObject(
+            floatProviderObject(fused.left), floatProviderObject(fused.right), fused.operation)
         val stored = (value as? ValueRef.Result)?.let { nbtResults[it.instruction] }
-        if (stored != null) return FloatProviders.storageProvider((stored.source as top.mcfpp.lib.StorageSource).storage,
+        if (stored != null) return FloatProviders.storageProviderObject((stored.source as StorageSource).storage,
             stored.pathToCommandPart().toString())
         val known = constant(value) as? CompilerValue.FloatBits ?: error("Unmaterialized float $value")
-        return Float.fromBits(known.bits).toString()
+        return Float.fromBits(known.bits)
     }
+    protected fun floatProvider(value: ValueRef): String = MirJsonInspectors.renderProvider(floatProviderObject(value))
     protected fun computeFloat(result: Int, provider: String) {
         val destination = internal("float_$result")
         computeFloat(destination, provider)
@@ -332,17 +333,18 @@ internal abstract class PrimitiveCommandValues(
     protected fun computeInto(destination: NBTPath, mode: String, provider: String) {
         val location = storageLocation(destination)
         if (location == null)
-            emit(VectorCommands.compute(destination, mode, provider))
+            emit(FloatProviders.computeCommand(destination, mode, provider))
         else emit(MirInstruction.DataModify(location, DataModifyMode.SET, source = DataSource.Compute(mode, provider)))
     }
-    private fun providerExpression(instruction: NumberProvider): String {
+    private fun providerObject(instruction: NumberProvider): Any {
         val operands = instruction.inputs.map { value ->
-            if (value.type == float) floatProvider(value)
+            if (value.type == float) floatProviderObject(value)
             else constant(value)?.takeUnless { value is ValueRef.Result && value.instruction in backendRuntime }
-                ?.let { number(it).toString() } ?: score(value).let { FloatProviders.scoreProvider(it.name, it.objective) }
+                ?.let { number(it) } ?: score(value).let { FloatProviders.scoreProviderObject(it.name, it.objective) }
         }
-        return FloatProviders.render(instruction.expression, operands::get)
+        return FloatProviders.renderObject(instruction.expression, operands::get)
     }
+    private fun providerExpression(instruction: NumberProvider): String = MirJsonInspectors.renderProvider(providerObject(instruction))
     protected fun numberProvider(instruction: NumberProvider) {
         if (instruction.type == float) {
             if (instruction.materialize) computeFloat(instruction.result, providerExpression(instruction))

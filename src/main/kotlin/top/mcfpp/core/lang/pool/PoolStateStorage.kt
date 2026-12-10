@@ -40,9 +40,9 @@ internal object PoolStateStorage {
     fun child(base: String, path: String) = if (path.isEmpty()) base else "$base.$path"
 
     /** The input is an owned transfer buffer. Strip integer fields before the single entity write. */
-    fun replace(target: String, fields: List<PoolField>, ownedInput: NBTPath, prefix: String) {
+    fun replace(fields: List<PoolField>, ownedInput: NBTPath, prefix: String) {
         val source = ownedInput.toCommandPart()
-        val destination = "$target ${field(prefix)}"
+        val destination = "entity @s ${field(prefix)}"
         for (field in fields.flatMap { it.leaves() }) {
             val score = field.objective ?: continue
             val suffix = relative(prefix, field.nbtPath)
@@ -92,12 +92,40 @@ internal class PoolInteger(identifier: String) : MCInt(identifier)
 internal class PoolEntryValue(name: String, type: MCFPPType, val slot: PoolSlot) : ScopedContextVar<PoolEntryValue>(name, type) {
     override val contextScope get() = slot.context.scope
     override fun requireUsableIn(scope: top.mcfpp.core.lang.context.ContextScope) = slot.context.requireUsableIn(scope)
+    override fun borrowPayload() = PoolEntryPayload(slot, type)
     override fun clone() = PoolEntryValue(identifier, type, slot)
 
     override fun getMemberVar(key: String, accessModifier: Member.AccessModifier): MemberLookup<Var<*>> {
         if (key != "state") return MemberLookup.Missing
         requireBoundScope()
         return PoolStateAccessor(slot, slot.layout.state, "", slot.layout.fields).property(this, key) withAccess true
+    }
+}
+
+internal data class PoolEntryPayload(val slot: PoolSlot, val type: MCFPPType) : ContextBorrowPayload.CustomPayload() {
+    override val owner get() = slot.context
+    override val encoder get() = ContextRuntime
+    override val kind get() = "pool-entry:${slot.layout.id}"
+    override val borrowType get() = type
+    override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+        if (type != this.type) throw ContextAccessException("Pool entry cannot be erased or stored as '$type'")
+        return PoolEntryValue(name, type, slot)
+    }
+}
+
+internal data class PoolStatePayload(
+    val slot: PoolSlot,
+    val type: MCFPPType,
+    val prefix: String,
+    val fields: List<PoolField>,
+) : ContextBorrowPayload.CustomPayload() {
+    override val owner get() = slot.context
+    override val encoder get() = ContextRuntime
+    override val kind get() = "pool-state:${slot.layout.id}:$prefix"
+    override val borrowType get() = type
+    override fun adapter(name: String, type: MCFPPType): ScopedContextVar<*> {
+        if (type != this.type) throw ContextAccessException("Pool state cannot be erased or stored as '$type'")
+        return PoolStateValue(name, type, slot, prefix, fields)
     }
 }
 
@@ -110,6 +138,7 @@ internal class PoolStateValue(
 ) : ScopedContextVar<PoolStateValue>(name, type) {
     override val contextScope get() = slot.context.scope
     override fun requireUsableIn(scope: top.mcfpp.core.lang.context.ContextScope) = slot.context.requireUsableIn(scope)
+    override fun borrowPayload() = PoolStatePayload(slot, type, prefix, fields)
     override fun clone() = PoolStateValue(identifier, type, slot, prefix, fields)
 
     /** A narrower state schema keeps the slot's existing locations and integer objectives. */
@@ -190,7 +219,7 @@ internal class PoolStateAccessor(
         score?.let { objective ->
             val value = PoolInteger(TempPool.getVarIdentify()).apply { isTemp = true }
             val register = if (slot.direct) StorageLayout.Scoreboard("@s", objective) else poolScore().also { result ->
-                emit("scoreboard players set ${result.player} ${result.objective} 0")
+                if (field?.optional == true) emit("scoreboard players set ${result.player} ${result.objective} 0")
                 slot.inSlot { emit("scoreboard players operation ${result.player} ${result.objective} = @s $objective") }
             }
             value.sbObject = SbObject(register.objective)
@@ -252,7 +281,7 @@ internal class PoolStateAccessor(
             val transfer = temporary(type)
             StorageAccess.encodeTo(transfer.nbtPath, converted)
             slot.inSlot {
-                if (children != null) PoolStateStorage.replace("entity @s", children, transfer.nbtPath, path)
+                if (children != null) PoolStateStorage.replace(children, transfer.nbtPath, path)
                 else emit("data modify $address set from ${transfer.nbtPath.toCommandPart()}")
             }
         }

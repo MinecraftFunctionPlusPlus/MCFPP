@@ -205,7 +205,8 @@ internal class CopyPropagation : FunctionPass {
                         is Effect.Writes -> written.keys.removeAll { place -> effect.places.any { it.overlaps(place) } }
                         else -> Unit
                     }
-                    is Instruction.Binary, is Instruction.Promote, is Instruction.Convert, is Instruction.CaptureKey, is SourceMark -> Unit
+                    is Instruction.Binary, is Instruction.Promote, is Instruction.Convert, is Instruction.CaptureKey,
+                    is VectorOperation, is SourceMark -> Unit
                     else -> written.clear()
                 }
                 i
@@ -229,13 +230,17 @@ internal class CommonSubexpressions : FunctionPass {
             val i = rewrite.instruction(original)
             val key: Any? = when (i) {
                 is Instruction.Binary -> listOf(i.operation, i.type, i.left, i.right)
+                is VectorOperation -> listOf("vector", i.operator, i.type, i.vector, i.operands)
                 else -> null
             }
             val existing = if (i is Instruction.Read) reads[i.location to i.type] else key?.let(expressions::get)
             val result = i.resultId()
             if (existing != null && result != null) { replacements[result] = existing; return@mapNotNull null }
             if (i is Instruction.Read) reads[i.location to i.type] = ValueRef.Result(i.type, i.result)
-            if (key != null && i is Instruction.Binary) expressions[key] = ValueRef.Result(i.type, i.result)
+            if (key != null) {
+                val resultType = if (i is Instruction.Binary) i.type else (i as VectorOperation).type
+                expressions[key] = ValueRef.Result(resultType, result!!)
+            }
             when (i) {
                 is Instruction.Write -> reads.keys.removeAll { it.first.place.overlaps(i.place) }
                 is Instruction.Call, is Instruction.RawCommand, is Instruction.MapMember, is Instruction.ListMember,
@@ -332,7 +337,10 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
             }
             references.forEach { uses[it] = uses.getOrDefault(it, 0) + 1 }
         }
-        fun removable(i: Instruction) = i is Instruction.Binary && i.operation !in setOf("/", "%") || i is Instruction.Read || i is Instruction.Promote
+        fun removable(i: Instruction) =
+            i is Instruction.Binary && i.operation !in setOf("/", "%") ||
+                i is VectorOperation && (i.vector.floating || i.operator != "/") ||
+                i is Instruction.Read || i is Instruction.Promote
         val pending = ArrayDeque(definitions.keys.filter { uses.getOrDefault(it, 0) == 0 && removable(definitions.getValue(it)) })
         val removed = hashSetOf<Int>()
         while (pending.isNotEmpty()) {
@@ -388,6 +396,7 @@ internal class DeadValues(private val observable: Set<SymbolId>) : FunctionPass 
                         }
                         is Instruction.MapProjection -> live.add(i.receiver.place)
                         is Instruction.CaptureIndex -> live.add(i.container.place)
+                        is VectorOperation -> i.operands.filterIsInstance<ValueRef.Read>().forEach { live.add(it.place) }
                         is Instruction.Construct -> Unit
                         is Instruction.Call -> if (i.effect == Effect.Unknown) live.addAll(current.declarations.keys.map(::Place))
                             else live.addAll(current.externalRoots.map(::Place))

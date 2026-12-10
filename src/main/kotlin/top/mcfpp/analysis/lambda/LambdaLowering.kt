@@ -1,10 +1,9 @@
 package top.mcfpp.analysis.lambda
 
 import top.mcfpp.library.syntax.canonicalName
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
+import org.antlr.v4.runtime.CommonToken
 import org.antlr.v4.runtime.ParserRuleContext
-import org.antlr.v4.runtime.misc.Interval
+import org.antlr.v4.runtime.tree.TerminalNodeImpl
 import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.DeclarationBinding
@@ -40,7 +39,7 @@ internal object LambdaLowering {
             is LambdaBinding.Result.Rejected -> return fail(binding.diagnostic.render())
         }
         val structured = StructuredLambdaBodies.handle(syntax, caller, bound.resultType != MCFPPPrivateType.Void)
-        val context = if (structured != null) null else sourceBody(syntax, bound) ?: return fail("Cannot lower lambda body")
+        val context = if (structured != null) null else sourceBody(syntax, bound)
         val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("lambda"), caller, context)
         target.isDerivedImplementation = true
         target.bodyHandle = structured
@@ -67,19 +66,35 @@ internal object LambdaLowering {
         return FunctionValue(TempPool.getVarIdentify(), bound.signature, target).also { it.initializeEnvironment(captures) }
     }
 
-    fun sourceBody(syntax: P.InlineLambdaContext, bound: LambdaBinding.BoundLambda): P.CurlBlockContext? {
-        fun source(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
-        val body = buildString {
-            append("{\n")
-            top.mcfpp.syntax.LambdaBodySyntax.statements(syntax.lambdaBody()).forEach { append(source(it)); append("\n;\n") }
-            bound.tailExpression?.let {
-                if (bound.resultType != MCFPPPrivateType.Void) append("return ")
-                append(source(it)); append(";\n")
-            }
-            append("}")
+    fun sourceBody(
+        syntax: P.InlineLambdaContext,
+        bound: LambdaBinding.BoundLambda,
+        returnTail: Boolean = bound.resultType != MCFPPPrivateType.Void,
+    ): P.CurlBlockContext {
+        val body = P.CurlBlockContext(syntax, syntax.invokingState).apply {
+            start = syntax.LCURL()?.symbol ?: syntax.start
+            stop = syntax.RCURL()?.symbol ?: syntax.stop
+            children = mutableListOf()
         }
-        val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(body, "lambda body"))))
-        return parser.curlBlock().takeIf { parser.numberOfSyntaxErrors == 0 }
+        val tail = bound.tailExpression
+        val statements = if (tail == null || returnTail) top.mcfpp.syntax.LambdaBodySyntax.statements(syntax.lambdaBody())
+            else syntax.lambdaBody().statement()
+        statements.forEach { body.children.add(it) }
+        if (returnTail && tail != null) {
+            val ret = P.ReturnStatementContext(null, -1).apply {
+                start = tail.start
+                stop = tail.stop
+                children = mutableListOf(TerminalNodeImpl(CommonToken(mcfppLexer.RETURN, "return")), tail)
+            }
+            val stmt = P.StatementContext(body, -1).apply {
+                start = tail.start
+                stop = tail.stop
+                children = mutableListOf(ret)
+                ret.parent = this
+            }
+            body.children.add(stmt)
+        }
+        return body
     }
 
     fun empty(signature: MCFPPFunctionType): Var<*> {
@@ -89,8 +104,7 @@ internal object LambdaLowering {
             return fail("An empty lambda requires target () -> void")
         val creator = Function.currFunction
         val structured = StructuredLambdaBodies.empty(creator)
-        val context = if (structured != null) null
-            else P(CommonTokenStream(mcfppLexer(CharStreams.fromString("{}", "empty lambda body")))).curlBlock()
+        val context = if (structured != null) null else P.CurlBlockContext(null, -1).apply { children = mutableListOf() }
         val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("lambda"), creator, context).apply {
             isDerivedImplementation = true
             bodyHandle = structured
@@ -176,9 +190,10 @@ internal object LambdaLowering {
                     continue
                 }
                 val index = args.size
+                val allowsNullable = callable == null && declarations.any { it.normalParams.getOrNull(index)?.nullable == true }
                 val targets = if (callable != null) listOfNotNull((callable.type as MCFPPFunctionType).parameters.getOrNull(index))
                     else signatures.filter { (_, types) -> args.indices.all {
-                        ParameterMatcher.accepts(args[it], types[it])
+                        args[it] === top.mcfpp.core.lang.Null || ParameterMatcher.accepts(args[it], types[it])
                     } }.mapNotNull { it.second.getOrNull(index) }.distinctBy { it.typeId }
                 val ambiguous = node is P.InlineLambdaContext && node !== trailing &&
                     top.mcfpp.analysis.TemplateLiteralSupport.ambiguousObjectEntries(node) != null
@@ -197,7 +212,15 @@ internal object LambdaLowering {
                             literal(node, expected as? MCFPPFunctionType)
                         }
                     }
-                    is P.ExpressionContext -> visitor.visitExpression(node, expected)
+                    is P.ExpressionContext -> {
+                        if (allowsNullable && node.text == "null") top.mcfpp.core.lang.Null
+                        else if (allowsNullable) {
+                            val prevOptional = visitor.preserveOptionalOperand
+                            visitor.preserveOptionalOperand = true
+                            try { visitor.visitExpression(node, expected) }
+                            finally { visitor.preserveOptionalOperand = prevOptional }
+                        } else visitor.visitExpression(node, expected)
+                    }
                     else -> return fail("Unsupported function-value argument")
                 }
                 if (value.isError) return value
@@ -227,6 +250,7 @@ internal object LambdaLowering {
                 is ParameterMatcher.TypeSelection.Ambiguous -> return fail(ParameterMatcher.ambiguity(name, selected.functions))
                 else -> return fail("Cannot resolve function '$name' for supplied argument types")
             }
+            if (!top.mcfpp.antlr.validateOptionalCallArgs(target, args)) return UnknownVar("callback_call")
             top.mcfpp.analysis.ResourceArguments.check(target, args, nodes)
             Function.currFunction.recordCall(target)
             val result = top.mcfpp.core.lang.context.ContextParameters.withExplicit(explicit) { when (target) {

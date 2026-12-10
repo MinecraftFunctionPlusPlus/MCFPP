@@ -48,11 +48,11 @@ internal data class EntityNbtField(
             val type = (reference.type as MCFPPNBTRefType).valueType
             val value = encoding.encode(name, type, input)
             if (value.isError) return value
-            // 先生成来源值的写入命令，再切换执行实体。临时函数只消费已备好的 NBT。
+            // 先生成来源值的写入命令，再切换执行实体。
             StorageAccess.materialize(value)
             val source = StorageAccess.ensure(value).path
-            asEntity(reference, "entity_field_write") {
-                Function.addCommand(Command("data modify entity @s").build(path).build("set from").build(source.toCommandPart()))
+            emit(reference) { target ->
+                Command("data modify entity").build(target).build(path).build("set from").build(source.toCommandPart())
             }
         }
         EffectAnalysis.recordEffect(Effect.Unknown)
@@ -62,8 +62,8 @@ internal data class EntityNbtField(
     /** 把整数分数按比例直接写入原版浮点标签，供浮点属性赋值优化使用。 */
     fun writeScaledFloat(reference: Var<*>, input: MCInt, scale: Double) {
         val score = StorageAccess.intRegister(input)
-        asEntity(reference, "entity_field_write") {
-            Function.addCommand("execute store result entity @s $path float $scale run scoreboard players get ${score.player} ${score.objective}")
+        emit(reference) { target ->
+            Command("execute store result entity").build(target).build("$path float $scale run scoreboard players get ${score.player} ${score.objective}")
         }
         EffectAnalysis.recordEffect(Effect.Unknown)
     }
@@ -77,9 +77,10 @@ internal data class EntityNbtField(
         Function.addCommand(Command("data remove").build(output.toCommandPart()))
         Function.addCommand("scoreboard players set ${success.name} ${success.boolObject} 0")
         asEntity(reference, "entity_field_read") {
-            // 原始槽先填默认值。实体上的字段存在时，set from 会覆盖该槽。
-            Function.addCommand(if (defaultSnbt == null) Command("data remove").build(raw.toCommandPart())
-                else Command("data modify").build(raw.toCommandPart()).build("set value").build(defaultSnbt))
+            // 原始槽是全新的 TempPool 槽位；有默认值时先填入，实体上的字段存在时 set from 会覆盖该槽。
+            if (defaultSnbt != null) {
+                Function.addCommand(Command("data modify").build(raw.toCommandPart()).build("set value").build(defaultSnbt))
+            }
             Function.addCommand(Command("data modify").build(raw.toCommandPart()).build("set from entity @s").build(path))
             encoding.decode(destination.type, raw, output)
             // 成功标志依据解码后的值。存在原始标签也可能因无法解码而读不到属性值。
@@ -123,9 +124,8 @@ internal data class EntityNbtField(
             val policy = (fields[PROJECTION] as? CompilerValue.Record)?.fields ?: return null
             fun text(key: String) = (policy[key] as CompilerValue.Text).value
             fun flag(key: String) = (policy[key] as CompilerValue.Bool).value
-            var path = fields.getValue("path")
-            while (path is CompilerValue.Typed) path = path.payload
-            return EntityNbtField(text("name"), (path as CompilerValue.Text).value,
+            val path = fields.getValue("path").textValue() ?: return null
+            return EntityNbtField(text("name"), path,
                 (policy["default"] as? CompilerValue.Text)?.value, EntityNbtEncoding.valueOf(text("encoding")),
                 flag("removeOnNull"), flag("writeOnly"))
         }
@@ -136,5 +136,25 @@ internal data class EntityNbtField(
             ReferenceValues.provenance(reference).forEach(top.mcfpp.core.lang.context.ContextBorrowing::requireUsable)
             ReferenceAccess.emitKnown(reference, descriptor) { target -> build(requireNotNull(target)) }
         }
+
+        fun hasSpecialPolicy(descriptor: ReferenceDescriptor): Boolean {
+            val policy = (descriptor.fields.fields[PROJECTION] as? CompilerValue.Record)?.fields ?: return false
+            val encoding = (policy["encoding"] as? CompilerValue.Text)?.value
+            val removeOnNull = (policy["removeOnNull"] as? CompilerValue.Bool)?.value == true
+            val writeOnly = (policy["writeOnly"] as? CompilerValue.Bool)?.value == true
+            return encoding != null && encoding != EntityNbtEncoding.DIRECT.name || removeOnNull || writeOnly
+        }
+
+        fun policyDiagnostic(value: Var<*>): String? {
+            val metadata = ReferenceValues.metadata(value) ?: return null
+            return if (metadata.lostEntityFieldPolicy || metadata.descriptors.any(::hasSpecialPolicy))
+                "Entity NBT field reference with custom encoding, null-removal, or write-only policy cannot lose its static descriptor"
+            else null
+        }
+
+        fun requirePolicyIntact(reference: Var<*>): String? =
+            if (ReferenceValues.metadata(reference)?.lostEntityFieldPolicy == true)
+                "Entity NBT field reference lost its static encoding or write policy across branches or storage"
+            else null
     }
 }

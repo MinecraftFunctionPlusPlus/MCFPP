@@ -1,33 +1,29 @@
 package top.mcfpp.analysis
 
-import top.mcfpp.library.syntax.lookupName
-import top.mcfpp.library.syntax.canonicalName
-import top.mcfpp.antlr.fieldName
-import top.mcfpp.core.lang.entity.EntityMembers
-import top.mcfpp.core.lang.ref.NbtSchemaResolver
 import org.antlr.v4.runtime.tree.ParseTree
-import top.mcfpp.antlr.mcfppParser as Parser
-import top.mcfpp.core.lang.context.ContextCallbacks
-import top.mcfpp.core.lang.context.ContextTypes
-import top.mcfpp.core.lang.context.MCFPPExecutionContextType
-import top.mcfpp.model.function.*
-import top.mcfpp.type.*
 import top.mcfpp.analysis.DeclarationBinding.Bound
 import top.mcfpp.analysis.DeclarationBinding.Failure
+import top.mcfpp.antlr.fieldName
+import top.mcfpp.antlr.mcfppParser as Parser
+import top.mcfpp.core.lang.context.ContextTypes
+import top.mcfpp.core.lang.context.MCFPPExecutionContextType
+import top.mcfpp.core.lang.ref.NbtSchemaResolver
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.library.syntax.lookupName
+import top.mcfpp.model.function.*
 import top.mcfpp.syntax.DeclaredTypeSyntax.substituteReadonlyArguments
+import top.mcfpp.type.*
 
-internal fun DeclarationBinding.bindSelector(receiver: Bound, selector: Parser.SelectorContext): Bound {
-    top.mcfpp.core.lang.pool.PoolCallbacks.selector(receiver.type, selector)?.let {
-        val callbacks = top.mcfpp.core.lang.pool.PoolCallbacks
-        val binding = if (it.operation == top.mcfpp.core.lang.pool.PoolCallbacks.Operation.REMOVE) null
-            else poolCallback(receiver.type, it)
-        return Bound(callbacks.result(it, binding), dependencies = receiver.dependencies)
-    }
+internal fun DeclarationBinding.bindSelector(
+    receiver: Bound,
+    selector: Parser.SelectorContext,
+    expectedResult: MCFPPType? = null,
+): Bound {
     val addressCall = selector.`var`()?.functionCall()?.takeIf {
         NbtSchemaResolver.isAddress(receiver.type) && it.namespaceID().lookupName in setOf("path", "view")
     }
     if (addressCall != null) return call(addressCall, receiver)
-    if (receiver.superOwner == null) memberMacroType(receiver.type, selector)?.let { return Bound(it) }
+    if (receiver.superOwner == null) memberMacroType(receiver.type, selector, expectedResult = expectedResult)?.let { return Bound(it) }
     top.mcfpp.antlr.KeywordMemberCalls.field(selector)?.let { return member(receiver, it) }
     if (selector.memberKeyword()?.text == "set" && receiver.type is MCFPPReferenceType) {
         val reference = receiver.type
@@ -45,14 +41,7 @@ internal fun DeclarationBinding.bindSelector(receiver: Bound, selector: Parser.S
             throw Failure("Cannot assign '${input.type}' to '${reference.valueType}' reference target")
         return Bound(MCFPPPrivateType.Void, dependencies = receiver.dependencies + input.dependencies)
     }
-    top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(receiver.type, selector)?.let {
-        entityReadPlan(receiver.type, it)
-        return Bound(MCFPPBaseType.Bool)
-    }
-    ContextCallbacks.selector(selector, receiver = receiver.type)?.let { return Bound(contextPlan(receiver.type, it, receiver.entityFacts).result) }
-    val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector)
-    if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(receiver.type, collection.name))
-        return Bound(collectionPlan(receiver.type, collection).result)
+    InlineCallbackDispatch.bindMember(this, receiver, selector, expectedResult = expectedResult)?.let { return it }
     top.mcfpp.antlr.KeywordMemberCalls.call(selector)?.let { return call(it, receiver) }
     return member(receiver, selector.`var`() ?: throw Failure("Cannot bind receiver member '${selector.text}'"))
 }
@@ -102,8 +91,10 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext,
         receiver.type !is MCFPPReferenceType &&
         receiver.type.instanceData.scope.getFunctionCandidates("copyFrom").isEmpty() }?.let { invocation ->
         val arguments = invocation.arguments()
-        val argument = arguments.normalArgs().expressionList()?.expression()?.singleOrNull()
-            ?: arguments.normalArgs().callArgumentList()?.callArgument()?.singleOrNull()?.expression()
+        val named = arguments.normalArgs().callArgumentList()?.callArgument()?.singleOrNull()
+        if (named != null && named.ASSIGNMENT() != null && named.Identifier()?.canonicalName != "source")
+            throw Failure("Unknown parameter name '${named.Identifier()?.canonicalName}' for copyFrom")
+        val argument = arguments.normalArgs().expressionList()?.expression()?.singleOrNull() ?: named?.expression()
         if (arguments.readOnlyArgs() != null || argument == null)
             throw Failure("copyFrom expects one NBTRef<T> argument")
         val source = bind(argument)

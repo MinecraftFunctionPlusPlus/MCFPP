@@ -30,7 +30,7 @@ internal object IntegerProviderChains {
         val directConsumers = block.directWriteOrReturnResults()
         fun operand(value: ValueRef, expand: Boolean): Expression? = when (value) {
             is ValueRef.Constant -> (value.value as? CompilerValue.Integral)?.value?.takeIf { it in intRange }
-                ?.let { Expression(ProviderNode.Literal(it.toString()), it..it) }
+                ?.let { Expression(ProviderNode.Literal(it), it..it) }
             is ValueRef.Result -> available[value.instruction]?.takeIf { expand && uses[value.instruction] == 1 }
                 ?: Expression(ProviderNode.Input(inputs.getOrPut(value) { inputs.size }), bounds[value.instruction] ?: intRange)
             else -> null
@@ -45,7 +45,7 @@ internal object IntegerProviderChains {
                 val right = operand(instruction.right, expand) ?: continue
                 val range = IntegerProviderArithmetic.bounds(op, left.bounds, right.bounds) ?: continue
                 bounds[instruction.result] = range
-                val node = ProviderNode.Operation(IntegerProviderArithmetic.nativeName(op), listOf(left.node, right.node))
+                val node = ProviderNode.Operation(IntegerProviderArithmetic.nativeOp(op), listOf(left.node, right.node))
                 if (node.depth > ProviderNode.MAX_DEPTH) continue
                 val expression = Expression(node, range, left.operations + right.operations + instruction.result)
                 available[instruction.result] = expression
@@ -66,8 +66,7 @@ internal object IntegerProviderChains {
             val indices = linkedMapOf<ValueRef, Int>()
             fun bind(node: ProviderNode): ProviderNode = when (node) {
                 is ProviderNode.Input -> ProviderNode.Input(indices.getOrPut(byIndex[node.index]) { indices.size })
-                is ProviderNode.Operation -> node.copy(operands = node.operands.map(::bind))
-                is ProviderNode.Literal -> node
+                else -> node.mapChildren(::bind)
             }
             replacements[result] = NumberProvider(result, int, bind(expression.node), indices.keys.toList())
         }

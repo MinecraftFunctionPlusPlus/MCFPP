@@ -13,7 +13,6 @@ import top.mcfpp.core.lang.entity.SelectorVar
 import top.mcfpp.core.lang.nbt.MCString
 import top.mcfpp.core.lang.ref.ReferenceAccess
 import top.mcfpp.core.lang.ref.ReferenceKind
-import top.mcfpp.core.lang.ref.ReferencePathPart
 import top.mcfpp.core.lang.ref.ReferenceValues
 import top.mcfpp.core.lang.ref.ReferenceVar
 import top.mcfpp.io.DatapackCreator
@@ -66,8 +65,7 @@ class ReferenceLibraryTest {
                     limit(1)
                 }
                 val reference = ReferenceValues.create(MCFPPNBTRefType(MCFPPBaseType.Int), ReferenceKind.NBT_ENTITY,
-                    mapOf("path" to MCString(StringTag("Items"))), SelectorVar(selector),
-                    pathSuffix = listOf(ReferencePathPart.Index(MCInt(0)), ReferencePathPart.Field("a.b")))
+                    mapOf("path" to MCString(StringTag("Items[0].\"a.b\""))), SelectorVar(selector))
                 frozen = assertIs<ReferenceVar>(StorageAccess.freezeReadonly(reference, "address"))
                 frozen.declaredParentTemplate = declaration
                 declaration.scope.putVar("address", frozen, true)

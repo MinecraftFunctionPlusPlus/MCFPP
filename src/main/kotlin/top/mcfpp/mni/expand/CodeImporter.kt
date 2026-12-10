@@ -169,92 +169,34 @@ internal class CodeImporter(
         if (externalHandle(code)) return
         when (code) {
             is ImmutableExpr<*> -> when (val n = code.node) {
-                is ExprNode.Unary -> prepare(n.operand)
-                is ExprNode.Binary -> {
-                    prepare(n.left)
-                    prepare(n.right)
-                }
-                is ExprNode.Convert -> prepare(n.value)
-                is ExprNode.Field -> prepare(n.receiver)
-                is ExprNode.Index -> {
-                    prepare(n.receiver)
-                    prepare(n.index)
-                }
-                is ExprNode.Call -> {
-                    n.receiver?.let(::prepare)
-                    n.arguments.forEach { prepare(it.payload.code) }
-                }
-                is ExprNode.MacroCall -> n.arguments.forEach { prepare(it.payload.code) }
                 is ExprNode.ExprBlock -> {
                     regions.getOrPut(n.region, targetArena::freshRegion)
                     prepare(n.block)
                 }
-                is ExprNode.InlineCall -> {
-                    prepare(n.callback)
-                    n.arguments.forEach { prepare(it.payload.code) }
-                }
                 is ExprNode.Read -> prepareLocation(n.location, code)
-                is ExprNode.ScoreRead -> (n.target as? MinecraftScoreTarget.Entity)?.let { prepare(it.entity) }
-                is ExprNode.BlockMatches -> prepare(n.block)
-                is ExprNode.Literal -> Unit
+                else -> CodeIrRewriter.visitChildren(code, ::prepare)
             }
-            is ImmutableStmt -> when (val n = code.node) {
-                is StmtNode.ExecuteAs -> {
-                    prepareContext(n.parentContext, n.context, n.body)
-                    prepare(n.targets)
-                    prepare(n.self)
-                    prepare(n.body)
+            is ImmutableStmt -> {
+                when (val n = code.node) {
+                    is StmtNode.ExecuteAs -> prepareContext(n.parentContext, n.context, n.body)
+                    is StmtNode.At -> prepareContext(n.parentContext, n.context, n.body)
+                    is StmtNode.Rotated -> prepareContext(n.parentContext, n.context, n.body)
+                    is StmtNode.CaptureAddress -> {
+                        if (n.address.session != source.sessionId || n.address in addresses)
+                            throw CodeModelException(code.source(), "Duplicate or foreign captured address declaration")
+                        addresses[n.address] = targetArena.freshAddress()
+                        prepareLocation(n.location, code)
+                    }
+                    is StmtNode.LocalDecl -> {
+                        val symbol = (n.local as ImmutableLocal<*>).symbol
+                        require(symbol !in symbols) { "Duplicate local declaration" }
+                        symbols[symbol] = targetArena.freshSymbol()
+                    }
+                    is StmtNode.While -> regions.getOrPut(n.region, targetArena::freshRegion)
+                    else -> Unit
                 }
-                is StmtNode.At -> {
-                    prepareContext(n.parentContext, n.context, n.body)
-                    prepare(n.position)
-                    prepare(n.body)
-                }
-                is StmtNode.Rotated -> {
-                    prepareContext(n.parentContext, n.context, n.body)
-                    prepare(n.rotation)
-                    prepare(n.body)
-                }
-                is StmtNode.CaptureAddress -> {
-                    if (n.address.session != source.sessionId || n.address in addresses)
-                        throw CodeModelException(code.source(), "Duplicate or foreign captured address declaration")
-                    addresses[n.address] = targetArena.freshAddress()
-                    prepareLocation(n.location, code)
-                }
-                is StmtNode.LocalDecl -> {
-                    val symbol = (n.local as ImmutableLocal<*>).symbol
-                    require(symbol !in symbols) { "Duplicate local declaration" }
-                    symbols[symbol] = targetArena.freshSymbol()
-                    prepare(n.local)
-                    prepare(n.initialValue)
-                }
-                is StmtNode.Assign -> {
-                    prepare(n.destination)
-                    prepare(n.expression)
-                }
-                is StmtNode.Eval -> prepare(n.expression)
-                is StmtNode.If -> {
-                    prepare(n.condition)
-                    prepare(n.thenBlock)
-                    n.elseBlock?.let(::prepare)
-                }
-                is StmtNode.While -> {
-                    regions.getOrPut(n.region, targetArena::freshRegion)
-                    prepare(n.condition)
-                    prepare(n.body)
-                }
-                is StmtNode.ForEachList -> {
-                    prepare(n.head)
-                    prepare(n.body)
-                }
-                is StmtNode.ScopeBlock -> prepare(n.block)
-                is StmtNode.CallbackReturn -> n.value?.let(::prepare)
-                is StmtNode.Yield -> prepare(n.value)
-                is StmtNode.Break, is StmtNode.Continue -> Unit
+                CodeIrRewriter.visitChildren(code, ::prepare)
             }
-            is ImmutableBlock -> code.statements().forEach(::prepare)
-            is ImmutableValue<*> -> prepare(code.expr())
-            is ImmutableConst<*> -> prepare(code.expr())
             is ImmutableInlineFn<*> -> (code.target as? InlineTarget.Body)?.let { body ->
                 body.parameters.forEach { symbols.getOrPut(it, targetArena::freshSymbol) }
                 body.captures.forEach { prepareSymbolBinding(it, code.source()) }
@@ -276,17 +218,7 @@ internal class CodeImporter(
                 readOwners[code.load()] = code
             }
             is ImmutableEntitySet, is ImmutableEntityHandle -> Unit
-            is ImmutablePositionHandle -> when (val n = code.node) {
-                is PositionNode.Absolute, is PositionNode.Current -> Unit
-                is PositionNode.Entity -> prepare(n.entity)
-                is PositionNode.Offset -> prepare(n.base)
-                is PositionNode.LocalOffset -> {
-                    prepare(n.base)
-                    prepare(n.rotation)
-                }
-            }
-            is ImmutableRotationHandle -> (code.node as? RotationNode.Entity)?.let { prepare(it.entity) }
-            is ImmutableBlockHandle -> prepare(code.position)
+            else -> CodeIrRewriter.visitChildren(code, ::prepare)
         }
     }
 
@@ -378,16 +310,19 @@ internal class CodeImporter(
         )
     }
 
-    private fun argument(old: ArgumentPayload): ArgumentPayload = when (old) {
-        is ArgumentPayload.Value -> ArgumentPayload.Value(copy(old.expression) as Expr<*>)
-        is ArgumentPayload.Reference -> ArgumentPayload.Reference(copy(old.reference) as Ref<*>)
-        is ArgumentPayload.Constant -> ArgumentPayload.Constant(copy(old.constant) as Const<*>)
-        is ArgumentPayload.Inline -> ArgumentPayload.Inline(copy(old.callback) as InlineFn<*>)
-    }
-
-    private fun scoreTarget(old: MinecraftScoreTarget): MinecraftScoreTarget = when (old) {
-        is MinecraftScoreTarget.Fixed -> old
-        is MinecraftScoreTarget.Entity -> MinecraftScoreTarget.Entity(copy(old.entity) as EntityHandle)
+    private val transform = object : CodeIrNodeTransform {
+        override fun block(node: Block): Block = copy(node) as Block
+        override fun expr(node: Expr<*>): Expr<*> = copy(node) as Expr<*>
+        override fun ref(node: Ref<*>): Ref<*> = copy(node) as Ref<*>
+        override fun constant(node: Const<*>): Const<*> = copy(node) as Const<*>
+        override fun callback(node: InlineFn<*>): InlineFn<*> = copy(node) as InlineFn<*>
+        override fun entityHandle(node: EntityHandle): EntityHandle = copy(node) as EntityHandle
+        override fun positionHandle(node: PositionHandle): PositionHandle = copy(node) as PositionHandle
+        override fun rotationHandle(node: RotationHandle): RotationHandle = copy(node) as RotationHandle
+        override fun blockHandle(node: BlockHandle): BlockHandle = copy(node) as BlockHandle
+        override fun region(node: RegionId): RegionId = this@CodeImporter.region(node)
+        override fun address(node: AddressId, source: SourceSpan): AddressId = this@CodeImporter.address(node, source)
+        override fun location(node: NodeLocation, source: SourceSpan): NodeLocation = this@CodeImporter.location(node, source)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -429,7 +364,7 @@ internal class CodeImporter(
             }
             is ImmutableRef<*> -> freeRef(code, code.location)
             is ImmutableMinecraftScoreRef -> {
-                val target = scoreTarget(code.target)
+                val target = CodeIrRewriter.rewriteScoreTarget(code.target, transform)
                 val mapped = meta(code)
                 val unchangedTarget = target === code.target ||
                     (
@@ -451,27 +386,11 @@ internal class CodeImporter(
             is ImmutableEntityHandle -> targetArena.handle(ImmutableEntityHandle(meta(code), component(code.executor, executors)))
             is ImmutablePositionHandle -> targetArena.position(
                 meta(code),
-                when (val n = code.node) {
-                    is PositionNode.Absolute -> n
-                    is PositionNode.Current -> PositionNode.Current(component(n.context, positions))
-                    is PositionNode.Entity -> PositionNode.Entity(copy(n.entity) as EntityHandle)
-                    is PositionNode.Offset -> PositionNode.Offset(copy(n.base) as PositionHandle, n.x, n.y, n.z)
-                    is PositionNode.LocalOffset -> PositionNode.LocalOffset(
-                        copy(n.base) as PositionHandle,
-                        copy(n.rotation) as RotationHandle,
-                        n.left,
-                        n.up,
-                        n.forward
-                    )
-                }
+                CodeIrRewriter.rewritePositionNode(code.node, transform) { component(it, positions) }
             )
             is ImmutableRotationHandle -> targetArena.rotation(
                 meta(code),
-                when (val n = code.node) {
-                    is RotationNode.Absolute -> n
-                    is RotationNode.Current -> RotationNode.Current(component(n.context, rotations))
-                    is RotationNode.Entity -> RotationNode.Entity(copy(n.entity) as EntityHandle)
-                }
+                CodeIrRewriter.rewriteRotationNode(code.node, transform) { component(it, rotations) }
             )
             is ImmutableBlockHandle -> targetArena.blockHandle(meta(code), copy(code.position) as PositionHandle)
             is ImmutableValue<*> -> {
@@ -542,7 +461,7 @@ internal class CodeImporter(
                     return binding.load()
                 }
                 val mappedLocation = (n as? ExprNode.Read)?.let { location(it.location, code.source()) }
-                val mappedScore = (n as? ExprNode.ScoreRead)?.let { scoreTarget(it.target) }
+                val mappedScore = (n as? ExprNode.ScoreRead)?.let { CodeIrRewriter.rewriteScoreTarget(it.target, transform) }
                 if (n is ExprNode.Read &&
                     sameLocation(n.location, requireNotNull(mappedLocation)) &&
                     code.metadata.sessionId == targetArena.sessionId &&
@@ -568,29 +487,8 @@ internal class CodeImporter(
                 } else targetArena.expr(
                     meta(code),
                     code.type(),
-                    when (n) {
-                        is ExprNode.Literal -> n
-                        is ExprNode.Read -> ExprNode.Read(location(n.location, code.source()))
-                        is ExprNode.ScoreRead -> ExprNode.ScoreRead(requireNotNull(mappedScore), n.objective)
-                        is ExprNode.BlockMatches -> ExprNode.BlockMatches(copy(n.block) as BlockHandle, n.predicate)
-                        is ExprNode.Unary -> ExprNode.Unary(n.operator, copy(n.operand) as Expr<*>)
-                        is ExprNode.Binary -> ExprNode.Binary(n.operator, copy(n.left) as Expr<*>, copy(n.right) as Expr<*>)
-                        is ExprNode.Convert -> ExprNode.Convert(copy(n.value) as Expr<*>, n.target, n.kind)
-                        is ExprNode.Field -> ExprNode.Field(copy(n.receiver) as Expr<*>, n.field)
-                        is ExprNode.Index -> ExprNode.Index(copy(n.receiver) as Expr<*>, copy(n.index) as Expr<*>)
-                        is ExprNode.Call -> {
-                            val receiver = n.receiver?.let { copy(it) as Ref<*> }
-                            ExprNode.Call(
-                                n.function,
-                                n.arguments.map { CallArgument(argument(it.payload)) },
-                                n.readonlyArguments,
-                                receiver
-                            )
-                        }
-                        is ExprNode.MacroCall -> ExprNode.MacroCall(n.function, n.arguments.map { CallArgument(argument(it.payload)) }, n.receiver?.let { copy(it) as Ref<*> })
-                        is ExprNode.ExprBlock -> ExprNode.ExprBlock(copy(n.block) as Block, n.resultType, region(n.region))
-                        is ExprNode.InlineCall -> ExprNode.InlineCall(copy(n.callback) as InlineFn<*>, n.arguments.map { InlineArgument(argument(it.payload)) })
-                    }
+                    if (n is ExprNode.ScoreRead) ExprNode.ScoreRead(requireNotNull(mappedScore), n.objective)
+                    else CodeIrRewriter.rewriteExprNode(n, code.source(), transform)
                 )
             }
             is ImmutableStmt -> targetArena.stmt(
@@ -605,18 +503,8 @@ internal class CodeImporter(
                     )
                     is StmtNode.At -> StmtNode.At(copy(n.position) as PositionHandle, copy(n.body) as Block, frame(n.parentContext), frame(n.context))
                     is StmtNode.Rotated -> StmtNode.Rotated(copy(n.rotation) as RotationHandle, copy(n.body) as Block, frame(n.parentContext), frame(n.context))
-                    is StmtNode.CaptureAddress -> StmtNode.CaptureAddress(address(n.address, code.source()), location(n.location, code.source()), n.type)
                     is StmtNode.LocalDecl -> StmtNode.LocalDecl(copy(n.local) as Local<*>, copy(n.initialValue) as Expr<*>)
-                    is StmtNode.Assign -> StmtNode.Assign(copy(n.destination) as Ref<*>, copy(n.expression) as Expr<*>)
-                    is StmtNode.Eval -> StmtNode.Eval(copy(n.expression) as Expr<*>)
-                    is StmtNode.If -> StmtNode.If(copy(n.condition) as Expr<*>, copy(n.thenBlock) as Block, n.elseBlock?.let { copy(it) as Block })
-                    is StmtNode.While -> StmtNode.While(copy(n.condition) as Expr<*>, copy(n.body) as Block, region(n.region))
-                    is StmtNode.ForEachList -> StmtNode.ForEachList(copy(n.head) as Ref<*>, copy(n.body) as Block)
-                    is StmtNode.ScopeBlock -> StmtNode.ScopeBlock(copy(n.block) as Block)
-                    is StmtNode.CallbackReturn -> StmtNode.CallbackReturn(region(n.region), n.value?.let { copy(it) as Expr<*> })
-                    is StmtNode.Yield -> StmtNode.Yield(region(n.region), copy(n.value) as Expr<*>)
-                    is StmtNode.Break -> StmtNode.Break(region(n.region))
-                    is StmtNode.Continue -> StmtNode.Continue(region(n.region))
+                    else -> CodeIrRewriter.rewriteStandardStmtNode(n, code.source(), transform)
                 }
             )
             is ImmutableBlock -> targetArena.block(meta(code), code.statements().map { copy(it) as Stmt })

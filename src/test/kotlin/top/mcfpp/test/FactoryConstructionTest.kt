@@ -100,6 +100,22 @@ class FactoryConstructionTest {
         assertTrue(GlobalScope.getTemplate("default.test", "Empty")!!.factories.single().isImplicit)
     }
 
+    @Test fun enumFactoryDefaultsKeepTheirBinding() {
+        val main = compile("""
+            enum EaseFunction { Linear = 7, Quad = 9 }
+            data Anim {
+                var ease: EaseFunction
+                new(ease: EaseFunction = EaseFunction.Linear) { return { ease } }
+            }
+            func main() {
+                var first = Anim()
+                var second = Anim.new(EaseFunction.Quad)
+                external result = first.ease.data * 10 + second.ease.data
+            }
+        """)!!
+        assertEquals(79, execute(main).read(main.scope.getVar("result") as MCInt))
+    }
+
     @Test fun genericFactoryReturnsTheInstantiatedSelf() {
         val main = compile("""
             data Box<T> {

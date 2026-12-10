@@ -318,7 +318,7 @@ class NativeFunction : Function, Native {
         n.returnType = replace(this.returnType)
         for(np in normalParams){
             val type = replace(np.type)
-            val p = FunctionParam(type, np.identifier, n, np.hasDefault, np.isReadOnly)
+            val p = FunctionParam(type, np.identifier, n, np.hasDefault, np.isReadOnly, np.nullable)
             p.resourceKind = np.resourceKind
             p.defaultValue = np.defaultValue
             p.defaultTypes = np.defaultTypes

@@ -321,7 +321,9 @@ object ParameterMatcher {
             val targets = readonlyTargets + signature.normalTypes.take(normal.size)
             val sources = readonlyArguments.map { it.type } + normal
             val ranks = sources.zip(targets).mapIndexed { index, (source, target) ->
-                conversion(source, target, normalConstants.getOrNull(index - readonlyArguments.size))?.rank ?: return@resolve null
+                val normalIndex = index - readonlyArguments.size
+                if (normalIndex >= 0 && source == MCFPPPrivateType.Null && function.normalParams[normalIndex].nullable) 0
+                else conversion(source, target, normalConstants.getOrNull(normalIndex))?.rank ?: return@resolve null
             }
             Match(BoundCallable(function, signature), ranks, targets,
                 readonly.size + function.normalParams.size - readonlyArguments.size - normal.size)

@@ -244,8 +244,6 @@ internal class LinkedMirProgram private constructor(
         if (config.enabled(PassIds.CONTROL)) {
             val returns = MirUnusedReturns(this, writable - privateWritable)
             returns.strip(writable, preserveSuccess = writable - privateWritable)
-            if (copies && FloatProviders.enabled && config.enabled(PassIds.PROVIDERS) && config.enabled(PassIds.FRAMES))
-                MirVectorReturns.run(this, framed.intersect(privateWritable), privateWritable, returns)
             if (config.enabled(PassIds.INLINE, 2))
                 MirReferenceCalls.inlineStraightLineCalls(this, writable - exportedEntrypoints, privateWritable, returns)
         }

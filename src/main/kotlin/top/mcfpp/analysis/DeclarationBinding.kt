@@ -255,7 +255,8 @@ internal class DeclarationBinding private constructor(
             }
             val text = params?.parameterList()?.parameter()?.firstOrNull { it.Identifier()?.canonicalName == name }?.type()?.text
             val variable = lookupVariable(name)
-            return Bound(it.type, declaredTypeText = text ?: it.typeName, entityFacts = variable?.let(::entityFacts))
+            return Bound(it.type, declaredTypeText = text ?: it.typeName, entityFacts = variable?.let(::entityFacts),
+                optionalField = it.nullable)
                 .let { bound -> variable?.let { bound.withReadType(it) } ?: bound }
         }
         if (name in readonly) lookupVariable(name)?.let { value ->
@@ -266,7 +267,8 @@ internal class DeclarationBinding private constructor(
         val value = lookupVariable(name)
         if (value != null) return Bound(value.type, ConstantBinding.semanticSnapshot(value),
             if (name in readonly) setOf(name) else emptySet(), descriptors = StorageAccess.boundTypes(value),
-            entityFacts = entityFacts(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value)).withReadType(value)
+            entityFacts = entityFacts(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value),
+            optionalField = value.nullable).withReadType(value)
         GlobalScope.getObject(null, name)?.let { return Bound(it.getType()) }
         (lookupScope.getType(name) ?: GlobalScope.getTemplate(null, name)?.getType() ?: GlobalScope.getEnum(null, name)?.let { MCFPPEnumType(it) })?.let { type ->
             return Bound(MCFPPConcreteType.Type, CompilerValue.Typed(MCFPPConcreteType.Type.typeId,

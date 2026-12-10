@@ -82,10 +82,9 @@ object DisplayTransformData {
             StorageAccess.encodeTo(path.intIndex(index), VanillaFloatEncoding.encode(value))
         }
         val address = EntityNbtField.bind(view.target, MCFPPNBTRefType(MCFPPNBTType.NBT), name, view.path)
-        val write = Commands.tempFunction("display_vector_write", Function.currFunction) {
-            Function.addCommand(Command("data modify entity @s").build(view.path).build("set from").build(path.toCommandPart()))
-        }.first
-        EntityNbtField.emit(address) { target -> Command("execute as").build(target).build("run").build(write) }
+        EntityNbtField.emit(address) { target ->
+            Command("data modify entity").build(target).build(view.path).build("set from").build(path.toCommandPart())
+        }
         context.publishPropertyView(view)
     }
 }

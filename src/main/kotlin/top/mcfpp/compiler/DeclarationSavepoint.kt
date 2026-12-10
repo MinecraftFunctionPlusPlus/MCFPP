@@ -271,7 +271,6 @@ internal class DeclarationSavepoint private constructor(
                         snapshot.elements.forEach(::enqueue)
                     }
                     is CompoundDataScope -> {
-                        check(value.javaClass == CompoundDataScope::class.java) { "Declaration journal cannot capture scope ${value.javaClass.name}" }
                         val snapshot = previous?.scopes?.get(value)?.captureCurrent() ?: value.checkpointRelations()
                         scopes[value] = snapshot
                         val items = snapshot.elements
@@ -408,7 +407,7 @@ internal class DeclarationSavepoint private constructor(
                     is CompilerValue, is TypeId -> identity(value)
                     is DataTemplateInfo -> Unit // Opaque loading input; never call Info.get().
                     is MacroFunctionInfo -> Unit // Immutable/raw library input, owned by its registration journal.
-                    is Namespace -> check(value.javaClass == Namespace::class.java)
+                    is Namespace -> Unit
                     is Class<*> -> check(Annotation::class.java.isAssignableFrom(value))
                     // Environment scope registries are restored by NamespaceSavepoint. Do not
                     // perform lookups, resolve imports, materialize file namespaces or walk GlobalScope.
@@ -621,7 +620,6 @@ internal class DeclarationSavepoint private constructor(
             list(value.frameExits, Role.FRAME_EXITS)
             value.journalPrivateValues().forEach(::enqueue)
             value.journalExitStores().forEach(::enqueue)
-            check(value.commands.javaClass == CommandList::class.java)
             list(value.commands, Role.COMMANDS)
             map(value.compiledFunctions, Role.SPECIALIZATION_MAP, Role.FUNCTIONS)
             map(value.staticRefValue, Role.STRING_MAP, Role.VARIABLES)

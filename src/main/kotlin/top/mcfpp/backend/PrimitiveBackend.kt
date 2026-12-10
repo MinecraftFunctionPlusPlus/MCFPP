@@ -183,16 +183,17 @@ internal class PrimitiveBackend(
                     }
                     if (instruction === comparison) {
                         branchClause = if (instruction.left.type == float)
-                            FloatProviders.comparisonPredicate(floatProvider(instruction.left), floatProvider(instruction.right), instruction.operation)
+                            FloatProviders.comparisonPredicate(floatProviderObject(instruction.left), floatProviderObject(instruction.right), instruction.operation)
                         else scoreComparison(instruction)
                         continue
                     }
                     if (instruction.left.type == float && instruction.right.type == float) {
                         if (FloatProviders.enabled) {
-                            val left = floatProvider(instruction.left)
-                            val right = floatProvider(instruction.right)
+                            val left = floatProviderObject(instruction.left)
+                            val right = floatProviderObject(instruction.right)
                             if (instruction.type == float) computeFloat(instruction.result,
-                                FloatProviders.arithmeticProvider(left, right, instruction.operation))
+                                top.mcfpp.optimization.mir.MirJsonInspectors.renderProvider(
+                                    FloatProviders.arithmeticObject(left, right, instruction.operation)))
                             else {
                                 val result = temporary(bool)
                                 storeSuccess(result, FloatProviders.comparisonPredicate(left, right, instruction.operation))
@@ -376,7 +377,7 @@ internal class PrimitiveBackend(
                 }
                 is Instruction.Construct -> {
                     val destination = path(instruction.place)
-                    val vector = types[instruction.type] as? top.mcfpp.type.MCFPPVectorType
+                    val vector = vectorRepresentation(types[instruction.type])
                     val literal = constant(ValueRef.Result(instruction.type, instruction.result))?.takeUnless { instruction.result in backendRuntime }
                         ?.let { StorageAccess.snapshotTag(it, instruction.type, types) }
                     if (literal != null) dataSetValue(destination, literal)
@@ -558,7 +559,6 @@ internal class PrimitiveBackend(
             }
             "length" -> {
                 val destination = internal("float_${instruction.result}")
-                dataSetValue(destination, top.mcfpp.nbt.tags.primitive.FloatTag(0f))
                 computeFloat(destination, VectorCommands.length(vector, operands.single()))
                 nbtResults[instruction.result] = destination
             }
@@ -594,7 +594,7 @@ internal class PrimitiveBackend(
                 is Instruction.Promote, is Instruction.Convert, is Instruction.EnumProjection,
                 is Instruction.StaticRead, is Instruction.TextStyleRead, is Instruction.Elvis,
                 is Instruction.View, is Instruction.CaptureKey, is Instruction.CaptureIndex,
-                is Instruction.MapProjection, is EntityAddress, is NbtAddress -> true
+                is Instruction.MapProjection, is VectorOperation, is EntityAddress, is NbtAddress -> true
                 is NumberProvider -> between.type == float
                 is Instruction.Write -> !between.place.overlaps(target)
                 is Instruction.Construct -> !between.place.overlaps(target)

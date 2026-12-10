@@ -12,6 +12,9 @@ open class MCFPPEntity private constructor(restoring: Boolean) : DataTemplateAnn
 
     override fun forDataTemplate(data: DataTemplate) {}
 
+    override fun stateShell(): top.mcfpp.model.annotation.Annotation =
+        if (javaClass == MCFPPEntity::class.java) restorePortable() else super.stateShell()
+
     companion object {
         /** Restores this annotation while the library reader restores its parent annotation separately. */
         @JvmStatic fun restorePortable(): MCFPPEntity = MCFPPEntity(true)

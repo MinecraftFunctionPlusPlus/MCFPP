@@ -77,6 +77,7 @@ object ReferenceAccess {
 
     /** 校验读权限、借用生命周期，并确认编译器已知的实体地址至多选中一个目标。 */
     fun requireReadable(reference: Var<*>) {
+        EntityNbtField.requirePolicyIntact(reference)?.let { throw ContextAccessException(it) }
         EntityNbtField.from(reference)?.requireReadable()
         requireReference(reference)
         ReferenceValues.provenance(reference).forEach(ContextBorrowing::requireUsable)
@@ -92,6 +93,7 @@ object ReferenceAccess {
         if (reference.type == MCFPPScoreRefType && input.type == MCFPPScoreRefType)
             return operateScore(reference, input, ScoreOperation.SET)
         return try {
+            EntityNbtField.requirePolicyIntact(reference)?.let { throw ContextAccessException(it) }
             // 声明式实体属性的默认值、编码和 null 规则由字段策略解释。
             EntityNbtField.from(reference)?.let { return it.write(reference, input) }
             val type = requireReference(reference)
@@ -155,11 +157,26 @@ object ReferenceAccess {
     @JvmName("copyNbt")
     internal fun copyNbt(reference: Var<*>, destination: NBTPath) {
         requireReadable(reference)
-        val descriptor = ReferenceValues.descriptor(reference)
+        val owned = StorageAccess.capture(reference)
+        if (owned.isError) throw ContextAccessException("Cannot capture reference read operand")
+        val type = requireReference(owned) as? MCFPPNBTRefType
+            ?: throw ContextAccessException("copyFrom requires an NBTRef<T> argument")
+        val enum = TypeCompositions.runtimeBase(type.valueType) as? MCFPPEnumType
+        if (EntityNbtField.from(owned) != null || enum != null) {
+            val temporary = type.valueType.buildUnConcrete(top.mcfpp.util.TempPool.getVarIdentify())
+            val success = ScoreBool()
+            readInto(owned, temporary, success)
+            val payload = StorageAccess.ensure(temporary).path
+            Function.addCommand(Command("execute if score ${success.name} ${success.boolObject} matches 1 run")
+                .build(Commands.dataSetFrom(destination, payload)))
+            Function.addCommand(Command("data remove").build(payload.toCommandPart()))
+            return
+        }
+        val descriptor = ReferenceValues.descriptor(owned)
         flushAliased(StorageAccess.visibleValues(Function.currFunction.scope), descriptor)
-        if (descriptor == null) readDynamic(reference, null) { Commands.dataSetFrom(destination, it) }
-        else emitKnown(reference, descriptor) { target ->
-            top.mcfpp.command.ReferenceCommands.readNbt(reference, descriptor.kind, destination, null, target, descriptor.pathShape)
+        if (descriptor == null) readDynamic(owned, null) { Commands.dataSetFrom(destination, it) }
+        else emitKnown(owned, descriptor) { target ->
+            top.mcfpp.command.ReferenceCommands.readNbt(owned, descriptor.kind, destination, null, target)
         }
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
     }
@@ -188,75 +205,51 @@ object ReferenceAccess {
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
     }
 
-    /** 访问前物化可能与目标重叠的编译器变量，确保 Minecraft 命令能看到最新值。 */
-    internal fun flushAliased(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?) {
-        if (observed.isEmpty()) return
+    private fun aliasedVariables(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?): Collection<Var<*>> =
         when (descriptor?.kind) {
             // 地址形状未知时保守处理。实体和方块的原生 NBT 与编译器的变量槽分开。
-            null -> StorageAccess.flush(observed)
-            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> Unit
+            null -> observed
+            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> emptyList()
             ReferenceKind.NBT_STORAGE -> {
                 val storage = ReferenceValues.storageNamespace(descriptor)
-                if (storage == null || storage in setOf("mcfpp:system", "mcfpp:frames")) StorageAccess.flush(observed)
-                else StorageAccess.flush(observed.filter {
+                if (storage == null || storage in setOf("mcfpp:system", "mcfpp:frames")) observed
+                else observed.filter {
                     (it.storageBinding?.data?.path?.source as? top.mcfpp.lib.StorageSource)?.storage == storage
-                })
+                }
             }
             ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> {
                 val objective = ReferenceValues.scoreObjective(descriptor)
-                if (objective == null) StorageAccess.flush(observed)
-                else StorageAccess.flush(observed.filter {
-                    it.storageBinding?.data?.usesScoreObjective(objective) == true
-                })
+                if (objective == null) observed
+                else observed.filter { it.storageBinding?.data?.usesScoreObjective(objective) == true }
             }
         }
+
+    /** 访问前物化可能与目标重叠的编译器变量，确保 Minecraft 命令能看到最新值。 */
+    internal fun flushAliased(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?) {
+        if (observed.isEmpty()) return
+        val aliased = aliasedVariables(observed, descriptor)
+        if (aliased.isNotEmpty()) StorageAccess.flush(aliased)
     }
 
     /** 写入后使可能重叠的事实和缓存布局失效。已知命名空间或计分项时可缩小范围。 */
     internal fun barrierAliased(observed: Collection<Var<*>>, descriptor: ReferenceDescriptor?) {
         if (observed.isEmpty()) return
         invalidateNarrowedAliases(descriptor, observed)
-        when (descriptor?.kind) {
-            null -> StorageAccess.applyEffect(observed, Effect.Unknown)
-            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> Unit
-            ReferenceKind.NBT_STORAGE -> {
-                val storage = ReferenceValues.storageNamespace(descriptor)
-                if (storage == null || storage in setOf("mcfpp:system", "mcfpp:frames"))
-                    StorageAccess.applyEffect(observed, Effect.Unknown)
-                else StorageAccess.applyEffect(observed.filter {
-                    (it.storageBinding?.data?.path?.source as? top.mcfpp.lib.StorageSource)?.storage == storage
-                }, Effect.Unknown)
-            }
-            ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> {
-                val objective = ReferenceValues.scoreObjective(descriptor)
-                if (objective == null) StorageAccess.applyEffect(observed, Effect.Unknown)
-                else StorageAccess.barrierAfterScoreSet(observed, objective)
-            }
+        val objective = if (descriptor?.kind in setOf(ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY))
+            ReferenceValues.scoreObjective(descriptor!!) else null
+        if (objective != null) {
+            StorageAccess.barrierAfterScoreSet(observed, objective)
+            return
         }
+        val aliased = aliasedVariables(observed, descriptor)
+        if (aliased.isNotEmpty()) StorageAccess.applyEffect(aliased, Effect.Unknown)
     }
 
     internal fun invalidateNarrowedAliases(descriptor: ReferenceDescriptor?, observed: Collection<Var<*>>? = null) {
         if (!BranchNarrowing.hasFacts) return
-        val aliases: (Var<*>) -> Boolean = when (descriptor?.kind) {
-            null -> { _ -> true }
-            ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> return
-            ReferenceKind.NBT_STORAGE -> {
-                val storage = ReferenceValues.storageNamespace(descriptor)
-                val matches: (Var<*>) -> Boolean = { value ->
-                    storage == null || (value.storageBinding?.path?.source as? top.mcfpp.lib.StorageSource)?.storage == storage
-                }
-                matches
-            }
-            ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> {
-                val objective = ReferenceValues.scoreObjective(descriptor)
-                val matches: (Var<*>) -> Boolean = { value ->
-                    objective == null || value.storageBinding?.data?.usesScoreObjective(objective) == true
-                }
-                matches
-            }
-        }
-        for (value in observed ?: StorageAccess.visibleValues(Function.currFunction.scope)) {
-            if (aliases(value)) BranchNarrowing.invalidate(value)
+        val candidates = observed ?: StorageAccess.visibleValues(Function.currFunction.scope)
+        for (value in aliasedVariables(candidates, descriptor)) {
+            BranchNarrowing.invalidate(value)
         }
     }
 

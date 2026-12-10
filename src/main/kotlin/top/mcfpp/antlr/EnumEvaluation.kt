@@ -13,6 +13,8 @@ import top.mcfpp.analysis.lambda.LambdaBinding
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.FunctionValue
+import top.mcfpp.core.lang.obj.StaticMemberView
+import top.mcfpp.core.lang.obj.snapshotObject
 import top.mcfpp.io.MCFPPFile
 import top.mcfpp.model.compound.Enum
 import top.mcfpp.model.compound.EnumMember
@@ -206,74 +208,10 @@ internal class EnumEvaluation {
         for (statement in unit?.topStatement()?.statement().orEmpty()) {
             statement.fieldDeclaration()?.let { declarations.putIfAbsent(it.Identifier().canonicalName, it) }
         }
-        val reassigned = hashSetOf<String>()
-        if (unit != null && declarations.isNotEmpty()) {
-            FileWriteScan(declarations.keys, reassigned).visit(unit)
-        }
+        val reassigned = if (unit != null && declarations.isNotEmpty()) {
+            BranchNarrowing.mutations(unit, declarations.keys)
+        } else emptySet()
         return FileFields(declarations, reassigned)
-    }
-
-    private class FileWriteScan(
-        private val fields: Set<String>,
-        private val reassigned: MutableSet<String>,
-    ) : mcfppParserBaseVisitor<Unit>() {
-        private val locals = ArrayDeque<MutableSet<String>>()
-
-        private inline fun inScope(names: List<String>, visit: () -> Unit) {
-            locals.addLast(names.filterTo(hashSetOf()) { it in fields })
-            try {
-                visit()
-            } finally {
-                locals.removeLast()
-            }
-        }
-
-        override fun visitCurlBlock(ctx: mcfppParser.CurlBlockContext) {
-            val owner = ctx.parent as? ParserRuleContext
-            val header = owner?.getRuleContext(mcfppParser.FunctionDeclarationPartContext::class.java, 0) ?: owner
-            val parameters = header?.getRuleContext(mcfppParser.FunctionParamsContext::class.java, 0)
-            val normal = parameters?.normalParams() ?: header?.getRuleContext(mcfppParser.NormalParamsContext::class.java, 0)
-            val context = header?.getRuleContext(mcfppParser.ContextParametersContext::class.java, 0)
-                ?: owner?.getRuleContext(mcfppParser.ContextParametersContext::class.java, 0)
-            val names = buildList {
-                normal?.parameterList()?.parameter()?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
-                parameters?.readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter()
-                    ?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
-                context?.contextParameter()?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
-            }
-            inScope(names) { super.visitCurlBlock(ctx) }
-        }
-
-        override fun visitBlock(ctx: mcfppParser.BlockContext) {
-            val iteration = (ctx.parent as? mcfppParser.ForeachStatementContext)?.Identifier()?.canonicalName
-            inScope(listOfNotNull(iteration)) { super.visitBlock(ctx) }
-        }
-
-        override fun visitInlineLambda(ctx: mcfppParser.InlineLambdaContext) {
-            val names = ctx.lambdaParameterList()?.lambdaParameter()
-                ?.mapNotNull { it.Identifier()?.canonicalName }.orEmpty()
-            inScope(names) { super.visitInlineLambda(ctx) }
-        }
-
-        override fun visitFieldDeclaration(ctx: mcfppParser.FieldDeclarationContext) {
-            super.visitFieldDeclaration(ctx)
-            ctx.Identifier()?.canonicalName?.takeIf(fields::contains)?.let { locals.lastOrNull()?.add(it) }
-        }
-
-        private fun write(name: String?) {
-            if (name != null && name in fields && locals.none { name in it }) reassigned.add(name)
-        }
-
-        override fun visitStatementExpression(ctx: mcfppParser.StatementExpressionContext) {
-            write(ctx.varWithSelector()?.jvmAccessExpression()?.propertyOperator()
-                ?.primary()?.`var`()?.varWithSuffix()?.Identifier()?.canonicalName)
-            super.visitStatementExpression(ctx)
-        }
-
-        override fun visitTryStoreStatement(ctx: mcfppParser.TryStoreStatementContext) {
-            write(ctx.Identifier()?.canonicalName)
-            super.visitTryStoreStatement(ctx)
-        }
     }
 
     private fun <T> resolve(site: ParserRuleContext, name: String, evaluate: () -> T): T {
@@ -310,6 +248,31 @@ internal class EnumEvaluation {
 
     companion object {
         val current: EnumEvaluation get() = CompilationSession.currentState.enumEvaluation
-        val inProgress: Boolean get() = current.active.isNotEmpty()
+        private val inProgress: Boolean get() = current.active.isNotEmpty()
+
+        internal fun constantTypeObject(view: StaticMemberView): Var<*>? =
+            if (inProgress) view.snapshotObject() else null
+
+        internal fun shouldMaterializeCast(hasLiteral: Boolean): Boolean = hasLiteral || inProgress
+
+        internal fun recordRuntimeCall(caller: Function, callee: Function) {
+            if (!inProgress) caller.recordCall(callee)
+        }
+
+        internal fun checkRuntimeCall(function: Function): Var<*>? {
+            if (!inProgress || function !is top.mcfpp.model.Generic<*> &&
+                function !is top.mcfpp.model.function.MCFunction) return null
+            LogProcessor.error("Runtime function '${function.identifier}' cannot be called in a compile-time enum value")
+            return top.mcfpp.core.lang.UnknownVar(function.identifier, function.returnType)
+        }
+
+        internal fun evaluateCall(function: Function, compileTime: () -> Var<*>): Var<*>? {
+            if (!inProgress) return null
+            if (function is top.mcfpp.compiletime.CompileTimeFunction ||
+                function is top.mcfpp.model.function.TemplateFactory) return compileTime()
+            if (function is top.mcfpp.model.function.DataTemplateConstructor) return null
+            LogProcessor.error("Runtime function '${function.identifier}' cannot be called in a compile-time enum value")
+            return top.mcfpp.core.lang.UnknownVar(function.identifier, function.returnType)
+        }
     }
 }

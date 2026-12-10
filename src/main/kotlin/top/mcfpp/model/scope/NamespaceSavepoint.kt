@@ -18,7 +18,6 @@ import top.mcfpp.lib.SbObject
 import top.mcfpp.mni.expand.TemplateProcessorRegistration
 import top.mcfpp.mni.expand.TemplateProcessorRegistry
 import top.mcfpp.mni.expand.TemplateProcessorRequest
-import top.mcfpp.mni.expand.TemplateProcessorSourceOrder
 import top.mcfpp.model.Namespace
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.*
@@ -153,7 +152,6 @@ internal class NamespaceSavepoint private constructor(
         }
 
         private fun namespace(target: Namespace) {
-            check(target.javaClass == Namespace::class.java) { "Namespace journal cannot capture namespace ${target.javaClass.name}" }
             if (published.add(target)) publishedElements.add(target)
             retain(target, { it.namespace(target) }) {
                 processorRegistry(target.templateProcessors)
@@ -164,16 +162,13 @@ internal class NamespaceSavepoint private constructor(
 
         /** Raw request records own their lists. Validate all roles before publishing or restoring. */
         private fun processorRegistry(registry: TemplateProcessorRegistry) {
-            check(registry.javaClass == TemplateProcessorRegistry::class.java)
             val snapshot = previous?.processors?.get(registry)?.captureCurrent() ?: registry.checkpoint()
-            check(snapshot.javaClass == TemplateProcessorRegistry.RawCheckpoint::class.java)
             fun owned(values: List<*>): List<*> {
                 check(values.javaClass == ownedList) { "Namespace journal found an unsupported processor snapshot list" }
                 return values
             }
             fun registration(value: Any?) {
-                check(value?.javaClass == TemplateProcessorRegistration::class.java) { "Invalid template processor registration" }
-                value as TemplateProcessorRegistration
+                check(value is TemplateProcessorRegistration) { "Invalid template processor registration" }
                 check(value.annotationName.startsWith("${registry.namespace}:")) { "Processor registration belongs to another namespace" }
                 val type = value.processorClass
                 check(top.mcfpp.mni.api.TemplateProcessor::class.java.isAssignableFrom(type))
@@ -190,16 +185,11 @@ internal class NamespaceSavepoint private constructor(
             owned(snapshot.retainedRegistrations).forEach(::registration)
             val identities = CompilerIdentityValidator()
             owned(snapshot.retainedRequests).forEach { value ->
-                check(value?.javaClass == TemplateProcessorRequest::class.java) { "Invalid template processor request" }
-                value as TemplateProcessorRequest
+                check(value is TemplateProcessorRequest) { "Invalid template processor request" }
                 registration(value.registration)
                 check(snapshot.retainedRegistrations.any { it === value.registration }) { "Unretained processor registration" }
                 check(value.target.javaClass in processorTargets) { "Unsupported processor target ${value.target.javaClass.name}" }
-                check(value.target.scope.javaClass == CompoundDataScope::class.java)
-                check(value.sourceFile.javaClass == MCFPPFile::class.java)
-                check(value.sourceFile.field.javaClass == FileScope::class.java)
                 check(value.declarationSyntax.javaClass in processorSyntax && value.annotationSyntax.javaClass == P.AnnotationContext::class.java)
-                check(value.order.javaClass == TemplateProcessorSourceOrder::class.java)
                 check(value.order.file >= 0 && value.order.declaration >= 0 && value.order.annotation >= 0)
                 owned(value.arguments).forEach { argument ->
                     check(argument is CompilerValue.Typed) { "Processor arguments require complete typed compiler values" }
@@ -211,7 +201,7 @@ internal class NamespaceSavepoint private constructor(
                 check(request is TemplateProcessorRequest && snapshot.registrations.any { it === request.registration })
             }
             owned(snapshot.targets).forEach { check(it is DataTemplate && it.javaClass in processorTargets) }
-            owned(snapshot.sourceFiles).forEach { check(it?.javaClass == MCFPPFile::class.java) }
+            owned(snapshot.sourceFiles).forEach { check(it is MCFPPFile) }
             owned(snapshot.syntax).forEach { check(it is ParserRuleContext && (it.javaClass in processorSyntax || it.javaClass == P.AnnotationContext::class.java)) }
             processors[registry] = snapshot
             restores.add { snapshot.restore() }

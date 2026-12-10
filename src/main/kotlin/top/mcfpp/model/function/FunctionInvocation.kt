@@ -50,13 +50,7 @@ internal fun Function.invokeBoundArguments(
     bindActual: (Map<String, Var<*>>, DataTemplateObject?) -> Function?,
     invokeReceiver: (List<Var<*>>, CanSelectMember?) -> Var<*>,
 ): Var<*> {
-    if (EnumEvaluation.inProgress) {
-        if (this is CompileTimeFunction || this is TemplateFactory) return evaluateCompileTime(completed)
-        if (this !is DataTemplateConstructor) {
-            LogProcessor.error("Runtime function '$identifier' cannot be called in a compile-time enum value")
-            return UnknownVar(identifier, returnType)
-        }
-    }
+    EnumEvaluation.evaluateCall(this) { evaluateCompileTime(completed) }?.let { return it }
     val invocationErrors = Project.errorCount
     val caller = if (receiverless) null else incomingCaller
     // Entity methods can mutate the selected entity while the caller's UUID binding stays by value.
@@ -102,6 +96,12 @@ internal fun Function.invokeBoundArguments(
         val bound = bindActual(completed, caller as? DataTemplateObject)
             ?: return UnknownVar("return", returnType)
         return bound.invokeComplete(completed, caller)
+    }
+    if (!actualCallBody) {
+        completed.values.firstNotNullOfOrNull(top.mcfpp.core.lang.ref.EntityNbtField::policyDiagnostic)?.let { diagnostic ->
+            LogProcessor.error(diagnostic)
+            return UnknownVar("return", returnType)
+        }
     }
     if (!actualCallBody && SpecializationPolicy.needsStaticErasedBindings(this)) {
         LogProcessor.error("Function '$identifier' requires a compiler-only erased payload for specialization; a runtime payload has no such layout")

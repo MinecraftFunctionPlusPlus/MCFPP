@@ -156,7 +156,7 @@ internal object StorageLiterals {
         val values = elements.mapValues { top.mcfpp.analysis.StorageAccess.snapshot(it.value) }
         val types = linkedMapOf<TypeId, MCFPPType>()
         elements.values.forEach { types.putAll(boundTypes(it)); types[it.type.typeId] = it.type }
-        if (values.values.all { it != null }) {
+        if (values.values.all { it != null } && elements.values.none { NullableStorage.isOptional(it) && NullableStorage.knownPresence(it) != Presence.Present }) {
             val result = literal(type, CompilerValue.Record(values.mapValues { it.value!! }), name, types)
             val binding = ensure(result)
             elements.forEach { (key, element) -> element.storageBinding?.let { copyCallableEvidence(it, binding.field(key)) } }
@@ -172,6 +172,15 @@ internal object StorageLiterals {
         publishNbt(result)
         binding.data.types.putAll(types)
         for ((key, element) in elements) {
+            if (NullableStorage.isOptional(element) && NullableStorage.knownPresence(element) != Presence.Present) {
+                if (NullableStorage.knownPresence(element) == Presence.Absent) continue
+                val captured = capture(element)
+                if (captured.isError) { result.isError = true; return result }
+                NullableStorage.encodeOptionalTo(binding.path.fieldIndex(key), captured, captured.type, targetAlreadyEmpty = true)
+                val source = ensure(captured)
+                NullableStorage.copyOptionalEvidence(source, binding.field(key), captured.type)
+                continue
+            }
             val captured = capture(element)
             if (captured.isError) { result.isError = true; return result }
             encodeTo(binding.path.fieldIndex(key), captured)

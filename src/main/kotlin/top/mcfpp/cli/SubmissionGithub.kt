@@ -3,20 +3,23 @@ package top.mcfpp.cli
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONObject
 import java.awt.Desktop
+import java.io.PrintWriter
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
-internal class SubmissionGithub(private val root: Path) {
+internal class SubmissionGithub(
+    private val root: Path,
+    private val err: PrintWriter = PrintWriter(System.err, true),
+) {
     data class Source(val repository: String, val commit: String)
 
     fun preflight(settings: SubmissionSettings, createIssue: Boolean): Source {
         val source = settings.sourceRepository ?: run {
             val remote = command("git", "remote", "get-url", "origin")
-            Regex("(?:https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)([^/]+/[^/]+)")
-                .matchEntire(remote)?.groupValues?.get(1)?.removeSuffix(".git")
-                ?.takeIf { it.matches(SubmissionSettings.repositoryPattern) }
+            parseGithubRepository(remote)
                 ?: error("Set publish.source-repo to the public GitHub owner/name")
         }
         clean()
@@ -37,7 +40,7 @@ internal class SubmissionGithub(private val root: Path) {
         val assets = files.associate { it.fileName.toString() to submissionSha256(Files.readAllBytes(it)) }
         val endpoint = "repos/${source.repository}/releases"
         val tag = settings.releaseTag
-        val existing = pages(endpoint).firstOrNull { it.getString("tag_name") == tag }
+        val existing = tryJson("$endpoint/tags/${component(tag)}")
         val tagRef = pages("repos/${source.repository}/git/matching-refs/tags/${component(tag)}")
             .firstOrNull { it.getString("ref") == "refs/tags/$tag" }
         if (tagRef != null) require(resolveCommit(source.repository, tagRef.getJSONObject("object")) == source.commit) {
@@ -77,10 +80,11 @@ internal class SubmissionGithub(private val root: Path) {
         // Both form and REST submit the same machine-readable field.
         val title = "[MCFPP library] ${settings.library.coordinate}@${settings.library.version}"
         val data = JSON.toJSONString(metadata)
-        val issues = "repos/${settings.issueRepository}/issues"
-        val prior = pages("$issues?state=all").firstOrNull {
-            it["pull_request"] == null && it.getString("title") == title
-        }
+        val searchQuery = "repo:${settings.issueRepository} is:issue in:title \"${title.replace("\"", "\\\"")}\""
+        val prior = json("search/issues?q=${component(searchQuery)}&per_page=20")
+            .getJSONArray("items")
+            ?.mapNotNull { it as? JSONObject }
+            ?.firstOrNull { it["pull_request"] == null && it.getString("title") == title }
         if (prior != null) {
             require(prior.getString("body").orEmpty().lineSequence().any { line ->
                 line.trim().startsWith('{') && runCatching { JSON.parseObject(line.trim()) == metadata }.getOrDefault(false)
@@ -93,8 +97,19 @@ internal class SubmissionGithub(private val root: Path) {
             "--title", title, "--body", "### Submission\n\n$data\n")
         val url = "https://github.com/${settings.issueRepository}/issues/new?template=mcfpp_library.yml" +
             "&title=${component(title)}&submission=${component(data)}"
-        runCatching { if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE))
-            Desktop.getDesktop().browse(URI.create(url)) }
+        val opened = try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(URI.create(url))
+                true
+            } else {
+                err.println("Browser launch is not supported in this environment; open the submission URL manually:")
+                false
+            }
+        } catch (failure: Exception) {
+            err.println("Could not open browser (${failure.message ?: failure.javaClass.simpleName}); open the submission URL manually:")
+            false
+        }
+        if (!opened) err.println(url)
         return "Review and submit: $url"
     }
 
@@ -119,24 +134,58 @@ internal class SubmissionGithub(private val root: Path) {
 
     private fun json(endpoint: String): JSONObject = JSON.parseObject(command("gh", "api", "--hostname", "github.com", endpoint))
 
+    private fun tryJson(endpoint: String): JSONObject? = try {
+        json(endpoint)
+    } catch (failure: IllegalStateException) {
+        val message = failure.message.orEmpty()
+        if ("HTTP 404" in message || "Not Found" in message) null else throw failure
+    }
+
     private fun command(vararg args: String): String {
-        val diagnostic = Files.createTempFile(root.resolve(".mcfpp"), "submit-command-", ".log")
+        val scratch = root.resolve(".mcfpp").also { Files.createDirectories(it) }
+        val stdout = Files.createTempFile(scratch, "submit-stdout-", ".log")
+        val diagnostic = Files.createTempFile(scratch, "submit-command-", ".log")
         try {
             val process = try {
-                ProcessBuilder(*args).directory(root.toFile()).redirectError(diagnostic.toFile()).apply {
-                    if (args.first() == "gh") environment()["GH_HOST"] = "github.com"
-                }.start()
+                ProcessBuilder(*args)
+                    .directory(root.toFile())
+                    .redirectOutput(stdout.toFile())
+                    .redirectError(diagnostic.toFile())
+                    .apply {
+                        if (args.first() == "gh") environment()["GH_HOST"] = "github.com"
+                    }.start()
             } catch (err: java.io.IOException) {
                 error("Could not start ${args.first()}; install it and ensure it is on PATH")
             }
             process.outputStream.close()
-            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-            check(process.waitFor() == 0) { "${args.first()} failed: ${Files.readString(diagnostic).trim().take(600)}" }
-            return output
+            if (!process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("${args.first()} timed out after ${COMMAND_TIMEOUT_SECONDS}s")
+            }
+            check(process.exitValue() == 0) {
+                "${args.first()} failed: ${Files.readString(diagnostic).trim().take(600)}"
+            }
+            return Files.readString(stdout).trim()
         } finally {
+            Files.deleteIfExists(stdout)
             Files.deleteIfExists(diagnostic)
         }
     }
 
     private fun component(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+
+    companion object {
+        private const val COMMAND_TIMEOUT_SECONDS = 60L
+        private val githubRemotePattern = Regex(
+            "^(?:(?:https?|ssh|git)://(?:[^/@\\s]+@)?github\\.com(?::\\d+)?/|[^/@:\\s]+@github\\.com:)([^/]+/[^/]+?)(?:\\.git)?$"
+        )
+
+        internal fun parseGithubRepository(remote: String): String? {
+            val trimmed = remote.trim().trimEnd('/')
+            val repo = githubRemotePattern.matchEntire(trimmed)?.groupValues?.get(1) ?: return null
+            return repo.takeIf {
+                it.matches(SubmissionSettings.repositoryPattern) && it.split('/').none { part -> part in setOf(".", "..") }
+            }
+        }
+    }
 }

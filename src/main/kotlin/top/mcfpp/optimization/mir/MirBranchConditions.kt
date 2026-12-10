@@ -1,9 +1,7 @@
 package top.mcfpp.optimization.mir
 
-import top.mcfpp.Project
 import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.model.function.Function
-import java.nio.file.Files
 
 /** Use a native condition at its branch when its boolean value has no other consumer. */
 internal object MirBranchConditions {
@@ -13,10 +11,15 @@ internal object MirBranchConditions {
         val next: Int,
     )
 
-    fun run(program: LinkedMirProgram, functions: List<Function>) {
+    fun run(
+        program: LinkedMirProgram,
+        functions: List<Function>,
+        hasExternalInputs: Boolean = false,
+        macroIds: Set<String> = emptySet(),
+    ) {
         val entries = functions.mapNotNull { entry -> entry.contextRegion?.let { it.body to entry.namespaceID.toString() } }.toMap()
         val usage = program.analysis.temporaryStorageUsage()
-        val broad = broadScoreObservers(program)
+        val broad = broadScoreObservers(program, hasExternalInputs, macroIds)
         for ((id, body) in program.bodies.toMap()) {
             val rewritten = fold(program, id, body, usage, entries[id], broad)
             if (rewritten != null) program.replace(id, rewritten)
@@ -113,17 +116,20 @@ internal object MirBranchConditions {
         !score.isSelectorOrWildcard && score.player.isTemporaryHolder() && "$(" !in score.objective &&
             analysis.exactScoreHolderCounts[score.player] == 2 && "*" !in broad && score.objective !in broad
 
-    private fun broadScoreObservers(program: LinkedMirProgram): Set<String> {
+    private fun broadScoreObservers(
+        program: LinkedMirProgram,
+        hasExternalInputs: Boolean,
+        macroIds: Set<String>,
+    ): Set<String> {
         val analysis = program.analysis
-        val config = Project.config
         // Datapack inputs are linked later and can contain additional calls to generated resources.
-        if (config.dataPath?.let { Files.isDirectory(it) } == true || config.includes.isNotEmpty() || config.packs.isNotEmpty())
+        if (hasExternalInputs)
             return (analysis.instructionEffects.values.asSequence().flatten() + analysis.resourceEffects.asSequence())
                 .flatMap { it.wildcardScoreObjectives }.toSet()
         // A reference descriptor can contain a helper ID without ever calling it. Count a
         // generated helper's wildcard access only when an actual call can enter the helper.
         val helpers = ReferenceAccessHelpers.helperFunctionPaths().mapNotNullTo(hashSetOf(), LinkedMirProgram::functionId)
-        Project.macroFunction.keys.mapTo(helpers) { top.mcfpp.command.macroResourceId(it) }
+        helpers.addAll(macroIds)
         val reachable = program.ids.filterTo(hashSetOf()) { it !in helpers || analysis.mayCallDynamically(it) }
         val pending = ArrayDeque(reachable)
         while (pending.isNotEmpty()) {

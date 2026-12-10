@@ -1,16 +1,11 @@
 package top.mcfpp.optimization
 
 import java.util.IdentityHashMap
-import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.ProviderNode
-import top.mcfpp.command.FloatProviders
-import top.mcfpp.optimization.mir.MirFloatProviderDomain
-import top.mcfpp.optimization.mir.MirJsonInspectors
+import top.mcfpp.analysis.ProviderOp
 
-/** Estimates the cost of expanding a provider graph and shares calls made by both return paths. */
+/** Estimates the cost of expanding a provider graph and shares repeated unrestricted subexpressions. */
 internal class NumberProviderReuse(private val costs: CommandCostModel) {
-    data class Call(val body: NumberProviderBodies.Template, val arguments: List<ProviderNode>)
-    data class Plan(val result: ProviderNode, val stored: List<ProviderNode> = emptyList())
     data class Outputs(val results: List<ProviderNode>, val stored: List<ProviderNode> = emptyList())
     private val nodeCost = costs.command.takeIf { it > 0.0 } ?: 1.0
 
@@ -19,9 +14,9 @@ internal class NumberProviderReuse(private val costs: CommandCostModel) {
         val seen = IdentityHashMap<ProviderNode, Boolean>()
         var operations = 0
         fun visit(node: ProviderNode) {
-            if (seen.put(node, true) != null || node !is ProviderNode.Operation) return
-            operations++
-            node.operands.forEach(::visit)
+            if (seen.put(node, true) != null) return
+            if (node !is ProviderNode.Literal && node !is ProviderNode.Input) operations++
+            node.children.forEach(::visit)
         }
         visit(expression)
         // Compare duplicated expansion with the alternative of storing the graph's operations.
@@ -31,45 +26,37 @@ internal class NumberProviderReuse(private val costs: CommandCostModel) {
 
     /** A shared slot is profitable only across eager uses and must preserve the computed float. */
     fun shareOutputs(expressions: List<ProviderNode>, firstSlot: Int): Outputs {
-        if (expressions.size < 2 || expressions.any { it.depth > ProviderNode.MAX_DEPTH } ||
+        if (expressions.isEmpty() || expressions.any { it.depth > ProviderNode.MAX_DEPTH } ||
             expressions.sumOf { it.size } > 4096) return Outputs(expressions)
         var results = expressions
         val stored = arrayListOf<ProviderNode>()
         while (true) {
             val uses = linkedMapOf<ProviderNode.Operation, Int>()
             fun count(node: ProviderNode, into: MutableMap<ProviderNode.Operation, Int>) {
-                if (node !is ProviderNode.Operation) return
-                if (node.name in eagerFloatOperations) {
-                    into.merge(node, 1, Int::plus)
-                    node.operands.forEach { count(it, into) }
-                } else if (node.name in lazyChoices) {
-                    val arms = node.operands.filterIndexed { index, _ -> index % 2 != 0 || index == node.operands.lastIndex }
-                    val common = linkedMapOf<ProviderNode.Operation, Int>()
-                    count(arms.first(), common)
-                    for (arm in arms.drop(1)) {
-                        val frequencies = hashMapOf<ProviderNode.Operation, Int>()
-                        count(arm, frequencies)
-                        common.entries.removeIf { (candidate, _) -> candidate !in frequencies }
-                        common.replaceAll { candidate, frequency -> minOf(frequency, frequencies.getValue(candidate)) }
+                when (node) {
+                    is ProviderNode.Operation -> if (node.op.eagerFloat) {
+                        into.merge(node, 1, Int::plus)
+                        node.operands.forEach { count(it, into) }
                     }
-                    common.forEach { (candidate, frequency) -> into.merge(candidate, frequency, Int::plus) }
+                    is ProviderNode.Conditional -> intersectArms(listOf(node.onTrue, node.onFalse), into, ::count)
+                    is ProviderNode.Dispatcher -> intersectArms(node.cases.map { it.second } + node.default, into, ::count)
+                    else -> Unit
                 }
             }
             results.forEach { count(it, uses) }
             val candidate = uses.entries.asSequence().filter { (node, count) ->
                 count > 1 && fits(node) && ((node.size - 1) * count - node.size) * nodeCost > costs.storage
             }.sortedByDescending { (node, count) -> (node.size - 1) * count - node.size }
-                .firstOrNull { (node, _) ->
-                    val expression = FloatProviders.render(node) { "{type:\"minecraft:storage\"}" }
-                    MirFloatProviderDomain.unrestricted(MirJsonInspectors.parse(expression))
-                }?.key ?: break
+                .firstOrNull { (node, _) -> unrestricted(node) }?.key ?: break
             val slot = ProviderNode.Input(firstSlot + stored.size)
             fun replace(node: ProviderNode): ProviderNode = when {
                 node == candidate -> slot
-                node is ProviderNode.Operation && node.name in lazyChoices -> node.copy(operands = node.operands.mapIndexed { index, operand ->
-                    if (index % 2 != 0 || index == node.operands.lastIndex) replace(operand) else operand
-                })
-                node is ProviderNode.Operation && node.name in eagerFloatOperations -> node.copy(operands = node.operands.map(::replace))
+                node is ProviderNode.Conditional -> node.copy(onTrue = replace(node.onTrue), onFalse = replace(node.onFalse))
+                node is ProviderNode.Dispatcher -> node.copy(
+                    cases = node.cases.map { (c, v) -> c to replace(v) },
+                    default = replace(node.default),
+                )
+                node is ProviderNode.Operation && node.op.eagerFloat -> node.copy(operands = node.operands.map(::replace))
                 else -> node
             }
             results = results.map(::replace)
@@ -78,63 +65,53 @@ internal class NumberProviderReuse(private val costs: CommandCostModel) {
         return Outputs(results, stored)
     }
 
-    fun shareCalls(
-        original: ProviderNode, test: ProviderNode, yes: ProviderNode, no: ProviderNode,
-        calls: IdentityHashMap<ProviderNode, Call>, firstSlot: Int,
-    ): Plan? {
-        if (original.depth > ProviderNode.MAX_DEPTH) return null
-        val yesNode = soleCall(yes, calls) ?: return null
-        val noNode = soleCall(no, calls) ?: return null
-        val left = calls.getValue(yesNode)
-        val right = calls.getValue(noNode)
-        if (left.body !== right.body || left.body.result != float || left.body.inputs.any { it != float }) return null
-
-        val stored = arrayListOf<ProviderNode>()
-        fun store(node: ProviderNode): ProviderNode.Input =
-            ProviderNode.Input(firstSlot + stored.size).also { stored.add(node) }
-        fun select(a: ProviderNode, b: ProviderNode): ProviderNode =
-            ProviderNode.Operation("conditional", listOf(test, a, b))
-
-        val arguments = left.arguments.zip(right.arguments).map { (a, b) ->
-            if (a is ProviderNode.Input && a == b || a is ProviderNode.Literal && a == b) a else store(select(a, b))
+    private fun intersectArms(
+        arms: List<ProviderNode>,
+        into: MutableMap<ProviderNode.Operation, Int>,
+        count: (ProviderNode, MutableMap<ProviderNode.Operation, Int>) -> Unit,
+    ) {
+        val common = linkedMapOf<ProviderNode.Operation, Int>()
+        count(arms.first(), common)
+        for (arm in arms.drop(1)) {
+            val frequencies = hashMapOf<ProviderNode.Operation, Int>()
+            count(arm, frequencies)
+            common.entries.removeIf { (candidate, _) -> candidate !in frequencies }
+            common.replaceAll { candidate, frequency -> minOf(frequency, frequencies.getValue(candidate)) }
         }
-        val shared = store(left.body.bind(arguments).single())
-        fun replace(root: ProviderNode, target: ProviderNode): ProviderNode {
-            val rewritten = IdentityHashMap<ProviderNode, ProviderNode>()
-            fun visit(node: ProviderNode): ProviderNode = rewritten.getOrPut(node) {
-                when {
-                    node === target -> shared
-                    node is ProviderNode.Operation -> node.copy(operands = node.operands.map(::visit))
-                    else -> node
-                }
+        common.forEach { (candidate, frequency) -> into.merge(candidate, frequency, Int::plus) }
+    }
+
+    private fun unrestricted(node: ProviderNode, depth: Int = 0): Boolean {
+        if (depth > 64) return false
+        return when (node) {
+            is ProviderNode.Input -> true
+            is ProviderNode.Literal -> node.isFinite
+            is ProviderNode.ValueCheck -> unrestricted(node.value, depth + 1) && unrestricted(node.bound, depth + 1)
+            is ProviderNode.Conditional -> unrestricted(node.condition, depth + 1) &&
+                unrestricted(node.onTrue, depth + 1) && unrestricted(node.onFalse, depth + 1)
+            is ProviderNode.Dispatcher -> node.cases.all { (condition, value) ->
+                unrestricted(condition, depth + 1) && unrestricted(value, depth + 1)
+            } && unrestricted(node.default, depth + 1)
+            is ProviderNode.Operation -> when (node.op) {
+                ProviderOp.ADD, ProviderOp.SUB, ProviderOp.MUL, ProviderOp.NEGATE, ProviderOp.ABS,
+                ProviderOp.SIN, ProviderOp.COS, ProviderOp.LENGTH, ProviderOp.MIN, ProviderOp.MAX,
+                ProviderOp.FROM_INT, ProviderOp.CEIL, ProviderOp.FLOOR, ProviderOp.ROUND, ProviderOp.TRUNCATE,
+                ProviderOp.INVERTED, ProviderOp.ALL_OF, ProviderOp.ANY_OF ->
+                    node.operands.all { unrestricted(it, depth + 1) }
+                ProviderOp.DIV, ProviderOp.MOD, ProviderOp.FLOOR_DIV, ProviderOp.FLOOR_MOD ->
+                    unrestricted(node.operands[0], depth + 1) && isNonZeroFiniteLiteral(node.operands[1])
+                ProviderOp.SQRT -> isNonNegativeFiniteLiteral(node.operands[0])
+                ProviderOp.POW -> unrestricted(node.operands[0], depth + 1) &&
+                    unrestricted(node.operands[1], depth + 1) &&
+                    (isNonZeroFiniteLiteral(node.operands[0]) || isNonZeroFiniteLiteral(node.operands[1]))
+                ProviderOp.FROM_FLOAT -> false
             }
-            return visit(root)
         }
-        val result = select(replace(yes, yesNode), replace(no, noNode))
-        if (!fits(result) || stored.any { !fits(it) }) return null
-        val savings = (original.size - result.size - stored.sumOf { it.size }) * nodeCost
-        return Plan(result, stored).takeIf { savings > stored.size * costs.storage }
     }
 
-    private fun soleCall(root: ProviderNode, calls: IdentityHashMap<ProviderNode, Call>): ProviderNode? {
-        // Only cross strict arithmetic, so the selected path always evaluates this call.
-        val seen = IdentityHashMap<ProviderNode, Boolean>()
-        val pending = ArrayDeque(listOf(root))
-        var result: ProviderNode? = null
-        while (pending.isNotEmpty()) {
-            val node = pending.removeLast()
-            if (seen.put(node, true) != null) continue
-            if (node in calls) {
-                if (result != null) return null
-                result = node
-            } else if (node is ProviderNode.Operation && node.name in strictArithmetic) pending.addAll(node.operands)
-        }
-        return result
-    }
+    private fun isNonZeroFiniteLiteral(node: ProviderNode): Boolean =
+        node is ProviderNode.Literal && node.isFinite && !node.isZero
 
-    private companion object {
-        val strictArithmetic = setOf("+", "-", "*")
-        val eagerFloatOperations = strictArithmetic + setOf("/", "negate", "abs", "min", "max", "sin", "cos", "length")
-        val lazyChoices = setOf("conditional", "number_dispatcher")
-    }
+    private fun isNonNegativeFiniteLiteral(node: ProviderNode): Boolean =
+        node is ProviderNode.Literal && node.isFinite && node.asFloat >= 0f
 }

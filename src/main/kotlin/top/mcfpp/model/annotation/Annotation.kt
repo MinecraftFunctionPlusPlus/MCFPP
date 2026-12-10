@@ -38,7 +38,7 @@ abstract class Annotation protected constructor(
     protected open fun stateShell(): Annotation =
         throw AnnotationCopyException("Annotation provider ${javaClass.name} has no state shell factory")
 
-    internal fun allocateCopyShell(): Annotation = BuiltinAnnotationDefinitions.shell(javaClass) ?: stateShell()
+    internal fun allocateCopyShell(): Annotation = stateShell()
 
     internal fun declaredStateFields(): List<AnnotationStateField> = stateFields().also { fields ->
         require(fields.map { it.name }.distinct().size == fields.size) { "Duplicate annotation state field" }
@@ -171,7 +171,7 @@ abstract class Annotation protected constructor(
                     RawPreparationFact.sequence(argumentFacts.map(closedFacts::closed)) else fact(value, role)
                 rows.add(RawPreparationFact.row(RawPreparationFact.identity(owner),
                     RawPreparationFact.scalar(field.name), captured))
-                restores.add { field.restore(value) }
+                if (field.isMutable) restores.add { field.restore(value) }
             }
         }
         captureFields(Annotation::class.java, state(::identifier, ::namespace, ::params, ::parents, ::argumentFacts))

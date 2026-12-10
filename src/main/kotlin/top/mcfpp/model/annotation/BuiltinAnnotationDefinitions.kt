@@ -19,9 +19,8 @@ internal object BuiltinAnnotationDefinitions {
         BuiltinAnnotationDefinition(Tick::class.java) { Tick() },
         BuiltinAnnotationDefinition(MCFPPEntity::class.java) { MCFPPEntity.restorePortable() },
         BuiltinAnnotationDefinition(NoInstance::class.java) { NoInstance.restorePortable() },
-        BuiltinAnnotationDefinition(From::class.java, listOf("java.lang.String")) { From("") },
+        BuiltinAnnotationDefinition(From::class.java, listOf(String::class.java.name)) { From.restorePortable() },
     )
     private val byClass = entries.associateBy { it.type }
     fun contains(type: Class<out Annotation>) = type in byClass
-    fun shell(type: Class<out Annotation>): Annotation? = byClass[type]?.shell?.invoke()
 }

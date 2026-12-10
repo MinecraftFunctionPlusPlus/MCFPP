@@ -61,7 +61,7 @@ internal class PrimitivePreparedBodies {
                         if (!PrimitiveTypes.scalarCallbackCapture(capturedType)) return null
                         ReferenceCapture(name, "mcfpp-capture-$index", capturedType)
                     }
-                val body = ReferenceReadCallbacks.sourceBody(call, binding)
+                val body = top.mcfpp.analysis.lambda.LambdaLowering.sourceBody(call.lambda(), binding, returnTail = false)
                 val target = top.mcfpp.model.function.OwnedFunction(top.mcfpp.util.TempPool.getFunctionIdentify("reference_read_body"), creator, body).apply {
                     returnType = MCFPPPrivateType.Void
                     // This generated function owns its runtime parameters.
@@ -277,7 +277,7 @@ internal fun preparePrimitiveBodies(context: Parser.CurlBlockContext?, root: Fun
     // The ordinary typed frame ABI carries the descriptor payload, without that binding.
     if (entries.any { entry -> entry.lowering.calls.values.any { target ->
             target !is NativeFunction && target.declarationId !in graph &&
-                target.normalParams.any { it.type is MCFPPReferenceType }
+                target.normalParams.any { it.type is MCFPPReferenceType || it.nullable }
         } })
         throw PrimitiveUnsupported(Fallback.UNSUPPORTED_CALL, context)
     val referenceCallbacks = preparedBodies.reachableReferenceCallbacks(reachable)

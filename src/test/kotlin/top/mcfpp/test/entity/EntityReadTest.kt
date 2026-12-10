@@ -9,8 +9,9 @@ import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.context.*
-import top.mcfpp.core.lang.entity.EntityDataAddress
 import top.mcfpp.core.lang.entity.SelectorVar
+import top.mcfpp.core.lang.ref.ReferenceAccess
+import top.mcfpp.core.lang.ref.ReferenceVar
 import top.mcfpp.io.DatapackCreator
 import top.mcfpp.lib.EntitySelector
 import top.mcfpp.model.Member
@@ -235,17 +236,17 @@ class EntityReadTest {
                 val root = session.root()
                 val scope = session.openScope()
                 val context = root.withEntityContext(scope)
-                lateinit var address: EntityDataAddress
+                lateinit var address: ReferenceVar
                 ContextBorrowing.withContext(context) {
                     val executor = BoundExecutorVar("executor", context.executor, top.mcfpp.backend.EntityContextCommandOperations.encoder())
                     val data = top.mcfpp.core.lang.ref.NbtHostAddresses.view(executor, null, null)
-                    address = data.getMemberVar("Air", Member.AccessModifier.PUBLIC).candidate as EntityDataAddress
-                    address.requireUsable()
+                    address = (data.getMemberVar("Air", Member.AccessModifier.PUBLIC).candidate as top.mcfpp.core.lang.PropertyVar).get() as ReferenceVar
+                    ReferenceAccess.requireReadable(address)
                     val live = StorageAccess.capture(address)
                     assertFalse(live.isError)
                     assertNull(ContextBorrowing.diagnostic(live))
                 }
-                assertFailsWith<ContextAccessException> { address.requireUsable() }
+                assertFailsWith<ContextAccessException> { ReferenceAccess.requireReadable(address) }
                 assertTrue(StorageAccess.capture(address).isError)
             }
         }

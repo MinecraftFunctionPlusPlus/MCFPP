@@ -16,10 +16,16 @@ public final class VersionPreprocessor {
 
     public static final class Error extends IllegalArgumentException {
         public final int line;
+        public final boolean incomplete;
 
         private Error(int line, String message) {
+            this(line, message, false);
+        }
+
+        private Error(int line, String message, boolean incomplete) {
             super(message);
             this.line = line;
+            this.incomplete = incomplete;
         }
     }
 
@@ -138,7 +144,7 @@ public final class VersionPreprocessor {
             offset = end + 1;
             lineNumber++;
         }
-        if (!branches.isEmpty()) throw new Error(branches.peekLast().startLine, "Missing #endif");
+        if (!branches.isEmpty()) throw new Error(branches.peekLast().startLine, "Missing #endif", true);
         return result.toString();
     }
 

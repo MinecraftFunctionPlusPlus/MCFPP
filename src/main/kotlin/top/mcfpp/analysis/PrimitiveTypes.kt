@@ -31,12 +31,19 @@ internal object PrimitiveTypes {
     fun closedCommandOperand(type: MCFPPType?): Boolean =
         type is MCFPPEntityType || type == MCFPPBaseType.Pos2 || type == MCFPPBaseType.Pos3
 
+    fun supportsTypedView(type: MCFPPType): Boolean =
+        type.typeId in setOf(int, bool, float, MCFPPBaseType.Range.typeId, MCFPPNBTType.NBT.typeId) ||
+            type is MCFPPTypeWithGeneric || TypeRelations.arrayElementType(type.typeId) != null ||
+            type is MCFPPVectorType || type is MCFPPTypeDataTemplateType ||
+            nominalShape(type) != null
+
     fun supportedType(type: MCFPPType): Boolean = supportedType(type, hashMapOf(), 0)
 
     private fun supportedType(type: MCFPPType, pending: MutableMap<TypeId, Int>, indirect: Int): Boolean = when (type) {
         is MCFPPLiteralType -> supportedType(type.primitive, pending, indirect)
         is MCFPPEnumType, is MCFPPVectorType -> type.hasRuntimeRepresentation
         is MCFPPObjectType -> type.fields.all { supportedType(it.type, pending, if (it.optional) indirect + 1 else indirect) }
+        is MCFPPTypeDataTemplateType -> type.hasRuntimeRepresentation && supportedType(type.typeAs, pending, indirect)
         is MCFPPDataTemplateType -> nominalRuntimeType(type, pending, indirect)
         is MCFPPNBTViewType -> true
         MCFPPBlockRefType -> true

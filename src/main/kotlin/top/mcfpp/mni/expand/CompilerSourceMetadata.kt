@@ -114,9 +114,9 @@ internal fun CompilerSourceRound.collectMetadataType(value: ConstantValue) {
     when (value) {
         is ConstantValue.TypeValue -> {
             val reference = value.type
-            val stable = (reference as? ImmutableTypeRef<*>)?.stableSourceId
-            val id = stable?.let(::stableTypeId)
-                ?: stable?.let { sourceId -> types.keys.firstOrNull { it.toString() == sourceId } }
+            val immutable = reference as? ImmutableTypeRef<*>
+            val id = immutable?.let { it.graph?.identity(it.key) }
+                ?: immutable?.stableSourceId?.let { sourceId -> types.keys.firstOrNull { it.toString() == sourceId } }
                 ?: throw SourceBindingFailure(
                     source,
                     "Generated metadata type '${reference.name()}' is outside the completed declaration domain"
@@ -162,20 +162,6 @@ internal fun CompilerSourceRound.projectConstant(value: ConstantValue, catalog: 
         }
     )
     else -> value
-}
-
-internal fun CompilerSourceRound.stableTypeId(stable: String): TypeId? {
-    fun body(prefix: String): String? = if (stable.startsWith(prefix) && stable.endsWith(")")) stable.substring(prefix.length, stable.length - 1)
-    else null
-    body("Builtin(key=")?.let { return TypeId.Builtin(it) }
-    body("Opaque(declaration=")?.let { value -> value.toLongOrNull()?.let { return TypeId.Opaque(it) } }
-    val declaration = body("Declaration(kind=") ?: return null
-    val fields = declaration.split(", ")
-    if (fields.size != 3) return null
-    val kind = fields[0].removePrefix("kind=")
-    val namespace = fields[1].removePrefix("namespace=")
-    val name = fields[2].removePrefix("name=")
-    return TypeId.Declaration(kind, namespace, name)
 }
 
 internal fun CompilerSourceRound.declarationAccess(access: AccessModifier): DeclarationAccess = when (access) {

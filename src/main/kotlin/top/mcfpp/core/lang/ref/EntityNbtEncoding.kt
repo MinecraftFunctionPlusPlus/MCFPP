@@ -32,7 +32,7 @@ internal enum class EntityNbtEncoding {
     UNSIGNED_BYTE,
     /** 读取原版物品栈时为缺失的 count 和 components 补默认值。 */
     ITEM_STACK,
-    /** 在原版方块状态的 Name、Properties 和 MCFPP 的 name、properties 之间映射。 */
+    /** 读取原版方块状态标签时，为缺失的 Properties 字段补默认空字典 `{}`。 */
     BLOCK_STATE;
 
     /** 检查赋值类型，并返回可写入实体的值。无效输入产生诊断并返回错误值。 */

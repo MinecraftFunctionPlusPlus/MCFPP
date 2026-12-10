@@ -2,8 +2,8 @@ package top.mcfpp.optimization.mir
 
 /** Inline a static-frame predicate that only tests one projected argument. */
 internal object MirStaticPredicates {
-    private val storage = MirLocation.NbtTarget.Storage("mcfpp:frames")
-    private data class Site(val owner: String, val index: Int)
+    private val storage = MirStorageDefinitions.STATIC_FRAME_STORAGE
+    private typealias Site = MirSite
     private data class Predicate(val frame: String, val test: ExecuteClause.IfData)
     private data class Rewrite(val frame: String, val site: Site, val removed: List<Int>, val result: MirStatement)
 
@@ -13,18 +13,9 @@ internal object MirStaticPredicates {
         }.toMap()
         if (predicates.isEmpty()) return
         val frames = predicates.values.mapTo(hashSetOf()) { it.frame }
-        val analysis = program.analysis
-        val readers = mutableMapOf<String, MutableSet<Site>>()
-        for ((id, effects) in analysis.instructionEffects) for ((index, effect) in effects.withIndex()) {
-            if (effect.unknown && storage.storage in MirCodec.render(program.bodies.getValue(id)[index])) return
-            for (location in effect.nbtReads) {
-                val address = location.nbtAddress()?.takeIf { it.target == storage } ?: continue
-                val frame = address.path.firstField() ?: return
-                if (frame != staticFrames[id] && frame in frames)
-                    readers.getOrPut(frame) { hashSetOf() }.add(Site(id, index))
-            }
-        }
-        if (analysis.resourceEffects.any { effect -> effect.nbtReads.any { it.nbtAddress()?.target == storage } }) return
+        val scan = MirStorageDefinitions.staticFrameObservers(program.analysis, program.bodies, frames, staticFrames)
+        if (scan.hasBroadRead) return
+        val readers = scan.readers
 
         val rewrites = arrayListOf<Rewrite>()
         for (id in writable) {
@@ -42,8 +33,7 @@ internal object MirStaticPredicates {
                     target.path.fixedFieldChain()?.size != 2 ||
                     !target.path.isPrefixOf(summary.test.path) ||
                     argument.target !is MirLocation.NbtTarget.Storage || argument.target == storage ||
-                    argument.path.rootFilter != null ||
-                    argument.path.segments.any { it !is NbtSegment.Field && it !is NbtSegment.Index }) continue
+                    !MirStorageDefinitions.fixed(argument.path)) continue
                 val suffix = summary.test.path.segments.drop(target.path.segments.size)
                 if (suffix.firstOrNull() is NbtSegment.Filter && argument.path.segments.lastOrNull() !is NbtSegment.Field) continue
                 val rowAfter = code.getOrNull(index + 1) ?: continue

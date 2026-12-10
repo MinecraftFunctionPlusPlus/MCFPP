@@ -535,18 +535,16 @@ internal class MirAnalysis(
             if (op.isMacro) {
                 val body = op.macroBody
                 if (body is MirInstruction.Opaque && MirCodec.tokenize(body.text).firstOrNull() == "say") return
-                val tokens = MirCodec.tokenize(op.text)
                 // An owned macro can supply the field path, while the entity and copied source stay fixed.
-                if (tokens.take(4) == listOf("\$data", "modify", "entity", "@s") &&
-                    tokens.getOrNull(4)?.matches(macroField) == true && tokens.size == 10 &&
-                    tokens.subList(5, 8) == listOf("set", "from", "storage") && tokens.drop(8).none { "$(" in it }) {
-                    val source = NbtPathParser.parse(tokens[9])
-                    if (source != null && top.mcfpp.api.resources.PackResources.validId(tokens[8])) {
-                        nbt(MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(tokens[8])), source), read = true)
-                        nbt(MirLocation.Nbt(MirLocation.NbtTarget.Entity("@s"), NbtPath(segments = emptyList())),
-                            read = observesResult, write = true)
-                        return
-                    }
+                val macroWrite = MirCodec.parseMacroEntityFieldWrite(op.text)
+                val from = (macroWrite?.source as? DataSource.From)?.location?.nbtAddress()
+                val storageTarget = from?.target as? MirLocation.NbtTarget.Storage
+                if (macroWrite != null && storageTarget != null && from.path.segments.isNotEmpty() &&
+                    top.mcfpp.api.resources.PackResources.validId(storageTarget.storage)) {
+                    nbt(MirLocation.Nbt(MirLocation.NbtTarget.Storage(StorageId.normalize(storageTarget.storage)), from.path), read = true)
+                    nbt(MirLocation.Nbt(MirLocation.NbtTarget.Entity("@s"), NbtPath(segments = emptyList())),
+                        read = observesResult, write = true)
+                    return
                 }
                 if (body != null && (body !is MirInstruction.Opaque || !body.isMacro)) inspect(body, observesResult)
                 unknown = true
@@ -612,7 +610,6 @@ internal class MirAnalysis(
         val contextModifiers = setOf("align", "anchored", "at", "in", "on", "summon", "positioned", "rotated", "facing")
         val conditionKeywords = setOf("if", "unless")
         val embeddedFunctionCommand = Regex("""\bfunction\s+(#?[a-z0-9_.:/-]+)""")
-        val macroField = Regex("\\$\\([a-zA-Z0-9_]+\\)")
         val frameIndependentCommands = setOf("say", "summon", "tp", "teleport", "xp", "experience", "kill", "tag", "ride")
         val entityAvailabilityCommands = setOf("summon", "kill", "tp", "teleport", "ride")
         val experienceCommands = setOf("xp", "experience")

@@ -139,7 +139,7 @@ internal class CompilerObjectSavepoint private constructor(
                 if (value != null) pending.addLast(value)
             }
             fun <T> list(items: List<T>): List<T> {
-                check(items.javaClass == ArrayList::class.java || items.javaClass == CommandList::class.java) {
+                check(items.javaClass == CompilerCollectionShapes.arrayList || items is CommandList) {
                     "Object journal cannot traverse list ${items.javaClass.name}"
                 }
                 return items.toList()
@@ -167,7 +167,7 @@ internal class CompilerObjectSavepoint private constructor(
                             // the declaration deep journal has checked their exact compiler shape.
                             snapshot.elements.filterIsInstance<Var<*>>().forEach(::enqueue)
                         }
-                        check(value.annotations.javaClass == ArrayList::class.java) {
+                        check(value.annotations.javaClass == CompilerCollectionShapes.arrayList) {
                             "Object journal cannot capture annotation list ${value.annotations.javaClass.name}"
                         }
                         values.add(value)

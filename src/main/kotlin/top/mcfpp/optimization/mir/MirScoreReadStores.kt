@@ -90,8 +90,7 @@ internal object MirScoreReadStores {
             .withMetadataFrom(*(wrappers + commands.dropLast(1)).toTypedArray())
     }
 
-    private fun fixed(score: MirLocation.Score) =
-        !score.isSelectorOrWildcard && "$(" !in score.player && "$(" !in score.objective
+    private fun fixed(score: MirLocation.Score) = MirStorageDefinitions.fixedScore(score)
 
     private fun validResult(clause: ExecuteClause, success: MirLocation.Score, source: MirLocation.Score) = when (clause) {
         is ExecuteClause.StoreScore -> clause.kind == StoreKind.RESULT && fixed(clause.score) &&

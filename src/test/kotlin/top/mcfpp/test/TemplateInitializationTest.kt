@@ -111,6 +111,26 @@ class TemplateInitializationTest {
         return ScoreCommandExecutor(functions.getValue(main.namespaceID.toString()), functions).also { assertEquals(0, it.stackDepth) }
     }
 
+    @Test fun enumFactoryDefaultSurvivesLibraryRoundTrip() = withLibrary { output ->
+        write("""
+            namespace fixture.defaults
+            enum Ease { Linear = 7, Quad = 9 }
+            data Anim {
+                var ease: Ease
+                new(ease: Ease = Ease.Linear) { return { ease } }
+            }
+        """, output)
+        val main = consume("""
+            import fixture.defaults:*
+            @Run
+            func main() {
+                var a = Anim.new()
+                external result = a.ease.data
+            }
+        """, output)
+        assertEquals(7, execute(main, output).read(main.scope.getVar("result") as MCInt))
+    }
+
     @Test fun implicitAndExplicitInitializersRoundTripInDeclarationOrderAndRunForEveryInstance() {
         for (constructor in listOf("", "new(){ return { z: 4, a: 5 } }")) withLibrary { output ->
             write("""

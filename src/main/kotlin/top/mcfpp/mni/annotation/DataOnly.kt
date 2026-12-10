@@ -9,6 +9,8 @@ import top.mcfpp.util.LogProcessor
 
 /** Stores scoreboard-capable fields as NBT data. On a template, applies this setting to its scoreboard-capable fields. */
 open class DataOnly : Annotation("DataOnly", "mcfpp.lang") {
+    override fun stateShell(): Annotation = if (javaClass == DataOnly::class.java) DataOnly() else super.stateShell()
+
     override fun forField(field: Var<*>) {
         if (field is OnScoreboard) field.isDataOnly = true
         else LogProcessor.warn("@DataOnly can only be used on int")

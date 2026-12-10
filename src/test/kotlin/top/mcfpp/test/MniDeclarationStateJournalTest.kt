@@ -585,12 +585,14 @@ class MniDeclarationStateJournalTest {
         assertEquals(0, Project.errorCount)
         assertEquals(0, Project.warningCount)
         val selected = SelectorVar(EntitySelector('e'), "selected")
-        val address = kotlin.test.assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).candidate)
+        val address = kotlin.test.assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("score", Member.AccessModifier.PUBLIC).candidate)
         assertNotSame(selected, address.target)
         assertEquals(StorageAccess.snapshot(selected), StorageAccess.snapshot(address.target))
         assertEquals(selected.entityFacts, kotlin.test.assertIs<SelectorVar>(address.target).entityFacts)
-        kotlin.test.assertIs<top.mcfpp.type.MCFPPNBTViewType>(address.type)
-        val schema = assertIsTemplate(address.valueType).checkpointPrivateState().elements.first() as DataTemplate
+        val view = kotlin.test.assertIs<top.mcfpp.core.lang.ref.ReferenceVar>(
+            top.mcfpp.core.lang.ref.NbtHostAddresses.view(selected, null, null))
+        val viewType = kotlin.test.assertIs<top.mcfpp.type.MCFPPNBTViewType>(view.type)
+        val schema = assertIsTemplate(viewType.valueType).checkpointPrivateState().elements.first() as DataTemplate
         assertEquals("EntityData", schema.identifier)
         val declaration = SelectorVar.declarationData(MCFPPEntityType.NormalSelector)
         val instance = DataTemplateObject(declaration, "instance")

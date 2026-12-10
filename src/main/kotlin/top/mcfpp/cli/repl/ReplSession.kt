@@ -86,9 +86,7 @@ internal class ReplSession(
                 file != null && line != null -> "$file:$line:${column + 1}"
                 else -> file ?: "MCFPP"
             }
-            val message = diagnostic.message
-            val detail = message.substringAfter(">>", message).trim()
-                .lineSequence().takeWhile { !sourceLine.matches(it) }.joinToString("\n").trimEnd()
+            val detail = diagnostic.detail.trim()
             err.println("$label: ${severity.wireName}: $detail")
         }
         if (!result.success) return null
@@ -124,14 +122,20 @@ internal class ReplSession(
     }
 
     private fun functionLabel(path: String): String {
-        val start = if (path.startsWith("data/")) 0 else path.indexOf("/data/") + 1
-        val data = path.substring(start + "data/".length)
-        val overlay = path.take(start).trimEnd('/')
-        val id = data.substringBefore('/') + ":" + data.substringAfter("/function/").removeSuffix(".mcfunction")
-        return if (overlay.isEmpty()) id else "$id [$overlay]"
-    }
-
-    companion object {
-        private val sourceLine = Regex("^\\s*\\d*\\s*\\|.*")
+        val dataIndex = when {
+            path.startsWith("data/") -> 0
+            else -> path.indexOf("/data/").let { if (it >= 0) it + 1 else return path }
+        }
+        val overlay = path.take(dataIndex).trimEnd('/')
+        val data = path.substring(dataIndex + "data/".length)
+        val namespace = data.substringBefore('/', "")
+        val rest = data.substringAfter('/', "")
+        val label = when {
+            namespace.isEmpty() || rest.isEmpty() -> path
+            rest.startsWith("function/") -> "$namespace:${rest.removePrefix("function/").removeSuffix(".mcfunction")}"
+            rest.startsWith("functions/") -> "$namespace:${rest.removePrefix("functions/").removeSuffix(".mcfunction")}"
+            else -> "$namespace:$rest"
+        }
+        return if (overlay.isEmpty()) label else "$label [$overlay]"
     }
 }

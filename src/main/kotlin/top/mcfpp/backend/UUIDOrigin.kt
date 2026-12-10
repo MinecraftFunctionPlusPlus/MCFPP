@@ -13,7 +13,6 @@ import top.mcfpp.lib.EntitySource
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.model.function.Function
 import top.mcfpp.model.scope.GlobalScope
-import top.mcfpp.nbt.tags.primitive.StringTag
 import top.mcfpp.optimization.PassIds
 import top.mcfpp.type.MCFPPUUIDType
 import top.mcfpp.util.MCUUID
@@ -98,7 +97,6 @@ internal object UUIDOrigin {
         val sourcePath = if (source.source is EntitySource) {
             val captured = MCFPPUUIDType.buildUnConcrete("uuid_operand")
             StorageAccess.ensure(captured).path.also { path ->
-                Function.addCommand(Commands.dataSetValue(path, top.mcfpp.nbt.tags.collection.IntArrayTag(intArrayOf())))
                 Function.addCommand(Commands.dataSetFrom(path, source))
             }
         } else source
@@ -129,13 +127,9 @@ internal object UUIDOrigin {
             Function.addCommand(Commands.dataSetFrom(destination, source))
             return StorageAccess.publishNbt(text)
         }
-        Function.addCommand(Commands.dataSetValue(destination, StringTag("")))
-        val arrayBranch = Commands.tempFunction("uuid_to_text", Function.currFunction) {
-            val uuid = StorageAccess.publishNbt(MCFPPUUIDType.buildUnConcrete("uuid_operand").apply { nbtPath = source })
-            val rendered = UUIDOperations.target(uuid).entityTargetOrNull() as EntityTarget.UUIDText
-            StorageAccess.encodeTo(destination, rendered.uuid)
-        }.first
-        Function.addCommand(arrayBranch)
+        val uuid = StorageAccess.publishNbt(MCFPPUUIDType.buildUnConcrete("uuid_operand").apply { nbtPath = source })
+        val rendered = UUIDOperations.target(uuid).entityTargetOrNull() as EntityTarget.UUIDText
+        StorageAccess.encodeTo(destination, rendered.uuid)
         return StorageAccess.publishNbt(text)
     }
 }

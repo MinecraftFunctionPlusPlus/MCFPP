@@ -48,6 +48,7 @@ internal class PrimitiveLowering(
         (type as? MCFPPTypeWithGeneric)?.generic?.forEach(::register)
         (type as? MCFPPUnionType)?.types?.forEach(::register)
         (type as? MCFPPObjectType)?.fields?.forEach { register(it.type) }
+        (type as? MCFPPTypeDataTemplateType)?.typeAs?.let(::register)
         return type
     }
     /** Reconstruct structural types learned from already compiled callees, without a global type cache. */
@@ -60,7 +61,8 @@ internal class PrimitiveLowering(
             TypeId.Builtin("map") -> MCFPPMapType(register(id.arguments.single()))
             TypeId.Builtin("NBTView") -> MCFPPNBTViewType(register(id.arguments.single()))
             TypeId.Builtin("NBTRef") -> MCFPPNBTRefType(register(id.arguments.single()))
-            TypeId.Builtin("vector") -> MCFPPType.resolveTypeId(id) ?: unsupported(Fallback.UNSUPPORTED_TYPE)
+            TypeId.Builtin("vector"), TypeId.Builtin("float_vector") ->
+                MCFPPType.resolveTypeId(id) ?: unsupported(Fallback.UNSUPPORTED_TYPE)
             else -> unsupported(Fallback.UNSUPPORTED_TYPE)
         }
         is TypeId.Union -> MCFPPUnionType(*id.alternatives.map(::register).toTypedArray())
@@ -71,6 +73,9 @@ internal class PrimitiveLowering(
         val syntax = context.typeBody()
         val element = syntax.type()?.let(::type) ?: MCFPPPrivateType.Wildcard
         val result = when {
+            syntax.VecType() != null -> MCFPPVectorType.fromSpelling(syntax.VecType().text)
+                ?.takeIf { !it.floating || FloatProviders.enabled }
+                ?: unsupported(Fallback.UNSUPPORTED_TYPE, syntax)
             syntax.LIST() != null -> MCFPPListType(element)
             syntax.DICT() != null -> MCFPPDictType(element)
             syntax.MAP() != null -> MCFPPMapType(element)
@@ -174,7 +179,7 @@ internal class PrimitiveLowering(
     private val runtimeCaptures = linkedMapOf<String, LambdaCaptureScope.RuntimeScalarCapture>()
     private var newCaptureEnvironment: Symbol? = null
     private val accessorField = incomingReceiver?.let { incomingAccessorField(function, it) }
-    val receiver = (incomingReceiver?.type ?: instanceReceiverType)?.let { type ->
+    val receiver = (incomingReceiver?.type as? MCFPPDataTemplateType ?: instanceReceiverType)?.let { type ->
         val binding = incomingReceiver?.storageBinding
         val root = binding?.place?.root ?: declarationIds.getOrPut(Int.MIN_VALUE, SymbolId::fresh)
         val symbol = Symbol(root, "this", type.typeId, mutable = true, forceRuntime = true)
@@ -214,6 +219,7 @@ internal class PrimitiveLowering(
     init {
         declaredHere.addAll(function.boundReadonlyNames)
         for ((index, parameter) in function.normalParams.withIndex()) {
+            if (parameter.nullable) unsupported(Fallback.UNSUPPORTED_TYPE)
             val callback = callbacks[parameter.identifier]
             if (boundContextParameter(function, parameter.identifier) || callback?.hasEnvironment == false) {
                 declaredHere.add(parameter.identifier)
@@ -381,6 +387,7 @@ internal class PrimitiveLowering(
     }
 
     internal fun declare(context: Parser.FieldDeclarationContext, type: TypeId, compilerOnly: Boolean = false): Symbol {
+        if (context.QUEST() != null) unsupported(Fallback.UNSUPPORTED_TYPE, context)
         val name = context.Identifier().canonicalName
         if (!declaredHere.add(name)) invalid("Duplicate defined variable: $name")
         localNames.add(name)

@@ -90,6 +90,22 @@ internal object MirCodec {
     private fun condition(negated: Boolean) = if (negated) "unless" else "if"
     private fun Enum<*>.word() = name.lowercase(Locale.ROOT)
 
+    internal data class MacroEntityFieldWrite(val key: String, val target: MirLocation.Nbt, val source: DataSource)
+
+    internal fun parseMacroEntityFieldWrite(line: String): MacroEntityFieldWrite? {
+        val cursor = Cursor(line)
+        if (cursor.take() != "\$data" || cursor.take() != "modify" ||
+            cursor.take() != "entity" || cursor.take() != "@s") return null
+        val operand = cursor.take() ?: return null
+        val key = MirMacroParameters.placeholder.matchEntire(operand)?.groupValues?.get(1) ?: return null
+        if (cursor.take() != "set") return null
+        val sourceStart = cursor.position
+        val source = cursor.dataSource()?.takeIf { cursor.done } ?: return null
+        if (cursor.tokensFrom(sourceStart).any { "\$(" in it }) return null
+        val target = MirLocation.Nbt(MirLocation.NbtTarget.Entity("@s"), NbtPath(segments = listOf(NbtSegment.Field(key))))
+        return MacroEntityFieldWrite(key, target, source)
+    }
+
     internal fun callSource(withClause: String): MirLocation? {
         val cursor = Cursor(withClause)
         if (cursor.take() != "with") return null
@@ -126,6 +142,9 @@ internal object MirCodec {
         private var index = 0
         private val next: String? get() = tokens.getOrNull(index)?.text
         val done: Boolean get() = index == tokens.size
+        val position: Int get() = index
+
+        fun tokensFrom(start: Int): List<String> = tokens.subList(start, tokens.size).map(Token::text)
 
         fun take(): String? = next?.also { index++ }
 
@@ -209,18 +228,20 @@ internal object MirCodec {
             val mode = DataModifyMode.entries.firstOrNull { it.word() == next } ?: return null
             take()
             val index = if (mode == DataModifyMode.INSERT) take()?.toIntOrNull() ?: return null else null
-            val source = when (take()) {
-                "value" -> take()?.let(DataSource::Value)
-                "from" -> location(optionalPath = true)?.let(DataSource::From)
-                "string" -> stringSlice()
-                "compute" -> compute()
-                else -> null
-            } ?: return null
+            val source = dataSource() ?: return null
             if (mode == DataModifyMode.PREPEND && source is DataSource.Value && source.snbt.startsWith('{') &&
                 target is MirLocation.Nbt && target.target == MirLocation.NbtTarget.Storage(SYSTEM_STORAGE) &&
                 target.path.fixedFieldChain() == listOf("stack_frame"))
                 return MirInstruction.Frame(true, source.snbt)
             return MirInstruction.DataModify(target, mode, index, source)
+        }
+
+        fun dataSource(): DataSource? = when (take()) {
+            "value" -> take()?.let(DataSource::Value)
+            "from" -> location(optionalPath = true)?.let(DataSource::From)
+            "string" -> stringSlice()
+            "compute" -> compute()
+            else -> null
         }
 
         private fun stringSlice(): DataSource.StringSlice? {

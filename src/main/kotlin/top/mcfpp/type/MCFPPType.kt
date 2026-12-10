@@ -229,7 +229,9 @@ open class MCFPPType(parentType: ArrayList<out MCFPPType> = ArrayList()): CanSel
                 (MCFPPEntityType.NormalSelector.typeId to MCFPPEntityType.NormalSelector) +
                 EntityTypes.all.associateBy { it.typeId } + editorVectors.associateBy { it.typeId }
 
-        private val editorVectors by lazy { (2..4).map(::MCFPPVectorType) }
+        private val editorVectors by lazy {
+            (2..4).flatMap { listOf(MCFPPVectorType(it, floating = false), MCFPPVectorType(it, floating = true)) }
+        }
 
         internal fun cachedSyntaxType(text: String): MCFPPType? = registeredTypes[text] ?: builtinTypeCache[text]
 

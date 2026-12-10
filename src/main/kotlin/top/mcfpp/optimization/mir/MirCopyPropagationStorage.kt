@@ -39,24 +39,27 @@ internal object MirCopyPropagationStorage {
             if (write != null && field != null && snapshot != null &&
                 (write.mode == DataModifyMode.MERGE || write.mode == DataModifyMode.SET) && fixedStorage(write.target)) {
                 val (seed, source) = snapshot
-                val proposed = statement.copy(op = write.copy(source = source)).withMetadataFrom(body[seed])
-                val remaining = body.filterIndexed { at, _ -> at != seed }.map {
-                    if (it === statement) proposed else it
+                val proposed = statement.copy(op = write.copy(source = source)).withMetadataFrom(output[seed])
+                val remaining = output.mapIndexedNotNull { at, current ->
+                    when {
+                        at == seed || at in removed -> null
+                        at == index -> proposed
+                        else -> current
+                    }
                 }
                 if (analysis.checkFrameIsolation(id, unusedMember = field, checkFrameDepth = false,
                         replacements = mapOf(id to remaining))) {
                     output[index] = proposed
                     removed += seed
                     snapshots.clear()
-                    facts.advance(statement)
+                    facts.advance(proposed)
                     continue
                 }
             }
 
-            val path = write?.target?.nbtAddress()?.path
             if (write != null && write.mode == DataModifyMode.SET && write.source is DataSource.Value &&
-                fixedStorage(write.target) && path?.segments?.none { it is NbtSegment.Index && it.index < 0 } == true) {
-                snapshots.values.removeAll { (_, source) -> overlaps(write.target, source.location) }
+                MirStorageDefinitions.fixedStorage(write.target)) {
+                snapshots.values.removeAll { (_, source) -> MirStorageDefinitions.overlaps(write.target, source.location) }
             } else if (statement.op !is MirInstruction.Comment) snapshots.clear()
 
             val slot = write?.target?.frameSlot()?.takeIf { it.frame == 0 }
@@ -69,12 +72,6 @@ internal object MirCopyPropagationStorage {
             facts.advance(statement)
         }
         if (removed.isNotEmpty()) program.replace(id, output.filterIndexed { index, _ -> index !in removed })
-    }
-
-    private fun overlaps(left: MirLocation, right: MirLocation): Boolean {
-        val a = left.nbtAddress() ?: return false
-        val b = right.nbtAddress() ?: return false
-        return a.target == b.target && a.path.overlaps(b.path)
     }
 
     fun forwardListScores(program: LinkedMirProgram, writable: Set<String>) {
@@ -126,8 +123,9 @@ internal object MirCopyPropagationStorage {
         macros: Collection<String>,
         scalarReturns: Map<String, MirLocation.Score>,
         nativeProviders: Boolean,
+        existingAnalysis: MirAnalysis? = null,
     ): Map<String, List<MirStatement>> {
-        val analysis = MirAnalysis(functions, macros.mapIndexed { index, text -> "mcfpp:dynamic/$index" to text }.toMap())
+        val analysis = existingAnalysis ?: MirAnalysis(functions, macros.mapIndexed { index, text -> "mcfpp:dynamic/$index" to text }.toMap())
         val usage by lazy(analysis::temporaryStorageUsage)
         fun fieldCount(slot: MirLocation.FrameSlot) = analysis.exactFrameFieldCounts[slot.tail.firstField()]
         return functions.mapValues { (_, body) -> buildList {
@@ -297,7 +295,7 @@ internal object MirCopyPropagationStorage {
         if (save.type != "byte" || save.slot.frame != 0 || fieldCount != 2 ||
             !save.score.player.isTemporaryHolder() || from.location.nbtAddress() != save.slot.address()) return null
         if (analysis.exactScoreHolderCounts[save.score.player] != 3) return null
-        val condition = materializedCondition(save.score, initializer?.op, materialization?.op) ?: return null
+        val condition = MirCopyPropagationScores.materializedCondition(save.score, initializer?.op, materialization?.op) ?: return null
         if (condition.single() !is ExecuteClause.IfScoreMatches && condition.single() !is ExecuteClause.IfScoreCompare) return null
         val clauses = listOf(ExecuteClause.StoreNbt(StoreKind.SUCCESS, copy.target, "byte", "1")) + condition
         return MirInstruction.Execute(clauses, MirInstruction.ConditionResult)
@@ -320,21 +318,6 @@ internal object MirCopyPropagationStorage {
         return MirInstruction.ScoreSet(store.score, double.toInt())
     }
 
-    private fun materializedCondition(
-        score: MirLocation.Score,
-        initializer: MirInstruction?,
-        materialization: MirInstruction?,
-    ): List<ExecuteClause>? {
-        if (initializer != MirInstruction.ScoreSet(score, 0)) return null
-        val guarded = materialization as? MirInstruction.Execute ?: return null
-        if (guarded.body != MirInstruction.ScoreSet(score, 1)) return null
-        val condition = guarded.clauses
-        if (condition.size != 1 || condition.single() !is ExecuteClause.IfScoreMatches &&
-            condition.single() !is ExecuteClause.IfScoreCompare && condition.single() !is ExecuteClause.IfData &&
-            condition.single() !is ExecuteClause.IfPredicate && condition.single() !is ExecuteClause.IfEntity) return null
-        return condition
-    }
-
     private fun forwardDefault(
         initial: MirInstruction.DataModify?,
         producer: MirInstruction.DataModify?,
@@ -348,7 +331,7 @@ internal object MirCopyPropagationStorage {
             producer?.mode != DataModifyMode.SET || consumer.mode != DataModifyMode.SET ||
             consumerSource.location.nbtAddress() != input || target.target !is MirLocation.NbtTarget.Storage ||
             !fixedPath(target.path) || target.path.segments.lastOrNull() !is NbtSegment.Field ||
-            overlaps(target, input)) return null
+            MirStorageDefinitions.overlaps(target, input)) return null
         val reads = when (val source = producer.source) {
             is DataSource.From -> listOf(source.location.nbtAddress()?.takeIf { fixedPath(it.path) } ?: return null)
             is DataSource.Compute -> {
@@ -358,7 +341,7 @@ internal object MirCopyPropagationStorage {
             }
             else -> return null
         }
-        if (reads.any { overlaps(it, target) || overlaps(it, input) }) return null
+        if (reads.any { MirStorageDefinitions.overlaps(it, target) || MirStorageDefinitions.overlaps(it, input) }) return null
         return listOf(
             MirStatement(initial.copy(target = consumer.target)),
             MirStatement(producer.copy(target = consumer.target)),
@@ -426,34 +409,25 @@ internal object MirCopyPropagationStorage {
     /** Consume the local transports exposed by inlining, including writes under a single executor. */
     fun forwardInlinedWrites(program: LinkedMirProgram, writable: Set<String>, staticFrames: Set<String>) {
         val analysis = program.analysis
-        val staticStorage = MirLocation.NbtTarget.Storage("mcfpp:frames")
-        val reads = mutableMapOf<String, MutableSet<Pair<String, Int>>>()
+        val staticStorage = MirStorageDefinitions.STATIC_FRAME_STORAGE
+        val scan = MirStorageDefinitions.staticFrameObservers(analysis, program.bodies, staticFrames, onlyReturnPath = true)
+        val reads = scan.readers
+        val broadRead = scan.hasBroadRead
         val macroFields = hashSetOf<String>()
-        var broadRead = false
         var broadFrameRead = false
         val frameStorage = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
         val frameRoot = NbtPath(segments = listOf(NbtSegment.Field("stack_frame")))
-        fun observe(owner: String?, index: Int, location: MirLocation, wholeValue: Boolean) {
-            val address = location.nbtAddress() ?: return
-            if (address.target == frameStorage && wholeValue && address.path.overlaps(frameRoot) &&
-                location.frameSlot()?.tail?.firstField() == null) broadFrameRead = true
-            if (address.target != staticStorage) return
-            val field = address.path.firstField()
-            if (field == null || owner == null) broadRead = true
-            else if (field in staticFrames) {
-                val returnPath = NbtPath(segments = listOf(NbtSegment.Field(field), NbtSegment.Field("return")))
-                if (address.path.overlaps(returnPath)) reads.getOrPut(field, ::linkedSetOf).add(owner to index)
-            }
-        }
         for ((id, effects) in analysis.instructionEffects) for ((index, effect) in effects.withIndex()) {
             for (location in analysis.storageReads(program.bodies.getValue(id)[index].op)) {
                 val macroKey = location !in effect.nbtReads
                 if (macroKey) location.frameSlot()?.tail?.firstField()?.let(macroFields::add)
-                observe(id, index, location, macroKey || location in effect.nbtValueReads)
+                val address = location.nbtAddress() ?: continue
+                if (address.target == frameStorage && (macroKey || location in effect.nbtValueReads) &&
+                    address.path.overlaps(frameRoot) && location.frameSlot()?.tail?.firstField() == null) {
+                    broadFrameRead = true
+                }
             }
         }
-        for (effect in analysis.resourceEffects) for (location in effect.nbtReads)
-            observe(null, 0, location, location in effect.nbtValueReads)
 
         val bodies = program.bodies.toMap()
         val scopes = mutableMapOf<String, MirStorageDefinitions>()
@@ -548,23 +522,11 @@ internal object MirCopyPropagationStorage {
         else -> false
     }
 
-    private fun fixedScore(score: MirLocation.Score) = !score.isSelectorOrWildcard && "$(" !in score.player && "$(" !in score.objective
+    private fun fixedScore(score: MirLocation.Score) = MirStorageDefinitions.fixedScore(score)
 
-    private fun fixedStorage(target: MirLocation): Boolean {
-        val nbt = target.nbtAddress() ?: return false
-        return nbt.target is MirLocation.NbtTarget.Storage && fixedPath(nbt.path)
-    }
+    private fun fixedStorage(target: MirLocation): Boolean = MirStorageDefinitions.fixedStorage(target)
 
-    private fun fixedPath(path: NbtPath) = path.rootFilter == null && path.segments.all {
-        it is NbtSegment.Field || it is NbtSegment.Index
-    }
-
-    private fun MirInstruction.Execute.loadsStorageScore(): Boolean {
-        val store = clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return false
-        val get = body as? MirInstruction.DataGet ?: return false
-        return store.kind == StoreKind.RESULT && fixedScore(store.score) &&
-            get.target.nbtAddress()?.target is MirLocation.NbtTarget.Storage
-    }
+    private fun fixedPath(path: NbtPath) = MirStorageDefinitions.fixed(path)
 
     private fun providerStorage(storage: String, path: String): Any? = MirJsonInspectors.parse(
         FloatProviders.storageProvider(StorageId.normalize(storage), path))
@@ -609,6 +571,4 @@ internal object MirCopyPropagationStorage {
     }
 
     private fun merge(replacement: MirStatement, vararg removed: MirStatement) = replacement.withMetadataFrom(*removed)
-
-    private fun NbtPath.appendField(name: String) = copy(segments = segments + NbtSegment.Field(name))
 }

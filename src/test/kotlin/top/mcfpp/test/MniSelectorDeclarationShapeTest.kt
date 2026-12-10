@@ -23,17 +23,16 @@ class MniSelectorDeclarationShapeTest {
         val caller = Function("selector_shape", "fixture.selector", null)
         caller.runInFunction {
             val selector = SelectorVar(EntitySelector('e'))
-            val lookup = selector.getMemberVar("dat", Member.AccessModifier.PUBLIC)
-            val member = lookup.candidate
-            val accessible = lookup.accessible
-            assertTrue(accessible)
-            val data = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(member)
-            assertIs<top.mcfpp.type.MCFPPNBTViewType>(data.type)
-            val declaration = (data.valueType as MCFPPDataTemplateType).template
-            assertTrue(SelectorVar.isOwnedDeclaration(declaration))
-            kotlin.test.assertNotSame(selector, data.target)
-            assertEquals(top.mcfpp.analysis.StorageAccess.snapshot(selector), top.mcfpp.analysis.StorageAccess.snapshot(data.target))
-            assertEquals(selector.entityFacts, assertIs<SelectorVar>(data.target).entityFacts)
+            val scoreLookup = selector.getMemberVar("score", Member.AccessModifier.PUBLIC)
+            assertTrue(scoreLookup.accessible)
+            val scores = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(scoreLookup.candidate)
+            kotlin.test.assertNotSame(selector, scores.target)
+            assertEquals(top.mcfpp.analysis.StorageAccess.snapshot(selector), top.mcfpp.analysis.StorageAccess.snapshot(scores.target))
+            assertEquals(selector.entityFacts, assertIs<SelectorVar>(scores.target).entityFacts)
+            val data = assertIs<top.mcfpp.core.lang.ref.ReferenceVar>(
+                top.mcfpp.core.lang.ref.NbtHostAddresses.view(selector, null, null))
+            val viewType = assertIs<top.mcfpp.type.MCFPPNBTViewType>(data.type)
+            assertTrue(SelectorVar.isOwnedDeclaration((viewType.valueType as MCFPPDataTemplateType).template))
         }
     }
 

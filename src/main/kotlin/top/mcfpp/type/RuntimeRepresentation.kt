@@ -19,8 +19,13 @@ internal object RuntimeRepresentation {
                 is MCFPPObjectType -> type.fields.forEach { field ->
                     if (!field.optional || field.type !== MCFPPNeverType) pending.add(field.type)
                 }
-                is MCFPPDataTemplateType -> if (templates.add(type.template)) {
-                    type.instanceFields.forEach { pending.add(it.type) }
+                is MCFPPDataTemplateType -> {
+                    if (type.template.isEntityTemplate) return false
+                    if (templates.add(type.template)) {
+                        type.instanceFields.forEach { field ->
+                            if (!field.nullable || field.type !== MCFPPNeverType) pending.add(field.type)
+                        }
+                    }
                 }
                 is MCFPPListType -> if (type.generic[0] !== MCFPPPrivateType.Wildcard) pending.addAll(type.generic)
                 is MCFPPImmutableListType -> pending.addAll(type.generic)

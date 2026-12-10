@@ -197,12 +197,30 @@ internal object StoragePayloads {
     fun capture(value: Var<*>): Var<*> = capture(value, keepIntScore = false)
 
     internal fun capture(value: Var<*>, keepIntScore: Boolean): Var<*> {
+        if (value === top.mcfpp.core.lang.Null || value.type == MCFPPPrivateType.Null) return top.mcfpp.core.lang.Null
         if (value is top.mcfpp.core.lang.pool.PoolStateValue) return value.snapshot()
         if (value is OptionalExpression) return capture(OptionalExpressions.require(value))
         if (value is top.mcfpp.core.lang.bool.RuntimePredicate) return capture(value.materializePredicate())
         if (value.isError) return value
+        if (NullableStorage.isOptional(value)) {
+            when (NullableStorage.knownPresence(value)) {
+                Presence.Absent -> return top.mcfpp.core.lang.Null
+                Presence.Unknown -> {
+                    val actual = NullableStorage.backingVar(value)
+                    val result = actual.type.buildUnConcrete(TempPool.getVarIdentify()).apply {
+                        isTemp = true
+                        nullable = true
+                        nbtPath = NBTPath.stack.intIndex(0).memberIndex(identifier)
+                    }
+                    declare(result, Symbol(SymbolId.fresh(), result.identifier, result.type.typeId, mutable = true))
+                    return NullableStorage.writeOptional(result, value)
+                }
+                Presence.Present -> {}
+            }
+        }
+        // Capture the property value, not the accessor wrapper's uninitialized slot.
+        if (value is top.mcfpp.core.lang.PropertyVar) return capture(value.get(), keepIntScore)
         ContextBorrowing.diagnostic(value)?.let { return error(value.type, it) }
-        top.mcfpp.core.lang.entity.EntityDataAddress.selected(value)?.let { return capture(it.bareRead()) }
         ContextBorrowing.payload(value)?.let {
             return capturePayload(value.type, value, TempPool.getVarIdentify())
                 ?: error(value.type, "Cannot borrow scoped context value")

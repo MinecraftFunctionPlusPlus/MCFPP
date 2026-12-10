@@ -244,7 +244,13 @@ object EffectAnalysis {
         val effects = functions.keys.associateWith<SymbolId, Effect> { Effect.Pure }.toMutableMap()
         val callers = functions.keys.associateWith { linkedSetOf<SymbolId>() }
         functions.forEach { (id, ir) -> ir.blocks.forEach { block ->
-            block.instructions.filterIsInstance<Instruction.Call>().forEach { callers[it.declaration]?.add(id) }
+            block.instructions.forEach { instruction ->
+                when (instruction) {
+                    is Instruction.Call -> callers[instruction.declaration]?.add(id)
+                    is Instruction.ReferenceRead -> callers[instruction.callback]?.add(id)
+                    else -> {}
+                }
+            }
         } }
         val pending = ArrayDeque(functions.keys)
         val queued = functions.keys.toMutableSet()
@@ -253,14 +259,32 @@ object EffectAnalysis {
                 queued.remove(id)
                 val ir = functions.getValue(id)
                 val bound = bind(ir, functions, effects)
-                val reachable = FlowAnalysis.analyze(bound, evaluator = PrimitiveEvaluation::binary).entries.keys
+                val analysis = FlowAnalysis.analyze(bound, evaluator = PrimitiveEvaluation::binary)
+                val reachable = analysis.entries.keys
+                fun referenceAliases(blockId: Int, position: Int, ref: ValueRef): Boolean {
+                    val facts = when (ref) {
+                        is ValueRef.Result -> analysis.values[blockId to ref.instruction]
+                        is ValueRef.Read -> analysis.beforeWrites[blockId to position]?.read(ref.place)
+                        is ValueRef.TypedView -> when (val source = ref.source) {
+                            is ValueRef.Result -> analysis.values[blockId to source.instruction]
+                            is ValueRef.Read -> analysis.beforeWrites[blockId to position]?.read(source.place)
+                            else -> null
+                        }
+                        else -> null
+                    }
+                    return top.mcfpp.core.lang.ref.ReferenceValues.mayAliasCompilerState(facts?.reference?.staticDescriptor)
+                }
                 val blocks = bound.blocks.filter { it.id in reachable }
                 var effect: Effect = if (blocks.any { it.terminator is Terminator.ScoreBranch }) Effect.ReadsRuntime else Effect.Pure
-                for (block in blocks) for (instruction in block.instructions) {
+                for (block in blocks) for ((position, instruction) in block.instructions.withIndex()) {
                     val observed = when (instruction) {
                         is Instruction.RawCommand -> instruction.effect
-                        is Instruction.ReferenceWrite, is Instruction.ReferenceRead, is NbtCopy, is ScoreUpdate, is ContextRegion,
-                        is BorrowedContextCall -> Effect.Unknown
+                        is Instruction.ReferenceWrite -> if (referenceAliases(block.id, position, instruction.reference)) Effect.Unknown else Effect.ReadsRuntime
+                        is ScoreUpdate -> if (referenceAliases(block.id, position, instruction.reference)) Effect.Unknown else Effect.ReadsRuntime
+                        is NbtCopy -> if (referenceAliases(block.id, position, instruction.destination)) Effect.Unknown else Effect.ReadsRuntime
+                        is Instruction.ReferenceRead -> if (referenceAliases(block.id, position, instruction.reference) ||
+                            effects[instruction.callback] == Effect.Unknown) Effect.Unknown else Effect.ReadsRuntime
+                        is ContextRegion, is BorrowedContextCall -> Effect.Unknown
                         is Instruction.StaticRead, is Instruction.ScoreValue -> Effect.ReadsRuntime
                         is Instruction.StaticWrite -> Effect.Unknown
                         is Instruction.Write -> Effect.Writes(setOf(instruction.place))
@@ -305,13 +329,23 @@ object EffectAnalysis {
         val blocks = ir.blocks.map { block ->
             var blockChanged = false
             val instructions = block.instructions.map { instruction ->
-                if (instruction is Instruction.Call) {
-                    val effect = callEffect(instruction, functions, effects)
-                    if (effect != instruction.effect) {
-                        blockChanged = true
-                        instruction.copy(effect = effect)
-                    } else instruction
-                } else instruction
+                when (instruction) {
+                    is Instruction.Call -> {
+                        val effect = callEffect(instruction, functions, effects)
+                        if (effect != instruction.effect) {
+                            blockChanged = true
+                            instruction.copy(effect = effect)
+                        } else instruction
+                    }
+                    is Instruction.ReferenceRead -> {
+                        val effect = effects[instruction.callback] ?: Effect.Unknown
+                        if (effect != instruction.effect) {
+                            blockChanged = true
+                            instruction.copy(effect = effect)
+                        } else instruction
+                    }
+                    else -> instruction
+                }
             }
             if (blockChanged) { changed = true; block.copy(instructions = instructions) } else block
         }

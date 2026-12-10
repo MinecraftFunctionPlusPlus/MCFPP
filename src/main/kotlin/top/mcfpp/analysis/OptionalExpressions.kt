@@ -176,6 +176,13 @@ internal object OptionalExpressions {
                 PresenceBool(StorageAccess.ensure(value.field), true).assume(true)
                 yes(value)
             }, no)
+        } else if (value.nullable) {
+            val condition = NullableStorage.presence(value, true)
+            if (condition.isError) return
+            branch(condition, listOf(value), {
+                PresenceBool(StorageAccess.ensure(value), true).assume(true)
+                yes(value)
+            }, no)
         } else yes(value)
     }
 
@@ -224,6 +231,7 @@ internal object OptionalExpressions {
 
     fun presence(value: Var<*>, present: Boolean): Var<*> {
         if (value is PropertyVar) return StorageAccess.presence(value, present)
+        if (value !is OptionalExpression && value.nullable) return NullableStorage.presence(value, present)
         val result = temporary(MCFPPBaseType.Bool)
         fun set(exists: Boolean) = StorageAccess.write(result,
             StorageAccess.literal(MCFPPBaseType.Bool, CompilerValue.Bool(exists == present)))
@@ -241,8 +249,12 @@ internal object OptionalExpressions {
                 ValueState.INITIALIZED, presence = Presence.Present))
             return StorageAccess.read(result)
         }
-        if (value !is PropertyVar || !MemberDescriptor.of(value.field, value.property).optional) return read(value)
-        val binding = StorageAccess.ensure(value.field)
+        val target = when {
+            value is PropertyVar && MemberDescriptor.of(value.field, value.property).optional -> value.field
+            value !is PropertyVar && value.nullable -> value
+            else -> return read(value)
+        }
+        val binding = StorageAccess.ensure(target)
         val before = binding.data.facts.fork()
         val version = binding.data.versions.version(binding.place)
         // Only this read receives an assumed layout. Neither the source proof nor its constant escapes.
@@ -250,7 +262,7 @@ internal object OptionalExpressions {
         binding.data.facts.refine(binding.place, ValueFacts(TypeKnowledge.Exact(value.type.typeId),
             if (old?.presence == Presence.Present) old.value else ValueKnowledge.Unknown,
             ValueState.INITIALIZED, readableLayout = RuntimeObjectLayouts.identity(value.type), presence = Presence.Present))
-        return try { StorageAccess.capture(value.get()) } finally {
+        return try { StorageAccess.capture(if (value is PropertyVar) value.get() else value) } finally {
             if (binding.data.versions.version(binding.place) == version) binding.data.facts.replaceWith(before)
         }
     }

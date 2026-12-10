@@ -69,6 +69,8 @@ enum class UuidOriginMode {
 data class CompilerBehaviorConfig(
     val uuidOrigin: UuidOriginMode = UuidOriginMode.GLOBAL,
     val stackLeakCheck: Boolean = false,
+    val checkedNbtPath: Boolean = false,
+    val checkedMath: Boolean = false,
 )
 
 //TODO 标准库引用逻辑优化

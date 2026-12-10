@@ -150,7 +150,7 @@ internal fun Function.emitParentConstructorStage(
     val shared = top.mcfpp.analysis.StorageAccess.callerValue(receiver) as DataTemplateObject
     setReceiver(body, shared)
     body.normalParams = ArrayList(declaration?.normalParams.orEmpty().map { original ->
-        FunctionParam(original.type, original.identifier, body, original.hasDefault).apply {
+        FunctionParam(original.type, original.identifier, body, original.hasDefault, original.isReadOnly, original.nullable).apply {
             resourceKind = original.resourceKind
             defaultValue = original.defaultValue
             defaultTypes = original.defaultTypes

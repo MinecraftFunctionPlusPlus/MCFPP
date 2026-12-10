@@ -124,16 +124,16 @@ class MCFPPExprVisitor(
             visitCommonBinaryOperatorExpression(ctx.commonBinaryOperatorExpression())
         }
         return@withCompilationContext if (result is StaticMemberView && result.declaration is MCFPPType) {
-            if (EnumEvaluation.inProgress) result.snapshotObject()?.let { return@withCompilationContext it }
+            EnumEvaluation.constantTypeObject(result)?.let { return@withCompilationContext it }
             val descriptor = result.declaration as MCFPPType
             top.mcfpp.analysis.StorageAccess.literal(top.mcfpp.type.MCFPPConcreteType.Type,
                 top.mcfpp.analysis.CompilerValue.TypeValue(descriptor.typeId), types = mapOf(descriptor.typeId to descriptor))
-        } else (top.mcfpp.core.lang.entity.EntityDataAddress.selected(result)?.let(StorageAccess::read) ?: result)
+        } else ((result as? PropertyVar)?.referenceForAssignment()?.let(StorageAccess::read) ?: result)
             .let {
                 if (it === Null) {
                     LogProcessor.error("null is only allowed for field deletion and existence checks; it cannot be passed as a function argument")
                     UnknownVar("null_value")
-                } else if (allowOptionalResult) it else OptionalExpressions.require(it)
+                } else if (allowOptionalResult || preserveOptionalOperand) it else OptionalExpressions.require(it)
             }
     }
 
@@ -145,7 +145,7 @@ class MCFPPExprVisitor(
             visitCommonBinaryOperatorExpression(ctx.commonBinaryOperatorExpression())
         }
         StorageAccess.primitiveView(OptionalExpressions.require(
-            top.mcfpp.core.lang.entity.EntityDataAddress.selected(result)?.let(StorageAccess::read) ?: result))
+            (result as? PropertyVar)?.referenceForAssignment()?.let(StorageAccess::read) ?: result))
     }
 
     internal fun evaluateInTemporary(block: () -> Var<*>): Var<*> {
@@ -180,9 +180,8 @@ class MCFPPExprVisitor(
             for (selector in ctx.selector()) visitSelector(selector)
             return currSelector!!
         }
-        top.mcfpp.core.lang.context.ContextCallbacks.global(ctx.functionCall(), ctx.inlineLambda(), ctx.varWithSuffix())?.let {
-            return top.mcfpp.core.lang.context.ContextCallbackLowering.invoke(Void, it, processVarCache)
-        }
+        top.mcfpp.analysis.InlineCallbackDispatch.invokeGlobal(ctx.functionCall(), ctx.inlineLambda(), ctx.varWithSuffix(), processVarCache)
+            ?.let { return it }
         if (ctx.jvmAccessExpression() != null) {
             currSelector = null
             currSelector = visitJvmAccessExpression(ctx.jvmAccessExpression())
@@ -190,44 +189,15 @@ class MCFPPExprVisitor(
             val before = ctx.selector().filter { it.start.tokenIndex < ctx.inlineLambda().start.tokenIndex }
             for (selector in before.dropLast(1)) visitSelector(selector)
             val expected = expectedResultType.takeIf { expectedResultSelector === before.last() }
-            MacroCallPipeline.visitMemberCall(before.last(), currSelector!!, processVarCache, trailing = ctx.inlineLambda(),
-                expectedResult = expected)?.let {
-                currSelector = it
-                for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
-                return currSelector!!
+            val invoked = before.lastOrNull()?.let { target ->
+                top.mcfpp.analysis.InlineCallbackDispatch.invokeMember(
+                    currSelector!!, target, trailing = ctx.inlineLambda(), expectedResult = expected,
+                    discardResult = discardedSelector === target, hasRemainingSelectors = ctx.selector().size != before.size,
+                    cache = processVarCache, selectReference = ::selectedReference)
             }
-            val read = before.lastOrNull()?.let {
-                top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(currSelector!!.type, it, ctx.inlineLambda())
-            }
-            if (read != null) {
-                currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.tryRead(selectedReference(currSelector!!), read, processVarCache)
-                for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
-                return currSelector!!
-            }
-            before.lastOrNull()?.let {
-                top.mcfpp.core.lang.pool.PoolCallbacks.selector(currSelector!!.type, it, ctx.inlineLambda())
-            }?.let {
-                currSelector = top.mcfpp.core.lang.pool.PoolCallbacks.invoke(
-                    currSelector!!, it, processVarCache, discardResult = discardedSelector === before.last())
-                for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
-                return currSelector!!
-            }
-            val context = before.lastOrNull()?.let {
-                top.mcfpp.core.lang.context.ContextCallbacks.selector(it, ctx.inlineLambda(), currSelector!!.type)
-            }
-            if (context != null) {
-                if (ctx.selector().size != before.size) {
-                    LogProcessor.error("Context '${context.name}' returns void; its callback result cannot be selected")
-                    return UnknownVar("context_result")
-                }
-                currSelector = top.mcfpp.core.lang.context.ContextCallbackLowering.invoke(currSelector!!, context, processVarCache)
-                return currSelector!!
-            }
-            val collection = before.lastOrNull()?.let {
-                top.mcfpp.analysis.lambda.LambdaCollections.selector(it, ctx.inlineLambda())?.copy(expectedResult = expected)
-            }
-            if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(currSelector!!.type, collection.name)) {
-                currSelector = top.mcfpp.analysis.lambda.LambdaCollections.invoke(currSelector!!, collection, processVarCache)
+            if (invoked != null) {
+                if (invoked.isError && ctx.selector().size != before.size && invoked.identifier == "context_result") return invoked
+                currSelector = invoked
                 for (selector in ctx.selector().drop(before.size)) visitSelector(selector)
                 return currSelector!!
             }
@@ -305,6 +275,10 @@ class MCFPPExprVisitor(
         currSelector = try { visitJvmAccessExpression(ctx.jvmAccessExpression()) } finally { preserveFieldLocations = previousLocations }
         if(currSelector is PropertyVar && !copyingNbt && ((!preserveFinalProperty && !preserveOptionalOperand) || ctx.selector().isNotEmpty())){
             currSelector = (currSelector as PropertyVar).get();
+        } else if (currSelector != null && currSelector !is PropertyVar && currSelector!!.nullable &&
+            ((!preserveFinalProperty && !preserveOptionalOperand) || ctx.selector().isNotEmpty())) {
+            if (!top.mcfpp.analysis.NullableStorage.canRead(currSelector!!))
+                return UnknownVar(currSelector!!.identifier, currSelector!!.type)
         }
         val initial = currSelector
         if (ctx.selector().isNotEmpty() && initial is MCFPPTypeVar) {
@@ -413,11 +387,6 @@ class MCFPPExprVisitor(
             }
         }
         if (currSelector is PropertyVar) currSelector = selectedMember(currSelector!!)
-        top.mcfpp.core.lang.pool.PoolCallbacks.selector(currSelector!!.type, ctx)?.let {
-            currSelector = top.mcfpp.core.lang.pool.PoolCallbacks.invoke(
-                currSelector!!, it, processVarCache, discardResult = discardedSelector === ctx)
-            return@withCompilationContext currSelector!!
-        }
         val addressCall = ctx.`var`()?.functionCall()?.takeIf {
             top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(currSelector?.type) &&
                 it.namespaceID().lookupName in setOf("path", "view")
@@ -427,23 +396,13 @@ class MCFPPExprVisitor(
             return@withCompilationContext currSelector!!
         }
         val expected = expectedResultType.takeIf { expectedResultSelector === ctx }
-        if (superSelector == null) MacroCallPipeline.visitMemberCall(ctx, currSelector!!, processVarCache, expectedResult = expected)?.let {
-            currSelector = it
-            return@withCompilationContext it
-        }
-        top.mcfpp.core.lang.entity.EntityReadCallbacks.selector(currSelector!!.type, ctx)?.let { read ->
-            currSelector = top.mcfpp.core.lang.ref.ReferenceReadCallbacks.tryRead(selectedReference(currSelector!!), read, processVarCache)
-            return@withCompilationContext currSelector!!
-        }
-        top.mcfpp.core.lang.context.ContextCallbacks.selector(ctx, receiver = currSelector!!.type)?.let { context ->
-            currSelector = top.mcfpp.core.lang.context.ContextCallbackLowering.invoke(currSelector!!, context, processVarCache)
-            return@withCompilationContext currSelector!!
-        }
-        val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(ctx)?.copy(expectedResult = expected)
-        if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(currSelector!!.type, collection.name)) {
-            currSelector = top.mcfpp.analysis.lambda.LambdaCollections.invoke(currSelector!!, collection, processVarCache)
-            return@withCompilationContext currSelector!!
-        }
+        top.mcfpp.analysis.InlineCallbackDispatch.invokeMember(
+            currSelector!!, ctx, expectedResult = expected, allowMacro = superSelector == null,
+            discardResult = discardedSelector === ctx, cache = processVarCache, selectReference = ::selectedReference)
+            ?.let {
+                currSelector = it
+                return@withCompilationContext it
+            }
         val variable = ctx.`var`()
         if (variable == null) {
             val keyword = ctx.memberKeyword()?.text ?: ctx.text
@@ -564,10 +523,9 @@ class MCFPPExprVisitor(
 
     internal fun selectedMember(value: Var<*>): Var<*> =
         ((value as? PropertyVar)?.property?.accessor as? top.mcfpp.core.lang.pool.PoolStateAccessor)?.read()
-            ?: top.mcfpp.core.lang.entity.EntityDataAddress.selected(value) ?: (value as? PropertyVar)?.get() ?: value
+            ?: (value as? PropertyVar)?.get() ?: value
 
-    internal fun selectedReference(value: Var<*>): Var<*> =
-        top.mcfpp.core.lang.entity.EntityDataAddress.selected(value)?.bareRead() ?: (value as? PropertyVar)?.get() ?: value
+    internal fun selectedReference(value: Var<*>): Var<*> = (value as? PropertyVar)?.get() ?: value
 
     internal fun invokeReferenceSet(receiver: Var<*>, selector: mcfppParser.SelectorContext): Var<*> {
         fun failed(message: String): Var<*> {

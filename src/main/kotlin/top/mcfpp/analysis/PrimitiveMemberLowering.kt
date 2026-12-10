@@ -61,11 +61,7 @@ internal fun PrimitiveLowering.indexed(node: Parser.VarWithSuffixContext, writin
         }
         val modernVector = vector != null && top.mcfpp.command.FloatProviders.enabled
         if (vector != null) {
-            val component = (constant as? CompilerValue.Integral)?.value
-            val first = if (modernVector) -vector.dimension.toLong() else 0
-            if (key.type != int || component == null && !modernVector ||
-                component != null && component !in first until vector.dimension.toLong())
-                invalid("Vector index requires an int within its declared dimension")
+            validateVectorIndex(vector, key.type == int, constant)?.let(::invalid)
         }
         if (container is MCFPPMapType) {
             if (key.type != MCFPPBaseType.String.typeId && !(exploratory && key.type == any)) invalid("Map index must be string")
@@ -339,8 +335,6 @@ internal fun PrimitiveLowering.storedTemplateField(
 internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.FunctionCallContext): ValueRef {
     val receiver = boundValue(source)
     nbtMember(receiver, context)?.let { return it }
-    if (types[receiver.type] is MCFPPVectorType && context.namespaceID().text == "length")
-        return call(context, receiver = receiver)
     if (TypeCompositions.runtimeBase(receiver.type) == MCFPPBaseType.String.typeId && runtime(receiver))
         return call(context, receiver = runtimeOperand(receiver))
     if (types[receiver.type]?.let { top.mcfpp.mni.expand.MacroCallPipeline.isPotentialMember(context, function, it) } == true)
@@ -357,7 +351,8 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
     if (container is MCFPPDataTemplateType && container !is MCFPPObjectType &&
         receiver.type == container.typeId && supportedType(container))
         return call(context, receiver = receiver)
-    if (container == MCFPPBaseType.JsonText || container is MCFPPReferenceType || container is MCFPPEntityType)
+    if (container == MCFPPBaseType.JsonText || container is MCFPPReferenceType ||
+        container is MCFPPEntityType || container is MCFPPVectorType)
         return call(context, receiver = receiver)
     if (container !is MCFPPDictType && container !is MCFPPListType && container !is MCFPPImmutableListType && container !is MCFPPMapType) {
         unsupported(Fallback.MEMBER_ACCESS, context)

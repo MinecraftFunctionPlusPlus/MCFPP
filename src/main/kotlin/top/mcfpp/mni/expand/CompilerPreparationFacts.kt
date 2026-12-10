@@ -64,11 +64,7 @@ internal fun freezeCompilerFact(value: Any?): Any? = when (value) {
     is ValueFacts -> listOf(freezeCompilerFact(value.type), freezeCompilerFact(value.value), freezeCompilerFact(value.state), freezeCompilerFact(value.readableLayout), freezeCompilerFact(value.reference))
     is top.mcfpp.core.lang.ref.ReferenceMetadata -> listOf("reference", value.descriptors.map(::freezeCompilerFact),
         value.borrows.map { freezeCompilerFact(it.identity) }, freezeCompilerFact(value.targetFacts))
-    is top.mcfpp.core.lang.ref.ReferenceDescriptor -> listOf(freezeCompilerFact(value.kind), freezeCompilerFact(value.fields), freezeCompilerFact(value.targetShape), value.complete,
-        value.pathShape.map { part -> when (part) {
-            is top.mcfpp.core.lang.ref.ReferencePathShape.Field -> listOf("field", part.name)
-            top.mcfpp.core.lang.ref.ReferencePathShape.Index -> listOf("index")
-        } })
+    is top.mcfpp.core.lang.ref.ReferenceDescriptor -> listOf(freezeCompilerFact(value.kind), freezeCompilerFact(value.fields), freezeCompilerFact(value.targetShape), value.complete)
     is top.mcfpp.lib.EntityFacts -> listOf(value.upperBound, value.playersOnly, value.knownKinds?.sorted())
     is top.mcfpp.core.lang.ref.ReferenceTargetShape.Selector -> listOf("selector-shape", freezeCompilerFact(value.kind), value.filters.map {
         listOf(it.name, it.reverse, freezeCompilerFact(it.type))

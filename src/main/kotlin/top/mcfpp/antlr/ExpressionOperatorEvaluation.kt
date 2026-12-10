@@ -1,6 +1,7 @@
 package top.mcfpp.antlr
 
 import top.mcfpp.Project
+import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.StorageAccess
@@ -130,6 +131,7 @@ internal fun MCFPPExprVisitor.evaluateEqualityExpression(ctx: mcfppParser.Equali
                 val address = visitAssignableVarWithSelector(node)
                 if (address is OptionalExpression) return@withCompilationContext OptionalExpressions.presence(address, ctx.op.single().text == "!=")
                 if (address is PropertyVar) return@withCompilationContext StorageAccess.presence(address, ctx.op.single().text == "!=")
+                if (address.nullable) return@withCompilationContext top.mcfpp.analysis.NullableStorage.presence(address, ctx.op.single().text == "!=")
                 return@withCompilationContext StorageAccess.binary(address,
                     visitRelationalExpression(operands[nullIndex]), ctx.op.single().text)
             }
@@ -181,11 +183,37 @@ private fun MCFPPExprVisitor.captureComparisonLeft(left: Var<*>, right: ParserRu
     if (enum != null && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES) &&
         constantEnumOperand(right, enum.enum.getType())) return left
     // A bare integer literal cannot change the score before it is compared.
-    val keepScore = left is MCInt && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES) &&
+    val canKeepScore = left is MCInt && !Project.config.debugInfo && Project.config.optimization.enabled(PassIds.COPIES)
+    val keepScore = canKeepScore &&
         (IntegralLiteralSyntax.parse(right) as? IntegralLiteralSyntax.Result.Value)?.type == MCFPPBaseType.Int
-    val purePoolOperand = left is top.mcfpp.core.lang.pool.PoolInteger &&
-        right.text.all { it.isLetterOrDigit() || it == '_' || it == '.' }
+    val purePoolOperand = canKeepScore && left is top.mcfpp.core.lang.pool.PoolInteger &&
+        isPurePoolComparisonRight(right)
     return StorageAccess.capture(left, keepIntScore = keepScore || purePoolOperand)
+}
+
+/**
+ * Sound purity check for the RHS of a PoolInteger comparison:
+ * either a compile-time constant or a direct non-nullable MCInt local read
+ * (not a property getter, entity/context handle, or pool integer).
+ */
+private fun isPurePoolComparisonRight(right: ParserRuleContext): Boolean {
+    val constant = try {
+        DeclarationBinding(Function.currFunction, emptyMap()).syntax(right, MCFPPBaseType.Int).constant != null
+    } catch (_: DeclarationBinding.Failure) { false }
+    if (constant) return true
+    var node: org.antlr.v4.runtime.tree.ParseTree = right
+    while (node !is mcfppParser.VarWithSelectorContext) {
+        node = if (node is mcfppParser.BucketExpressionContext && node.expression() != null) node.expression()
+        else if (node.childCount == 1) node.getChild(0)
+        else return false
+    }
+    if (node.selector().isNotEmpty()) return false
+    val base = node.jvmAccessExpression().propertyOperator()
+    if (base.propertyOperatorExpression().isNotEmpty()) return false
+    val varRef = base.primary().`var`()?.varWithSuffix() ?: return false
+    if (varRef.identifierSuffix().isNotEmpty()) return false
+    val resolved = Function.currFunction.scope.getVar(varRef.Identifier().canonicalName) ?: return false
+    return resolved is MCInt && resolved !is top.mcfpp.core.lang.pool.PoolInteger && !resolved.nullable
 }
 
 /** A plain enum member cannot run a call or mutate the location compared on its left. */
@@ -325,12 +353,14 @@ internal fun MCFPPExprVisitor.evaluateCastExpression(ctx: mcfppParser.CastExpres
         is MCFPPMapType -> TemplateLiteralSupport.mapLiteralShape(target)
         else -> null
     }
-    val literal = if (aggregate != null && TemplateLiteralSupport.isCompoundLiteral(operand)) literalToken(operand) else null
+    val literalTarget = TemplateLiteralSupport.recordCastContext(operand, target)
+        ?: aggregate?.takeIf { TemplateLiteralSupport.isCompoundLiteral(operand) }
+    val literal = literalTarget?.let { literalToken(operand) }
     val previous = expectedLiteral
-    if (literal != null && aggregate != null) expectedLiteral = literal to aggregate
+    if (literal != null && literalTarget != null) expectedLiteral = literal to literalTarget
     val source = try { visitUnaryExpression(operand) } finally { expectedLiteral = previous }
     if (source.isError || literal != null && source.type == target) return@withCompilationContext source
-    if (aggregate != null && (literal != null || EnumEvaluation.inProgress)) {
+    if (aggregate != null && EnumEvaluation.shouldMaterializeCast(literal != null)) {
         val snapshot = StorageAccess.snapshot(source) as? CompilerValue.Typed
         if (snapshot != null) {
             StorageAccess.restore(target, CompilerValue.Typed(target.typeId, snapshot.payload), source.identifier,

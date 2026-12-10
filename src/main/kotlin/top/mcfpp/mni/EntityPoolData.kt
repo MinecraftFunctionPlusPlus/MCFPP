@@ -31,10 +31,7 @@ object EntityPoolFactory {
         val types = PoolTypes.pool(declaredReturnType)
             ?: throw ContextAccessException("EntityPool expects an entity template and a storable data template")
         val layout = PoolLayout(id, types[0], types[1])
-        val prior = top.mcfpp.compiler.CompilationSession.currentState.entityPoolLayouts.putIfAbsent(id, layout.fingerprint)
-        if (prior != null && prior != layout.fingerprint)
-            throw ContextAccessException("EntityPool ID '$id' has conflicting entity or state types")
-        StorageAccess.literal(declaredReturnType, CompilerValue.Record(mapOf("id" to CompilerValue.Text(id))))
+        StorageAccess.literal(declaredReturnType, CompilerValue.Record(mapOf("id" to CompilerValue.Text(layout.id))))
     }
 }
 
@@ -110,5 +107,20 @@ object EntityPoolData {
                 LogProcessor.error(failure.message.orEmpty())
             }
         }
+    }
+}
+
+@top.mcfpp.mni.annotation.NoExternalWrites
+object PoolEntryData {
+    private const val receiver = "mcfpp.minecraft.entity:PoolEntry<T, S>"
+
+    /** Cancels this entry. */
+    @JvmStatic
+    @MNIFunction(caller = receiver, genericType = ["T", "S"], returnType = "void")
+    fun remove(context: NativeCallContext) = EntityPoolData.operation(context) {
+        val slot = top.mcfpp.core.lang.pool.PoolCallbacks.entrySlot(receiverValue())
+            ?: throw ContextAccessException("Pool entry requires an active callback")
+        slot.inSlot { PoolRuntime(slot.layout).removeCurrent() }
+        Void
     }
 }

@@ -388,7 +388,7 @@ open class Function : Member, FieldContainer, WithDocument {
         resolveFunctionReturnType(context)
 
     protected open fun parseParam(param: mcfppParser.ParameterContext): Pair<FunctionParam, Var<*>> =
-        buildParam(param.Identifier().canonicalName, parseDeclaredType(param.type()), param.value(), isReadOnly = false).also { it.first.bindResourceKind(param) }
+        buildParam(param.Identifier().canonicalName, parseDeclaredType(param.type()), param.value(), false, param.QUEST() != null).also { it.first.bindResourceKind(param) }
 
     protected open fun parseParam(param: mcfppParser.ReadOnlyParameterContext): Pair<FunctionParam, Var<*>> {
         if (param.OUT() != null || param.IN() != null)
@@ -398,8 +398,8 @@ open class Function : Member, FieldContainer, WithDocument {
     }
 
     private fun buildParam(name: String, declaredType: MCFPPType, defaultSyntax: mcfppParser.ValueContext?,
-                           isReadOnly: Boolean): Pair<FunctionParam, Var<*>> =
-        buildDeclaredParameter(name, declaredType, defaultSyntax, isReadOnly, this::hasDefaultValue)
+                           isReadOnly: Boolean, nullable: Boolean = false): Pair<FunctionParam, Var<*>> =
+        buildDeclaredParameter(name, declaredType, defaultSyntax, isReadOnly, this::hasDefaultValue, nullable)
 
     /**
      * 构造函数的返回值

@@ -23,8 +23,6 @@ import top.mcfpp.util.TempPool
  * 地址记录可以按普通值复制进栈帧或容器。引用目标的数据由访问后端另外读取。
  */
 object ReferenceValues {
-    private fun unwrap(value: CompilerValue): CompilerValue = if (value is CompilerValue.Typed) unwrap(value.payload) else value
-
     /** 从当前访问位置的存储事实取出引用元数据，包括地址形状和借用来源。 */
     fun metadata(value: Var<*>): ReferenceMetadata? = value.storageBinding?.let { binding ->
         binding.data.facts.readAccess(binding.place, binding.data.declarations, binding.data.types)?.reference
@@ -52,9 +50,8 @@ object ReferenceValues {
     /** 持有者和计分项都可直接写进命令时，返回固定分数布局。 */
     internal fun fixedScore(value: Var<*>): StorageLayout.Scoreboard? {
         val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.SCORE_HOLDER } ?: return null
-        fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
-        val holder = text("holder") ?: return null
-        val objective = text("objective") ?: return null
+        val holder = address.fields.fields["holder"]?.textValue() ?: return null
+        val objective = address.fields.fields["objective"]?.textValue() ?: return null
         return fixedScoreLocation(holder, objective)
     }
 
@@ -83,70 +80,83 @@ object ReferenceValues {
         return ReferenceMetadata(setOf(ReferenceDescriptor(kind, fields)))
     }
 
+    /** 为分析器提供已知的方块维度、坐标和路径字段，完整地址记录由后端生成。 */
+    internal fun blockAddressEvidence(dimension: String, x: Long, y: Long, z: Long, path: String): ReferenceMetadata? {
+        if (!MinecraftNames.isResource(dimension) || top.mcfpp.optimization.mir.NbtPathParser.parse(path) == null) return null
+        val kind = ReferenceKind.NBT_BLOCK
+        val fields = CompilerValue.Record(mapOf(
+            "kind" to CompilerValue.Text(kind.key),
+            "dimension" to CompilerValue.Text(dimension),
+            "x" to CompilerValue.Integral(x),
+            "y" to CompilerValue.Integral(y),
+            "z" to CompilerValue.Integral(z),
+            "path" to CompilerValue.Text(path),
+        ))
+        return ReferenceMetadata(setOf(ReferenceDescriptor(kind, fields)))
+    }
+
     /** 提取已知的 storage ID，用于缩小外部读写可能影响的范围。 */
     internal fun storageNamespace(descriptor: ReferenceDescriptor): String? =
         if (descriptor.kind != ReferenceKind.NBT_STORAGE) null
-        else (descriptor.fields.fields["storage"]?.let(::unwrap) as? CompilerValue.Text)?.value
+        else descriptor.fields.fields["storage"]?.textValue()
 
     /** 提取已知的计分项，用于同步相关的分数布局与缓存。 */
     internal fun scoreObjective(descriptor: ReferenceDescriptor): String? =
         if (descriptor.kind != ReferenceKind.SCORE_HOLDER && descriptor.kind != ReferenceKind.SCORE_ENTITY) null
-        else (descriptor.fields.fields["objective"]?.let(::unwrap) as? CompilerValue.Text)?.value
+        else descriptor.fields.fields["objective"]?.textValue()
+
+    private val compilerObjectives = setOf(
+        "mcfpp_default", "mcfpp_boolean", "mcfpp_init", "mcfpp_temp", "mcfpp_pointer_counter",
+        "mcs_float_sign", "mcs_float_int0", "mcs_float_int1", "mcs_float_exp",
+        "float_sign", "float_int0", "float_int1", "float_exp", "int"
+    )
 
     /** 保守判断目标是否可能指向编译器自身使用的运行时槽。 */
     internal fun mayAliasCompilerState(descriptor: ReferenceDescriptor?): Boolean = when (descriptor?.kind) {
         null -> true
         ReferenceKind.NBT_ENTITY, ReferenceKind.NBT_BLOCK -> false
         ReferenceKind.NBT_STORAGE -> storageNamespace(descriptor).let { it == null || it in setOf("mcfpp:system", "mcfpp:frames") }
-        ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY -> true
+        ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY ->
+            scoreObjective(descriptor).let { it == null || it in compilerObjectives || it.startsWith("mcfpp_") }
     }
 
     /** 识别可直接访问的固定 storage 字段链。含索引等其他形状的路径由通用后端处理。 */
     internal fun fixedStorageMembers(value: Var<*>): Pair<String, List<String>>? {
         val address = constantAddress(value)?.takeIf { it.kind == ReferenceKind.NBT_STORAGE } ?: return null
-        fun text(key: String) = (address.fields.fields[key]?.let(::unwrap) as? CompilerValue.Text)?.value
-        val storage = text("storage")?.takeIf(MinecraftNames::isResource) ?: return null
-        val fields = text("path")?.split('.') ?: return null
-        if (text("pathTail") != "") return null
-        if (fields.any { !it.isSimpleNbtField() }) return null
-        return storage to (fields + address.pathShape.map { (it as? ReferencePathShape.Field)?.name ?: return null })
+        val storage = address.fields.fields["storage"]?.textValue()?.takeIf(MinecraftNames::isResource) ?: return null
+        val path = address.fields.fields["path"]?.textValue() ?: return null
+        val fields = top.mcfpp.optimization.mir.NbtPathParser.parse(path)?.fixedFieldChain() ?: return null
+        if (fields.isEmpty() || fields.any { !it.isSimpleNbtField() }) return null
+        return storage to fields
     }
 
     /** 从还原后的常量引用记录重建地址事实。 */
     internal fun metadataFromSnapshot(value: CompilerValue): ReferenceMetadata? {
-        val fields = unwrap(value) as? CompilerValue.Record ?: return null
-        val key = (unwrap(fields.fields["kind"] ?: return null) as? CompilerValue.Text)?.value ?: return null
+        val fields = value.unwrapTyped() as? CompilerValue.Record ?: return null
+        val key = fields.fields["kind"]?.textValue() ?: return null
         val kind = ReferenceKind.entries.firstOrNull { it.key == key } ?: return null
-        val target = fields.fields["target"]?.let(::unwrap) as? CompilerValue.Record
-        val targetKind = target?.fields?.get("kind")?.let(::unwrap) as? CompilerValue.Text
-        val shape = when (targetKind?.value) {
+        val target = fields.fields["target"]?.unwrapTyped() as? CompilerValue.Record
+        val targetKind = target?.fields?.get("kind")?.textValue()
+        val shape = when (targetKind) {
             "player_name" -> ReferenceTargetShape.PlayerName
             "uuid_text" -> ReferenceTargetShape.UUIDText
             "uuid_value" -> ReferenceTargetShape.UUIDValue
             "bound_executor", "bound_position" -> return null // The capability must come from its original scope.
             "selector" -> {
-                val name = (target!!.fields["selectorKind"]?.let(::unwrap) as? CompilerValue.Text)?.value ?: return null
+                val name = target.fields["selectorKind"]?.textValue() ?: return null
                 val selectorKind = top.mcfpp.lib.EntitySelector.Companion.SelectorType.entries.firstOrNull { it.name == name }
                     ?: return null
-                val filters = (target.fields["filters"]?.let(::unwrap) as? CompilerValue.Sequence)?.elements?.map {
-                    val filter = unwrap(it) as? CompilerValue.Record ?: return null
+                val filters = (target.fields["filters"]?.unwrapTyped() as? CompilerValue.Sequence)?.elements?.map {
+                    val filter = it.unwrapTyped() as? CompilerValue.Record ?: return null
                     val operand = filter.fields["operand"] as? CompilerValue.Typed ?: return null
-                    ReferenceTargetShape.Filter((filter.fields["name"] as? CompilerValue.Text)?.value ?: return null,
-                        (filter.fields["reverse"] as? CompilerValue.Bool)?.value ?: return null, operand.type)
+                    ReferenceTargetShape.Filter(filter.fields["name"]?.textValue() ?: return null,
+                        (filter.fields["reverse"]?.unwrapTyped() as? CompilerValue.Bool)?.value ?: return null, operand.type)
                 } ?: return null
                 ReferenceTargetShape.Selector(selectorKind, filters)
             }
             else -> null
         }
-        val pathShape = (fields.fields["pathSuffix"]?.let(::unwrap) as? CompilerValue.Sequence)?.elements.orEmpty().map {
-            val part = unwrap(it) as? CompilerValue.Record ?: return null
-            when ((part.fields["kind"]?.let(::unwrap) as? CompilerValue.Text)?.value) {
-                "field" -> ReferencePathShape.Field((part.fields["key"]?.let(::unwrap) as? CompilerValue.Text)?.value ?: return null)
-                "index" -> ReferencePathShape.Index
-                else -> return null
-            }
-        }
-        val descriptor = ReferenceDescriptor(kind, fields, shape, pathShape, complete = true)
+        val descriptor = ReferenceDescriptor(kind, fields, shape, complete = true)
         val facts = when (shape) {
             ReferenceTargetShape.PlayerName -> top.mcfpp.lib.EntityFacts.PLAYER
             ReferenceTargetShape.UUIDText, ReferenceTargetShape.UUIDValue -> top.mcfpp.lib.EntityFacts.SINGLE
@@ -237,20 +247,9 @@ object ReferenceValues {
         return StorageAccess.adapter(type, identifier, binding)
     }
 
-    /** 从 pathSuffix 中取得索引参数的读取视图。 */
-    internal fun pathIndex(value: Var<*>, index: Int): Var<*> {
-        val root = StorageAccess.ensure(value).field("pathSuffix")
-        val binding = root.copy(place = root.place.index(index), path = root.path.intIndex(index)).field("operand")
-        binding.data.types[MCFPPBaseType.Int.typeId] = MCFPPBaseType.Int
-        if (binding.data.facts.read(binding.place)?.state != ValueState.INITIALIZED)
-            binding.data.facts.refine(binding.place, ValueFacts(TypeKnowledge.Exact(MCFPPBaseType.Int.typeId), ValueKnowledge.Unknown))
-        return StorageAccess.adapter(MCFPPBaseType.Int, "reference_index_$index", binding)
-    }
-
     /** 用已经从左到右求值的操作数创建地址。运行时参数会捕获到引用自己的记录中。 */
     fun create(type: MCFPPReferenceType, kind: ReferenceKind, fields: Map<String, Var<*>>,
                entity: Var<*>? = null, name: String = TempPool.getVarIdentify(),
-               pathSuffix: List<ReferencePathPart> = emptyList(),
                metadataFields: Map<String, CompilerValue> = emptyMap(),
                position: ContextBorrowPayload.Position? = null): ReferenceVar {
         require((type == MCFPPScoreRefType) == (kind == ReferenceKind.SCORE_HOLDER || kind == ReferenceKind.SCORE_ENTITY))
@@ -264,9 +263,7 @@ object ReferenceValues {
         require(fields.keys == required) { "Invalid explicit address fields for $kind: ${fields.keys}" }
         require((entity != null) == (kind == ReferenceKind.SCORE_ENTITY || kind == ReferenceKind.NBT_ENTITY))
         val values = linkedMapOf<String, CompilerValue>("kind" to CompilerValue.Text(kind.key))
-        // All NBT helpers consume this rendered suffix so projections can keep the original helper ID.
-        if (type != MCFPPScoreRefType) values["pathTail"] = CompilerValue.Text("")
-        require(metadataFields.keys.none { it in setOf("kind", "target", "path", "read", "write", "pathSuffix", "pathTail") })
+        require(metadataFields.keys.none { it in setOf("kind", "target", "path", "read", "write") })
         values.putAll(metadataFields)
         val dynamic = arrayListOf<Pair<List<Any>, Var<*>>>()
         val types = linkedMapOf<TypeId, MCFPPType>(type.typeId to type)
@@ -282,22 +279,6 @@ object ReferenceValues {
             }
         }
         for ((key, value) in fields) capture(listOf(key), value)?.let { values[key] = it }
-        require(pathSuffix.isEmpty() || kind !in setOf(ReferenceKind.SCORE_HOLDER, ReferenceKind.SCORE_ENTITY))
-        val pathShape = pathSuffix.map { part -> when (part) {
-            is ReferencePathPart.Field -> ReferencePathShape.Field(part.name)
-            is ReferencePathPart.Index -> ReferencePathShape.Index
-        } }
-        if (pathSuffix.isNotEmpty()) values["pathSuffix"] = CompilerValue.Sequence(pathSuffix.mapIndexed { index, part ->
-            when (part) {
-                is ReferencePathPart.Field -> CompilerValue.Record(mapOf("kind" to CompilerValue.Text("field"), "key" to CompilerValue.Text(part.name)))
-                is ReferencePathPart.Index -> {
-                    require(part.value.type == MCFPPBaseType.Int) { "NBT reference indices require int" }
-                    val item = linkedMapOf<String, CompilerValue>("kind" to CompilerValue.Text("index"))
-                    capture(listOf("pathSuffix", index, "operand"), part.value)?.let { item["operand"] = it }
-                    CompilerValue.Record(item)
-                }
-            }
-        })
         var shape: ReferenceTargetShape? = null
         val borrows = linkedSetOf<ContextBorrowPayload>()
         var targetFacts = top.mcfpp.lib.EntityFacts.UNKNOWN
@@ -311,7 +292,7 @@ object ReferenceValues {
         }
         if (entity != null) {
             val borrow = when (val payload = ContextBorrowing.payload(entity)) {
-                is ContextBorrowPayload.PoolTarget -> ContextBorrowPayload.Executor(payload.owner.executor, payload.encoder)
+                is ContextBorrowPayload.CustomPayload -> payload.asExecutor()
                 else -> payload
             }
             if (borrow != null) {
@@ -372,7 +353,7 @@ object ReferenceValues {
         }
         val entityKind = kind == ReferenceKind.SCORE_ENTITY || kind == ReferenceKind.NBT_ENTITY
         // 记录保存 helper 入口。之后即使流分析丢失地址形状，运行时仍能派发。
-        val helper = ReferenceAccessHelpers.register(kind, shape, !entityKind || targetFacts.selectingSingleEntity, types, pathShape)
+        val helper = ReferenceAccessHelpers.register(kind, shape, !entityKind || targetFacts.selectingSingleEntity, types)
         values["write"] = CompilerValue.Text(helper.writeId)
         helper.readId?.let { values["read"] = CompilerValue.Text(it) }
         val record = CompilerValue.Record(values)
@@ -396,7 +377,7 @@ object ReferenceValues {
         val binding = StorageAccess.ensure(result)
         val fact = binding.data.facts.read(binding.place)!!
         // 运行时记录可能只有部分字段已知。额外保留这些字段和形状，供调用处直接生成命令。
-        val descriptor = ReferenceDescriptor(kind, record, shape, pathShape, complete = dynamic.isEmpty())
+        val descriptor = ReferenceDescriptor(kind, record, shape, complete = dynamic.isEmpty())
         binding.data.facts.refine(binding.place, fact.copy(reference = ReferenceMetadata(setOf(descriptor), borrows, targetFacts)))
         if (type !is MCFPPNBTViewType && type != MCFPPBlockRefType) ReferenceAccess.invalidateNarrowedAliases(descriptor)
         return result

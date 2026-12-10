@@ -143,7 +143,7 @@ internal object MirCopyPropagationScores {
             }
 
             val copy = statement.op as? MirInstruction.ScoreOp
-            val replacement = if (copy?.op == "=" && singleUse(copy.source, analysis, privateScores) && fixed(copy.target)) {
+            val replacement = if (copy?.op == "=" && singleUse(copy.source, analysis, privateScores) && fixedScore(copy.target)) {
                 when (val previous = output.getOrNull(last)?.op) {
                     is MirInstruction.ScoreSet -> if (previous.target == copy.source &&
                         input.drop(position + 1).none { writesScore(it.op, copy.target) }) previous.copy(target = copy.target) else null
@@ -209,7 +209,7 @@ internal object MirCopyPropagationScores {
                     versions[it] = output.size + 1
                 }
                 val assignment = current.op as? MirInstruction.ScoreOp
-                if (assignment?.op == "=" && fixed(assignment.source) && assignment.target != assignment.source &&
+                if (assignment?.op == "=" && fixedScore(assignment.source) && assignment.target != assignment.source &&
                     singleUse(assignment.target, analysis, privateScores)) {
                     val source = assignment.source
                     pending[assignment.target] = PendingCopy(output.size, source, versions.getOrDefault(source, 0),
@@ -243,7 +243,7 @@ internal object MirCopyPropagationScores {
         analysis.exactScoreHolderCounts[score.player] == 2 && privateScore(score, analysis, privateScores)
 
     private fun privateScore(score: MirLocation.Score, analysis: MirAnalysis, privateScores: Set<MirLocation.Score>) =
-        fixed(score) && (score.player.isTemporaryHolder() || score in privateScores) &&
+        fixedScore(score) && (score.player.isTemporaryHolder() || score in privateScores) &&
             !analysis.hasBroadScoreAccess(score.objective)
 
     private val rhsOperations = setOf("=", "+=", "-=", "*=", "/=", "%=")
@@ -339,7 +339,7 @@ internal object MirCopyPropagationScores {
             val target = reset?.target
             val condition = if (target?.objective == "mcfpp_boolean") materializedCondition(target, reset, statement.op) else null
             if (target != null && condition != null && clauseScores(condition.single()).isNotEmpty() &&
-                fixed(target) && condition.none { clause -> clauseScores(clause).any { it == target || !fixed(it) } }) {
+                fixedScore(target) && condition.none { clause -> clauseScores(clause).any { it == target || !fixedScore(it) } }) {
                 val removed = removeAt(last)
                 val store = ExecuteClause.StoreScore(StoreKind.SUCCESS, target)
                 add(merge(statement.copy(op = MirInstruction.Execute(listOf(store) + condition, MirInstruction.ConditionResult)), removed))
@@ -349,7 +349,7 @@ internal object MirCopyPropagationScores {
         }
     }
 
-    private fun materializedCondition(
+    internal fun materializedCondition(
         score: MirLocation.Score,
         initializer: MirInstruction?,
         materialization: MirInstruction?,
@@ -376,7 +376,7 @@ internal object MirCopyPropagationScores {
         if (save.kind != StoreKind.SUCCESS || execute.body != MirInstruction.ConditionResult) return null
         val condition = execute.clauses.drop(1)
         if (condition.isEmpty() || condition.any { !readsScore(it) ||
-                clauseScores(it).any { score -> !fixed(score) || score == save.score } ||
+                clauseScores(it).any { score -> !fixedScore(score) || score == save.score } ||
                 "$(" in MirCodec.render(MirStatement(MirInstruction.Execute(listOf(it), MirInstruction.ConditionResult))) })
             return null
         return save.score to condition
@@ -513,8 +513,7 @@ internal object MirCopyPropagationScores {
         else -> false
     }
 
-    private fun fixed(score: MirLocation.Score) = !score.isSelectorOrWildcard &&
-        "$(" !in score.player && "$(" !in score.objective
+    private fun fixedScore(score: MirLocation.Score) = MirStorageDefinitions.fixedScore(score)
 
     private fun merge(replacement: MirStatement, vararg removed: MirStatement) = replacement.withMetadataFrom(*removed)
 }

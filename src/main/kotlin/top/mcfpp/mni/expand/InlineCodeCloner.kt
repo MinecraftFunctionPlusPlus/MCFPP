@@ -42,6 +42,25 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
         return session.arena.block(metadata(session, scope, frame), statements)
     }
 
+    private inner class Transform(
+        private val session: ExpansionSession,
+        private val scope: ScopeId,
+        private val frame: InlineCloneFrame,
+    ) : CodeIrNodeTransform {
+        override fun block(node: Block): Block = cloneBlock(session, node, scope, frame)
+        override fun expr(node: Expr<*>): Expr<*> = cloneExpression(session, node, scope, frame)
+        override fun ref(node: Ref<*>): Ref<*> = cloneRef(session, node, scope, frame)
+        override fun constant(node: Const<*>): Const<*> = session.arena.constant(expr(node.expr()), node.value())
+        override fun callback(node: InlineFn<*>): InlineFn<*> = cloneCallback(session, node, scope, frame)
+        override fun entityHandle(node: EntityHandle): EntityHandle = cloneEntity(session, node, scope, frame)
+        override fun positionHandle(node: PositionHandle): PositionHandle = clonePosition(session, node, scope, frame)
+        override fun rotationHandle(node: RotationHandle): RotationHandle = cloneRotation(session, node, scope, frame)
+        override fun blockHandle(node: BlockHandle): BlockHandle = cloneBlockHandle(session, node, scope, frame)
+        override fun region(node: RegionId): RegionId = region(node, frame)
+        override fun address(node: AddressId, source: SourceSpan): AddressId = addresses(node, frame)
+        override fun location(node: NodeLocation, source: SourceSpan): NodeLocation = cloneLocation(node, frame)
+    }
+
     private fun cloneStatement(
         session: ExpansionSession,
         statement: ImmutableStmt,
@@ -58,92 +77,66 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
                 frame.symbols[local.symbol] = InlineSymbolBinding.Reference(fresh)
                 session.arena.stmt(metadata, StmtNode.LocalDecl(fresh, initial))
             }
-            is StmtNode.Assign -> session.arena.stmt(
-                metadata,
-                StmtNode.Assign(
-                    cloneRef(session, node.destination, scope, frame),
-                    cloneExpression(session, node.expression, scope, frame)
-                )
-            )
-            is StmtNode.Eval -> session.arena.stmt(
-                metadata,
-                StmtNode.Eval(cloneExpression(session, node.expression, scope, frame))
-            )
-            is StmtNode.If -> session.arena.stmt(
-                metadata,
-                StmtNode.If(
-                    cloneExpression(session, node.condition, scope, frame),
-                    cloneBlock(session, node.thenBlock, scope, frame),
-                    node.elseBlock?.let { cloneBlock(session, it, scope, frame) }
-                )
-            )
-            is StmtNode.While -> session.arena.stmt(
-                metadata,
-                StmtNode.While(
-                    cloneExpression(session, node.condition, scope, frame),
-                    cloneBlock(session, node.body, scope, frame),
-                    region(node.region, frame)
-                )
-            )
-            is StmtNode.ForEachList -> session.arena.stmt(metadata,
-                StmtNode.ForEachList(cloneRef(session, node.head, scope, frame), cloneBlock(session, node.body, scope, frame)))
-            is StmtNode.ScopeBlock -> session.arena.stmt(
-                metadata,
-                StmtNode.ScopeBlock(cloneBlock(session, node.block, scope, frame))
-            )
-            is StmtNode.Yield -> session.arena.stmt(
-                metadata,
-                StmtNode.Yield(region(node.region, frame), cloneExpression(session, node.value, scope, frame))
-            )
-            is StmtNode.CallbackReturn -> {
-                if (node.region == frame.transformReturn) {
-                    val value = node.value?.let { cloneExpression(session, it, scope, frame) }
-                    when (val mode = frame.returnMode) {
-                        is InlineReturnMode.Yield -> {
-                            val result = value ?: expander.fail(
-                                session,
-                                statement.source(),
-                                "Inline value return requires an expression"
-                            )
-                            session.arena.stmt(metadata, StmtNode.Yield(mode.region, result))
-                        }
-                        is InlineReturnMode.VoidYield -> {
-                            if (value != null) expander.fail(
-                                session,
-                                statement.source(),
-                                "Void inline callback cannot return a value"
-                            )
-                            val bool = session.environment.types.boolType()
-                            session.arena.stmt(
-                                metadata,
-                                StmtNode.Yield(
-                                    mode.region,
-                                    session.arena.expr(metadata, bool, ExprNode.Literal(ConstantValue.Bool(false)))
-                                )
-                            )
-                        }
+            is StmtNode.CallbackReturn if node.region == frame.transformReturn -> {
+                val value = node.value?.let { cloneExpression(session, it, scope, frame) }
+                when (val mode = frame.returnMode) {
+                    is InlineReturnMode.Yield -> {
+                        val result = value ?: expander.fail(
+                            session,
+                            statement.source(),
+                            "Inline value return requires an expression"
+                        )
+                        session.arena.stmt(metadata, StmtNode.Yield(mode.region, result))
                     }
-                } else session.arena.stmt(
-                    metadata,
-                    StmtNode.CallbackReturn(
-                        region(node.region, frame),
-                        node.value?.let { cloneExpression(session, it, scope, frame) }
-                    )
-                )
+                    is InlineReturnMode.VoidYield -> {
+                        if (value != null) expander.fail(
+                            session,
+                            statement.source(),
+                            "Void inline callback cannot return a value"
+                        )
+                        val bool = session.environment.types.boolType()
+                        session.arena.stmt(
+                            metadata,
+                            StmtNode.Yield(
+                                mode.region,
+                                session.arena.expr(metadata, bool, ExprNode.Literal(ConstantValue.Bool(false)))
+                            )
+                        )
+                    }
+                }
             }
-            is StmtNode.Break -> session.arena.stmt(metadata, StmtNode.Break(region(node.region, frame)))
-            is StmtNode.Continue -> session.arena.stmt(metadata, StmtNode.Continue(region(node.region, frame)))
-            is StmtNode.CaptureAddress -> session.arena.stmt(
+            is StmtNode.ExecuteAs -> {
+                val targets = cloneEntitySet(session, node.targets, scope, frame)
+                cloneContextStatement(
+                    session, node.parentContext, node.context.id, node.body, scope, frame, metadata,
+                    session.arena::executorContext,
+                ) { parent, child, bodyScope, body ->
+                    val childMetadata = session.arena.metadata(bodyScope, frame.origin, child.id)
+                    StmtNode.ExecuteAs(targets, ImmutableEntityHandle(childMetadata, child.executor), body, parent, child)
+                }
+            }
+            is StmtNode.At -> {
+                val position = clonePosition(session, node.position, scope, frame)
+                cloneContextStatement(
+                    session, node.parentContext, node.context.id, node.body, scope, frame, metadata,
+                    session.arena::positionContext,
+                ) { parent, child, _, body ->
+                    StmtNode.At(position, body, parent, child)
+                }
+            }
+            is StmtNode.Rotated -> {
+                val rotation = cloneRotation(session, node.rotation, scope, frame)
+                cloneContextStatement(
+                    session, node.parentContext, node.context.id, node.body, scope, frame, metadata,
+                    session.arena::rotationContext,
+                ) { parent, child, _, body ->
+                    StmtNode.Rotated(rotation, body, parent, child)
+                }
+            }
+            else -> session.arena.stmt(
                 metadata,
-                StmtNode.CaptureAddress(
-                    addresses(node.address, frame),
-                    cloneLocation(node.location, frame),
-                    node.type
-                )
+                CodeIrRewriter.rewriteStandardStmtNode(node, statement.source(), Transform(session, scope, frame))
             )
-            is StmtNode.ExecuteAs -> cloneExecuteAs(session, node, scope, frame, metadata)
-            is StmtNode.At -> cloneAt(session, node, scope, frame, metadata)
-            is StmtNode.Rotated -> cloneRotated(session, node, scope, frame, metadata)
         }
     }
 
@@ -152,75 +145,29 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
      * like a source insertion. Cloning keeps the handle graph inside the callback body; it never
      * copies the descriptor's context IDs or lets a self/position escape the cloned scope.
      */
-    private fun cloneExecuteAs(
+    private fun cloneContextStatement(
         session: ExpansionSession,
-        node: StmtNode.ExecuteAs,
+        parentContext: ExecutionContextFrame,
+        oldContextId: ExecutionContextId,
+        bodyTemplate: Block,
         scope: ScopeId,
         frame: InlineCloneFrame,
-        statementMetadata: CodeMetadata
+        statementMetadata: CodeMetadata,
+        allocateContext: (ExecutionContextFrame, ScopeId) -> ExecutionContextFrame,
+        buildNode: (ExecutionContextFrame, ExecutionContextFrame, ScopeId, Block) -> StmtNode,
     ): ImmutableStmt {
-        val parent = currentContextFrame(session, scope, frame, node.parentContext)
+        val parent = currentContextFrame(session, scope, frame, parentContext)
         val bodyScope = session.arena.childScope(scope)
-        val child = session.arena.executorContext(parent, bodyScope)
-        val targets = cloneEntitySet(session, node.targets, scope, frame)
-        seedContext(session, node, bodyScope, child, frame)
+        val child = allocateContext(parent, bodyScope)
+        seedContext(bodyTemplate, oldContextId, bodyScope, child, frame)
         val previous = frame.context
         val body = try {
             frame.context = child.id
-            cloneBlock(session, node.body, scope, frame)
+            cloneBlock(session, bodyTemplate, scope, frame)
         } finally {
             frame.context = previous
         }
-        val childMetadata = session.arena.metadata(bodyScope, frame.origin, child.id)
-        val self = ImmutableEntityHandle(childMetadata, child.executor)
-        return session.arena.stmt(
-            statementMetadata,
-            StmtNode.ExecuteAs(targets, self, body, parent, child)
-        )
-    }
-
-    private fun cloneAt(
-        session: ExpansionSession,
-        node: StmtNode.At,
-        scope: ScopeId,
-        frame: InlineCloneFrame,
-        statementMetadata: CodeMetadata
-    ): ImmutableStmt {
-        val parent = currentContextFrame(session, scope, frame, node.parentContext)
-        val position = clonePosition(session, node.position, scope, frame)
-        val bodyScope = session.arena.childScope(scope)
-        val child = session.arena.positionContext(parent, bodyScope)
-        seedContext(session, node, bodyScope, child, frame)
-        val previous = frame.context
-        val body = try {
-            frame.context = child.id
-            cloneBlock(session, node.body, scope, frame)
-        } finally {
-            frame.context = previous
-        }
-        return session.arena.stmt(statementMetadata, StmtNode.At(position, body, parent, child))
-    }
-
-    private fun cloneRotated(
-        session: ExpansionSession,
-        node: StmtNode.Rotated,
-        scope: ScopeId,
-        frame: InlineCloneFrame,
-        statementMetadata: CodeMetadata
-    ): ImmutableStmt {
-        val parent = currentContextFrame(session, scope, frame, node.parentContext)
-        val rotation = cloneRotation(session, node.rotation, scope, frame)
-        val bodyScope = session.arena.childScope(scope)
-        val child = session.arena.rotationContext(parent, bodyScope)
-        seedContext(session, node, bodyScope, child, frame)
-        val previous = frame.context
-        val body = try {
-            frame.context = child.id
-            cloneBlock(session, node.body, scope, frame)
-        } finally {
-            frame.context = previous
-        }
-        return session.arena.stmt(statementMetadata, StmtNode.Rotated(rotation, body, parent, child))
+        return session.arena.stmt(statementMetadata, buildNode(parent, child, bodyScope, body))
     }
 
     private fun currentContextFrame(
@@ -248,34 +195,14 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
     }
 
     private fun seedContext(
-        session: ExpansionSession,
-        node: Any,
+        body: Block,
+        contextId: ExecutionContextId,
         bodyScope: ScopeId,
         child: ExecutionContextFrame,
         frame: InlineCloneFrame
     ) {
-        val body = when (node) {
-            is StmtNode.ExecuteAs -> node.body
-            is StmtNode.At -> node.body
-            is StmtNode.Rotated -> node.body
-            else -> throw IllegalStateException("Not an execution-context statement")
-        }
-        frame.contexts[
-            when (node) {
-                is StmtNode.ExecuteAs -> node.context.id
-                is StmtNode.At -> node.context.id
-                is StmtNode.Rotated -> node.context.id
-                else -> throw IllegalStateException("Not an execution-context statement")
-            }
-        ] = child.id
-        frame.contextFrames[
-            when (node) {
-                is StmtNode.ExecuteAs -> node.context.id
-                is StmtNode.At -> node.context.id
-                is StmtNode.Rotated -> node.context.id
-                else -> throw IllegalStateException("Not an execution-context statement")
-            }
-        ] = child
+        frame.contexts[contextId] = child.id
+        frame.contextFrames[contextId] = child
         frame.scopes[(body as OwnedCode).metadata.scopeId] = bodyScope
     }
 
@@ -287,97 +214,13 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
     ): Expr<*> {
         val metadata = metadata(session, scope, frame)
         val type = expression.type()
-        return when (val node = (expression as ImmutableExpr<*>).node) {
-            is ExprNode.Literal -> session.arena.expr(metadata, type, ExprNode.Literal(node.value))
-            is ExprNode.Read -> cloneRead(session, node.location, type, scope, frame)
-            is ExprNode.ScoreRead -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.ScoreRead(cloneScoreTarget(session, node.target, scope, frame), node.objective)
-            )
-            is ExprNode.BlockMatches -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.BlockMatches(cloneBlockHandle(session, node.block, scope, frame), node.predicate)
-            )
-            is ExprNode.Unary -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Unary(node.operator, cloneExpression(session, node.operand, scope, frame))
-            )
-            is ExprNode.Binary -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Binary(
-                    node.operator,
-                    cloneExpression(session, node.left, scope, frame),
-                    cloneExpression(session, node.right, scope, frame)
-                )
-            )
-            is ExprNode.Convert -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Convert(
-                    cloneExpression(session, node.value, scope, frame),
-                    node.target,
-                    node.kind
-                )
-            )
-            is ExprNode.Field -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Field(
-                    cloneExpression(session, node.receiver, scope, frame),
-                    node.field
-                )
-            )
-            is ExprNode.Index -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Index(
-                    cloneExpression(session, node.receiver, scope, frame),
-                    cloneExpression(session, node.index, scope, frame)
-                )
-            )
-            is ExprNode.Call -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.Call(
-                    node.function,
-                    node.arguments.map { cloneArgument(session, it, scope, frame) },
-                    node.readonlyArguments.map { TypedConstant(it.type, it.value, it.source) },
-                    node.receiver?.let { cloneRef(session, it, scope, frame) }
-                )
-            )
-            is ExprNode.MacroCall -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.MacroCall(
-                    node.function,
-                    node.arguments.map { cloneArgument(session, it, scope, frame) }, node.receiver?.let { cloneRef(session, it, scope, frame) }
-                )
-            )
-            is ExprNode.ExprBlock -> {
-                val target = region(node.region, frame)
-                session.arena.expr(
-                    metadata,
-                    type,
-                    ExprNode.ExprBlock(
-                        cloneBlock(session, node.block, scope, frame),
-                        node.resultType,
-                        target
-                    )
-                )
-            }
-            is ExprNode.InlineCall -> session.arena.expr(
-                metadata,
-                type,
-                ExprNode.InlineCall(
-                    cloneCallback(session, node.callback, scope, frame),
-                    node.arguments.map { InlineArgument(cloneArgumentPayload(session, it.payload, scope, frame)) }
-                )
-            )
-        }
+        val node = (expression as ImmutableExpr<*>).node
+        if (node is ExprNode.Read) return cloneRead(session, node.location, type, scope, frame)
+        return session.arena.expr(
+            metadata,
+            type,
+            CodeIrRewriter.rewriteExprNode(node, expression.source(), Transform(session, scope, frame))
+        )
     }
 
     private fun cloneRead(
@@ -403,27 +246,6 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
                 ExprNode.Read(cloneLocation(location, frame))
             )
         }
-    }
-
-    private fun cloneArgument(
-        session: ExpansionSession,
-        argument: CallArgument,
-        scope: ScopeId,
-        frame: InlineCloneFrame
-    ): CallArgument = CallArgument(cloneArgumentPayload(session, argument.payload, scope, frame))
-
-    private fun cloneArgumentPayload(
-        session: ExpansionSession,
-        payload: ArgumentPayload,
-        scope: ScopeId,
-        frame: InlineCloneFrame
-    ): ArgumentPayload = when (payload) {
-        is ArgumentPayload.Value -> ArgumentPayload.Value(cloneExpression(session, payload.expression, scope, frame))
-        is ArgumentPayload.Reference -> ArgumentPayload.Reference(cloneRef(session, payload.reference, scope, frame))
-        is ArgumentPayload.Constant -> ArgumentPayload.Constant(
-            session.arena.constant(cloneExpression(session, payload.constant.expr(), scope, frame), payload.constant.value())
-        )
-        is ArgumentPayload.Inline -> ArgumentPayload.Inline(cloneCallback(session, payload.callback, scope, frame))
     }
 
     private fun cloneRef(
@@ -496,26 +318,9 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
         val descriptor = position as? ImmutablePositionHandle
             ?: expander.fail(session, position.source(), "Unsupported inline position handle")
         val metadata = cloneMetadata(session, descriptor.metadata, frame)
-        val node = when (val node = descriptor.node) {
-            is PositionNode.Absolute -> node
-            is PositionNode.Current -> PositionNode.Current(
-                mappedContext(node.context, frame)
-                    ?: expander.fail(session, position.source(), "An inline current position lost its context")
-            )
-            is PositionNode.Entity -> PositionNode.Entity(cloneEntity(session, node.entity, scope, frame))
-            is PositionNode.Offset -> PositionNode.Offset(
-                clonePosition(session, node.base, scope, frame),
-                node.x,
-                node.y,
-                node.z
-            )
-            is PositionNode.LocalOffset -> PositionNode.LocalOffset(
-                clonePosition(session, node.base, scope, frame),
-                cloneRotation(session, node.rotation, scope, frame),
-                node.left,
-                node.up,
-                node.forward
-            )
+        val node = CodeIrRewriter.rewritePositionNode(descriptor.node, Transform(session, scope, frame)) {
+            mappedContext(it, frame)
+                ?: expander.fail(session, position.source(), "An inline current position lost its context")
         }
         return session.arena.position(metadata, node)
     }
@@ -529,13 +334,9 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
         val descriptor = rotation as? ImmutableRotationHandle
             ?: expander.fail(session, rotation.source(), "Unsupported inline rotation handle")
         val metadata = cloneMetadata(session, descriptor.metadata, frame)
-        val node = when (val node = descriptor.node) {
-            is RotationNode.Absolute -> node
-            is RotationNode.Current -> RotationNode.Current(
-                mappedContext(node.context, frame)
-                    ?: expander.fail(session, rotation.source(), "An inline current rotation lost its context")
-            )
-            is RotationNode.Entity -> RotationNode.Entity(cloneEntity(session, node.entity, scope, frame))
+        val node = CodeIrRewriter.rewriteRotationNode(descriptor.node, Transform(session, scope, frame)) {
+            mappedContext(it, frame)
+                ?: expander.fail(session, rotation.source(), "An inline current rotation lost its context")
         }
         return session.arena.rotation(metadata, node)
     }
@@ -633,11 +434,6 @@ internal class InlineCodeCloner(private val expander: MacroExpander) {
 
     fun referenceLocation(reference: Ref<*>): NodeLocation =
         reference.symbolLocationOrNull() ?: error("An inline score reference has no symbol location")
-    private fun root(symbol: SymbolId, frame: InlineCloneFrame): SymbolId = when (val binding = frame.symbols[symbol]) {
-        is InlineSymbolBinding.Reference -> referenceLocation(binding.ref).root
-        is InlineSymbolBinding.Value -> throw IllegalStateException("A compile-time inline value cannot be captured as a location")
-        null -> symbol
-    }
 
     private fun cloneLocation(location: NodeLocation, frame: InlineCloneFrame): NodeLocation {
         val binding = frame.symbols[location.root]

@@ -1,5 +1,6 @@
 package top.mcfpp.backend
 
+import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.analysis.StoragePathEncoding.emit
@@ -26,12 +27,19 @@ import top.mcfpp.util.TempPool
 
 internal object VectorCommands {
     data class Operand(val path: NBTPath, val vector: Boolean, val floating: Boolean) {
-        fun component(index: Int, asFloat: Boolean): String {
+        fun componentObject(index: Int, asFloat: Boolean): JSONObject {
             val source = if (vector) path.intIndex(index) else path
-            val provider = FloatProviders.storageProvider(
-                (source.source as StorageSource).storage, source.pathToCommandPart().toString())
-            return if (asFloat && !floating) "{type:\"minecraft:from_int\",input:$provider}" else provider
+            val provider = FloatProviders.storageProviderObject(
+                (source.source as StorageSource).storage, source.pathToCommandPart().toString()
+            )
+            return if (asFloat && !floating) JSONObject().apply {
+                put("type", "minecraft:from_int")
+                put("input", provider)
+            } else provider
         }
+
+        fun component(index: Int, asFloat: Boolean): String =
+            MirJsonInspectors.renderProvider(componentObject(index, asFloat))
     }
 
     fun zeros(vector: MCFPPVectorType) = ListTag().apply {
@@ -49,23 +57,30 @@ internal object VectorCommands {
     }
 
     fun length(vector: MCFPPVectorType, operand: Operand): String {
-        val components = (0 until vector.dimension).joinToString(",") { operand.component(it, asFloat = true) }
-        return "{type:\"minecraft:length\",inputs:[$components]}"
+        val components = (0 until vector.dimension).map { operand.componentObject(it, asFloat = true) }
+        val node = JSONObject().apply {
+            put("type", "minecraft:length")
+            put("inputs", components)
+        }
+        return MirJsonInspectors.renderProvider(node)
     }
 
     fun equality(vector: MCFPPVectorType, operands: List<Operand>, negated: Boolean): ExecuteClause.IfPredicate {
         val kind = if (vector.floating) "float" else "int"
         val terms = (0 until vector.dimension).map { index ->
-            val left = operands[0].component(index, vector.floating)
-            val right = operands[1].component(index, vector.floating)
-            "{type:\"minecraft:${kind}_value_check\",value:$left,test:{min:$right,max:$right}}"
+            val left = operands[0].componentObject(index, vector.floating)
+            val right = operands[1].componentObject(index, vector.floating)
+            FloatProviders.valueCheckObject(kind, left, JSONObject().apply {
+                put("min", right)
+                put("max", right)
+            })
         }
-        val source = terms.singleOrNull() ?: terms.joinToString(",", "{type:\"minecraft:all_of\",terms:[", "]}")
-        return ExecuteClause.IfPredicate(negated, source, MirJsonInspectors.parseObject(source))
+        val predicate = terms.singleOrNull() ?: JSONObject().apply {
+            put("type", "minecraft:all_of")
+            put("terms", terms)
+        }
+        return ExecuteClause.IfPredicate(negated, MirJsonInspectors.renderProvider(predicate), predicate)
     }
-
-    fun compute(path: NBTPath, mode: String, expression: String): Command =
-        Command("data modify").build(path.toCommandPart()).build("set compute default $mode $expression")
 
     fun evaluate(operator: String, arguments: List<Var<*>>): Var<*> {
         val vector = arguments.firstNotNullOf { it.type as? MCFPPVectorType }
@@ -92,8 +107,7 @@ internal object VectorCommands {
             "length" -> {
                 val result = MCFloat()
                 StorageAccess.ensure(result)
-                emit(Commands.dataSetValue(result.nbtPath, FloatTag(0f)))
-                emit(compute(result.nbtPath, "float", length(vector, operands.single())))
+                emit(FloatProviders.computeCommand(result.nbtPath, "float", length(vector, operands.single())))
                 StorageAccess.publishNbt(result)
             }
             "==", "!=" -> {
@@ -108,7 +122,7 @@ internal object VectorCommands {
                 StorageAccess.ensure(result)
                 emit(Commands.dataSetValue(result.nbtPath, zeros(vector)))
                 repeat(vector.dimension) { index ->
-                    emit(compute(result.nbtPath.intIndex(index), mode(vector),
+                    emit(FloatProviders.computeCommand(result.nbtPath.intIndex(index), mode(vector),
                         componentExpression(operator, vector, operands, index)))
                 }
                 StorageAccess.publishNbt(result)

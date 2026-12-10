@@ -141,12 +141,3 @@ internal object MirContextRegionFusion {
         }
     }
 }
-
-internal fun MirInstruction.returns(): Boolean = when (this) {
-    is MirInstruction.Call -> returning
-    is MirInstruction.Tellraw -> returning
-    is MirInstruction.Execute -> body.returns()
-    is MirInstruction.Return, is MirInstruction.ReturnRun -> true
-    is MirInstruction.Opaque -> MirCodec.tokenize(text).firstOrNull() in setOf("return", "minecraft:return")
-    else -> false
-}

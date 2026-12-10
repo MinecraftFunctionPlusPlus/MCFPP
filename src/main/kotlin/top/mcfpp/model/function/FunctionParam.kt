@@ -39,7 +39,12 @@ class FunctionParam(
     /**
      *
      */
-    var isReadOnly: Boolean = false
+    var isReadOnly: Boolean = false,
+
+    /**
+     * 参数是否可空（允许传入 null 或缺失变量）
+     */
+    var nullable: Boolean = false
 ) {
 
     var typeName: String = type.toString()
@@ -50,6 +55,7 @@ class FunctionParam(
     var defaultTypes: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap()
     var defaultVar: Var<*>?
         get() = defaultValue?.let { value ->
+            if (value == top.mcfpp.analysis.CompilerValue.NullValue) return@let top.mcfpp.core.lang.Null
             val types = defaultTypes.toMutableMap().apply { putIfAbsent(type.typeId, type) }
             MCFPPType.registerSnapshotTypes(value, types)
             val sourceId = (value as? top.mcfpp.analysis.CompilerValue.Typed)?.type
@@ -57,6 +63,11 @@ class FunctionParam(
             top.mcfpp.analysis.StorageAccess.restore(sourceType, value, identifier, types)
         }
         set(value) {
+            if (value === top.mcfpp.core.lang.Null) {
+                defaultValue = top.mcfpp.analysis.CompilerValue.NullValue
+                defaultTypes = emptyMap()
+                return
+            }
             defaultValue = value?.let(top.mcfpp.analysis.StorageAccess::snapshot)
             defaultTypes = value?.let {
                 top.mcfpp.analysis.StorageAccess.boundTypes(it) + (it.type.typeId to it.type)
@@ -78,14 +89,16 @@ class FunctionParam(
 
     fun buildVar(): Var<*>{
         if (type is top.mcfpp.type.UnresolvedType || type is MCFPPGenericParamType)
-            return top.mcfpp.core.lang.UnknownVar(identifier, this@FunctionParam.type)
+            return top.mcfpp.core.lang.UnknownVar(identifier, this@FunctionParam.type).also { it.nullable = nullable }
         val qwq = type.buildUnConcrete(identifier, function)
+        qwq.nullable = nullable
         qwq.nbtPath = NBTPath.getNormalStackPath(qwq)
         return qwq
     }
 
     override fun toString(): String {
-        return if (isReadOnly && type == MCFPPConcreteType.Type) identifier else "$identifier: $type"
+        val suffix = if (nullable) "?" else ""
+        return if (isReadOnly && type == MCFPPConcreteType.Type) identifier else "$identifier: $type$suffix"
     }
 
     companion object {

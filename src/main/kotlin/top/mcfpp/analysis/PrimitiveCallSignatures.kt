@@ -79,21 +79,21 @@ private fun emptyObjectInitializer(function: Function): Boolean =
         function.bodyContext()?.statement()?.isEmpty() == true
 
 internal fun nominalShape(type: MCFPPType): MCFPPObjectType? {
-    if (type !is MCFPPDataTemplateType || type is MCFPPObjectType || !supportedType(type)
-    ) return null
+    if (!TemplateLiteralSupport.isTemplateLiteralType(type) || !supportedType(type)) return null
     return TypeCompositions.objectShape(type)?.takeIf { shape -> shape.fields.all { it.kind == ObjectMemberKind.VAR } }
 }
 
-internal fun incomingTemplateReceiver(function: Function): DataTemplateObject? {
+internal fun incomingTemplateReceiver(function: Function): Var<*>? {
     if (function.ownerType != OwnerType.TEMPLATE || function.isStatic || function.isEntityMember ||
         function is DataTemplateConstructor || function.initializesReceiver
     ) return null
-    return (function.scope.vars["this"] as? DataTemplateObject)?.takeIf {
-        it !== function.constructedReceiver && it.storageBinding != null && StorageAccess.hasRuntimeRepresentation(it)
+    return function.scope.vars["this"]?.takeIf {
+        (it is DataTemplateObject || it is top.mcfpp.core.lang.obj.TypeDataTemplateObject) &&
+            it !== function.constructedReceiver && it.storageBinding != null && StorageAccess.hasRuntimeRepresentation(it)
     }
 }
 
-internal fun incomingAccessorField(function: Function, receiver: DataTemplateObject): Var<*>? {
+internal fun incomingAccessorField(function: Function, receiver: Var<*>): Var<*>? {
     val name = function.accessorField ?: return null
     val field = function.scope.vars["field"] ?: return null
     val owner = receiver.storageBinding ?: return null
@@ -119,6 +119,7 @@ internal fun callSignatureFallback(function: Function, acceptsReceiver: Boolean 
         supportedType(function.returnType)) return null
     if (storageReferenceFactory(function) && !acceptsReceiver && readonlyCount == 1) return null
     if (runtimeStringMember(function) && acceptsReceiver && readonlyCount == 0) return null
+    if (vectorLengthMember(function) && acceptsReceiver && readonlyCount == 0) return null
     val scalarTypes = PrimitiveTypes.scalarFrameArguments
     val caller = if (acceptsReceiver) MCFPPBaseType.JsonText else MCFPPPrivateType.Void
     val types = scalarTypes + MCFPPBaseType.JsonText
@@ -140,6 +141,10 @@ internal fun runtimeStringMember(function: NativeFunction): Boolean =
     function.javaMethod.declaringClass == top.mcfpp.mni.MCStringData::class.java &&
         function.javaMethod.name in setOf("length", "isEmpty", "isNotEmpty", "substring", "contact", "toText")
 
+internal fun vectorLengthMember(function: Function): Boolean = function is NativeFunction &&
+    function.javaMethod.declaringClass == top.mcfpp.mni.VectorData::class.java &&
+    function.javaMethod.name == "length"
+
 internal fun conversion(function: Function) = function is NativeFunction &&
     function.javaMethod.declaringClass == top.mcfpp.mni.ConversionData::class.java
 
@@ -153,6 +158,7 @@ internal fun referenceFactory(function: Function): ReferenceFactory? {
     return when (function.javaMethod.name) {
         "scoreRef" -> ReferenceFactory.SCORE.takeIf { function.returnType == MCFPPScoreRefType }
         "nbtStorageRef" -> ReferenceFactory.NBT_STORAGE
+        "nbtBlockRef" -> ReferenceFactory.NBT_BLOCK
         else -> null
     }
 }

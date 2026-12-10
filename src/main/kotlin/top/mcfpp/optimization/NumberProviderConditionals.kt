@@ -1,6 +1,5 @@
 package top.mcfpp.optimization
 
-import java.util.IdentityHashMap
 import top.mcfpp.analysis.*
 import top.mcfpp.analysis.PrimitiveTypes.bool
 import top.mcfpp.analysis.PrimitiveTypes.float
@@ -46,24 +45,23 @@ internal class NumberProviderConditionals(
         block.instructions.maxOfOrNull { it.resultId() ?: -1 } ?: -1
     } ?: -1) + 1
 
-    fun run(sharedReturnsOnly: Boolean = false): TypedIR {
+    fun run(): TypedIR {
         val claimed = hashSetOf<Int>()
         val replacements = mutableMapOf<Int, BasicBlock>()
         for (block in ir.blocks) {
             if (block.id in claimed) continue
             val exit = block.terminator
-            val straightLine = exit is Terminator.Return && !sharedReturnsOnly && ir.blocks.size == 1 &&
+            val straightLine = exit is Terminator.Return && ir.blocks.size == 1 &&
                 block.instructions.any { it is Instruction.Call && providerCall(it) }
             val joins = when {
                 straightLine -> sequenceOf(null)
-                exit is Terminator.Branch && sharedReturnsOnly -> sequenceOf(null)
                 // Every possible join lies on this path. The symbolic walk proves all other paths reach it.
                 exit is Terminator.Branch -> possibleJoins(block.id, exit.whenFalse)
                 else -> continue
             }
             for (join in joins) {
                 val attempt = Region(block, join, fromStart = straightLine)
-                val replacement = try { attempt.build(claimed, sharedReturnsOnly) } catch (_: UnsupportedRegion) { null }
+                val replacement = try { attempt.build(claimed) } catch (_: UnsupportedRegion) { null }
                 if (replacement != null) {
                     replacements[block.id] = replacement
                     claimed.addAll(attempt.visited)
@@ -148,12 +146,8 @@ internal class NumberProviderConditionals(
     ) {
         fun fork() = State(HashMap(results), LinkedHashMap(locals), LinkedHashMap(writes), HashMap(bounds), HashMap(excluded))
     }
-    private sealed interface Decision {
-        data class Leaf(val value: Expression) : Decision
-        data class Branch(val test: ProviderNode, val yes: Decision, val no: Decision) : Decision
-    }
 
-    private fun vector(type: TypeId) = (ir.boundTypes[type] as? MCFPPVectorType)?.takeIf { it.floating }
+    private fun vector(type: TypeId): MCFPPVectorType? = vectorRepresentation(ir.boundTypes[type])
     private fun valueType(type: TypeId) = type in scalarTypes || vector(type) != null
     private fun numericValue(type: TypeId) = type in numericTypes || vector(type) != null
 
@@ -161,7 +155,6 @@ internal class NumberProviderConditionals(
                                private val wholeBody: Boolean = false, fromStart: Boolean = wholeBody) {
         val visited = linkedSetOf<Int>()
         private val inputs = linkedMapOf<ValueRef, Int>()
-        private val calls = IdentityHashMap<ProviderNode, NumberProviderReuse.Call>()
         private val start = if (fromStart) 0 else root.instructions.indexOfLast {
             it !is SourceMark && it !is Instruction.Read && it !is Instruction.Binary &&
                 it !is Instruction.Promote && it !is Instruction.Convert &&
@@ -173,15 +166,18 @@ internal class NumberProviderConditionals(
         private var leafType: TypeId? = null
         private var write: Instruction.Write? = null
 
+        private var nextPlaceholder = -1
+        private val pendingCalls = hashMapOf<Int, Pair<PendingProviderCall, Int>>()
+
         fun template(arguments: List<TypeId>, state: State): NumberProviderBodies.Template {
             val tree = walk(root.id, state, 0)
             val type = leafType ?: reject()
-            val expressions = List(vector(type)?.dimension ?: 1) { encode(tree, it) }
+            val expressions = List(vector(type)?.dimension ?: 1) { NumberProviderCallFactoring.encode(tree, it) }
             if (expressions.any { !reuse.fits(it) }) reject()
             return NumberProviderBodies.Template(arguments, type, expressions)
         }
 
-        fun build(claimed: Set<Int>, sharedReturnsOnly: Boolean): BasicBlock {
+        fun build(claimed: Set<Int>): BasicBlock {
             val tree = walk(root.id, State(), 0)
             if (visited.any { it in claimed } || join in claimed ||
                 visited.any { it != root.id && !visited.containsAll(predecessors[it].orEmpty()) }) reject()
@@ -192,16 +188,27 @@ internal class NumberProviderConditionals(
                     }) reject()
             }
             val type = leafType ?: reject()
-            val width = vector(type)?.dimension
-            val expressions = List(width ?: 1) { encode(tree, it) }
-            val scalarPlan = if (width == null) sharedPlan(tree, expressions.single(), type) else null
-            val plan = scalarPlan?.let { NumberProviderReuse.Outputs(listOf(it.result), it.stored) }
-                ?: reuse.shareOutputs(expressions, inputs.size)
-            if (sharedReturnsOnly && scalarPlan == null || plan.results.any { !reuse.fits(it) }) reject()
+            val shape = vector(type)
+            val width = shape?.dimension
+            val elementType = shape?.componentType?.typeId ?: type
             val instructions = prefix.toMutableList()
             val byIndex = inputs.keys.toMutableList()
+            val resolvedTree = NumberProviderCallFactoring.factorAndExpand(
+                tree, pendingCalls, ::vector, reuse::fits,
+                { node, slotType ->
+                    val value = emitProvider(node, slotType, byIndex, instructions, materialize = true)
+                    val index = byIndex.size
+                    byIndex += value
+                    ProviderNode.Input(index)
+                },
+                ::reject,
+            )
+            val expressions = List(width ?: 1) { NumberProviderCallFactoring.encode(resolvedTree, it) }
+            val plan = if (elementType == float) reuse.shareOutputs(expressions, byIndex.size)
+                else NumberProviderReuse.Outputs(expressions)
+            if (plan.results.any { !reuse.fits(it) }) reject()
             for (stage in plan.stored) byIndex += emitProvider(stage, float, byIndex, instructions, materialize = true)
-            val operands = plan.results.map { emitProvider(it, if (width == null) type else float, byIndex, instructions, false) }
+            val operands = plan.results.map { emitProvider(it, elementType, byIndex, instructions, false) }
             val value = if (width == null) operands.single() else {
                 val result = nextResult++
                 val symbol = Symbol(SymbolId.fresh(), "\$provider_vector_$result", type, mutable = true, compilerTemporary = true)
@@ -216,14 +223,6 @@ internal class NumberProviderConditionals(
             return if (join == null) root.copy(instructions = instructions, terminator = Terminator.Return(value))
             else root.copy(instructions = instructions + requireNotNull(write).copy(value = value),
                 terminator = Terminator.Jump(join))
-        }
-
-        private fun sharedPlan(tree: Decision, expression: ProviderNode, type: TypeId): NumberProviderReuse.Plan? {
-            if (type != float || calls.isEmpty() || !context.config.enabled(PassIds.COMMON, 2)) return null
-            val branch = tree as? Decision.Branch ?: return null
-            val yes = (branch.yes as? Decision.Leaf)?.value?.node ?: return null
-            val no = (branch.no as? Decision.Leaf)?.value?.node ?: return null
-            return reuse.shareCalls(expression, branch.test, yes, no, calls, inputs.size)
         }
 
         private fun emitProvider(
@@ -247,7 +246,7 @@ internal class NumberProviderConditionals(
             return ValueRef.Result(type, result)
         }
 
-        private fun walk(startId: Int, state: State, depth: Int): Decision {
+        private fun walk(startId: Int, state: State, depth: Int): ProviderDecision {
             if (depth > ProviderNode.MAX_DEPTH) reject()
             var id = startId
             while (id != join) {
@@ -259,11 +258,12 @@ internal class NumberProviderConditionals(
                 when (val exit = block.terminator) {
                     is Terminator.Jump -> id = exit.block
                     is Terminator.Branch -> {
-                        val test = resolve(exit.condition, state).takeIf { it.type == bool }?.node ?: reject()
+                        val rawTest = resolve(exit.condition, state).takeIf { it.type == bool }?.node ?: reject()
+                        val test = NumberProviderCallFactoring.expandCalls(rawTest, pendingCalls)
                         if (!reuse.fits(test)) reject()
                         val yes = state.fork().apply { narrow(test, true, this) }
                         narrow(test, false, state)
-                        return Decision.Branch(test, walk(exit.whenTrue, yes, depth + 1), walk(exit.whenFalse, state, depth + 1))
+                        return ProviderDecision.Branch(test, walk(exit.whenTrue, yes, depth + 1), walk(exit.whenFalse, state, depth + 1))
                     }
                     is Terminator.Return -> {
                         if (join != null || exit.commandStatus != null) reject()
@@ -277,28 +277,13 @@ internal class NumberProviderConditionals(
             return leaf(state.locals[written.place] ?: reject(), written)
         }
 
-        private fun leaf(value: Expression, destination: Instruction.Write?): Decision {
+        private fun leaf(value: Expression, destination: Instruction.Write?): ProviderDecision {
             if (value.type !in numericTypes && vector(value.type) == null ||
                 leafType?.let { it != value.type } == true) reject()
             if (write != null && write!!.copy(value = destination?.value ?: reject()) != destination) reject()
             leafType = value.type
             write = destination
-            return Decision.Leaf(value)
-        }
-
-        private fun encode(decision: Decision, component: Int = 0): ProviderNode = when (decision) {
-            is Decision.Leaf -> decision.value.components[component]
-            is Decision.Branch -> {
-                val cases = arrayListOf<ProviderNode>()
-                var current: Decision = decision
-                while (current is Decision.Branch) {
-                    cases += current.test
-                    cases += encode(current.yes, component)
-                    current = current.no
-                }
-                cases += encode(current, component)
-                operation(if (cases.size == 3) "conditional" else "number_dispatcher", cases)
-            }
+            return ProviderDecision.Leaf(value.components, value.type)
         }
 
         // Compiler-owned values keep their storage inside an execution context.
@@ -310,13 +295,14 @@ internal class NumberProviderConditionals(
             val rootType = ir.declarations[root.root]?.declaredType ?: reject()
             val shape = vector(rootType)
             val index = (place.path.singleOrNull() as? PathSegment.Index)?.index
+            val elementType = shape?.componentType?.typeId
             if (place.path.isNotEmpty()) {
-                if (type != float || shape == null || index == null || index !in 0 until shape.dimension) reject()
-                if (root in state.locals) return Expression((state.locals[root] ?: reject()).components[index], float)
+                if (elementType == null || type != elementType || index == null || index !in 0 until shape.dimension) reject()
+                if (root in state.locals) return Expression((state.locals[root] ?: reject()).components[index], elementType)
             } else {
                 if (rootType != type || !valueType(type)) reject()
                 if (root in state.locals) return state.locals[root] ?: reject()
-                if (shape != null) return Expression(List(shape.dimension) { read(root.index(it), float, state).node }, type)
+                if (shape != null) return Expression(List(shape.dimension) { read(root.index(it), elementType!!, state).node }, type)
             }
             if (wholeBody) reject()
             return input(ValueRef.Read(type, place))
@@ -338,7 +324,7 @@ internal class NumberProviderConditionals(
                 }
                 is Instruction.Write -> {
                     if (!privateRoot(instruction.place) || instruction.location != Location(instruction.place) ||
-                        instruction.mode == WriteMode.OPTIONAL_FIELD || instruction.mode != WriteMode.REBIND ||
+                        instruction.mode != WriteMode.REBIND ||
                         ir.declarations[instruction.place.root]?.declaredType != instruction.value.type) reject()
                     state.locals[instruction.place] = resolve(instruction.value, state)
                     state.writes[instruction.place] = instruction
@@ -346,29 +332,37 @@ internal class NumberProviderConditionals(
                 is Instruction.Binary -> state.results[instruction.result] = binary(instruction, state)
                 is Instruction.Construct -> {
                     val shape = vector(instruction.type) ?: reject()
+                    val elementType = shape.componentType.typeId
                     if (!instruction.sequence || !privateRoot(instruction.place) || instruction.parts.size != shape.dimension) reject()
                     val value = Expression(List(shape.dimension) { index ->
                         val part = instruction.parts[PathSegment.Index(index)] ?: reject()
-                        resolve(part, state).takeIf { it.type == float }?.node ?: reject()
+                        resolve(part, state).takeIf { it.type == elementType }?.node ?: reject()
                     }, instruction.type)
                     state.locals[instruction.place] = value
                     state.results[instruction.result] = value
                     state.writes[instruction.place] = Instruction.Write(Location(instruction.place),
                         ValueRef.Result(instruction.type, instruction.result), declaration = ir.declarations[instruction.place.root])
                 }
+                is Instruction.View -> {
+                    val source = resolve(instruction.value.source, state)
+                    val sourceVector = vector(source.type) ?: reject()
+                    val targetVector = vector(instruction.value.type) ?: reject()
+                    if (sourceVector != targetVector) reject()
+                    state.results[instruction.result] = source.copy(type = instruction.value.type)
+                }
                 is VectorOperation -> state.results[instruction.result] = vectorOperation(instruction, state)
                 is Instruction.Call -> call(instruction, state, block)
                 is Instruction.Promote -> {
                     if (instruction.type != float || instruction.value.type != int) reject()
-                    state.results[instruction.result] = conversion("from_int", float, instruction.value, state)
+                    state.results[instruction.result] = conversion(ProviderOp.FROM_INT, float, instruction.value, state)
                 }
                 is Instruction.Convert -> {
-                    val name = when {
-                        instruction.value.type == int && instruction.type == float -> "from_int"
-                        instruction.value.type == float && instruction.type == int -> "from_float"
+                    val op = when {
+                        instruction.value.type == int && instruction.type == float -> ProviderOp.FROM_INT
+                        instruction.value.type == float && instruction.type == int -> ProviderOp.FROM_FLOAT
                         else -> reject()
                     }
-                    val result = conversion(name, instruction.type, instruction.value, state)
+                    val result = conversion(op, instruction.type, instruction.value, state)
                     instruction.place?.let { place ->
                         if (!privateRoot(place) || ir.declarations[place.root]?.compilerTemporary != true ||
                             liveOut.any { it.overlaps(place) }) reject()
@@ -381,16 +375,26 @@ internal class NumberProviderConditionals(
         }
 
         private fun vectorOperation(instruction: VectorOperation, state: State): Expression {
-            val shape = instruction.vector.takeIf { it.floating } ?: reject()
+            val shape = instruction.vector
             val operands = instruction.operands.map { resolve(it, state) }
-            if (instruction.operator == "length") return Expression(operation("length", operands.single().components), float)
+            if (instruction.operator == "length") {
+                val components = operands.single().components.map {
+                    if (shape.floating) it else operation(ProviderOp.FROM_INT, listOf(it))
+                }
+                return Expression(operation(ProviderOp.LENGTH, components), float)
+            }
             if (instruction.operator !in vectorArithmetic || vector(instruction.type)?.dimension != shape.dimension) reject()
-            val name = if (instruction.operator == "negation") "negate" else instruction.operator
+            val op = when {
+                instruction.operator == "negation" -> ProviderOp.NEGATE
+                shape.floating -> floatBinaryOp(instruction.operator)
+                else -> IntegerProviderArithmetic.nativeOp(instruction.operator)
+            }
+            val elementType = shape.componentType.typeId
             return Expression(List(shape.dimension) { index ->
-                operation(name, operands.map { value ->
+                operation(op, operands.map { value ->
                     when {
-                        value.type == float -> value.node
-                        value.type == int -> operation("from_int", listOf(value.node))
+                        value.type == elementType -> value.node
+                        shape.floating && value.type == int -> operation(ProviderOp.FROM_INT, listOf(value.node))
                         vector(value.type)?.dimension == shape.dimension -> value.components[index]
                         else -> reject()
                     }
@@ -430,16 +434,21 @@ internal class NumberProviderConditionals(
         private fun sourceCall(instruction: Instruction.Call, arguments: List<Expression>): Expression {
             val body = bodies.resolve(instruction.declaration, context) ?: reject()
             if (body.inputs != arguments.map { it.type } || body.result != instruction.returnType) reject()
+            if (!wholeBody && body.inputs.isNotEmpty() && body.expressions.sumOf { it.size } > 4) {
+                val placeholders = body.expressions.indices.map {
+                    ProviderNode.Input(nextPlaceholder--)
+                }
+                val call = PendingProviderCall(instruction.declaration, body, arguments.map { it.components }, placeholders)
+                placeholders.forEachIndexed { component, input -> pendingCalls[input.index] = call to component }
+                return Expression(placeholders, body.result)
+            }
             val nodes = arguments.flatMap { it.components }
-            val expressions = body.bind(nodes)
-            val sole = expressions.singleOrNull()
-            if (!wholeBody && sole is ProviderNode.Operation) calls[sole] = NumberProviderReuse.Call(body, nodes)
-            return Expression(expressions, body.result)
+            return Expression(body.bind(nodes), body.result)
         }
 
         private fun input(value: ValueRef): Expression {
             val node = ProviderNode.Input(inputs.getOrPut(value) { inputs.size })
-            return Expression(if (value.type == bool) check(int, "==", node, literal(1)) else node, value.type)
+            return Expression(if (value.type == bool) check(int, "==", node, ProviderNode.Literal(1L)) else node, value.type)
         }
 
         private fun resolve(value: ValueRef, state: State): Expression = when (value) {
@@ -450,22 +459,23 @@ internal class NumberProviderConditionals(
             else -> reject()
         }
 
-        private fun constant(value: CompilerValue, type: TypeId): Expression = when (val constant = value) {
-                is CompilerValue.Integral -> Expression(literal(constant.value), type, constant.value..constant.value)
-                is CompilerValue.FloatBits -> Expression(ProviderNode.Literal(
-                    Float.fromBits(constant.bits).takeIf(Float::isFinite)?.toString() ?: reject()), type)
-                is CompilerValue.Bool -> Expression(check(int, "==", literal(if (constant.value) 1 else 0), literal(1)), bool)
-                is CompilerValue.Typed -> constant(constant.payload, type)
-                is CompilerValue.Sequence -> {
-                    val shape = vector(type) ?: reject()
-                    if (constant.elements.size != shape.dimension) reject()
-                    Expression(constant.elements.map { constant(it, float).node }, type)
-                }
-                else -> reject()
+        private fun constant(value: CompilerValue, type: TypeId): Expression = when (value) {
+            is CompilerValue.Integral -> Expression(ProviderNode.Literal(value.value), type, value.value..value.value)
+            is CompilerValue.FloatBits -> Expression(ProviderNode.Literal(
+                Float.fromBits(value.bits).takeIf(Float::isFinite) ?: reject()), type)
+            is CompilerValue.Bool -> Expression(check(int, "==", ProviderNode.Literal(if (value.value) 1L else 0L), ProviderNode.Literal(1L)), bool)
+            is CompilerValue.Typed -> constant(value.payload, type)
+            is CompilerValue.Sequence -> {
+                val shape = vector(type) ?: reject()
+                if (value.elements.size != shape.dimension) reject()
+                val elementType = shape.componentType.typeId
+                Expression(value.elements.map { constant(it, elementType).node }, type)
+            }
+            else -> reject()
         }
 
-        private fun conversion(name: String, type: TypeId, value: ValueRef, state: State) =
-            Expression(operation(name, listOf(resolve(value, state).node)), type)
+        private fun conversion(op: ProviderOp, type: TypeId, value: ValueRef, state: State) =
+            Expression(operation(op, listOf(resolve(value, state).node)), type)
 
         private fun binary(instruction: Instruction.Binary, state: State): Expression {
             val left = resolve(instruction.left, state)
@@ -478,8 +488,8 @@ internal class NumberProviderConditionals(
             if (left.type == bool) {
                 val constant = (instruction.right as? ValueRef.Constant)?.value as? CompilerValue.Bool
                 val predicate = when (op) {
-                    "&&" -> operation("all_of", listOf(a, b))
-                    "||" -> operation("any_of", listOf(a, b))
+                    "&&" -> operation(ProviderOp.ALL_OF, listOf(a, b))
+                    "||" -> operation(ProviderOp.ANY_OF, listOf(a, b))
                     "==", "!=" -> if (constant == null) reject() else if (constant.value == (op == "==")) a else invert(a)
                     else -> reject()
                 }
@@ -488,10 +498,10 @@ internal class NumberProviderConditionals(
             if (left.type !in numericTypes) reject()
             if (op in comparisons) return Expression(check(left.type, op, a, b), bool)
             if (op !in arithmetic || type != left.type) reject()
-            if (type == float) return Expression(operation(op, listOf(a, b)), type)
+            if (type == float) return Expression(operation(floatBinaryOp(op), listOf(a, b)), type)
             val bounds = IntegerProviderArithmetic.bounds(op, range(left, state), range(right, state), excluded(right, state))
                 ?: reject()
-            return Expression(operation(IntegerProviderArithmetic.nativeName(op), listOf(a, b)), type, bounds)
+            return Expression(operation(IntegerProviderArithmetic.nativeOp(op), listOf(a, b)), type, bounds)
         }
 
         private fun range(value: Expression, state: State) =
@@ -501,21 +511,23 @@ internal class NumberProviderConditionals(
             (value.node as? ProviderNode.Input)?.let { state.excluded[it.index] }.orEmpty()
 
         private fun narrow(node: ProviderNode, truth: Boolean, state: State) {
-            val operation = node as? ProviderNode.Operation ?: return
-            when (operation.name) {
-                "inverted" -> narrow(operation.operands.single(), !truth, state)
-                "all_of", "any_of" -> if (truth == (operation.name == "all_of"))
-                    operation.operands.forEach { narrow(it, truth, state) }
-                "int:==", "int:<=", "int:>=" -> {
-                    val input = operation.operands[0] as? ProviderNode.Input ?: return
-                    val bound = (operation.operands[1] as? ProviderNode.Literal)?.text?.toLongOrNull() ?: return
+            when (node) {
+                is ProviderNode.Operation -> when (node.op) {
+                    ProviderOp.INVERTED -> narrow(node.operands.single(), !truth, state)
+                    ProviderOp.ALL_OF, ProviderOp.ANY_OF -> if (truth == (node.op == ProviderOp.ALL_OF))
+                        node.operands.forEach { narrow(it, truth, state) }
+                    else -> Unit
+                }
+                is ProviderNode.ValueCheck -> if (!node.floating) {
+                    val input = (node.value as? ProviderNode.Input)?.takeIf { it.index >= 0 } ?: return
+                    val bound = (node.bound as? ProviderNode.Literal)?.asLong ?: return
                     val current = state.bounds[input.index] ?: intRange
-                    val interval = when (operation.name) {
-                        "int:<=" -> if (truth) current.first..minOf(current.last, bound)
+                    val interval = when (node.relation) {
+                        ValueCheckRelation.AT_MOST -> if (truth) current.first..minOf(current.last, bound)
                             else maxOf(current.first, bound + 1)..current.last
-                        "int:>=" -> if (truth) maxOf(current.first, bound)..current.last
+                        ValueCheckRelation.AT_LEAST -> if (truth) maxOf(current.first, bound)..current.last
                             else current.first..minOf(current.last, bound - 1)
-                        else -> when {
+                        ValueCheckRelation.EQUAL -> when {
                             truth -> maxOf(current.first, bound)..minOf(current.last, bound)
                             bound == current.first -> bound + 1..current.last
                             bound == current.last -> current.first..bound - 1
@@ -527,19 +539,35 @@ internal class NumberProviderConditionals(
                     }
                     if (!interval.isEmpty()) state.bounds[input.index] = interval
                 }
+                else -> Unit
             }
         }
     }
 
-    private fun literal(number: Number) = ProviderNode.Literal(number.toString())
-    private fun operation(name: String, args: List<ProviderNode>) = ProviderNode.Operation(name, args)
-    private fun invert(test: ProviderNode) = operation("inverted", listOf(test))
+    private fun operation(op: ProviderOp, args: List<ProviderNode>) = ProviderNode.Operation(op, args)
+    private fun invert(test: ProviderNode) = operation(ProviderOp.INVERTED, listOf(test))
+
+    private fun floatBinaryOp(operation: String): ProviderOp = when (operation) {
+        "+" -> ProviderOp.ADD
+        "-" -> ProviderOp.SUB
+        "*" -> ProviderOp.MUL
+        "/" -> ProviderOp.DIV
+        "%" -> ProviderOp.MOD
+        else -> error("Unsupported float provider operation: $operation")
+    }
+
     private fun check(type: TypeId, relation: String, left: ProviderNode, right: ProviderNode): ProviderNode {
-        val inclusive = when (relation) { "<" -> ">="; ">" -> "<="; "!=" -> "=="; else -> relation }
-        val kind = if (type == int) "int" else "float"
-        val args = if (inclusive == "==") listOf(left, right, right) else listOf(left, right)
-        val node = operation("$kind:$inclusive", args)
-        return if (relation != inclusive) invert(node) else node
+        val (checkRelation, negated) = when (relation) {
+            "<=" -> ValueCheckRelation.AT_MOST to false
+            ">=" -> ValueCheckRelation.AT_LEAST to false
+            "==" -> ValueCheckRelation.EQUAL to false
+            "<" -> ValueCheckRelation.AT_LEAST to true
+            ">" -> ValueCheckRelation.AT_MOST to true
+            "!=" -> ValueCheckRelation.EQUAL to true
+            else -> error("Unsupported provider comparison: $relation")
+        }
+        val node = ProviderNode.ValueCheck(type == float, checkRelation, left, right)
+        return if (negated) invert(node) else node
     }
 
     private companion object {

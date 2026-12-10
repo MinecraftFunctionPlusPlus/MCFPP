@@ -239,9 +239,7 @@ internal object MirCopyPropagationFloat {
         }
     }
 
-    private fun fixedPath(path: NbtPath) = path.rootFilter == null && path.segments.all {
-        it is NbtSegment.Field || it is NbtSegment.Index
-    }
+    private fun fixedPath(path: NbtPath) = MirStorageDefinitions.fixed(path)
 
     internal fun isUuid(value: String) = value.length == 36 && value.indices.all { index ->
         if (index in setOf(8, 13, 18, 23)) value[index] == '-' else value[index].digitToIntOrNull(16) != null

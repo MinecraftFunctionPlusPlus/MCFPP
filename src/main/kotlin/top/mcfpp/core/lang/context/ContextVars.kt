@@ -81,6 +81,8 @@ abstract class ScopedContextVar<Self : ScopedContextVar<Self>>(
         contextScope?.also { it.requireActive() }
             ?: throw ContextAccessException("Context declaration '$identifier' has no active source binding")
 
+    open fun borrowPayload(): ContextBorrowPayload? = null
+
     /** Local aliases and synchronous arguments can retain this exact binding. */
     fun borrow(scope: ContextScope, identifier: String = this.identifier): Self {
         requireUsableIn(scope)

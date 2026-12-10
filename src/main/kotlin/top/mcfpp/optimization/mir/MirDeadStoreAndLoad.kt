@@ -89,7 +89,7 @@ internal object MirDeadStoreAndLoad {
         if (source is DataSource.Value) return true
         if (source !is DataSource.Compute || source.valueType != "float") return false
         val provider = MirJsonInspectors.parse(source.expr)
-        if (!MirJsonInspectors.isContextFreeProvider(provider) || !MirFloatProviderDomain.unrestricted(provider)) return false
+        if (!MirJsonInspectors.isContextFreeProvider(provider) || !MirFloatProviderDomain.unrestricted(provider, requireFallback = true)) return false
         return MirJsonInspectors.references(provider).storage.none { it.target == target.target && it.path.overlaps(target.path) }
     }
 
@@ -129,13 +129,6 @@ internal object MirDeadStoreAndLoad {
         val now = current as? MirInstruction.Execute ?: return false
         val before = previous as? MirInstruction.Execute ?: return false
         return now == before && now.loadsStorageScore()
-    }
-
-    private fun MirInstruction.Execute.loadsStorageScore(): Boolean {
-        val store = clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return false
-        val data = body as? MirInstruction.DataGet ?: return false
-        if (store.kind != StoreKind.RESULT || store.score.isSelectorOrWildcard) return false
-        return data.target.nbtAddress()?.target is MirLocation.NbtTarget.Storage
     }
 
     private fun sameCommands(left: List<MirStatement>, right: List<MirStatement>) =

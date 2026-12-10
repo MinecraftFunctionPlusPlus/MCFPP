@@ -28,6 +28,14 @@ open class CompilerFlags {
         description = ["Check for leaked stack frames each tick (default: disabled)."])
     var stackLeakCheck: Boolean? = null
 
+    @CommandLine.Option(names = ["--checked-nbt-path"], negatable = true,
+        description = ["Check dynamic NBT path fragments at runtime (default: disabled)."])
+    var checkedNbtPath: Boolean? = null
+
+    @CommandLine.Option(names = ["--checked-math"], negatable = true,
+        description = ["Emit runtime guards for selected math operations (default: disabled)."])
+    var checkedMath: Boolean? = null
+
     /** Enable compiler debugging. */
     @CommandLine.Option(names = ["-debug"], description = ["Enable compiler debugging."])
     var debug: Boolean? = null
@@ -76,6 +84,8 @@ open class CompilerFlags {
         "disabledPasses" to disabledPasses?.sorted(),
         "uuidOrigin" to uuidOrigin,
         "stackLeakCheck" to stackLeakCheck,
+        "checkedNbtPath" to checkedNbtPath,
+        "checkedMath" to checkedMath,
         "debug" to debug,
         "ignoreStdLib" to ignoreStdLib,
         "isLib" to isLib,

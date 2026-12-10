@@ -21,6 +21,7 @@ internal data class CompilerDiagnostic(
     val record: Long? = null,
     val line: Int? = null,
     val column: Int? = null,
+    val detail: String = message,
 ) {
     val isError: Boolean get() = severity == DiagnosticSeverity.ERROR
 
@@ -41,7 +42,7 @@ internal data class CompilerDiagnostic(
             LogLevel.WARN -> DiagnosticSeverity.WARNING
             else -> DiagnosticSeverity.INFO
         }, event.message, event.source?.file, line = event.source?.line.takeIf { includePosition },
-            column = event.source?.column.takeIf { includePosition })
+            column = event.source?.column.takeIf { includePosition }, detail = event.detail)
     }
 }
 

@@ -6,6 +6,7 @@ import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.context.ContextAccessException
 import top.mcfpp.core.lang.context.ContextBorrowPayload
 import top.mcfpp.core.lang.context.ContextTypes
+import top.mcfpp.core.lang.ref.NbtAddressCallSyntax
 import top.mcfpp.core.lang.ref.NbtHostAddresses
 import top.mcfpp.core.lang.ref.NbtSchemaResolver
 import top.mcfpp.library.syntax.canonicalName
@@ -49,59 +50,67 @@ internal fun PrimitiveLowering.contextBlockSelection(target: EntityOperand, sele
     return nbtAddress(MCFPPBlockRefType, NbtAddressOperation.BOUND_BLOCK, emptyList(), borrow = position)
 }
 
-private fun PrimitiveLowering.schemaArgument(call: Parser.FunctionCallContext): MCFPPType? =
-    call.arguments().readOnlyArgs()?.let { args ->
-        val syntax = args.expressionList()?.expression()?.singleOrNull() ?: invalid("Expected one NBT type argument")
-        val bound = readonlyArgument(syntax, MCFPPConcreteType.Type)
-        val payload = (bound.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
-            ?: unsupported(Fallback.GENERIC_CALL, syntax)
-        bound.descriptors[payload.id] ?: MCFPPType.resolveTypeId(payload.id) ?: unsupported(Fallback.GENERIC_CALL, syntax)
+internal fun PrimitiveLowering.nbtBorrowDat(target: EntityOperand.Borrow, selectors: List<Parser.SelectorContext>): ValueRef? {
+    val call = selectors.firstOrNull()?.`var`()?.functionCall() ?: return null
+    if (!NbtAddressCallSyntax.isDatCall(target.type, call)) return null
+    val expected = expectedCallResult?.takeIf { it.first === call }?.second
+    val facts = entityFacts(target)
+    val type = try {
+        NbtAddressCallSyntax.parseDat(target.type, facts, call, expected) { resolveTypeArgument(it, "dat") }
+    } catch (failure: ContextAccessException) {
+        invalid(failure.message.orEmpty())
+    } catch (failure: IllegalArgumentException) {
+        invalid(failure.message.orEmpty())
     }
+    return nbtAddress(type, NbtAddressOperation.DAT, emptyList(), borrow = contextBorrows[target.slot])
+}
+
+private fun PrimitiveLowering.resolveTypeArgument(syntax: Parser.ExpressionContext, name: String): MCFPPType {
+    val bound = readonlyArgument(syntax, MCFPPConcreteType.Type)
+    val payload = bound.constant?.unwrapTyped() as? CompilerValue.TypeValue
+        ?: unsupported(Fallback.GENERIC_CALL, syntax)
+    return bound.descriptors[payload.id] ?: MCFPPType.resolveTypeId(payload.id)
+        ?: unsupported(Fallback.GENERIC_CALL, syntax)
+}
 
 internal fun PrimitiveLowering.nbtMember(receiver: ValueRef, call: Parser.FunctionCallContext): ValueRef? {
     val host = types[receiver.type] ?: return null
     val name = call.namespaceID().lookupName
-    val arguments = call.arguments().normalArgs()
-    if (name == "dat" && NbtHostAddresses.supports(host)) {
-        if (arguments.callArgumentList() != null || !arguments.expressionList()?.expression().isNullOrEmpty())
-            invalid("dat takes no value arguments")
-        val explicit = schemaArgument(call)
+    if (NbtAddressCallSyntax.isDatCall(host, call)) {
         val expected = expectedCallResult?.takeIf { it.first === call }?.second
         val facts = entityOperand(receiver)?.let(::entityFacts)
         val type = try {
-            NbtHostAddresses.viewType(host, facts, explicit, expected)
+            NbtAddressCallSyntax.parseDat(host, facts, call, expected) { resolveTypeArgument(it, "dat") }
         } catch (failure: ContextAccessException) {
             invalid(failure.message.orEmpty())
         } catch (failure: IllegalArgumentException) {
             invalid(failure.message.orEmpty())
         }
-        return nbtAddress(type, NbtAddressOperation.DAT, listOf(receiver))
+        val borrow = (entityOperand(receiver) as? EntityOperand.Borrow)?.let { contextBorrows[it.slot] }
+        return nbtAddress(type, NbtAddressOperation.DAT, if (borrow != null) emptyList() else listOf(receiver), borrow = borrow)
     }
-    if (!NbtSchemaResolver.isAddress(host) || name !in setOf("path", "view", "copyFrom")) return null
+    if (!NbtSchemaResolver.isAddress(host) || (name != "copyFrom" && !NbtAddressCallSyntax.isAddressCall(host, call))) return null
+    val arguments = call.arguments().normalArgs()
     val args = arguments.expressionList()?.expression().orEmpty()
     if (arguments.callArgumentList() != null) unsupported(Fallback.MEMBER_ACCESS, call)
-    return when (name) {
-        "copyFrom" -> {
-            if (host !is MCFPPNBTRefType || call.arguments().readOnlyArgs() != null || args.size != 1)
-                invalid("copyFrom requires one NBTRef of the same type")
-            val source = boundValue(contextualExpression(args.single(), host))
-            if (source.type != receiver.type) invalid("copyFrom requires NBT references with the same stored type")
-            instructions += NbtCopy(receiver, source)
-            knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
-            ValueRef.Result(MCFPPPrivateType.Void.typeId, -1)
-        }
-        "view" -> {
-            if (args.isNotEmpty()) invalid("view takes no value arguments")
-            val schema = schemaArgument(call) ?: invalid("view requires a schema type")
-            NbtSchemaResolver.viewConflict(host, schema)?.let { invalid(it) }
-            nbtAddress(MCFPPNBTViewType(schema), NbtAddressOperation.VIEW, listOf(receiver))
-        }
-        else -> {
-            val valueType = schemaArgument(call) ?: invalid("path requires a type argument")
-            if (args.size != 1) invalid("path requires one string argument")
-            nbtAddress(MCFPPNBTRefType(valueType), NbtAddressOperation.PATH,
-                listOf(receiver, boundValue(contextualExpression(args.single(), MCFPPBaseType.String))))
-        }
+    if (name == "copyFrom") {
+        if (host !is MCFPPNBTRefType || call.arguments().readOnlyArgs() != null || args.size != 1)
+            invalid("copyFrom requires one NBTRef of the same type")
+        val source = boundValue(contextualExpression(args.single(), host))
+        if (source.type != receiver.type) invalid("copyFrom requires NBT references with the same stored type")
+        instructions += NbtCopy(receiver, source)
+        knowledge.replaceAll { _, _ -> TypeKnowledge.Unknown }
+        return ValueRef.Result(MCFPPPrivateType.Void.typeId, -1)
+    }
+    val parsed = try {
+        NbtAddressCallSyntax.parseAddressCall(host, call, ::resolveTypeArgument)
+    } catch (failure: ContextAccessException) {
+        invalid(failure.message.orEmpty())
+    }
+    return when (parsed) {
+        is NbtAddressCallSyntax.AddressCall.View -> nbtAddress(parsed.type, NbtAddressOperation.VIEW, listOf(receiver))
+        is NbtAddressCallSyntax.AddressCall.Path -> nbtAddress(parsed.resultType, NbtAddressOperation.PATH,
+            listOf(receiver, boundValue(contextualExpression(parsed.fragment, MCFPPBaseType.String))))
     }
 }
 

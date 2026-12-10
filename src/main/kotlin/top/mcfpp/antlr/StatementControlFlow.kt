@@ -8,7 +8,6 @@ import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
 
 import org.antlr.v4.runtime.tree.ParseTree
-import org.antlr.v4.runtime.tree.TerminalNode
 import top.mcfpp.Project
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.antlr.mcfppParser.BlockContext
@@ -183,7 +182,9 @@ internal class StatementControlFlow(private val visitor: MCFPPImVisitor) {
         Function.addComment(ctx.text)
         if (ctx.expression() != null) {
             val ret: Var<*> = MCFPPExprVisitor().visitExpression(ctx.expression(), Function.currBaseFunction.returnType)
-            val diagnostic = TypeUsage.ordinaryDiagnostic(ret.type, StorageAccess.snapshot(ret))
+            val policyError = if (!Function.currBaseFunction.actualCallBody)
+                top.mcfpp.core.lang.ref.EntityNbtField.policyDiagnostic(ret) else null
+            val diagnostic = policyError ?: TypeUsage.ordinaryDiagnostic(ret.type, StorageAccess.snapshot(ret))
             if (diagnostic != null) LogProcessor.error(diagnostic)
             else Function.currBaseFunction.assignReturnVar(ret)
         }
@@ -256,7 +257,9 @@ internal class StatementControlFlow(private val visitor: MCFPPImVisitor) {
         Function.addComment("if start")
         do {
             //if分支
-            val (c,f) = narrowing.split(ctx.conditionExpression(), ctx.block()) { enterIfBranch(ctx) }
+            val (c,f) = narrowing.split(ctx.conditionExpression(), ctx.block()) {
+                enterBranch(ctx.conditionExpression(), isElseIf = false)
+            }
             conditionProof = lastPresence
             before = top.mcfpp.analysis.StorageAccess.flowSnapshot(flowValues())
             if(c){
@@ -283,7 +286,9 @@ internal class StatementControlFlow(private val visitor: MCFPPImVisitor) {
             ctx.elseIfStatement().forEach {
                 restoreBranch()
                 narrowing.next()
-                val (c2, f2) = narrowing.split(it.conditionExpression(), it.block()) { enterElseIfBranch(it) }
+                val (c2, f2) = narrowing.split(it.conditionExpression(), it.block()) {
+                    enterBranch(it.conditionExpression(), isElseIf = true)
+                }
                 conditionProof = lastPresence
                 before = top.mcfpp.analysis.StorageAccess.flowSnapshot(flowValues())
                 if(c2){
@@ -365,98 +370,42 @@ internal class StatementControlFlow(private val visitor: MCFPPImVisitor) {
         return ((StorageAccess.snapshot(value) as? top.mcfpp.analysis.CompilerValue.Typed)?.payload as? top.mcfpp.analysis.CompilerValue.Bool)?.value
     }
 
-    private fun enterIfBranch(ctx: mcfppParser.IfStatementContext): Pair<Boolean, NoStackFunction>{
-        Function.addComment("if branch start")
-        //匿名函数的定义
-        val f = NoStackFunction(TempPool.getFunctionIdentify("if_branch"), Function.currFunction)
-        val expr = ctx.conditionExpression()
-        if(expr == null){
+    private fun enterBranch(conditionExpr: mcfppParser.ConditionExpressionContext?, isElseIf: Boolean): Pair<Boolean, NoStackFunction> {
+        Function.addComment(if (isElseIf) "else-if branch start" else "if branch start")
+        val f = NoStackFunction(TempPool.getFunctionIdentify(if (isElseIf) "else_if_branch" else "if_branch"), Function.currFunction)
+        if (conditionExpr == null) {
             LogProcessor.error("The condition of if statement is null.")
             return false to f
         }
-        val exp = MCFPPExprVisitor().visitConditionExpression(expr)
+        val exp = MCFPPExprVisitor().visitConditionExpression(conditionExpr)
         lastPresence = exp as? top.mcfpp.core.lang.bool.PresenceBool
         knownCondition(exp)?.let { condition ->
-                if (condition) {
-                    // visitIfStatement inlines a branch that is known to run.
-                    //LogProcessor.warn("The condition is always true. ")
-                    breakIf = ConditionType.ALWAYS_TRUE
-                } else {
-                    Function.addComment("function " + f.namespaceID)
-                    //LogProcessor.warn("The condition is always false. ")
-                    breakIf = ConditionType.ALWAYS_FALSE
+            if (condition) {
+                // Runtime chains register the branch; static chains inline it.
+                if (isElseIf && breakIf == ConditionType.NORMAL) {
+                    materializeBranchBindings()
+                    emitContinuation(f)
                 }
-                return condition to f
-        }
-        when(exp){
-            is BaseBool -> {
-                //注册函数
-                if(!GlobalScope.localNamespaces.containsKey(f.namespace))
-                    GlobalScope.localNamespaces[f.namespace] = Namespace(f.namespace)
-                GlobalScope.localNamespaces[f.namespace]!!.scope.addFunction(f,false)
-                materializeBranchBindings()
-                StorageAccess.flush(StorageAccess.visibleValues(Function.currFunction.scope))
-                emitContinuation(f, exp)
+                breakIf = if (isElseIf && breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_TRUE
+            } else {
+                Function.addComment("function " + f.namespaceID)
+                breakIf = if (isElseIf && breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_FALSE
             }
-
-            else -> {
-                LogProcessor.error("The condition must be a boolean expression.")
-                Function.addComment("[error/The condition must be a boolean expression]function " + f.namespaceID)
-                breakIf = ConditionType.ALWAYS_FALSE
-                return false to f
-            }
+            return condition to f
         }
-        return true to f
-    }
-
-    /**
-     * 检查条件，返回是否会编译这条else-if分支
-     */
-    private fun enterElseIfBranch(ctx: mcfppParser.ElseIfStatementContext): Pair<Boolean, NoStackFunction>{
-        Function.addComment("else-if branch start")
-        //匿名函数的定义
-        val f = NoStackFunction(TempPool.getFunctionIdentify("else_if_branch"), Function.currFunction)
-        val expr = ctx.conditionExpression()
-        if(expr == null){
-            LogProcessor.error("The condition of if statement is null.")
+        if (exp !is BaseBool) {
+            LogProcessor.error("The condition must be a boolean expression.")
+            Function.addComment("[error/The condition must be a boolean expression]function " + f.namespaceID)
+            breakIf = if (isElseIf && breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_FALSE
             return false to f
         }
-        val exp = MCFPPExprVisitor().visitConditionExpression(expr)
-        lastPresence = exp as? top.mcfpp.core.lang.bool.PresenceBool
-        knownCondition(exp)?.let { condition ->
-                if (condition) {
-                    // A runtime chain registers this branch; a static chain inlines it.
-                    if (breakIf == ConditionType.NORMAL) {
-                        materializeBranchBindings()
-                        emitContinuation(f)
-                    }
-                    //LogProcessor.warn("The condition is always true. ")
-                    breakIf = if(breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_TRUE
-                } else {
-                    Function.addComment("function " + f.namespaceID)
-                    //LogProcessor.warn("The condition is always false. ")
-                    breakIf = if(breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_FALSE
-                }
-                return condition to f
-        }
-        when(exp){
-            is BaseBool -> {
-                //注册函数
-                if(!GlobalScope.localNamespaces.containsKey(f.namespace))
-                    GlobalScope.localNamespaces[f.namespace] = Namespace(f.namespace)
-                GlobalScope.localNamespaces[f.namespace]!!.scope.addFunction(f,false)
-                materializeBranchBindings()
-                emitContinuation(f, exp)
-                breakIf = ConditionType.NORMAL
-            }
-
-            else -> {
-                LogProcessor.error("The condition must be a boolean expression.")
-                Function.addComment("[error/The condition must be a boolean expression]function " + f.namespaceID)
-                breakIf = if(breakIf == ConditionType.NORMAL) ConditionType.NORMAL else ConditionType.ALWAYS_FALSE
-                return false to f
-            }
-        }
+        if (!GlobalScope.localNamespaces.containsKey(f.namespace))
+            GlobalScope.localNamespaces[f.namespace] = Namespace(f.namespace)
+        GlobalScope.localNamespaces[f.namespace]!!.scope.addFunction(f, false)
+        materializeBranchBindings()
+        if (!isElseIf) StorageAccess.flush(StorageAccess.visibleValues(Function.currFunction.scope))
+        emitContinuation(f, exp)
+        if (isElseIf) breakIf = ConditionType.NORMAL
         return true to f
     }
 
@@ -661,18 +610,18 @@ internal class StatementControlFlow(private val visitor: MCFPPImVisitor) {
 
     private fun canConsumeCollectionSource(expression: mcfppParser.ExpressionContext, value: Var<*>): Boolean {
         val helper = Function.currBaseFunction
-        if (!helper.isCollectionHelper || expression.text != "source" || Project.config.debugInfo ||
-            !Project.config.optimization.enabled(PassIds.COPIES) || helper.normalParams.none { it.identifier == "source" }) return false
+        if (!helper.isCollectionHelper || Project.config.debugInfo ||
+            !Project.config.optimization.enabled(PassIds.COPIES)) return false
+        val variable = BranchNarrowing.bareVariable(expression) ?: return false
+        val name = variable.Identifier().canonicalName
+        val param = helper.normalParams.firstOrNull { it.identifier == name } ?: return false
         val input = value.storageBinding ?: return false
-        val parameter = helper.scope.getVar("source")?.storageBinding ?: return false
-        if (input.data !== parameter.data || input.place != input.data.root || input.data.layoutAt(input.place) !is StorageLayout.Nbt) return false
-        val address = input.path.toCommandPart()
-        if (address.isMacro || address.toString() != "storage mcfpp:system stack_frame[0].source") return false
-        fun sourceReferences(node: ParseTree): Int = when (node) {
-            is TerminalNode -> if (node.symbol.type == mcfppParser.Identifier && node.text == "source") 1 else 0
-            else -> (0 until node.childCount).sumOf { sourceReferences(node.getChild(it)) }
-        }
+        val parameter = helper.scope.getVar(param.identifier)?.storageBinding ?: return false
+        val layout = input.data.layoutAt(input.place) as? StorageLayout.Nbt ?: return false
+        if (input.data !== parameter.data || input.place != parameter.place || input.view != null ||
+            value.parent != null || layout.source != "mcfpp:system" ||
+            !layout.path.startsWith("stack_frame[0].")) return false
         // The generated helper may consume the input only when this traversal is its sole use.
-        return helper.ast?.let(::sourceReferences) == 1
+        return helper.ast?.let { BranchNarrowing.countUnshadowedReads(it, param.identifier) } == 1
     }
 }

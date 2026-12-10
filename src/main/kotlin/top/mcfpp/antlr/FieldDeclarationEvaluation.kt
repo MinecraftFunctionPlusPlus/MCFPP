@@ -43,6 +43,10 @@ internal fun evaluateFieldDeclaration(
         return null
     }
     val fieldModifier = ctx.fieldModifier()?.start?.text
+    if (fieldModifier == "const" && ctx.QUEST() != null) {
+        LogProcessor.error("Constant '${ctx.Identifier().canonicalName}' cannot be nullable")
+        return invalid()
+    }
     if (fieldModifier == "const" && ctx.expression() == null) {
         top.mcfpp.analysis.ConstantBinding.requireValue(ctx.Identifier().canonicalName, null)
         return invalid()
@@ -105,9 +109,15 @@ internal fun evaluateFieldDeclaration(
         `var`.nbtPath = StorageAccess.ensure(`var`).path.clone()
     }
     if (fieldModifier == "import") StorageAccess.bindIncomingParameter(`var`)
+    if (`var`.nullable && (ctx.expression() == null || ctx.expression().text == "null")) {
+        top.mcfpp.analysis.NullableStorage.initializeAbsent(`var`, emitRemove = isInTopStatement)
+        publish(`var`)
+        return null
+    }
     val init = ctx.expression()?.let { expression ->
         Function.addComment(ctx.text)
         val visitor = MCFPPExprVisitor(type as? MCFPPEnumType)
+        if (`var`.nullable) visitor.preserveOptionalOperand = true
         if (!compileTime && !isInTopStatement && fieldModifier != "const" && !Project.config.debugInfo &&
             Project.config.optimization.enabled(top.mcfpp.optimization.PassIds.COPIES))
             visitor.entityFieldInitializer = expression to `var`
@@ -122,7 +132,11 @@ internal fun evaluateFieldDeclaration(
     TypeUsage.ordinaryDiagnostic(type, init?.let(StorageAccess::snapshot))?.let { LogProcessor.error(it); return null }
     if (fieldModifier == "const" && !top.mcfpp.analysis.ConstantBinding.requireValue(
             ctx.Identifier().canonicalName, init?.let(StorageAccess::snapshot))) return invalid(type)
-    val stored = if (init != null && init !== `var`) `var`.assignedBy(init) else `var`
+    val stored = if (init != null && init !== `var`) {
+        if (`var`.nullable && top.mcfpp.analysis.NullableStorage.isOptional(init))
+            top.mcfpp.analysis.NullableStorage.writeOptional(`var`, init)
+        else `var`.assignedBy(init)
+    } else `var`
     if (Project.errorCount != declarationErrors) return invalid(type)
     publish(stored)
     if ((explicitExternal || debugRuntime) && !stored.isError) makeRuntime(stored)

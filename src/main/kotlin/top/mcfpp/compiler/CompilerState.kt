@@ -50,6 +50,11 @@ internal class CompilerState {
     val entityPoolLayouts = linkedMapOf<String, String>()
     var mirLowering = top.mcfpp.optimization.mir.LinkedMirProgram.Lowering()
     val structuredContexts = IdentityHashMap<ParserRuleContext, ProjectedSyntax>()
+    val callbackRegistrationScopes = ArrayDeque<MutableList<Function>>()
+
+    fun recordRegisteredFunction(function: Function) {
+        for (scope in callbackRegistrationScopes) scope.add(function)
+    }
 
     fun checkpoint(additionalRoots: List<Any> = emptyList()): CompilerSavepoint =
         CompilerSavepoint.capture(this, additionalRoots)

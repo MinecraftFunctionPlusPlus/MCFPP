@@ -4,7 +4,7 @@ namespace mcfpp.minecraft.entity
 @From("top.mcfpp.mni.EntityPoolData")
 data EntityPool<T, S> {
     var id: string { get }
-    new(id: string) { return { id } }
+    private new(id: string) { return { id } }
 }
 
 /// Identifies a slot by UUID. The same slot can hold a different task after reuse.
@@ -23,6 +23,7 @@ data PoolQuery<R> {
 }
 
 /// Scoped entry passed to a pool traversal or lookup callback.
+@From("top.mcfpp.mni.PoolEntryData")
 data PoolEntry<T, S> {
     var state: S
 }

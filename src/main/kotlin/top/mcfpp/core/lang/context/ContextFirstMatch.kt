@@ -1,18 +1,22 @@
 package top.mcfpp.core.lang.context
 
-import top.mcfpp.api.resources.MinecraftNames
-import org.antlr.v4.runtime.tree.ParseTree
-import org.antlr.v4.runtime.tree.TerminalNode
+import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
+import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
+import top.mcfpp.analysis.textValue
 import top.mcfpp.antlr.mcfppParser as P
+import top.mcfpp.antlr.singleExpression
+import top.mcfpp.api.resources.MinecraftNames
 import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.core.lang.nbt.MCString
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
+import top.mcfpp.library.syntax.canonicalName
+import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.mni.EntityInspectionData
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.Function
@@ -26,25 +30,46 @@ internal object ContextFirstMatch {
     val predicateValue get() = work.intIndex(0).memberIndex("test").memberIndex("predicate")
     private val state get() = work.intIndex(0).toCommandPart()
 
-    fun directCondition(predicate: ContextCallbacks.Predicate, child: ExecutionContext): Command? {
+    fun directCondition(predicate: ContextCallbacks.Predicate, creator: Function, child: ExecutionContext): Command? {
         if (Project.config.debugInfo || !Project.config.optimization.enabled(PassIds.CONTEXTS)) return null
         val statements = top.mcfpp.syntax.LambdaBodySyntax.statements(predicate.syntax.lambdaBody())
         val expression = if (statements.isEmpty()) predicate.binding.tailExpression
             else statements.singleOrNull()?.returnStatement()?.expression()
                 ?.takeIf { predicate.binding.tailExpression == null }
         if (expression == null) return null
-        val tokens = terminals(expression)
-        val negative = tokens.firstOrNull() == "!"
-        val query = if (negative) tokens.drop(1) else tokens
-        val parameter = predicate.binding.parameters.single().name
-        val signature = listOf(".", "hasTag", "(")
-        val literal = when {
-            query.size == 6 && query.take(4) == listOf("@s") + signature -> query[4]
-            query.size == 8 && query.take(6) == listOf(parameter, ".", "executor") + signature -> query[6]
-            else -> return null
+        var node: ParserRuleContext = expression
+        var negative = false
+        while (true) {
+            val bracketed = singleExpression<P.BucketExpressionContext>(node)?.expression()
+            if (bracketed != null) {
+                node = bracketed
+                continue
+            }
+            val unary = singleExpression<P.UnaryExpressionContext>(node) ?: break
+            if (unary.EXCL() == null) break
+            negative = !negative
+            node = unary.unaryExpression() ?: break
         }
-        if (query.last() != ")" || literal.length < 3 || literal.first() != '"' || literal.last() != '"') return null
-        val tag = literal.substring(1, literal.lastIndex).takeIf(MinecraftNames::isSimpleName) ?: return null
+        val selection = singleExpression<P.VarWithSelectorContext>(node) ?: return null
+        val base = selection.jvmAccessExpression().propertyOperator().takeIf { it.propertyOperatorExpression().isEmpty() }?.primary()
+            ?: return null
+        val selectors = selection.selector()
+        val parameter = predicate.binding.parameters.single().name
+        val call = when {
+            base.text == "@s" && selectors.size == 1 -> selectors[0].`var`()?.functionCall()
+            base.`var`()?.varWithSuffix()?.takeIf {
+                it.identifierSuffix().isEmpty() && it.Identifier().canonicalName == parameter
+            } != null && selectors.size == 2 &&
+                selectors[0].`var`()?.varWithSuffix()?.takeIf {
+                    it.identifierSuffix().isEmpty() && it.Identifier().canonicalName == "executor"
+                } != null -> selectors[1].`var`()?.functionCall()
+            else -> null
+        } ?: return null
+        if (call.namespaceID().lookupName != "hasTag" || call.arguments().readOnlyArgs() != null ||
+            call.arguments().normalArgs().callArgumentList() != null) return null
+        val tagExpr = call.arguments().normalArgs().expressionList()?.expression()?.singleOrNull() ?: return null
+        val tag = runCatching { DeclarationBinding(creator, emptyMap()).bind(tagExpr).constant?.textValue() }
+            .getOrNull()?.takeIf(MinecraftNames::isSimpleName) ?: return null
         val executor = BoundExecutorVar(parameter, child.executor, ContextRuntime)
         val function = executor.getMemberFunction("hasTag", emptyList(), listOf(MCString(StringTag(tag))),
             Member.AccessModifier.PUBLIC).candidate as? NativeFunction ?: return null
@@ -52,26 +77,14 @@ internal object ContextFirstMatch {
         return Command("${if (negative) "unless" else "if"} entity @s[tag=$tag]")
     }
 
-    private fun terminals(expression: ParseTree): List<String> = buildList {
-        fun visit(node: ParseTree) {
-            if (node is TerminalNode) {
-                if (node.symbol.type != P.NL) add(node.text)
-            } else for (i in 0 until node.childCount) visit(node.getChild(i))
-        }
-        visit(expression)
-    }
-
     fun emit(creator: Function, relation: Command, action: Function, predicate: Function?, guard: Command?): ScoreBool {
         val result = ScoreBool()
         val score = "${result.name} ${result.boolObject}"
         val (dispatch, _) = Commands.tempFunction("context_first", creator) { dispatcher ->
             if (guard != null) {
-                val (matched, _) = Commands.tempFunction("context_match", dispatcher) { finish ->
-                    Function.addCommand(Commands.function(action))
-                    finish.recordCall(action)
-                    Function.addCommand("return 1")
-                }
-                Function.addCommands(relation.build(guard).build("run return run").build(matched).buildMacroFunction())
+                action.runInFunction { Function.addCommand("return 1") }
+                Function.addCommands(relation.build(guard).build("run return run").build(Commands.function(action)).buildMacroFunction())
+                dispatcher.recordCall(action)
                 Function.addCommand("return 0")
             } else {
                 sequential(dispatcher, relation, action, requireNotNull(predicate), score)

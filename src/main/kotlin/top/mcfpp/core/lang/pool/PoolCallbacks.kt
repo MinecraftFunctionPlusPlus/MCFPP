@@ -39,23 +39,21 @@ internal object PoolCallbacks {
         EACH("forEach", false, "Visits the active entries in this pool."),
         ENTRY("withEntry", false, "Visits the entry identified by a live handle."),
         TARGET("withTarget", true, "Runs the callback as the target if available."),
-        QUERY("queryTarget", true, "Returns the callback result if the target is available."),
-        REMOVE("remove", true, "Cancels this entry.");
+        QUERY("queryTarget", true, "Returns the callback result if the target is available.");
 
         val owner get() = PoolTypes.namespace + if (entryReceiver) ":PoolEntry" else ":EntityPool"
         val resultType get() = when (this) {
-            REMOVE -> "void"
             QUERY -> "${PoolTypes.namespace}:PoolQuery<R>"
             else -> "bool"
         }
         val parameters get() = buildList {
             if (this@Operation == ENTRY) add("handle" to "${PoolTypes.namespace}:PoolHandle")
-            if (this@Operation != REMOVE) {
-                val input = if (entryReceiver) "EntityRef<T>" else "${PoolTypes.namespace}:PoolEntry<T, S>"
-                add("callback" to "($input) -> ${if (this@Operation == QUERY) "R" else "void"}")
-            }
+            val input = if (entryReceiver) "EntityRef<T>" else "${PoolTypes.namespace}:PoolEntry<T, S>"
+            add("callback" to "($input) -> ${if (this@Operation == QUERY) "R" else "void"}")
         }
     }
+
+    fun entrySlot(receiver: Var<*>): PoolSlot? = (ContextBorrowing.payload(receiver) as? PoolEntryPayload)?.slot
 
     private val operations = Operation.entries.associateBy { it.sourceName }
 
@@ -101,7 +99,6 @@ internal object PoolCallbacks {
     fun parameter(receiver: MCFPPType, call: Call): MCFPPType = when (call.operation) {
         Operation.EACH, Operation.ENTRY -> PoolTypes.generic("PoolEntry", requireNotNull(PoolTypes.pool(receiver)))
         Operation.TARGET, Operation.QUERY -> MCFPPEntityRefType(requireNotNull(PoolTypes.entry(receiver)).first())
-        Operation.REMOVE -> MCFPPPrivateType.Void
     }
 
     fun result(call: Call, binding: LambdaBinding.BoundLambda?): MCFPPType = when (call.operation) {
@@ -111,7 +108,6 @@ internal object PoolCallbacks {
                 throw DeclarationBinding.Failure("queryTarget must return one storable value")
             PoolTypes.generic("PoolQuery", listOf(type))
         }
-        Operation.REMOVE -> MCFPPPrivateType.Void.also { call.validateArguments() }
         else -> MCFPPBaseType.Bool
     }
 
@@ -119,74 +115,69 @@ internal object PoolCallbacks {
         val creator = Function.currFunction
         val spills = StorageAccess.spill(cache)
         var session: ContextSession? = null
-        try {
-            EntityPoolData.requireTarget()
-            val entry = ContextBorrowing.payload(receiver) as? ContextBorrowPayload.PoolEntry
-            if (call.operation == Operation.REMOVE) {
-                call.validateArguments()
-                val slot = entry?.slot ?: throw ContextAccessException("Pool entry requires an active callback")
-                slot.inSlot { PoolRuntime(slot.layout).removeCurrent() }
-                return Void
-            }
-            val binding = DeclarationBinding(creator, emptyMap()).poolCallback(receiver.type, call)
-            val handle = call.handle?.let {
-                StorageAccess.capture(MCFPPExprVisitor(processVarCache = cache).visitExpression(it, PoolTypes.handleType()))
-            }
-            val target = call.operation in setOf(Operation.TARGET, Operation.QUERY)
-            val layout = if (target) entry?.slot?.layout ?: throw ContextAccessException("Pool entry requires an active callback")
-                else PoolTypes.descriptor(receiver)
-            val parent = ContextBorrowing.currentContext ?: ContextSession().also { session = it }.root()
-            val facts = if (target) EntityMembers.facts(layout.targetRef, null) ?: EntityFacts.SINGLE else EntityFacts.SINGLE
-            val child = parent.withEntityContext(parent.session.openScope(parent.scope), facts)
-            val origin = if (!target || entry!!.slot.direct) Command("execute on origin") else
-                Command("execute as").build(ContextRuntime.executor(entry.slot.context.executor)).build("on origin")
-            val query = if (call.operation == Operation.QUERY) temporary(result(call, binding)) else null
-            if (query != null) Function.addCommand(Commands.dataSetValue(query.nbtPath, CompoundTag()))
-            val observed = StorageAccess.visibleValues(creator.scope)
-            StorageAccess.flush(observed)
-            return ContextRuntime.withRegion(parent, child) { region ->
-                ContextBorrowing.withContext(child) {
-                    val action = ContextCallbackLowering.callback(creator, parent, child, call.lambda(), binding,
-                        parameterAdapter = { parameter -> adapter(target, parameter, child, layout) },
-                        result = query?.let { output ->
-                            { value -> StorageAccess.encodeTo(output.nbtPath.memberIndex("value"), value) }
-                        }) ?: return@withContext UnknownVar("pool_callback")
-                    Function.addCommands(region.before().toTypedArray())
-                    val command = Command("function ${action.entry.namespaceID}")
-                    val result = when (call.operation) {
-                        Operation.EACH -> PoolRuntime(layout).each(action.entry, discardResult)
-                        Operation.ENTRY -> PoolRuntime(layout).lookup(requireNotNull(handle), discardResult) {
-                            Function.addCommand(command)
-                            Function.currFunction.recordCall(action.entry)
-                        }
-                        Operation.TARGET -> {
-                            val run = if (discardResult) command else helper("pool_target_action") {
+        return ContextCallbackLowering.withRegistrationScope {
+            try {
+                EntityPoolData.requireTarget()
+                val slot = entrySlot(receiver)
+                val binding = DeclarationBinding(creator, emptyMap()).poolCallback(receiver.type, call)
+                val handle = call.handle?.let {
+                    StorageAccess.capture(MCFPPExprVisitor(processVarCache = cache).visitExpression(it, PoolTypes.handleType()))
+                }
+                val target = call.operation in setOf(Operation.TARGET, Operation.QUERY)
+                val layout = if (target) slot?.layout ?: throw ContextAccessException("Pool entry requires an active callback")
+                    else PoolTypes.descriptor(receiver)
+                val parent = ContextBorrowing.currentContext ?: ContextSession().also { session = it }.root()
+                val facts = if (target) EntityMembers.facts(layout.targetRef, null) ?: EntityFacts.SINGLE else EntityFacts.SINGLE
+                val child = parent.withEntityContext(parent.session.openScope(parent.scope), facts)
+                val origin = if (!target || slot!!.direct) Command("execute on origin") else
+                    Command("execute as").build(ContextRuntime.executor(slot.context.executor)).build("on origin")
+                val query = if (call.operation == Operation.QUERY) temporary(result(call, binding)) else null
+                if (query != null) Function.addCommand(Commands.dataSetValue(query.nbtPath, CompoundTag()))
+                val observed = StorageAccess.visibleValues(creator.scope)
+                StorageAccess.flush(observed)
+                ContextRuntime.withRegion(parent, child) { region ->
+                    ContextBorrowing.withContext(child) {
+                        val action = ContextCallbackLowering.callback(creator, parent, child, call.lambda(), binding,
+                            parameterAdapter = { parameter -> adapter(target, parameter, child, layout) },
+                            result = query?.let { output ->
+                                { value -> StorageAccess.encodeTo(output.nbtPath.memberIndex("value"), value) }
+                            }) ?: return@withContext UnknownVar("pool_callback")
+                        Function.addCommands(region.before().toTypedArray())
+                        val command = Command("function ${action.entry.namespaceID}")
+                        val result = when (call.operation) {
+                            Operation.EACH -> PoolRuntime(layout).each(action.entry, discardResult)
+                            Operation.ENTRY -> PoolRuntime(layout).lookup(requireNotNull(handle), discardResult) {
                                 Function.addCommand(command)
                                 Function.currFunction.recordCall(action.entry)
-                                emit("return 1")
                             }
-                            if (discardResult) Function.currFunction.recordCall(action.entry)
-                            success(origin.build("run").build(run), discardResult)
+                            Operation.TARGET -> {
+                                val run = if (discardResult) command else helper("pool_target_action") {
+                                    Function.addCommand(command)
+                                    Function.currFunction.recordCall(action.entry)
+                                    emit("return 1")
+                                }
+                                if (discardResult) Function.currFunction.recordCall(action.entry)
+                                success(origin.build("run").build(run), discardResult)
+                            }
+                            Operation.QUERY -> {
+                                Function.addCommands(origin.build("run").build(command).buildMacroFunction())
+                                Function.currFunction.recordCall(action.entry)
+                                StorageAccess.publishNbt(requireNotNull(query))
+                            }
                         }
-                        Operation.QUERY -> {
-                            Function.addCommands(origin.build("run").build(command).buildMacroFunction())
-                            StorageAccess.publishNbt(requireNotNull(query))
-                        }
-                        Operation.REMOVE -> error("Handled before callback lowering")
+                        Function.addCommands(region.after().toTypedArray())
+                        StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(action.body))
+                        result
                     }
-                    Function.addCommands(region.after().toTypedArray())
-                    StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(action.body))
-                    ContextCallbackLowering.seal(action.body)
-                    result
                 }
+            } catch (failure: DeclarationBinding.Failure) {
+                fail(failure.message.orEmpty())
+            } catch (failure: ContextAccessException) {
+                fail(failure.message.orEmpty())
+            } finally {
+                session?.close()
+                StorageAccess.restore(spills)
             }
-        } catch (failure: DeclarationBinding.Failure) {
-            return fail(failure.message.orEmpty())
-        } catch (failure: ContextAccessException) {
-            return fail(failure.message.orEmpty())
-        } finally {
-            session?.close()
-            StorageAccess.restore(spills)
         }
     }
 

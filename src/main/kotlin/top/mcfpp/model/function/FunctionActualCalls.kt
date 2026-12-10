@@ -90,14 +90,23 @@ private fun Function.callbackReentryKey(arguments: Map<String, Var<*>>, receiver
             "declaredType" to CompilerValue.TypeValue(parameter.type.typeId),
             "actualType" to CompilerValue.TypeValue(StorageAccess.actualType(value).typeId),
             "trustedConstants" to CompilerValue.Bool(value.storageBinding?.trustConstants != false))
+        if (parameter.nullable) {
+            facts["presence"] = CompilerValue.Text(top.mcfpp.analysis.NullableStorage.knownPresence(value).name)
+        }
         if (parameter.type is MCFPPFunctionType) {
-            val targets = (value as? top.mcfpp.core.lang.FunctionValue)?.knownTargets().orEmpty()
-            if (targets.isEmpty()) return null
-            facts["targets"] = CompilerValue.Sequence(targets.map { CompilerValue.Text(it.namespaceID.toString()) })
-            // A closed callback binding can contain a compile-time environment. Never
-            // equate it with another value merely because their code target is equal.
-            facts["closedPayload"] = StorageAccess.snapshot(value) ?: CompilerValue.NullValue
-        } else if (!StorageAccess.hasRuntimeRepresentation(value)) {
+            if (parameter.nullable && top.mcfpp.analysis.NullableStorage.knownPresence(value) == top.mcfpp.analysis.Presence.Absent) {
+                facts["targets"] = CompilerValue.Sequence(emptyList())
+                facts["closedPayload"] = CompilerValue.NullValue
+            } else {
+                val targets = (value as? top.mcfpp.core.lang.FunctionValue)?.knownTargets().orEmpty()
+                if (targets.isEmpty()) return null
+                facts["targets"] = CompilerValue.Sequence(targets.map { CompilerValue.Text(it.namespaceID.toString()) })
+                // A closed callback binding can contain a compile-time environment. Never
+                // equate it with another value merely because their code target is equal.
+                facts["closedPayload"] = StorageAccess.snapshot(value) ?: CompilerValue.NullValue
+            }
+        } else if (!StorageAccess.hasRuntimeRepresentation(value) &&
+            !(parameter.nullable && top.mcfpp.analysis.NullableStorage.knownPresence(value) == top.mcfpp.analysis.Presence.Absent)) {
             facts["compilerPayload"] = top.mcfpp.core.lang.context.ContextBorrowing.payload(value)?.identity
                 ?: StorageAccess.snapshot(value) ?: return null
         }
@@ -156,7 +165,7 @@ internal fun Function.bindCallSiteBody(
         }?.takeUnless { it.isError } ?: run { LogProcessor.error("Cannot bind compiler-only argument '$name'"); null }
     }
     body.normalParams = ArrayList(normalParams.map { original ->
-        FunctionParam(original.type, original.identifier, body, original.hasDefault).apply {
+        FunctionParam(original.type, original.identifier, body, original.hasDefault, original.isReadOnly, original.nullable).apply {
             resourceKind = original.resourceKind
             defaultValue = original.defaultValue
             defaultTypes = original.defaultTypes
@@ -174,17 +183,26 @@ internal fun Function.bindCallSiteBody(
     }
     for (parameter in body.normalParams) {
         val incoming = arguments.getValue(parameter.identifier)
-        val value = if (parameter.type is MCFPPFunctionType) {
-            val closed = top.mcfpp.analysis.StorageAccess.snapshot(incoming)
-            val callable = incoming as? FunctionValue
+        val incomingPresence = if (parameter.nullable) top.mcfpp.analysis.NullableStorage.knownPresence(incoming) else top.mcfpp.analysis.Presence.Present
+        val value = if (parameter.nullable && incomingPresence == top.mcfpp.analysis.Presence.Absent) {
+            parameter.buildVar().also { v ->
+                top.mcfpp.analysis.StorageAccess.bindIncomingParameter(v)
+                top.mcfpp.analysis.NullableStorage.initializeAbsent(v, emitRemove = false)
+            }
+        } else if (parameter.type is MCFPPFunctionType) {
+            val closed = if (incomingPresence == top.mcfpp.analysis.Presence.Unknown) null else top.mcfpp.analysis.StorageAccess.snapshot(incoming)
+            val callable = top.mcfpp.analysis.NullableStorage.backingVar(incoming) as? FunctionValue
             if (callable == null || callable.knownTargets().isEmpty()) {
                 LogProcessor.error("Callback '${parameter.identifier}' requires finite compiler-known callable targets")
                 return null
             }
             if (closed == null) parameter.buildVar().also { value ->
                 val binding = top.mcfpp.analysis.StorageAccess.bindIncomingParameter(value)
-                incoming.storageBinding?.let {
-                    top.mcfpp.analysis.StorageAccess.copyRuntimeEvidence(it, binding, includeRoot = false)
+                callable.storageBinding?.let {
+                    if (incomingPresence == top.mcfpp.analysis.Presence.Unknown)
+                        top.mcfpp.analysis.NullableStorage.copyOptionalEvidence(it, binding, parameter.type)
+                    else
+                        top.mcfpp.analysis.StorageAccess.copyRuntimeEvidence(it, binding, includeRoot = false)
                 }
             } else top.mcfpp.analysis.StorageAccess.initializeLiteral(parameter.buildVar(),
                 (closed as? top.mcfpp.analysis.CompilerValue.Typed)?.payload ?: closed,
@@ -202,7 +220,10 @@ internal fun Function.bindCallSiteBody(
                 val binding = top.mcfpp.analysis.StorageAccess.bindIncomingParameter(value)
                 val untrusted = untrustedRuntimeObjectArgument(parameter, incoming)
                 incoming.storageBinding?.let {
-                    top.mcfpp.analysis.StorageAccess.copyRuntimeEvidence(it, binding, preserveShape = !runtimeObjectLayout)
+                    if (parameter.nullable && incomingPresence == top.mcfpp.analysis.Presence.Unknown)
+                        top.mcfpp.analysis.NullableStorage.copyOptionalEvidence(it, binding, parameter.type)
+                    else
+                        top.mcfpp.analysis.StorageAccess.copyRuntimeEvidence(it, binding, preserveShape = !runtimeObjectLayout)
                 }
                 if (untrusted) {
                     value.storageBinding = binding.copy(trustConstants = false,
@@ -212,6 +233,14 @@ internal fun Function.bindCallSiteBody(
                 }
             }
             else bind(parameter.type, parameter.identifier, incoming) ?: return null
+        if (parameter.nullable && incomingPresence == top.mcfpp.analysis.Presence.Present) {
+            value.storageBinding?.let { b ->
+                b.data.facts.read(b.place)?.let { fact ->
+                    if (fact.presence != top.mcfpp.analysis.Presence.Present)
+                        b.data.facts.refine(b.place, fact.copy(presence = top.mcfpp.analysis.Presence.Present))
+                }
+            }
+        }
         body.scope.putVar(parameter.identifier, value, true)
     }
     if (receiver != null && this !is DataTemplateConstructor &&
@@ -298,11 +327,7 @@ private fun Function.referenceEvidenceKey(value: Var<*>): CompilerValue? {
             }
             CompilerValue.Record(mapOf("kind" to CompilerValue.Text(descriptor.kind.key),
                 "fields" to descriptor.fields, "shape" to shape,
-                "complete" to CompilerValue.Bool(descriptor.complete),
-                "pathShape" to CompilerValue.Sequence(descriptor.pathShape.map { part -> when (part) {
-                    is top.mcfpp.core.lang.ref.ReferencePathShape.Field -> CompilerValue.Record(mapOf("field" to CompilerValue.Text(part.name)))
-                    top.mcfpp.core.lang.ref.ReferencePathShape.Index -> CompilerValue.Record(mapOf("index" to CompilerValue.Bool(true)))
-                } })))
+                "complete" to CompilerValue.Bool(descriptor.complete)))
         }
         CompilerValue.Record(mapOf("path" to CompilerValue.Text(place.path.drop(binding.place.path.size).toString()),
             "descriptors" to CompilerValue.Sequence(descriptors),

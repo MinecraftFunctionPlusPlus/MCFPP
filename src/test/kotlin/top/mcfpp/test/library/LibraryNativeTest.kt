@@ -4,7 +4,6 @@ import top.mcfpp.annotations.MNIMacro
 import top.mcfpp.Project
 import top.mcfpp.backend.ReferenceHelperRecipe
 import top.mcfpp.core.lang.ref.ReferenceKind
-import top.mcfpp.core.lang.ref.ReferencePathShape
 import top.mcfpp.core.lang.ref.ReferenceTargetShape
 import top.mcfpp.compiler.CompilationSession
 import top.mcfpp.io.LibBinReader
@@ -245,8 +244,7 @@ class LibraryNativeTest {
         val source = ReferenceHelperRecipe("fixture", "access", ReferenceKind.NBT_ENTITY,
             ReferenceTargetShape.Selector(EntitySelector.Companion.SelectorType.NEAREST_ENTITY,
                 listOf(ReferenceTargetShape.Filter("tag", true, MCFPPBaseType.String.typeId))), true,
-            linkedMapOf(bindings.generic.typeId to bindings.generic, list.typeId to list),
-            listOf(ReferencePathShape.Field("value"), ReferencePathShape.Index))
+            linkedMapOf(bindings.generic.typeId to bindings.generic, list.typeId to list))
         val captured = NativeDeclarations.captureReference(common("access", 12), source, bindings)
         val decoded = assertIs<ReferenceHelperDeclaration>(roundtrip(captured))
         assertEquals(captured, decoded)
@@ -261,7 +259,6 @@ class LibraryNativeTest {
         assertFalse(bindings.generic.typeId in restored.operandTypes)
         assertTrue(restored.operandTypes.all { it.key == it.value.typeId })
         assertEquals(EntitySelector.Companion.SelectorType.NEAREST_ENTITY, assertIs<ReferenceTargetShape.Selector>(restored.shape).kind)
-        assertEquals(source.pathShape, restored.pathShape)
         for (kind in ReferenceKind.entries) {
             val value = NativeDeclarations.captureReference(common("access", 12), source.copy(kind = kind, shape = null), bindings)
             assertEquals(kind, NativeDeclarations.restoreReference(assertIs<ReferenceHelperDeclaration>(roundtrip(value)), types).kind)

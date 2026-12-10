@@ -299,7 +299,7 @@ object CompoundDeclarations {
                 val declared = syntax.getOrNull(index)?.type()?.let { bindings.storeNode(parameterId, statements.type(it)) }
                 if (parameter.type is UnresolvedType && declared == null) unsupported("Constructor parameter requires its structured type")
                 val default = parameter.defaultContext ?: syntax.getOrNull(index)?.value()
-                val body = default?.takeIf { parameter.hasDefault }?.let { context -> bindings.withScope(context, parameterId) {
+                val body = default?.takeIf { parameter.hasDefault && it.enumDefault() == null }?.let { context -> bindings.withScope(context, parameterId) {
                     bindings.storeBody(SyntaxBodySource(parameterId, environment, BodyRole.DEFAULT, statements.expression(context)))
                 } }
                 val frozen = parameter.defaultValue?.takeIf { parameter.hasDefault }?.let { bindings.constant(it, parameter.defaultTypes) }
@@ -458,7 +458,8 @@ object CompoundDeclarations {
                 declaration.normal.forEach { parameterId ->
                     val parameter = bindings.declaration(parameterId) as ValueDeclaration
                     val restored = FunctionParam(bindings.type(requireNotNull(parameter.type)), parameter.common.name, constructor,
-                        parameter.defaultBody != null || parameter.frozen != null).apply {
+                        parameter.defaultBody != null || parameter.frozen != null, false,
+                        parameter.common.flags and DeclarationFlags.NULLABLE != 0L).apply {
                         resourceKind = parameter.resourceKind
                         parameter.frozen?.let { bindings.constant(it).let { value -> defaultValue = value.value; defaultTypes = value.types } }
                         defaultContext = parameter.defaultBody?.let(bindings::defaultValue)

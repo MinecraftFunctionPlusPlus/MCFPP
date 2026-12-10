@@ -5,7 +5,6 @@ import top.mcfpp.backend.ReferenceAccessHelpers
 import top.mcfpp.backend.ReferenceHelperRecipe
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.ref.ReferenceKind
-import top.mcfpp.core.lang.ref.ReferencePathShape
 import top.mcfpp.core.lang.ref.ReferenceTargetShape
 import top.mcfpp.io.info.MacroFunctionInfo
 import top.mcfpp.library.format.TypeTableCodec
@@ -162,9 +161,7 @@ object NativeDeclarations {
         val canonical = TypeTableCodec.canonicalize(tables, bindings.identities).typeReferences
         val operands = closure.sortedBy { canonical.getValue(it).value }.distinctBy { canonical.getValue(it) }
         return ReferenceHelperDeclaration(common, ReferenceRecipe(value.namespace, value.identifier, kind(value.kind), target,
-            value.singleRead, operands, value.pathShape.map { when (it) {
-                is ReferencePathShape.Field -> LibraryReferencePath.Field(it.name); ReferencePathShape.Index -> LibraryReferencePath.Index
-            } }))
+            value.singleRead, operands, emptyList()))
     }
 
     fun captureReferences(namespace: String, common: (ReferenceHelperRecipe) -> DeclCommon, bindings: NativeCaptureBindings): List<ReferenceHelperDeclaration> =
@@ -182,9 +179,7 @@ object NativeDeclarations {
             })
         }
         return ReferenceHelperRecipe(recipe.namespace, recipe.name, kind(recipe.kind), target, recipe.singleRead,
-            descriptors.associateBy { it.typeId }, recipe.path.map { when (it) {
-                is LibraryReferencePath.Field -> ReferencePathShape.Field(it.name); LibraryReferencePath.Index -> ReferencePathShape.Index
-            } })
+            descriptors.associateBy { it.typeId })
     }
 
     fun captureAnnotationProvider(common: DeclCommon, provider: Class<out Annotation>, parameters: List<Class<*>>,

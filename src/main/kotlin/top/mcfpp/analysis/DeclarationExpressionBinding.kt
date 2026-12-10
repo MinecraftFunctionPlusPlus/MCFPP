@@ -43,8 +43,8 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
     is Parser.ExpressionContext -> node.lambdaCallExpression()?.let { bindLambdaCall(it, expected) }
         ?: bind(node.commonBinaryOperatorExpression(), expected)
     is Parser.CastExpressionContext -> if (node.type() != null) {
-        val source = bind(node.unaryExpression())
         val target = type(node.type())
+        val source = bind(node.unaryExpression(), TemplateLiteralSupport.recordCastContext(node.unaryExpression(), target))
         if (preparation != null && source.type.typeId != target.typeId)
             unsupported(node, "Readonly reinterpretation requires prepared conversion facts")
         val snapshot = source.constant?.let { frozen ->
@@ -108,36 +108,21 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
                 continue
             }
             val variable = selector.`var`()
-            if (top.mcfpp.core.lang.pool.PoolCallbacks.selector(result.type, selector) != null) {
-                result = bindSelector(result, selector)
-                continue
-            }
-            val context = ContextCallbacks.selector(selector, receiver = result.type)
-            if (context != null) {
-                result = Bound(contextPlan(result.type, context, result.entityFacts).result)
-                continue
-            }
             val expectedSelection = expected.takeIf { index == node.selector().lastIndex }
-            val macro = memberMacroType(result.type, selector, expectedResult = expectedSelection)
-            if (macro != null) {
-                result = Bound(macro)
-                continue
-            }
-            val collection = top.mcfpp.analysis.lambda.LambdaCollections.selector(selector)?.copy(expectedResult = expectedSelection)
-            if (collection != null && top.mcfpp.analysis.lambda.LambdaCollections.supports(result.type, collection.name)) {
-                result = Bound(collectionPlan(result.type, collection).result)
-                continue
-            }
-            if (variable == null) {
-                result = bindSelector(result, selector)
-                continue
-            }
-            val name = variable.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
+            val name = variable?.varWithSuffix()?.takeIf { it.identifierSuffix().isEmpty() }?.Identifier()?.canonicalName
             if (index == node.selector().lastIndex && expected is MCFPPFunctionType && name != null &&
                 top.mcfpp.analysis.lambda.LambdaMemberReference.hasMethod(result.type, name)) {
                 top.mcfpp.analysis.lambda.LambdaMemberReference.resolve(result.type, name, expected, selector, function)
                 result = Bound(expected)
-            } else result = member(result, variable, expected.takeIf { index == node.selector().lastIndex })
+                continue
+            }
+            if (variable == null ||
+                InlineCallbackDispatch.recognizeMember(result.type, selector, expectedResult = expectedSelection) != null ||
+                result.superOwner == null && memberMacroType(result.type, selector, expectedResult = expectedSelection) != null) {
+                result = bindSelector(result, selector, expectedSelection)
+            } else {
+                result = member(result, variable, expectedSelection)
+            }
         }
         result
     }
@@ -227,13 +212,8 @@ internal fun DeclarationBinding.suffix(value: Bound, node: Parser.VarWithSuffixC
                 Bound(MCFPPNBTRefType(projection.valueType), dependencies = result.dependencies + keyBinding.dependencies)
             }
             is top.mcfpp.type.MCFPPVectorType -> {
-                val offset = (key as? CompilerValue.Integral)?.value
-                val modern = top.mcfpp.command.FloatProviders.enabled
-                val first = if (modern) -type.dimension.toLong() else 0L
-                if (keyBinding?.type != MCFPPBaseType.Int || offset == null && !modern ||
-                    offset != null && offset !in first until type.dimension.toLong())
-                    throw Failure("Vector index requires an int within its declared dimension")
-                Bound(type.componentType, dependencies = result.dependencies + keyBinding.dependencies)
+                validateVectorIndex(type, keyBinding?.type == MCFPPBaseType.Int, key)?.let { throw Failure(it) }
+                Bound(type.componentType, dependencies = result.dependencies + keyBinding!!.dependencies)
             }
             is MCFPPListType -> Bound(type.generic.single(), dependencies = result.dependencies)
             is MCFPPImmutableListType -> Bound(type.generic.single(), dependencies = result.dependencies)

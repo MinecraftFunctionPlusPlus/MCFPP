@@ -148,6 +148,8 @@ internal fun readProjectConfig(options: CompilerOptions): ProjectConfig {
     config.behavior = config.behavior.copy(
         uuidOrigin = options.uuidOrigin ?: fileFlags.uuidOrigin ?: config.behavior.uuidOrigin,
         stackLeakCheck = options.stackLeakCheck ?: fileFlags.stackLeakCheck ?: config.behavior.stackLeakCheck,
+        checkedNbtPath = options.checkedNbtPath ?: fileFlags.checkedNbtPath ?: config.behavior.checkedNbtPath,
+        checkedMath = options.checkedMath ?: fileFlags.checkedMath ?: config.behavior.checkedMath,
     )
     try {
         config.optimization = config.optimization.copy(
@@ -185,15 +187,23 @@ internal class CompilerBehaviorConfigReader : ObjectReader<CompilerBehaviorConfi
             reader.configError("behavior: expected a table")
             return defaults
         }
-        for (key in values.keys - setOf("uuidOrigin", "stackLeakCheck"))
+        for (key in values.keys - setOf("uuidOrigin", "stackLeakCheck", "checkedNbtPath", "checkedMath"))
             reader.configError("behavior.$key: unsupported behavior item")
         val mode = (values["uuidOrigin"] as? String)?.let(UuidOriginMode::parse)
         if ("uuidOrigin" in values && mode == null)
             reader.configError("behavior.uuidOrigin: expected global, global-checked, or ephemeral")
-        val check = values["stackLeakCheck"] as? Boolean
-        if ("stackLeakCheck" in values && check == null)
-            reader.configError("behavior.stackLeakCheck: expected a boolean")
-        return CompilerBehaviorConfig(mode ?: defaults.uuidOrigin, check ?: defaults.stackLeakCheck)
+        fun flag(key: String, default: Boolean): Boolean {
+            if (key !in values) return default
+            return values[key] as? Boolean ?: default.also {
+                reader.configError("behavior.$key: expected a boolean")
+            }
+        }
+        return CompilerBehaviorConfig(
+            uuidOrigin = mode ?: defaults.uuidOrigin,
+            stackLeakCheck = flag("stackLeakCheck", defaults.stackLeakCheck),
+            checkedNbtPath = flag("checkedNbtPath", defaults.checkedNbtPath),
+            checkedMath = flag("checkedMath", defaults.checkedMath),
+        )
     }
 }
 

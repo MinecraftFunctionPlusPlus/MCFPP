@@ -85,8 +85,6 @@ internal object MirContextMacroDispatch {
         }
     }
 
-    private val macroParameter = MirMacroParameters.placeholder
-
     private fun preservesCaptures(execute: MirInstruction.Execute, analysis: MirAnalysis): Boolean {
         val effects = analysis.effects(execute.copy(body = MirInstruction.ConditionResult))
         return !effects.unknown && effects.calledTargets.isEmpty() && effects.nbtWrites.isEmpty()
@@ -111,8 +109,8 @@ internal object MirContextMacroDispatch {
             if (!macro.text.endsWith(old)) return null
             macro.text.removeSuffix(old) + " set from ${replacement.render()}"
         }
-        val parameters = macroParameter.findAll(text).toList()
-        if (parameters.isEmpty() || "$(" in macroParameter.replace(text, "")) return null
+        val parameters = MirMacroParameters.placeholder.findAll(text).toList()
+        if (parameters.isEmpty() || "$(" in MirMacroParameters.placeholder.replace(text, "")) return null
         val names = mutableMapOf<String, String>()
         for (parameter in parameters) {
             val key = parameter.groupValues[1]
@@ -120,7 +118,7 @@ internal object MirContextMacroDispatch {
             if (field.isEmpty() || field.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it != '_' }) return null
             names[key] = field
         }
-        return macroParameter.replace(text) { "\$(${names.getValue(it.groupValues[1])})" }
+        return MirMacroParameters.placeholder.replace(text) { "\$(${names.getValue(it.groupValues[1])})" }
     }
 
     private fun entityWrite(macro: MirInstruction.Opaque, environment: MirLocation.FrameSlot): MirInstruction.DataModify? {
@@ -130,15 +128,9 @@ internal object MirContextMacroDispatch {
             it.target.nbtAddress()?.target == MirLocation.NbtTarget.Entity("@s")
         }
         // A complete path from the owned macro input is opaque to the ordinary NBT path parser.
-        val tokens = MirCodec.tokenize(macro.text)
-        if (tokens.take(4) != listOf("\$data", "modify", "entity", "@s") || tokens.getOrNull(5) != "set") return null
-        val operand = tokens[4]
-        if (!operand.startsWith("\$(") || !operand.endsWith(')')) return null
-        val key = operand.substring(2, operand.lastIndex)
-        if (key.isEmpty() || !key.all { it.isLetterOrDigit() || it == '_' } ||
-            environment.tail.fixedFieldChain()?.size != 1 || tokens.drop(5).any { "\$(" in it }) return null
-        val parseable = tokens.toMutableList().apply { this[0] = "data"; this[4] = "field" }
-        return MirCodec.parse(parseable.joinToString(" ")).op as? MirInstruction.DataModify
+        if (environment.tail.fixedFieldChain()?.size != 1) return null
+        val write = MirCodec.parseMacroEntityFieldWrite(macro.text) ?: return null
+        return MirInstruction.DataModify(write.target, DataModifyMode.SET, source = write.source)
     }
 
     private fun rebase(macro: MirInstruction.Opaque, write: MirInstruction.DataModify,

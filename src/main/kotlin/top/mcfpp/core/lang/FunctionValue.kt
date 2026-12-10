@@ -97,6 +97,10 @@ class FunctionValue(identifier: String, signature: MCFPPFunctionType) : Var<Func
                     top.mcfpp.util.LogProcessor.error("Cannot create capture '${capture.name}': no owned representation for '${capture.declaredType.typeName}'")
                     return false
                 }
+                if (!synchronous) top.mcfpp.core.lang.ref.EntityNbtField.policyDiagnostic(source)?.let { diagnostic ->
+                    top.mcfpp.util.LogProcessor.error(diagnostic)
+                    return false
+                }
                 val destination = binding.field("capture_${capture.symbol.value}")
                 if (top.mcfpp.analysis.lambda.EntityCaptures.dynamic(source)) {
                     top.mcfpp.analysis.lambda.EntityCaptures.encode(source, destination)

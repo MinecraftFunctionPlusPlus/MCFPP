@@ -6,11 +6,6 @@ import top.mcfpp.analysis.ConstantBinding
 import top.mcfpp.analysis.ControlFlowNarrowing
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.Place
-import top.mcfpp.analysis.PrimitiveLowering
-import top.mcfpp.analysis.SymbolId
-import top.mcfpp.analysis.Terminator
-import top.mcfpp.analysis.TypeKnowledge
-import top.mcfpp.analysis.ValueRef
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageConversions
 import top.mcfpp.analysis.StructuredBindings
@@ -188,46 +183,103 @@ internal object BranchNarrowing {
         return positions.mapNotNull { arguments.getOrNull(it) }
     }
 
-    fun mutations(syntax: ParseTree, candidates: Set<String>,
-                  referenceArguments: (Parser.FunctionCallContext) -> Collection<Parser.ExpressionContext> = ::referenceArguments): Set<String> {
+    fun mutations(
+        syntax: ParseTree,
+        candidates: Set<String>,
+        referenceArguments: (Parser.FunctionCallContext) -> Collection<Parser.ExpressionContext> = ::referenceArguments,
+    ): Set<String> {
         if (candidates.isEmpty()) return emptySet()
         val result = hashSetOf<String>()
+        fun recordTarget(target: ParseTree, visible: Set<String>) {
+            val selection = target as? Parser.VarWithSelectorContext
+                ?: (target as? ParserRuleContext)?.let { singleExpression<Parser.VarWithSelectorContext>(it) }
+            val name = selection?.jvmAccessExpression()?.propertyOperator()?.primary()?.`var`()
+                ?.varWithSuffix()?.Identifier()?.canonicalName
+            if (name != null && name in visible) result.add(name)
+        }
+        walkLexicalScope(syntax, candidates) { node, visible ->
+            when (node) {
+                is Parser.StatementExpressionContext -> node.varWithSelector()?.let { recordTarget(it, visible) }
+                is Parser.TryStoreStatementContext -> node.Identifier()?.canonicalName?.takeIf { it in visible }?.let(result::add)
+                is Parser.FunctionCallContext -> referenceArguments(node).forEach { recordTarget(it, visible) }
+            }
+        }
+        return result
+    }
+
+    /** Count unshadowed lexical references to [name] within [syntax]. */
+    fun countUnshadowedReads(syntax: ParseTree, name: String): Int {
+        var count = 0
+        walkLexicalScope(syntax, setOf(name)) { node, visible ->
+            if (name !in visible) return@walkLexicalScope
+            when (node) {
+                is Parser.VarWithSuffixContext -> {
+                    val varNode = node.parent as? Parser.VarContext
+                    if (varNode?.parent is Parser.PrimaryContext && node.Identifier().canonicalName == name) count++
+                }
+                is Parser.TryStoreStatementContext -> if (node.Identifier()?.canonicalName == name) count++
+            }
+        }
+        return count
+    }
+
+    private fun walkLexicalScope(
+        syntax: ParseTree,
+        candidates: Set<String>,
+        onNode: (ParserRuleContext, Set<String>) -> Unit,
+    ) {
         fun scan(node: ParseTree, visible: Set<String>) {
             if (visible.isEmpty()) return
             when (node) {
-                is Parser.CurlBlockContext, is Parser.LambdaBodyContext -> {
+                is Parser.CurlBlockContext -> {
+                    var locals = visible - blockParameterNames(node)
+                    for (child in rules(node)) {
+                        scan(child, locals)
+                        if (child is Parser.StatementContext) {
+                            child.fieldDeclaration()?.let { locals = locals - it.Identifier().canonicalName }
+                        }
+                    }
+                }
+                is Parser.LambdaBodyContext -> {
                     var locals = visible
                     for (child in rules(node)) {
                         scan(child, locals)
-                        if (child is Parser.StatementContext)
+                        if (child is Parser.StatementContext) {
                             child.fieldDeclaration()?.let { locals = locals - it.Identifier().canonicalName }
+                        }
                     }
                 }
                 is Parser.ForeachStatementContext -> {
                     scan(node.expression(), visible)
                     scan(node.block(), visible - node.Identifier().canonicalName)
                 }
-                is Parser.InlineLambdaContext -> scan(node.lambdaBody(), visible -
-                    node.lambdaParameterList()?.lambdaParameter().orEmpty().map { it.Identifier().canonicalName }.toSet())
+                is Parser.InlineLambdaContext -> scan(
+                    node.lambdaBody(),
+                    visible - node.lambdaParameterList()?.lambdaParameter()
+                        .orEmpty().map { it.Identifier().canonicalName }.toSet(),
+                )
                 else -> {
-                    val writes = when (node) {
-                        is Parser.StatementExpressionContext -> listOfNotNull(node.varWithSelector())
-                        is Parser.FunctionCallContext -> referenceArguments(node)
-                        else -> emptyList()
-                    }
-                    for (target in writes) {
-                        val selection = target as? Parser.VarWithSelectorContext
-                            ?: singleExpression<Parser.VarWithSelectorContext>(target)
-                        val name = selection?.jvmAccessExpression()?.propertyOperator()?.primary()?.`var`()
-                            ?.varWithSuffix()?.Identifier()?.canonicalName
-                        if (name != null && name in visible) result.add(name)
-                    }
+                    if (node is ParserRuleContext) onNode(node, visible)
                     for (child in rules(node)) scan(child, visible)
                 }
             }
         }
         scan(syntax, candidates)
-        return result
+    }
+
+    private fun blockParameterNames(block: Parser.CurlBlockContext): Set<String> {
+        val owner = block.parent as? ParserRuleContext ?: return emptySet()
+        val header = owner.getRuleContext(Parser.FunctionDeclarationPartContext::class.java, 0) ?: owner
+        val parameters = header.getRuleContext(Parser.FunctionParamsContext::class.java, 0)
+        val normal = parameters?.normalParams() ?: header.getRuleContext(Parser.NormalParamsContext::class.java, 0)
+        val context = header.getRuleContext(Parser.ContextParametersContext::class.java, 0)
+            ?: owner.getRuleContext(Parser.ContextParametersContext::class.java, 0)
+        return buildSet {
+            normal?.parameterList()?.parameter()?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
+            parameters?.readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter()
+                ?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
+            context?.contextParameter()?.mapNotNullTo(this) { it.Identifier()?.canonicalName }
+        }
     }
 
     fun definitelyExits(block: Parser.BlockContext): Boolean =
@@ -278,116 +330,5 @@ internal object BranchNarrowing {
             else -> ControlFlowNarrowing.Facts()
         }
         return visit(syntax)
-    }
-}
-
-private fun PrimitiveLowering.predicateFacts(syntax: ParseTree, emit: () -> Unit): ControlFlowNarrowing.Facts<SymbolId> {
-    val previousOperands = comparisonOperands
-    val previousPredicates = typePredicateFacts
-    val previousWrites = narrowingWrites
-    val operands = hashMapOf<ParserRuleContext, ValueRef>()
-    val predicates = hashMapOf<Parser.FunctionCallContext, ControlFlowNarrowing.Facts<SymbolId>>()
-    comparisonOperands = operands
-    typePredicateFacts = predicates
-    narrowingWrites = hashSetOf()
-    try {
-        emit()
-        fun compare(subject: ParseTree, target: ParseTree, equal: Boolean): ControlFlowNarrowing.Facts<SymbolId> {
-            if (BranchNarrowing.bareVariable(subject) == null) return ControlFlowNarrowing.Facts()
-            val read = operands[subject] as? ValueRef.Result ?: return ControlFlowNarrowing.Facts()
-            val id = accessDeclarations[read.instruction]?.id ?: return ControlFlowNarrowing.Facts()
-            if (id in narrowingWrites) return ControlFlowNarrowing.Facts()
-            val operand = operands[target] ?: return ControlFlowNarrowing.Facts()
-            val type = types.getValue(operand.type)
-            val literal = type as? MCFPPLiteralType ?: literalEvidence(operand)?.let { ConstantBinding.literalType(type, it) }
-                ?: return ControlFlowNarrowing.Facts()
-            return ControlFlowNarrowing.comparison(id, types.getValue(read.type), literal, equal, top.mcfpp.command.FloatProviders.enabled)
-        }
-        fun predicate(call: Parser.FunctionCallContext): ControlFlowNarrowing.Facts<SymbolId> {
-            val facts = predicates[call] ?: return ControlFlowNarrowing.Facts()
-            return ControlFlowNarrowing.Facts(facts.whenTrue - narrowingWrites, facts.whenFalse - narrowingWrites)
-        }
-        return BranchNarrowing.condition(syntax, ::predicate) { left, right, equal ->
-            val first = compare(left, right, equal)
-            val second = compare(right, left, equal)
-            ControlFlowNarrowing.Facts(first.whenTrue + second.whenTrue, first.whenFalse + second.whenFalse)
-        }.representable()
-    } finally {
-        comparisonOperands = previousOperands
-        typePredicateFacts = previousPredicates
-        previousWrites.addAll(narrowingWrites)
-        narrowingWrites = previousWrites
-    }
-}
-
-private data class PrimitiveBranchExit(
-    val types: Map<SymbolId, MCFPPType>, val writes: Set<SymbolId>,
-    val knowledge: Map<SymbolId, TypeKnowledge>, val runtime: Set<SymbolId>,
-)
-
-internal fun PrimitiveLowering.lowerNarrowedChoices(
-    choices: List<Pair<Parser.ConditionExpressionContext, Parser.BlockContext>>, fallback: Parser.BlockContext?,
-    scoped: (Parser.BlockContext) -> Unit,
-    emit: (Parser.ConditionExpressionContext, PrimitiveLowering.Block, PrimitiveLowering.Block) -> Unit,
-) {
-    val merge = newBlock()
-    fun lower(index: Int): Boolean {
-        val choice = choices.getOrNull(index)
-        if (choice == null) {
-            fallback?.let(scoped)
-            if (fallback?.let(BranchNarrowing::definitelyExits) == true || current.terminator != null) return false
-            jump(merge)
-            return true
-        }
-        val (predicate, body) = choice
-        val positive = newBlock()
-        val negative = newBlock()
-        val facts = predicateFacts(predicate) { emit(predicate, positive, negative) }
-        val entry = narrowedTypes
-        val before = LinkedHashMap(knowledge)
-        val runtimeBefore = runtimeSymbols.toSet()
-        val writes = narrowingWrites
-        fun run(block: PrimitiveLowering.Block, assumptions: Map<SymbolId, MCFPPType>, action: () -> Boolean): PrimitiveBranchExit? {
-            current = block
-            narrowedTypes = entry + assumptions
-            narrowingWrites = hashSetOf()
-            knowledge = LinkedHashMap(before)
-            runtimeSymbols.clear()
-            runtimeSymbols.addAll(runtimeBefore)
-            return if (action()) PrimitiveBranchExit(narrowedTypes, narrowingWrites, knowledge, runtimeSymbols.toSet()) else null
-        }
-        val thenExit = run(positive, facts.whenTrue) {
-            scoped(body)
-            if (BranchNarrowing.definitelyExits(body) || current.terminator != null) false else { jump(merge); true }
-        }
-        val elseExit = run(negative, facts.whenFalse) { lower(index + 1) }
-        val exits = listOfNotNull(thenExit, elseExit)
-        val written = exits.flatMapTo(hashSetOf()) { it.writes }
-        narrowedTypes = exits.singleOrNull()?.types ?: (entry - written)
-        narrowingWrites = writes.apply { addAll(written) }
-        knowledge = LinkedHashMap(before.mapValues { (id, original) ->
-            exits.map { it.knowledge[id] ?: original }.reduceOrNull(TypeKnowledge::join) ?: original
-        })
-        runtimeSymbols.clear()
-        exits.forEach { runtimeSymbols.addAll(it.runtime) }
-        return exits.isNotEmpty()
-    }
-    val fallsThrough = lower(0)
-    current = merge
-    if (!fallsThrough) terminate(Terminator.Unreachable)
-}
-
-internal fun PrimitiveLowering.withLoopNarrowing(syntax: ParseTree, body: () -> Unit) {
-    val candidates = visible.filterValues { it.id in narrowedTypes }
-    BranchNarrowing.mutations(syntax, candidates.keys).forEach { invalidateNarrowing(candidates.getValue(it).id) }
-    val entry = narrowedTypes
-    val writes = narrowingWrites
-    narrowingWrites = hashSetOf()
-    try {
-        body()
-    } finally {
-        narrowedTypes = entry - narrowingWrites
-        writes.addAll(narrowingWrites)
-        narrowingWrites = writes
     }
 }

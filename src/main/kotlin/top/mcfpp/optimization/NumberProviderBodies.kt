@@ -1,18 +1,16 @@
 package top.mcfpp.optimization
 
 import java.util.IdentityHashMap
-import top.mcfpp.Project
 import top.mcfpp.analysis.*
 import top.mcfpp.model.function.NativeFunction
 import top.mcfpp.type.TypeId
 
 /** A module caches provider expressions only for callable bodies reached by fusion. */
-internal class NumberProviderBodies {
+internal class NumberProviderBodies(private val enabled: Boolean = true) {
     data class Template(val inputs: List<TypeId>, val result: TypeId, val expressions: List<ProviderNode>) {
         fun bind(arguments: List<ProviderNode>): List<ProviderNode> = expressions.map { bind(it, arguments::get) }
     }
 
-    private val enabled = Project.config.resourceOverrides.none { it.endsWith(".mcfunction") }
     private val templates = hashMapOf<SymbolId, Template?>()
     private val expanding = hashSetOf<SymbolId>()
 
@@ -49,8 +47,7 @@ internal class NumberProviderBodies {
             fun visit(node: ProviderNode): ProviderNode = bound.getOrPut(node) {
                 when (node) {
                     is ProviderNode.Input -> input(node.index)
-                    is ProviderNode.Literal -> node
-                    is ProviderNode.Operation -> node.copy(operands = node.operands.map(::visit))
+                    else -> node.mapChildren(::visit)
                 }
             }
             return visit(expression)

@@ -1,16 +1,20 @@
 package top.mcfpp.command
 
 import com.alibaba.fastjson2.JSON
+import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.Project
 import top.mcfpp.core.lang.*
 import top.mcfpp.core.lang.bool.ScoreBool
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.StorageLayout
 import top.mcfpp.analysis.ProviderNode
+import top.mcfpp.analysis.ProviderOp
+import top.mcfpp.analysis.ValueCheckRelation
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.lib.StorageSource
 import top.mcfpp.model.function.Function
-import top.mcfpp.nbt.tags.primitive.FloatTag
+import top.mcfpp.optimization.mir.ExecuteClause
+import top.mcfpp.optimization.mir.MirJsonInspectors
 import top.mcfpp.util.LogProcessor
 
 /** Native single-precision float backend introduced in Java Edition 26.3. */
@@ -35,19 +39,65 @@ object FloatProviders {
     // Macro lowering captures live index values directly into its own argument compound.
     private fun emit(command: Command) = Function.addCommands(command.buildMacroFunction())
 
-    /** Providers can only read command storage. Snapshot other sources and macro paths. */
-    private fun storage(path: NBTPath): String {
-        var sourcePath = path
-        if (path.source !is StorageSource || path.pathToCommandPart().isMacro) {
-            val captured = temporary()
-            sourcePath = captured.nbtPath
-            emit(Commands.dataSetFrom(sourcePath, path))
+    private fun captureStoragePath(path: NBTPath): NBTPath {
+        if (path.source is StorageSource && !path.pathToCommandPart().isMacro) return path
+        return temporary().also { captured ->
+            emit(Commands.dataSetFrom(captured.nbtPath, path))
             StorageAccess.publishNbt(captured)
-        }
-        return storageProvider((sourcePath.source as StorageSource).storage, sourcePath.pathToCommandPart().toString())
+        }.nbtPath
     }
 
+    internal fun storageObject(path: NBTPath): JSONObject = captureStoragePath(path).let { sourcePath ->
+        storageProviderObject((sourcePath.source as StorageSource).storage, sourcePath.pathToCommandPart().toString())
+    }
+
+    internal fun expressionObject(value: MCFloat): Any {
+        if (value.symbol?.forceRuntime != true && StorageAccess.snapshot(value) != null) return value.value
+        StorageAccess.materialize(value)
+        return storageObject(value.nbtPath)
+    }
+
+    /** Providers can only read command storage. Snapshot other sources and macro paths. */
+    private fun storage(path: NBTPath): String = MirJsonInspectors.renderProvider(storageObject(path))
+
     // Shared command expressions; the IR backend supplies already captured operands.
+    private fun providerJson(type: String, configure: JSONObject.() -> Unit): JSONObject =
+        JSONObject().apply {
+            put("type", "minecraft:$type")
+            configure()
+        }
+
+    internal fun computeCommand(path: NBTPath, mode: String, expression: String): Command =
+        Command("data modify").build(path.toCommandPart()).build("set compute default $mode $expression")
+
+    internal fun storageProviderObject(storage: String, path: String): JSONObject =
+        providerJson("storage") {
+            put("storage", storage)
+            put("path", path)
+        }
+
+    internal fun scoreProviderObject(name: String, objective: String): JSONObject =
+        providerJson("score") {
+            put("target", if (name == "@s") providerJson("context") { put("target", "this") }
+                else providerJson("fixed") { put("name", name) })
+            put("score", objective)
+        }
+
+    internal fun valueCheckObject(kind: String, value: Any, test: Any): JSONObject =
+        providerJson("${kind}_value_check") {
+            put("value", value)
+            put("test", test)
+        }
+
+    internal fun arithmeticObject(left: Any, right: Any, operation: String): JSONObject = when (operation) {
+        "+" -> providerJson("add") { put("inputs", listOf(left, right)) }
+        "*" -> providerJson("mul") { put("inputs", listOf(left, right)) }
+        "-" -> providerJson("sub") { put("left", left); put("right", right) }
+        "/" -> providerJson("div") { put("left", left); put("right", right) }
+        "%" -> providerJson("mod") { put("left", left); put("right", right) }
+        else -> error("Unsupported float operation: $operation")
+    }
+
     fun storageProvider(storage: String, path: String) =
         "{type:\"minecraft:storage\",storage:${quoted(storage)},path:${quoted(path)}}"
 
@@ -69,10 +119,15 @@ object FloatProviders {
     fun comparisonClause(left: String, right: String, operation: String): String =
         "${if (negatedComparison(operation)) "unless" else "if"} predicate ${comparisonSource(left, right, operation)}"
 
-    internal fun comparisonPredicate(left: String, right: String, operation: String): top.mcfpp.optimization.mir.ExecuteClause.IfPredicate {
-        val raw = comparisonSource(left, right, operation)
-        return top.mcfpp.optimization.mir.ExecuteClause.IfPredicate(negatedComparison(operation), raw,
-            top.mcfpp.optimization.mir.MirJsonInspectors.parseObject(raw))
+    internal fun comparisonPredicate(left: Any, right: Any, operation: String): ExecuteClause.IfPredicate {
+        val test = when (operation) {
+            ">", "<=" -> JSONObject().apply { put("max", right) }
+            "<", ">=" -> JSONObject().apply { put("min", right) }
+            "==", "!=" -> right
+            else -> error("Unsupported float comparison: $operation")
+        }
+        val predicate = valueCheckObject("float", left, test)
+        return ExecuteClause.IfPredicate(negatedComparison(operation), MirJsonInspectors.renderProvider(predicate), predicate)
     }
 
     private fun negatedComparison(operation: String) = operation == ">" || operation == "<" || operation == "!="
@@ -87,52 +142,61 @@ object FloatProviders {
         return "{type:\"minecraft:float_value_check\",value:$left,test:$test}"
     }
 
-    internal fun render(node: ProviderNode, input: (Int) -> String): String = when (node) {
-        is ProviderNode.Literal -> node.text
+    internal fun renderObject(node: ProviderNode, input: (Int) -> Any): Any = when (node) {
+        is ProviderNode.Literal -> node.value
         is ProviderNode.Input -> input(node.index)
+        is ProviderNode.ValueCheck -> {
+            val left = renderObject(node.value, input)
+            val right = renderObject(node.bound, input)
+            val test = JSONObject().apply {
+                when (node.relation) {
+                    ValueCheckRelation.AT_MOST -> put("max", right)
+                    ValueCheckRelation.AT_LEAST -> put("min", right)
+                    ValueCheckRelation.EQUAL -> { put("min", right); put("max", right) }
+                }
+            }
+            valueCheckObject(if (node.floating) "float" else "int", left, test)
+        }
+        is ProviderNode.Conditional -> providerJson("conditional") {
+            put("condition", renderObject(node.condition, input))
+            put("on_true", renderObject(node.onTrue, input))
+            put("on_false", renderObject(node.onFalse, input))
+        }
+        is ProviderNode.Dispatcher -> providerJson("number_dispatcher") {
+            put("cases", node.cases.map { (condition, value) ->
+                JSONObject().apply {
+                    put("condition", renderObject(condition, input))
+                    put("value", renderObject(value, input))
+                }
+            })
+            put("default", renderObject(node.default, input))
+        }
         is ProviderNode.Operation -> {
-            val args = node.operands.map { render(it, input) }
-            fun provider(type: String, fields: String) = "{type:\"minecraft:$type\",$fields}"
-            when (node.name) {
-                "+", "-", "*", "/", "%" -> arithmeticProvider(args[0], args[1], node.name)
-                "floor_div", "floor_mod" -> provider(node.name, "left:${args[0]},right:${args[1]}")
-                "from_int", "from_float", "negate", "abs", "floor", "ceil", "truncate", "round", "sqrt", "sin", "cos" ->
-                    provider(node.name, "input:${args.single()}")
-                "pow" -> provider(node.name, "base:${args[0]},exponent:${args[1]}")
-                "min", "max", "length" -> provider(node.name, "inputs:${args.joinToString(",", "[", "]")}")
-                "inverted" -> provider("inverted", "term:${args[0]}")
-                "all_of", "any_of" -> provider(node.name, "terms:${args.joinToString(",", "[", "]")}")
-                "conditional" -> provider("conditional", "condition:${args[0]},on_true:${args[1]},on_false:${args[2]}")
-                "number_dispatcher" -> {
-                    val cases = args.dropLast(1).chunked(2).joinToString(",", "[", "]") { (condition, value) ->
-                        "{condition:$condition,value:$value}"
-                    }
-                    provider("number_dispatcher", "cases:$cases,default:${args.last()}")
-                }
-                else -> {
-                    val (kind, relation) = node.name.split(':', limit = 2)
-                    val (left, right) = args
-                    val test = when (relation) {
-                        "<=" -> "{max:$right}"
-                        ">=" -> "{min:$right}"
-                        "==" -> "{min:$right,max:${args[2]}}"
-                        else -> error("Unsupported provider comparison: $relation")
-                    }
-                    provider("${kind}_value_check", "value:$left,test:$test")
-                }
+            val args = node.operands.map { renderObject(it, input) }
+            when (node.op) {
+                ProviderOp.ADD, ProviderOp.MUL, ProviderOp.MIN, ProviderOp.MAX, ProviderOp.LENGTH ->
+                    providerJson(node.op.mcName) { put("inputs", args) }
+                ProviderOp.SUB, ProviderOp.DIV, ProviderOp.MOD, ProviderOp.FLOOR_DIV, ProviderOp.FLOOR_MOD ->
+                    providerJson(node.op.mcName) { put("left", args[0]); put("right", args[1]) }
+                ProviderOp.FROM_INT, ProviderOp.FROM_FLOAT, ProviderOp.NEGATE, ProviderOp.ABS,
+                ProviderOp.FLOOR, ProviderOp.CEIL, ProviderOp.TRUNCATE, ProviderOp.ROUND,
+                ProviderOp.SQRT, ProviderOp.SIN, ProviderOp.COS ->
+                    providerJson(node.op.mcName) { put("input", args.single()) }
+                ProviderOp.POW -> providerJson("pow") { put("base", args[0]); put("exponent", args[1]) }
+                ProviderOp.INVERTED -> providerJson("inverted") { put("term", args.single()) }
+                ProviderOp.ALL_OF, ProviderOp.ANY_OF -> providerJson(node.op.mcName) { put("terms", args) }
             }
         }
     }
 
-    private fun provider(value: MCFloat): String {
-        if (value.symbol?.forceRuntime != true && StorageAccess.snapshot(value) != null) return value.value.toString()
-        StorageAccess.materialize(value)
-        return storage(value.nbtPath)
-    }
+    internal fun render(node: ProviderNode, input: (Int) -> Any): String =
+        MirJsonInspectors.renderProvider(renderObject(node, input))
+
+    private fun provider(value: MCFloat): String = MirJsonInspectors.renderProvider(expressionObject(value))
 
     private fun valid(vararg values: MCFloat): Boolean {
         if (values.any { it.isError }) return false
-        if (values.any { it is MCFloat && top.mcfpp.analysis.StorageAccess.snapshot(it) != null && !it.value.isFinite() }) {
+        if (values.any { top.mcfpp.analysis.StorageAccess.snapshot(it) != null && !it.value.isFinite() }) {
             LogProcessor.error("Minecraft 26.3 float providers require finite float values")
             return false
         }
@@ -145,8 +209,7 @@ object FloatProviders {
 
     private fun evaluate(provider: String): MCFloat {
         val result = temporary()
-        emit(Command("data modify").build(result.nbtPath.toCommandPart())
-            .build("set compute default float $provider"))
+        emit(computeCommand(result.nbtPath, "float", provider))
         return StorageAccess.publishNbt(result)
     }
 
@@ -229,7 +292,7 @@ object FloatProviders {
 
     fun toInt(value: MCFloat): Var<*> {
         if (!valid(value)) return MCInt().apply { isError = true }
-        if (value is MCFloat && top.mcfpp.analysis.StorageAccess.snapshot(value) != null) {
+        if (top.mcfpp.analysis.StorageAccess.snapshot(value) != null) {
             top.mcfpp.analysis.NumericConversion.floatToIntError(value.value)?.let {
                 LogProcessor.error(it)
                 return MCInt().apply { isError = true }

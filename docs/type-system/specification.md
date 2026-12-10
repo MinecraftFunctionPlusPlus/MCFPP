@@ -106,6 +106,9 @@ ValueRef 与 TypedView 不拥有新的数据身份。as 保留来源位置与来
 公共声明类型决定成员、重载与访问权限；实际载荷和生产者布局决定捕获、复制及编码。object 不因已知来源而获得额外成员，编译器专用载荷不因擦除为 object/any 而获得运行时布局。普通调用按实际载荷绑定，不按普通实参的常量组合特化，也不改变公共参数和返回契约。
 类型信息 Exact / Candidates / Unknown 与值信息 Constant / Partial / Program / Unknown 独立。CompilerValue 是不可变的完整载荷；Selector 的有限 Program 可以包含已捕获运行时操作数，因此不能作为 readonly 泛型的完整编译期实参。
 值状态 UNINITIALIZED、MAYBE_INITIALIZED、INITIALIZED 和 ERROR 分别表示未赋值、部分路径已赋值、已赋值和错误；不可达由控制流可达性表示。字段存在性 Present / Absent / Unknown 独立于初始化状态。可选字段可以合法缺失；常量载荷不可引用可变 Var 或 NBT Tag。
+
+已有可空变量或字段接收可空源时，只有源存在才覆盖目标。源缺失不会清空目标；同类型的 NBT 复制直接使用 `data modify … set from …`。显式 `= null` 仍然删除目标，构造新对象时缺失的可空源则不生成对应字段。
+
 external 要求可用的运行时表示；物化保留已证明的类型、值和形状事实。运行期运算仍须发射真实命令，不能用保留的事实代替执行。写入失效重叠位置和存储缓存；动态索引保守地覆盖潜在元素。
 控制流汇合只保留所有可达前驱共有的信息；循环通过保守不动点求解。const 首次赋值要求所有可达前驱均证明该位置未赋值，Unknown 或 MAYBE_INITIALIZED 不构成证明；每次进入循环局部声明开始新的声明生命周期。
 const 和 readonly 约束均覆盖内容与后代，包括字段、索引、集合操作、setter、删除和可能覆盖常量子树的整体写入。写入同时检查访问声明和来源声明；非法写入不提交值事实或调用写回效果。const 值复制到独立 var 后，其普通字段可以修改，模板固有 const 字段继续受保护。

@@ -54,16 +54,12 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     val expectedResult = expectedCallResult?.takeIf { it.first === context }?.second
     if (receiver == null && explicitFactory == null && staticOwner == null) collectionCallback(context)?.let { return it }
     val receiverType = receiver?.let { types.getValue(it.type) }
-    if (receiverType is MCFPPVectorType && context.namespaceID().text == "length") {
-        if (vectorArguments(context)?.isNotEmpty() != false) invalid("Vector length() takes no arguments")
-        return vectorOperation("length", listOf(requireNotNull(receiver)))
-    }
     if (receiver == null && explicitFactory == null && staticOwner == null && context.namespaceID().VecType() != null)
         return vectorConstructor(context)
     val receiverMembers = when (receiverType) {
         is MCFPPDataTemplateType -> receiverType.template.scope
         is MCFPPEntityType -> receiverType.instanceData.scope
-        is MCFPPReferenceType, MCFPPBaseType.JsonText, MCFPPBaseType.String -> receiverType.instanceData.scope
+        is MCFPPReferenceType, is MCFPPVectorType, MCFPPBaseType.JsonText, MCFPPBaseType.String -> receiverType.instanceData.scope
         else -> null
     }
     val name = context.namespaceID().text.splitNamespaceID()
@@ -259,9 +255,11 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (receiverType is MCFPPEntityType && (receiver !is ValueRef.Constant || !literalEntityInspection(target)))
         unsupported(Fallback.NATIVE_FUNCTION, context)
     if (receiver != null && target is NativeFunction && receiver.type != MCFPPBaseType.JsonText.typeId &&
-        !referenceWrite(target) && !literalEntityInspection(target) && !runtimeStringMember(target))
+        !referenceWrite(target) && !literalEntityInspection(target) && !runtimeStringMember(target) &&
+        !vectorLengthMember(target))
         unsupported(Fallback.NATIVE_FUNCTION, context)
     callSignatureFallback(target, receiver != null, nativeReadonly.size, staticOwner != null)?.let { unsupported(it, context) }
+    if (vectorLengthMember(target)) return vectorOperation("length", listOf(requireNotNull(receiver)))
     if (scoreboardObjectiveCommand(target) && !exploratory) for ((index, argument) in args.withIndex()) {
         if (argument is ValueRef.Constant) continue
         val known = (argument as? ValueRef.Result)?.takeUnless { runtime(it) }?.let { provenConstants[it.instruction] }
@@ -348,6 +346,7 @@ internal fun PrimitiveLowering.emitCall(
     val dispatch = when (referenceFactory(target)) {
         ReferenceFactory.SCORE -> CallDispatch.ScoreReference
         ReferenceFactory.NBT_STORAGE -> CallDispatch.StorageReference(nativeReadonly.single())
+        ReferenceFactory.NBT_BLOCK -> CallDispatch.BlockReference(nativeReadonly.single())
         null -> when {
             receiver != null -> CallDispatch.Instance(receiver, writeback)
             target is NativeFunction -> CallDispatch.Native(nativeReadonly, borrowedArguments)

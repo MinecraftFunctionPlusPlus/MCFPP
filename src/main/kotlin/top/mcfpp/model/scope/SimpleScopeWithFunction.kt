@@ -72,6 +72,7 @@ interface SimpleScopeWithFunction : IScopeWithFunction {
         if(hasFunction(function, false)){
             if(force){
                 functions[function.identifier]!!.add(function)
+                top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(function)
                 return true
             }
             return false
@@ -80,6 +81,7 @@ interface SimpleScopeWithFunction : IScopeWithFunction {
             functions[function.identifier] = ArrayList()
         }
         functions[function.identifier]!!.add(function)
+        top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(function)
         return true
     }
 

@@ -57,6 +57,16 @@ sealed interface CompilerValue {
     }
 }
 
+/** Unwrap nested [CompilerValue.Typed] wrappers to the underlying payload. */
+internal fun CompilerValue.unwrapTyped(): CompilerValue {
+    var current = this
+    while (current is CompilerValue.Typed) current = current.payload
+    return current
+}
+
+/** Extract the string value after unwrapping [CompilerValue.Typed] wrappers, or null. */
+internal fun CompilerValue.textValue(): String? = (unwrapTyped() as? CompilerValue.Text)?.value
+
 /** Check erased payloads before collection hashing can call an unknown host object. */
 private fun knownCompilerValue(value: Any?): Boolean = when (value) {
     is CompilerValue.Integral, is CompilerValue.FloatBits, is CompilerValue.DoubleBits,

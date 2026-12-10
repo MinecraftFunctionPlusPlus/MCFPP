@@ -4,6 +4,7 @@ import org.antlr.v4.runtime.ParserRuleContext
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.DeclarationBinding
+import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPExprVisitor
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.MCInt
@@ -24,11 +25,13 @@ internal object NbtFloatAssignment {
     )
 
     /** 尝试接管赋值。返回 false 时，调用方继续走普通属性赋值。 */
-    fun assign(reference: Var<*>, expression: Parser.ExpressionContext): Boolean {
+    fun assign(reference: Var<*>, expression: Parser.ExpressionContext, visitor: MCFPPExprVisitor = MCFPPExprVisitor()): Boolean {
         val field = EntityNbtField.from(reference) ?: return false
         if (field.encoding != EntityNbtEncoding.FLOAT) return false
         val plan = plan(expression) ?: return false
-        val value = MCFPPExprVisitor().visit(plan.integer) as? MCInt ?: return true
+        val evaluated = if (plan.integer is Parser.ExpressionContext) visitor.visitExpression(plan.integer, MCFPPBaseType.Int)
+        else visitor.visit(plan.integer)
+        val value = (evaluated as? MCInt) ?: (StorageAccess.primitiveView(evaluated) as? MCInt) ?: return false
         if (!value.isError) field.writeScaledFloat(reference, value, plan.scale)
         return true
     }

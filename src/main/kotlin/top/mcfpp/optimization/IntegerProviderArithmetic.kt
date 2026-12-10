@@ -1,15 +1,19 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.analysis.ProviderOp
 import top.mcfpp.command.MathProvider
 /** Integer provider operators and range facts used to check their input domains. */
 internal object IntegerProviderArithmetic {
     val intRange = Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
     val operations = setOf("+", "-", "*", "/", "%")
 
-    fun nativeName(operation: String) = when (operation) {
-        "/" -> "floor_div"
-        "%" -> "floor_mod"
-        else -> operation
+    fun nativeOp(operation: String): ProviderOp = when (operation) {
+        "+" -> ProviderOp.ADD
+        "-" -> ProviderOp.SUB
+        "*" -> ProviderOp.MUL
+        "/" -> ProviderOp.FLOOR_DIV
+        "%" -> ProviderOp.FLOOR_MOD
+        else -> error("Unsupported integer provider operation: $operation")
     }
 
     fun bounds(

@@ -10,6 +10,7 @@ import top.mcfpp.command.Command
 import top.mcfpp.command.Commands
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.context.BoundPositionVar
+import top.mcfpp.core.lang.context.ContextBorrowPayload
 import top.mcfpp.core.lang.context.ContextAccessException
 import top.mcfpp.core.lang.context.ContextTypes
 import top.mcfpp.core.lang.ref.NbtAddressProjection
@@ -262,7 +263,16 @@ internal abstract class PrimitiveCallCommands(
                     NbtAddressOperation.BLOCK_AT -> NbtHostAddresses.blockAt(inputs)
                     NbtAddressOperation.BOUND_BLOCK -> NbtHostAddresses.block(requireNotNull(instruction.borrow)
                         .adapter("block_position", ContextTypes.Position) as BoundPositionVar)
-                    NbtAddressOperation.DAT -> NbtHostAddresses.view(inputs.single(), instruction.type.valueType, null)
+                    NbtAddressOperation.DAT -> {
+                        val borrow = instruction.borrow
+                        val receiver = when (borrow) {
+                            is ContextBorrowPayload.CustomPayload ->
+                                borrow.adapter("dat_host", borrow.borrowType ?: top.mcfpp.type.MCFPPEntityType.NormalSelector)
+                            null -> inputs.single()
+                            else -> borrow.adapter("dat_host", top.mcfpp.type.MCFPPEntityType.NormalSelector)
+                        }
+                        NbtHostAddresses.view(receiver, instruction.type.valueType, null)
+                    }
                     NbtAddressOperation.FIELD -> {
                         val receiver = inputs.single()
                         val declaration = requireNotNull(NbtSchemaResolver.field(receiver.type, requireNotNull(instruction.field)))
@@ -276,6 +286,9 @@ internal abstract class PrimitiveCallCommands(
                 address
             }.also { if (!it.isError) nbtResults[id] = destination }
         } catch (failure: ContextAccessException) {
+            LogProcessor.error(failure.message.orEmpty())
+            return false
+        } catch (failure: IllegalArgumentException) {
             LogProcessor.error(failure.message.orEmpty())
             return false
         }

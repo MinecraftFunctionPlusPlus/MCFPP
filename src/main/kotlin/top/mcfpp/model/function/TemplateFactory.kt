@@ -65,6 +65,18 @@ class TemplateFactory(
 object TemplateFactories {
     private val synthesizing = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DataTemplate, Boolean>())
 
+    internal fun mismatch(template: DataTemplate, supplied: String, caller: Function): String {
+        val name = "${template.identifier}.new"
+        val all = template.factories
+        if (all.isEmpty()) return "Type '${template.identifier}' has no factory new"
+        val visible = all.filter { caller.accessTo(template) >= it.accessModifier }
+        if (visible.isEmpty()) return "Cannot access factory '$name'"
+        val signatures = visible.joinToString(" or ") { factory ->
+            factory.normalParams.joinToString(", ", "$name(", ")") { if (it.hasDefault) "$it = …" else it.toString() }
+        }
+        return "Factory argument mismatch: got $name($supplied); expected $signatures"
+    }
+
     fun ensureImplicit(template: DataTemplate) {
         // A pure preparation reservation has no declaration members yet. Its empty scope
         // cannot establish that the eventual declaration has an empty default factory.

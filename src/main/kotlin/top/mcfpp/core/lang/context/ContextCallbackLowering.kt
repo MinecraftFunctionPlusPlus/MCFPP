@@ -1,9 +1,5 @@
 package top.mcfpp.core.lang.context
 
-import org.antlr.v4.runtime.CharStreams
-import org.antlr.v4.runtime.CommonTokenStream
-import org.antlr.v4.runtime.ParserRuleContext
-import org.antlr.v4.runtime.misc.Interval
 import top.mcfpp.Project
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.EffectAnalysis
@@ -11,7 +7,6 @@ import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.analysis.lambda.LambdaCaptureScope
 import top.mcfpp.analysis.lambda.LambdaBinding
 import top.mcfpp.analysis.lambda.LambdaLowering
-import top.mcfpp.antlr.mcfppLexer
 import top.mcfpp.antlr.mcfppParser as P
 import top.mcfpp.backend.EntityContextCommandOperations
 import top.mcfpp.command.Command
@@ -46,78 +41,78 @@ internal object ContextCallbackLowering {
     private fun invoke(receiver: Var<*>, call: ContextCallbacks.Call, cache: ArrayList<Var<*>>,
                        prepareOperands: () -> List<Var<*>>): Var<*> {
         val creator = Function.currFunction
-        val preceding = registeredFunctions()
         val spills = StorageAccess.spill(cache)
         var ownSession: ContextSession? = null
-        try {
-            val facts = (receiver as? EntityTargetAccess)?.entityFacts ?: (receiver as? ExecutionContextVar)?.context?.executorFacts
-            val plan = DeclarationBinding(creator, emptyMap()).contextPlan(receiver.type, call, facts)
-            val relation = plan.relation
-            if (relation != null && relation.commandName !in
-                top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.executeRelations.orEmpty())
-                return fail("Target '${Project.config.version}' does not support execute on ${relation.commandName}")
-            if ((call.first || containsReturn(call.lambda().lambdaBody())) &&
-                top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
-                return fail(if (call.first) "${call.name} requires a target with function return support"
-                    else "Context callback return requires a target with function return support")
-            val captured = if (receiver === Void) Void else StorageAccess.capture(receiver)
-            if (captured.isError) return captured
-            val parent = ContextBorrowing.currentContext ?: ContextSession().also { ownSession = it }.root()
-            val entity = captured as? EntityTargetAccess
-            val origin = (captured as? ExecutionContextVar)?.requireContext()
-            val operands = prepareOperands()
-            if (operands.any { it.isError }) return fail("Invalid context operand")
-            // Freeze/validate target operands at the call site, before entering a child frame.
-            val transition = if (relation == null) ContextEntryOperations.prepare(plan.operation, entity, operands, parent) else null
-            val prefix = if (relation != null) {
-                if (origin == null) return fail("Context '${call.name}' requires a bound ExecutionContext receiver")
-                origin.executor.requireUsableIn(parent.scope)
-                if (origin.executor.provenance == parent.components.executor) Command("execute on ${relation.commandName}")
-                else Command("execute as").build(ContextRuntime.executor(origin.executor)).build("on ${relation.commandName}")
-            } else requireNotNull(transition).prefix
-            val scope = parent.session.openScope(parent.scope)
-            val child = when (plan.operation) {
-                ContextCallbacks.Operation.RELATION -> requireNotNull(origin).onRelation(requireNotNull(relation), scope, parent)
-                else -> parent.derive(scope, requireNotNull(transition).change)
-            }
-            val observed = StorageAccess.visibleValues(creator.scope)
-            StorageAccess.flush(observed)
-            val errors = Project.errorCount
-            return ContextRuntime.withRegion(parent, child) { region ->
-                ContextBorrowing.withContext(child) {
-                    val action = callback(creator, parent, child, call.lambda(), plan.binding)
-                        ?: return@withContext invalidCallback()
-                    val guard = plan.predicate?.let { ContextFirstMatch.directCondition(it, child) }
-                    val predicate = if (plan.predicate != null && guard == null) {
-                        callback(creator, parent, child, plan.predicate.syntax, plan.predicate.binding,
-                            ContextFirstMatch.predicateValue) ?: return@withContext invalidCallback()
-                    } else null
-                    if (Project.errorCount != errors) return@withContext invalidCallback()
-                    Function.addCommands(transition?.before.orEmpty().toTypedArray())
-                    Function.addCommands(region.before().toTypedArray())
-                    val result = if (call.first) ContextFirstMatch.emit(creator, prefix, action.entry, predicate?.entry, guard)
-                    else {
-                        val invocation = if (transition?.direct == true) Commands.function(action.entry)
-                            else prefix.build("run").build(Commands.function(action.entry))
-                        Function.addCommands(invocation.buildMacroFunction())
-                        Void
-                    }
-                    Function.addCommands(region.after().toTypedArray())
-                    Function.addCommands(transition?.after.orEmpty().toTypedArray())
-                    for (compiled in listOfNotNull(action, predicate)) {
-                        StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(compiled.body))
-                    }
-                    result
+        return withRegistrationScope {
+            try {
+                val facts = (receiver as? EntityTargetAccess)?.entityFacts ?: (receiver as? ExecutionContextVar)?.context?.executorFacts
+                val plan = DeclarationBinding(creator, emptyMap()).contextPlan(receiver.type, call, facts)
+                val relation = plan.relation
+                if (relation != null && relation.commandName !in
+                    top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.executeRelations.orEmpty())
+                    return@withRegistrationScope fail("Target '${Project.config.version}' does not support execute on ${relation.commandName}")
+                if ((call.first || containsReturn(call.lambda().lambdaBody())) &&
+                    top.mcfpp.command.TargetCapabilities.forVersion(Project.config.version)?.functionReturnRun != true)
+                    return@withRegistrationScope fail(if (call.first) "${call.name} requires a target with function return support"
+                        else "Context callback return requires a target with function return support")
+                val captured = if (receiver === Void) Void else StorageAccess.capture(receiver)
+                if (captured.isError) return@withRegistrationScope captured
+                val parent = ContextBorrowing.currentContext ?: ContextSession().also { ownSession = it }.root()
+                val entity = captured as? EntityTargetAccess
+                val origin = (captured as? ExecutionContextVar)?.requireContext()
+                val operands = prepareOperands()
+                if (operands.any { it.isError }) return@withRegistrationScope fail("Invalid context operand")
+                // Freeze/validate target operands at the call site, before entering a child frame.
+                val transition = if (relation == null) ContextEntryOperations.prepare(plan.operation, entity, operands, parent) else null
+                val prefix = if (relation != null) {
+                    if (origin == null) return@withRegistrationScope fail("Context '${call.name}' requires a bound ExecutionContext receiver")
+                    origin.executor.requireUsableIn(parent.scope)
+                    if (origin.executor.provenance == parent.components.executor) Command("execute on ${relation.commandName}")
+                    else Command("execute as").build(ContextRuntime.executor(origin.executor)).build("on ${relation.commandName}")
+                } else requireNotNull(transition).prefix
+                val scope = parent.session.openScope(parent.scope)
+                val child = when (plan.operation) {
+                    ContextCallbacks.Operation.RELATION -> requireNotNull(origin).onRelation(requireNotNull(relation), scope, parent)
+                    else -> parent.derive(scope, requireNotNull(transition).change)
                 }
+                val observed = StorageAccess.visibleValues(creator.scope)
+                StorageAccess.flush(observed)
+                val errors = Project.errorCount
+                ContextRuntime.withRegion(parent, child) { region ->
+                    ContextBorrowing.withContext(child) {
+                        val action = callback(creator, parent, child, call.lambda(), plan.binding)
+                            ?: return@withContext invalidCallback()
+                        val guard = plan.predicate?.let { ContextFirstMatch.directCondition(it, creator, child) }
+                        val predicate = if (plan.predicate != null && guard == null) {
+                            callback(creator, parent, child, plan.predicate.syntax, plan.predicate.binding,
+                                ContextFirstMatch.predicateValue) ?: return@withContext invalidCallback()
+                        } else null
+                        if (Project.errorCount != errors) return@withContext invalidCallback()
+                        Function.addCommands(transition?.before.orEmpty().toTypedArray())
+                        Function.addCommands(region.before().toTypedArray())
+                        val result = if (call.first) ContextFirstMatch.emit(creator, prefix, action.entry, predicate?.entry, guard)
+                        else {
+                            val invocation = if (transition?.direct == true) Commands.function(action.entry)
+                                else prefix.build("run").build(Commands.function(action.entry))
+                            Function.addCommands(invocation.buildMacroFunction())
+                            Void
+                        }
+                        Function.addCommands(region.after().toTypedArray())
+                        Function.addCommands(transition?.after.orEmpty().toTypedArray())
+                        for (compiled in listOfNotNull(action, predicate)) {
+                            StorageAccess.applyEffect(observed, EffectAnalysis.recordCall(compiled.body))
+                        }
+                        result
+                    }
+                }
+            } catch (failure: DeclarationBinding.Failure) {
+                fail(failure.message.orEmpty())
+            } catch (failure: ContextAccessException) {
+                fail(failure.message.orEmpty())
+            } finally {
+                ownSession?.close()
+                StorageAccess.restore(spills)
             }
-        } catch (failure: DeclarationBinding.Failure) {
-            return fail(failure.message.orEmpty())
-        } catch (failure: ContextAccessException) {
-            return fail(failure.message.orEmpty())
-        } finally {
-            registeredFunctions().filter { it !in preceding }.forEach(::seal)
-            ownSession?.close()
-            StorageAccess.restore(spills)
         }
     }
 
@@ -132,7 +127,7 @@ internal object ContextCallbackLowering {
         val signature = binding.signature
         val returnTail = signature.result != MCFPPPrivateType.Void
         val structured = top.mcfpp.analysis.lambda.StructuredLambdaBodies.handle(syntax, creator, returnTail)
-        val body = if (structured == null) body(syntax, binding, returnTail) else null
+        val body = if (structured == null) LambdaLowering.sourceBody(syntax, binding, returnTail) else null
         val target = top.mcfpp.model.function.OwnedFunction(TempPool.getFunctionIdentify("context_body"), creator, body).apply {
             bodyHandle = structured
             returnType = signature.result
@@ -208,48 +203,17 @@ internal object ContextCallbackLowering {
         return (0 until node.childCount).any { containsReturn(node.getChild(it)) }
     }
 
-    private fun body(syntax: P.InlineLambdaContext, binding: LambdaBinding.BoundLambda, returnTail: Boolean): P.CurlBlockContext {
-        fun text(node: ParserRuleContext) = node.start.inputStream.getText(Interval(node.start.startIndex, node.stop.stopIndex))
-        val source = buildString {
-            append("{\n")
-            top.mcfpp.syntax.LambdaBodySyntax.statements(syntax.lambdaBody()).forEach { append(text(it)); append("\n;\n") }
-            binding.tailExpression?.let {
-                if (returnTail) append("return ")
-                append(text(it)); append(";\n")
-            }
-            append("}")
+    /** Tracks only functions newly registered while the callback scope is active and seals them on exit. */
+    internal inline fun <T> withRegistrationScope(action: () -> T): T {
+        val state = top.mcfpp.compiler.CompilationSession.currentState
+        val registered = ArrayList<Function>()
+        state.callbackRegistrationScopes.addLast(registered)
+        try {
+            return action()
+        } finally {
+            state.callbackRegistrationScopes.removeLast()
+            registered.forEach(::seal)
         }
-        val parser = P(CommonTokenStream(mcfppLexer(CharStreams.fromString(source, "controlled context callback"))))
-        val body = parser.curlBlock()
-        if (parser.numberOfSyntaxErrors != 0) throw DeclarationBinding.Failure("Cannot lower context callback body")
-        return body
-    }
-
-    /** Temporary expression wrappers do not publish their child edges, so inspect registrations. */
-    internal fun registeredFunctions(): Set<Function> {
-        val functions = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Function, Boolean>())
-        val compounds = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<top.mcfpp.model.compound.CompoundData, Boolean>())
-        fun function(value: Function) {
-            if (!functions.add(value)) return
-            value.compiledFunctions.values.forEach(::function)
-        }
-        fun compound(value: top.mcfpp.model.compound.CompoundData) {
-            if (!compounds.add(value)) return
-            value.scope.forEachFunction(::function)
-            if (value is top.mcfpp.model.compound.DataTemplate) {
-                value.constructors.forEach(::function)
-                value.companionObject?.let(::compound)
-            }
-            if (value is top.mcfpp.model.compound.GenericDataTemplate)
-                value.compiledTemplates.values.forEach(::compound)
-        }
-        (GlobalScope.localNamespaces.values + GlobalScope.libNamespaces.values + GlobalScope.stdNamespaces.values).forEach { namespace ->
-            namespace.scope.forEachFunction(::function)
-            namespace.scope.template.values.forEach(::compound)
-            namespace.scope.genericTemplate.values.forEach(::compound)
-            namespace.scope.objects.forEach(::compound)
-        }
-        return functions
     }
 
     /** Only newly registered completed bodies may release their lexical capabilities. */

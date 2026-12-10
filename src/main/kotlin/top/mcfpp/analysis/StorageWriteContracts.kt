@@ -152,11 +152,7 @@ internal object StorageWriteContracts {
                     return "Field '${head.name}' cannot be written: its shared source property has no setter"
                 return inspect(field.type, child, tail)
             }
-            val element = when (type) {
-                is MCFPPListType -> type.generic.singleOrNull()
-                is MCFPPImmutableListType -> type.generic.singleOrNull()
-                else -> null
-            } ?: return null
+            val element = indexedElement(type) ?: return null
             return inspect(element, Place(owner.root, owner.path + head), tail)
         }
         fun inspect(type: MCFPPType, owner: Place): String? =
@@ -246,12 +242,15 @@ internal object StorageWriteContracts {
         val child = when (val segment = path.first()) {
             is PathSegment.Field -> TypeCompositions.objectShape(type)?.fieldsByName?.get(segment.name)?.type
                 ?: (type as? MCFPPDictType)?.generic?.singleOrNull()
-            is PathSegment.Index, PathSegment.UnknownIndex -> when (type) {
-                is MCFPPListType -> type.generic.singleOrNull()
-                is MCFPPImmutableListType -> type.generic.singleOrNull()
-                else -> null
-            }
+            is PathSegment.Index, PathSegment.UnknownIndex -> indexedElement(type)
         } ?: return emptyList()
         return project(child, path.drop(1))
+    }
+
+    private fun indexedElement(type: MCFPPType): MCFPPType? = when (type) {
+        is MCFPPListType -> type.generic.singleOrNull()
+        is MCFPPImmutableListType -> type.generic.singleOrNull()
+        is MCFPPVectorType -> type.componentType
+        else -> null
     }
 }

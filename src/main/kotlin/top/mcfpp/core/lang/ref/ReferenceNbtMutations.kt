@@ -20,6 +20,7 @@ import top.mcfpp.util.TempPool
 internal object ReferenceNbtMutations {
     /** 删除显式 NBT 地址的标签。声明式实体属性只能按字段策略更新。 */
     fun remove(reference: Var<*>) = report {
+        EntityNbtField.requirePolicyIntact(reference)?.let { throw ContextAccessException(it) }
         checkAddress(reference)
         if (EntityNbtField.from(reference) != null)
             throw ContextAccessException("remove requires an explicit NBT address. Use nbtEntityRef for raw entity NBT")
@@ -28,13 +29,14 @@ internal object ReferenceNbtMutations {
         mutate(descriptor) {
             if (descriptor == null) ReferenceAccess.removeDynamic(address)
             else ReferenceAccess.emitKnown(address, descriptor) { target ->
-                ReferenceCommands.remove(address, descriptor.kind, target, multiple(address, descriptor), descriptor.pathShape)
+                ReferenceCommands.remove(address, descriptor.kind, target, multiple(address, descriptor))
             }
         }
     }
 
     /** 从同类型且可读的引用复制。源缺失时保留目标原值。 */
     fun copyFrom(destination: Var<*>, source: Var<*>) = report {
+        EntityNbtField.requirePolicyIntact(destination)?.let { throw ContextAccessException(it) }
         val type = checkAddress(destination)
         if (checkAddress(source) != type)
             throw ContextAccessException("copyFrom requires NBT references with the same stored type")
@@ -50,8 +52,8 @@ internal object ReferenceNbtMutations {
             if (!projected && to != null && from != null && direct(output, to, from)) {
                 ReferenceAccess.emitKnown(output, to) { outputTarget ->
                     ReferenceAccess.knownCommand(input, from) { inputTarget ->
-                        Command("data modify").build(ReferenceCommands.dataTarget(output, to.kind, outputTarget, to.pathShape))
-                            .build("set from").build(ReferenceCommands.dataTarget(input, from.kind, inputTarget, from.pathShape))
+                        Command("data modify").build(ReferenceCommands.dataTarget(output, to.kind, outputTarget))
+                            .build("set from").build(ReferenceCommands.dataTarget(input, from.kind, inputTarget))
                     }
                 }
             } else {
@@ -79,7 +81,7 @@ internal object ReferenceNbtMutations {
                 projected -> ReferenceAccess.set(destination, temporary)
                 to == null -> ReferenceAccess.writeDynamic(destination, temporary)
                 else -> ReferenceAccess.emitKnown(destination, to) { target ->
-                    ReferenceCommands.writeNbt(destination, to.kind, payload, target, multiple(destination, to), to.pathShape)
+                    ReferenceCommands.writeNbt(destination, to.kind, payload, target, multiple(destination, to))
                 }
             }
         }

@@ -3,24 +3,13 @@ package top.mcfpp.command
 import top.mcfpp.core.lang.Var
 import top.mcfpp.core.lang.ref.ReferenceKind
 import top.mcfpp.core.lang.ref.ReferenceValues
-import top.mcfpp.core.lang.ref.ReferencePathShape
-import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.lib.NBTPath
 import top.mcfpp.type.MCFPPBaseType
 
 /** 从已解析的引用字段拼装 Minecraft 命令。直接访问和运行时 helper 使用同一套命令格式。 */
 internal object ReferenceCommands {
-    /** 生成完整 NBT 路径。静态字段按键名转义，索引值从引用记录的对应槽取得。 */
-    private fun path(reference: Var<*>, shape: List<ReferencePathShape>): Command {
-        val result = field(reference, "path")
-        // 路径片段必须与根路径连写，索引值也必须留在方括号内。
-        shape.forEachIndexed { index, part -> when (part) {
-            is ReferencePathShape.Field -> result.build("." + StorageAccess.quotedKey(part.name), false)
-            ReferencePathShape.Index -> result.build("[", false).build(ReferenceValues.pathIndex(reference, index).toCommandPart(), false).build("]", false)
-        } }
-        result.build(field(reference, "pathTail"), false)
-        return result
-    }
+    /** 生成完整 NBT 路径，从引用记录的 path 字段读取。 */
+    private fun path(reference: Var<*>): Command = field(reference, "path")
     /** 把一个地址字段转成常量命令片段或动态宏参数。坐标字段按整数读取。 */
     private fun field(reference: Var<*>, name: String): Command =
         ReferenceValues.field(reference, name, if (name in setOf("x", "y", "z")) MCFPPBaseType.Int else MCFPPBaseType.String)
@@ -55,30 +44,28 @@ internal object ReferenceCommands {
 
     /** 复制目标的原始标签到 destination，并用调用方提供的命令前缀记录成功状态。 */
     fun readNbt(reference: Var<*>, kind: ReferenceKind, destination: NBTPath, success: Command?,
-                target: Command?, pathShape: List<ReferencePathShape>): Command {
+                target: Command?): Command {
         val operation = (success ?: Command()).build("data modify").build(destination.toCommandPart()).build("set from")
-            .build(dataTarget(reference, kind, target, pathShape))
+            .build(dataTarget(reference, kind, target))
         return inBlockDimension(reference, kind, target, operation)
     }
 
     /** 构造 data 子命令使用的完整地址，由来源和其下的路径组成。 */
-    fun dataTarget(reference: Var<*>, kind: ReferenceKind, target: Command? = null,
-                   pathShape: List<ReferencePathShape> = emptyList()): Command =
-        nbtAddress(reference, kind, target).build(path(reference, pathShape))
+    fun dataTarget(reference: Var<*>, kind: ReferenceKind, target: Command? = null): Command =
+        nbtAddress(reference, kind, target).build(path(reference))
 
     /** 生成 NBT 删除命令，按需要切换目标实体或方块维度。 */
-    fun remove(reference: Var<*>, kind: ReferenceKind, target: Command?, multiple: Boolean,
-               pathShape: List<ReferencePathShape>): Command {
+    fun remove(reference: Var<*>, kind: ReferenceKind, target: Command?, multiple: Boolean): Command {
         val operation = Command("data remove").build(dataTarget(reference, kind,
-            if (multiple) Command("@s") else target, pathShape))
+            if (multiple) Command("@s") else target))
         return nbtWriteContext(reference, kind, target, multiple, operation)
     }
 
     /** 生成 NBT 写入命令。提供 literalValue 时直接写 SNBT，否则使用 source 路径。 */
     fun writeNbt(reference: Var<*>, kind: ReferenceKind, source: NBTPath?, target: Command?,
-                 multiple: Boolean, pathShape: List<ReferencePathShape>, literalValue: String? = null): Command {
+                 multiple: Boolean, literalValue: String? = null): Command {
         val operation = Command("data modify").build(dataTarget(reference, kind,
-            if (multiple) Command("@s") else target, pathShape))
+            if (multiple) Command("@s") else target))
         if (literalValue != null) operation.build("set value").build(literalValue)
         else operation.build("set from").build(requireNotNull(source).toCommandPart())
         return nbtWriteContext(reference, kind, target, multiple, operation)

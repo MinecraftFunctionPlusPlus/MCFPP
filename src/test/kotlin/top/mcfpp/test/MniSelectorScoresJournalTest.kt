@@ -298,12 +298,14 @@ class MniSelectorScoresJournalTest {
 
     @Test fun actualAllEntityDeclarationPublishesTheSameOwnedScoresAdapter() = isolated {
         val selected = selector("selected")
-        val address = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("dat", Member.AccessModifier.PUBLIC).candidate)
+        val address = assertIs<top.mcfpp.core.lang.entity.EntityDataAddress>(selected.getMemberVar("score", Member.AccessModifier.PUBLIC).candidate)
         kotlin.test.assertNotSame(selected, address.target)
         assertEquals(StorageAccess.snapshot(selected), StorageAccess.snapshot(address.target))
         assertEquals(selected.entityFacts, assertIs<SelectorVar>(address.target).entityFacts)
-        assertIs<top.mcfpp.type.MCFPPNBTViewType>(address.type)
-        assertEquals("EntityData", assertIs<MCFPPDataTemplateType>(address.valueType).template.identifier)
+        val view = assertIs<top.mcfpp.core.lang.ref.ReferenceVar>(
+            top.mcfpp.core.lang.ref.NbtHostAddresses.view(selected, null, null))
+        val viewType = assertIs<top.mcfpp.type.MCFPPNBTViewType>(view.type)
+        assertEquals("EntityData", assertIs<MCFPPDataTemplateType>(viewType.valueType).template.identifier)
         val declaration = SelectorVar.declarationData(MCFPPEntityType.NormalSelector)
         val data = DataTemplateObject(declaration, "data")
         assertTrue(SelectorVar.isOwnedDeclaration(declaration))

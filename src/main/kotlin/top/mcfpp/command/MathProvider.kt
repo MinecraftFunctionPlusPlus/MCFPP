@@ -1,6 +1,9 @@
 package top.mcfpp.command
 
+import top.mcfpp.Project
 import top.mcfpp.analysis.ProviderNode
+import top.mcfpp.analysis.ProviderOp
+import top.mcfpp.analysis.ValueCheckRelation
 import top.mcfpp.analysis.PrimitiveTypes.float
 import top.mcfpp.analysis.PrimitiveTypes.int
 import top.mcfpp.type.TypeId
@@ -32,31 +35,41 @@ internal enum class MathProvider(val implementation: String, val result: TypeId,
     val inputs = arguments.toList()
 
     fun expression(operands: List<ProviderNode> = inputs.indices.map { ProviderNode.Input(it) }): ProviderNode = when (this) {
-        ABS_INT, ABS_FLOAT -> op("abs", operands)
-        MIN_INT, MIN_FLOAT -> op("min", operands)
-        MAX_INT, MAX_FLOAT -> op("max", operands)
-        TRUNCATE -> op("truncate", operands)
-        HYPOT_2, HYPOT_3 -> op("length", operands)
-        FLOOR_DIV -> op("floor_div", operands)
-        FLOOR_MOD -> op("floor_mod", operands)
-        POW_INT, POW_FLOAT -> op("pow", operands)
+        ABS_INT, ABS_FLOAT -> op(ProviderOp.ABS, operands)
+        MIN_INT, MIN_FLOAT -> op(ProviderOp.MIN, operands)
+        MAX_INT, MAX_FLOAT -> op(ProviderOp.MAX, operands)
+        FLOOR -> op(ProviderOp.FLOOR, operands)
+        CEIL -> op(ProviderOp.CEIL, operands)
+        TRUNCATE -> op(ProviderOp.TRUNCATE, operands)
+        ROUND -> op(ProviderOp.ROUND, operands)
+        SQRT -> op(ProviderOp.SQRT, operands)
+        SIN -> op(ProviderOp.SIN, operands)
+        COS -> op(ProviderOp.COS, operands)
+        HYPOT_2, HYPOT_3 -> op(ProviderOp.LENGTH, operands)
+        FLOOR_DIV -> op(ProviderOp.FLOOR_DIV, operands)
+        FLOOR_MOD -> op(ProviderOp.FLOOR_MOD, operands)
+        POW_INT, POW_FLOAT -> op(ProviderOp.POW, operands)
         POW_FLOAT_INT, NROOT -> signedPower(operands[0], operands[1])
-        else -> op(implementation, operands)
     }
 
     /** Keep the zero seeded by a separately materialized call for these invalid inputs. */
     fun inlineExpression(operands: List<ProviderNode>): ProviderNode {
         val result = expression(operands)
+        if (!Project.config.behavior.checkedMath) return result
         val x = operands[0]
         return when (this) {
-            SQRT -> op("conditional", listOf(op("float:>=", listOf(x, zeroFloat)), result, zeroFloat))
+            SQRT -> ProviderNode.Conditional(
+                ProviderNode.ValueCheck(floating = true, ValueCheckRelation.AT_LEAST, x, zeroFloat),
+                result,
+                zeroFloat,
+            )
             POW_FLOAT, POW_FLOAT_INT -> {
                 val y = operands[1]
                 if (isNonzeroLiteral(x) || isNonzeroLiteral(y)) return result
-                val exponentZero = if (this == POW_FLOAT_INT) equalsZero("int", y, zeroInt)
-                    else equalsZero("float", y, zeroFloat)
-                val undefined = op("all_of", listOf(equalsZero("float", x, zeroFloat), exponentZero))
-                op("conditional", listOf(undefined, zeroFloat, result))
+                val exponentZero = if (this == POW_FLOAT_INT) equalsZero(floating = false, y, zeroInt)
+                    else equalsZero(floating = true, y, zeroFloat)
+                val undefined = op(ProviderOp.ALL_OF, listOf(equalsZero(floating = true, x, zeroFloat), exponentZero))
+                ProviderNode.Conditional(undefined, zeroFloat, result)
             }
             else -> result
         }
@@ -82,40 +95,46 @@ internal enum class MathProvider(val implementation: String, val result: TypeId,
     }
 
     private fun signedPower(x: ProviderNode, n: ProviderNode): ProviderNode {
-        val exponent = op("from_int", listOf(n))
-        val negative = op("inverted", listOf(op("float:>=", listOf(x, zeroFloat))))
+        val exponent = op(ProviderOp.FROM_INT, listOf(n))
+        val negative = op(ProviderOp.INVERTED, listOf(
+            ProviderNode.ValueCheck(floating = true, ValueCheckRelation.AT_LEAST, x, zeroFloat)
+        ))
         if (this == NROOT) {
-            val root = op("pow", listOf(op("abs", listOf(x)), op("/", listOf(ProviderNode.Literal("1.0"), exponent))))
-            val parity = op("%", listOf(n, two))
-            val odd = op("int:==", listOf(parity, one, one))
-            val signAllowed = op("any_of", listOf(op("inverted", listOf(negative)), odd))
-            val valid = op("all_of", listOf(op("int:>=", listOf(n, two)), signAllowed))
-            val signed = op("conditional", listOf(negative, op("negate", listOf(root)), root))
-            return op("conditional", listOf(valid, signed, zeroFloat))
+            val root = op(ProviderOp.POW, listOf(op(ProviderOp.ABS, listOf(x)), op(ProviderOp.DIV, listOf(oneFloat, exponent))))
+            val parity = op(ProviderOp.MOD, listOf(n, two))
+            val odd = ProviderNode.ValueCheck(floating = false, ValueCheckRelation.EQUAL, parity, one)
+            val signAllowed = op(ProviderOp.ANY_OF, listOf(op(ProviderOp.INVERTED, listOf(negative)), odd))
+            val valid = op(ProviderOp.ALL_OF, listOf(
+                ProviderNode.ValueCheck(floating = false, ValueCheckRelation.AT_LEAST, n, two),
+                signAllowed,
+            ))
+            val signed = ProviderNode.Conditional(negative, op(ProviderOp.NEGATE, listOf(root)), root)
+            return ProviderNode.Conditional(valid, signed, zeroFloat)
         }
-        val magnitude = op("pow", listOf(op("abs", listOf(x)), exponent))
+        val magnitude = op(ProviderOp.POW, listOf(op(ProviderOp.ABS, listOf(x)), exponent))
         // Converting the exponent to float can round away the low bit of a large integer.
-        val parity = op("floor_mod", listOf(n, two))
-        val odd = op("int:==", listOf(parity, one, one))
-        val negativeOdd = op("all_of", listOf(negative, odd))
-        return op("conditional", listOf(negativeOdd, op("negate", listOf(magnitude)), op("pow", listOf(x, exponent))))
+        val parity = op(ProviderOp.FLOOR_MOD, listOf(n, two))
+        val odd = ProviderNode.ValueCheck(floating = false, ValueCheckRelation.EQUAL, parity, one)
+        val negativeOdd = op(ProviderOp.ALL_OF, listOf(negative, odd))
+        return ProviderNode.Conditional(negativeOdd, op(ProviderOp.NEGATE, listOf(magnitude)), op(ProviderOp.POW, listOf(x, exponent)))
     }
 
     companion object {
         private val byImplementation = entries.associateBy { it.implementation }
-        private val zeroFloat = ProviderNode.Literal("0.0")
-        private val zeroInt = ProviderNode.Literal("0")
-        private val one = ProviderNode.Literal("1")
-        private val two = ProviderNode.Literal("2")
+        private val zeroFloat = ProviderNode.Literal(0.0f)
+        private val oneFloat = ProviderNode.Literal(1.0f)
+        private val zeroInt = ProviderNode.Literal(0L)
+        private val one = ProviderNode.Literal(1L)
+        private val two = ProviderNode.Literal(2L)
 
         fun find(implementation: String): MathProvider? = byImplementation[implementation]
 
-        private fun isNonzeroLiteral(node: ProviderNode) =
-            node is ProviderNode.Literal && node.text.toDoubleOrNull()?.let { it != 0.0 } == true
+        private fun isNonzeroLiteral(node: ProviderNode): Boolean =
+            node is ProviderNode.Literal && !node.isZero
 
-        private fun equalsZero(type: String, node: ProviderNode, zero: ProviderNode) =
-            op("$type:==", listOf(node, zero, zero))
+        private fun equalsZero(floating: Boolean, node: ProviderNode, zero: ProviderNode) =
+            ProviderNode.ValueCheck(floating, ValueCheckRelation.EQUAL, node, zero)
 
-        private fun op(name: String, operands: List<ProviderNode>) = ProviderNode.Operation(name, operands)
+        private fun op(op: ProviderOp, operands: List<ProviderNode>) = ProviderNode.Operation(op, operands)
     }
 }

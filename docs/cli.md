@@ -85,6 +85,18 @@ enabled = false
 
 `version` 是 Minecraft 目标版本。原有编译字段含义继续适用，包括 `stdLib`、`stdNamespace`、`commentLevel`、`noDatapack`、`noMcLib`、`copyImport`、`args` 和 `[macroExpansion]`、`[library]`。相对路径基于项目根目录；输出目录必须位于工程内部。新入口只接受 schema 1 TOML。
 
+### 可选运行时检查
+
+```toml
+[behavior]
+checkedNbtPath = false
+checkedMath = false
+```
+
+- `checkedNbtPath`：默认不探测动态相对 NBT 路径。非根地址的动态字符串按成员路径拼接（例如 `values[2]`）；以 `[` 或 `{` 开头的动态片段请使用类型化索引或开启此开关，由运行时判断分隔符。编译期常量路径仍会校验。开启后也会把空动态片段视为无效地址。
+- `checkedMath`：默认采用目标版本原生命令的行为。开启后，旧版记分板整数运算会保护动态除零和特定溢出边界，26.3 的表达式内联会保留平方根和浮点幂的域检查。整数幂的奇偶符号处理不属于可选检查。编译期已知非法参数仍会报错。
+- 命令行可用 `--checked-nbt-path` / `--no-checked-nbt-path` 和 `--checked-math` / `--no-checked-math` 覆盖配置。
+
 ## 依赖
 
 ```shell

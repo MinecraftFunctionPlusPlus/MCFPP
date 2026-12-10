@@ -135,9 +135,19 @@ internal object StorageWrites {
     fun write(target: Var<*>, incoming: Var<*>, scopedEnvironmentMember: Boolean = false): Var<*> {
         if (incoming.isError) return UnknownVar(target.identifier, target.type)
         if (incoming is OptionalExpression) return write(target, OptionalExpressions.require(incoming))
-        if (target is EntityDataAddress) return target.write(incoming)
-        EntityDataAddress.selected(incoming)?.let { return write(target, it.bareRead()) }
+        if (target is EntityDataAddress) {
+            LogProcessor.error("Select a score objective to create a reference")
+            return UnknownVar(target.identifier, target.type)
+        }
         val assignment = StorageWriteContracts.prepare(target, incoming) ?: return UnknownVar(target.identifier, target.type)
+        top.mcfpp.core.lang.ref.EntityNbtField.policyDiagnostic(incoming)?.let { diagnostic ->
+            val binding = target.storageBinding ?: ensure(target)
+            if (target.isStatic || target.parent != null || binding.view != null ||
+                (binding.place.path.isNotEmpty() && !scopedEnvironmentMember)) {
+                LogProcessor.error(diagnostic)
+                return UnknownVar(target.identifier, target.type)
+            }
+        }
         val referenceBorrows = ReferenceValues.provenance(incoming)
         if (referenceBorrows.isNotEmpty()) {
             val binding = target.storageBinding ?: ensure(target)
@@ -541,7 +551,10 @@ internal object StorageWrites {
     }
 
     fun canWrite(target: Var<*>): Boolean {
-        if (target is EntityDataAddress) return !target.isConst
+        if (target is EntityDataAddress) {
+            LogProcessor.error("Select a score objective to create a reference")
+            return false
+        }
         val binding = target.storageBinding ?: ensure(target)
         registerProtectedMembers(target)
         StorageWriteContracts.accessRejection(target, write = true)?.let {

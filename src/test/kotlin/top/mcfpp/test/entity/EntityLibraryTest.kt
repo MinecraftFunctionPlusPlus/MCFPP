@@ -203,8 +203,7 @@ class EntityLibraryTest {
         Project.init()
         Function("guards", "fixture.entitylibrary", null).runInFunction {
             val schema = top.mcfpp.model.compound.DataTemplate("Fixture", "fixture.entitylibrary")
-            val address = EntityDataAddress.projected(top.mcfpp.core.lang.ref.NbtHostAddresses.view(
-                SelectorVar(EntitySelector('s')), schema.getType(), null))
+            val address = EntityDataAddress.scores(SelectorVar(EntitySelector('s')))
             fun rejects(value: Any, message: String) {
                 val failure = assertFails { KryoManager.kryo.writeClassAndObject(Output(1024), value) }
                 assertTrue(generateSequence(failure as Throwable) { it.cause }.any { message in it.message.orEmpty() })

@@ -284,7 +284,6 @@ internal object StorageReads {
             LogProcessor.error(it)
             return UnknownVar(value.identifier, value.type)
         }
-        top.mcfpp.core.lang.entity.EntityDataAddress.selected(value)?.let { return it.bareRead() }
         ContextBorrowing.payload(value)?.let { payload ->
             ContextBorrowing.diagnostic(value)?.let { return error(value.type, it) }
             return value.storageBinding?.let { adapter(value.type, value.identifier, it).apply { setAs(value) } }

@@ -66,6 +66,7 @@ object PrimitiveCompiler {
             val prototype = specialization.prototype
             specialization.function.identifier = "${prototype.identifier}-${prototype.compiledFunctions.size}"
             specialization.prototype.compiledFunctions[specialization.key] = specialization.function
+            top.mcfpp.compiler.CompilationSession.currentState.recordRegisteredFunction(specialization.function)
         }
         generatedFunctions.forEach { GlobalScope.getOrCreateNamespace(it.namespace).scope.addFunction(it, false) }
         prepared.flatMap { it.lowering.staticTargets.values + it.lowering.staticFieldOwners }

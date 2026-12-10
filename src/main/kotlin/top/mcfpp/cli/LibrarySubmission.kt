@@ -21,7 +21,7 @@ internal class LibrarySubmission(private val out: PrintWriter, private val err: 
         require(!offline || dryRun) { "submit --offline requires --dry-run" }
         require(!createIssue || !dryRun) { "--dry-run cannot create a GitHub issue" }
         val settings = SubmissionSettings.read(project)
-        val github = SubmissionGithub(project.root)
+        val github = SubmissionGithub(project.root, err)
         val source = if (dryRun) null else github.preflight(settings, createIssue)
         val work = Files.createTempDirectory(project.generated, "submit-")
         try {
@@ -49,7 +49,7 @@ internal class LibrarySubmission(private val out: PrintWriter, private val err: 
                 require(!native) { "This review workflow supports non-executable libraries only. Export without native bindings or distribute signed plugins separately." }
                 val builtin = if (manifest.dependencies.isEmpty()) null else ManifestCodec.decode(requireNotNull(
                     LibraryWire.decode(LibBinReader.builtinForImport(LibraryCompilerApi::class.java.classLoader,
-                        manifest.target.minecraftVersion).binary).section(1)).payload)
+                        manifest.target.minecraftVersion).binary).section(LibrarySectionId.MANIFEST)).payload)
                 manifest.target.minecraftVersion to submissionDependencies(project.packages.mcfpp,
                     manifest.dependencies.filterNot { builtin != null && it.library == builtin.library && it.classifier == builtin.classifier },
                     prepared.lock)
@@ -77,9 +77,21 @@ internal data class SubmissionSettings(
     val baseName = "${library.coordinate.substringAfter(':')}-${library.version}"
 
     companion object {
+        /**
+         * Fallback GitHub `owner/name` repository for library review issues when
+         * `[publish.github].issue-repo` is omitted. Can be overridden via the JVM property
+         * `-Dmcfpp.submission.issueRepo` or environment variable `MCFPP_SUBMISSION_ISSUE_REPO`.
+         */
         const val DEFAULT_ISSUE_REPOSITORY = "Alumopper/datapack-index-mcfpm-staging"
+        const val ISSUE_REPO_PROPERTY = "mcfpp.submission.issueRepo"
+        const val ISSUE_REPO_ENV = "MCFPP_SUBMISSION_ISSUE_REPO"
         val repositoryPattern = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
         private val tagPattern = Regex("[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}")
+
+        internal fun defaultIssueRepository(): String =
+            System.getProperty(ISSUE_REPO_PROPERTY)?.takeIf { it.isNotBlank() }
+                ?: System.getenv(ISSUE_REPO_ENV)?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_ISSUE_REPOSITORY
 
         fun read(project: ProjectDefinition): SubmissionSettings {
             val library = table(project.values["library"], "library")
@@ -101,7 +113,7 @@ internal data class SubmissionSettings(
             require(license.length <= 160 && license.matches(Regex("[A-Za-z0-9][A-Za-z0-9.()+ -]*")) &&
                 license.uppercase() !in setOf("NONE", "UNLICENSED", "NOASSERTION")) { "Invalid publish.license" }
             val source = text(publish, "source-repo")
-            val issue = text(github, "issue-repo") ?: DEFAULT_ISSUE_REPOSITORY
+            val issue = text(github, "issue-repo") ?: defaultIssueRepository()
             require(listOfNotNull(source, issue).all { it.matches(repositoryPattern) && it.split('/').none { s -> s in setOf(".", "..") } }) {
                 "GitHub repositories must use owner/name"
             }
@@ -140,10 +152,18 @@ internal fun submissionDependencies(authored: Map<String, Any?>, used: List<Libr
 
 /** Calls the bundled Mcfpm codecs without imposing its Kotlin ABI on the compiler. */
 private object SubmissionPack {
+    private inline fun <T> invokeMcfpm(block: () -> T): T = try {
+        block()
+    } catch (failure: java.lang.reflect.InvocationTargetException) {
+        throw failure.targetException ?: failure
+    }
+
     fun create(settings: SubmissionSettings, minecraft: String, dependencies: Map<String, Any?>, export: Path): Map<String, ByteArray> {
         val zipType = Class.forName("moe.afox.mcfpm.core.ReproducibleZip")
-        val zip = zipType.getMethod("fromDirectory", Path::class.java)
-            .invoke(zipType.getField("INSTANCE").get(null), export) as ByteArray
+        val zip = invokeMcfpm {
+            zipType.getMethod("fromDirectory", Path::class.java)
+                .invoke(zipType.getField("INSTANCE").get(null), export) as ByteArray
+        }
         require(zip.size <= 64 * 1024 * 1024) { "Library ZIP exceeds the 64 MiB review limit" }
         val manifest = toml(mapOf("schema" to 1,
             "package" to mapOf("id" to settings.library.coordinate, "version" to settings.library.version,
@@ -152,9 +172,13 @@ private object SubmissionPack {
             "artifacts" to listOf(mapOf("type" to "compiler.mcfpp.library", "classifier" to settings.library.classifier,
                 "extension" to "zip", "sha256" to submissionSha256(zip), "size" to zip.size))))
         val manifestCodec = Class.forName("moe.afox.mcfpm.core.PackageManifestCodec")
-        val model = manifestCodec.getMethod("decode", String::class.java).invoke(manifestCodec.getField("INSTANCE").get(null), manifest)
+        val model = invokeMcfpm {
+            manifestCodec.getMethod("decode", String::class.java).invoke(manifestCodec.getField("INSTANCE").get(null), manifest)
+        }
         val canonical = Class.forName("moe.afox.mcfpm.model.CanonicalJson")
-        val descriptor = canonical.getMethod("encodeManifest", model.javaClass).invoke(canonical.getField("INSTANCE").get(null), model) as ByteArray
+        val descriptor = invokeMcfpm {
+            canonical.getMethod("encodeManifest", model.javaClass).invoke(canonical.getField("INSTANCE").get(null), model) as ByteArray
+        }
         require(descriptor.size <= 1024 * 1024) { "Descriptor exceeds the 1 MiB review limit" }
         return linkedMapOf("${settings.baseName}.mcfpkg" to descriptor, "${settings.baseName}-${settings.library.classifier}.zip" to zip)
     }

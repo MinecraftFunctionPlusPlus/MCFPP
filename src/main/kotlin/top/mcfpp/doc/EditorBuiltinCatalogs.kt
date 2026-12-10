@@ -66,7 +66,7 @@ internal object EditorBuiltinCatalogs {
         val dat = top.mcfpp.core.lang.ref.NbtHostAddresses::class.java.declaredMethods.single { it.name == "view" }
         val signature = signature("dat", "NBTView<S>", "Returns a view of the target's NBT using an optional compound schema.")
             .copy(generics = listOf("S"))
-        for (owner in listOf("entity", "BlockRef", "mcfpp.minecraft.resource:Storage"))
+        for (owner in top.mcfpp.core.lang.ref.NbtHostAddresses.catalogOwners)
             add(member(owner, emptyList(), signature, dat, sources) + ("readOnlyParams" to listOf("type")))
     }
 
@@ -76,7 +76,7 @@ internal object EditorBuiltinCatalogs {
             val generics = if (operation == PoolCallbacks.Operation.QUERY) listOf("R") else emptyList()
             member(operation.owner, listOf("T", "S"),
                 Signature(operation.sourceName, operation.resultType, operation.parameters, operation.documentation, generics),
-                invoke, sources, inlineCallback = operation != PoolCallbacks.Operation.REMOVE) +
+                invoke, sources, inlineCallback = true) +
                 mapOf("validateInlineCallbacks" to true, "callbackRequiresValue" to (operation == PoolCallbacks.Operation.QUERY))
         }
     }

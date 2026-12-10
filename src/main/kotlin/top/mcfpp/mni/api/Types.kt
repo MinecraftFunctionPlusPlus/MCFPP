@@ -269,6 +269,7 @@ internal class FrozenTypeRelations(
     private val snapshot: TypeRelationSnapshot
 ) {
     private val identities = immutableMap(identities)
+    fun identity(key: TypeKey): TypeId? = identities[key]
     fun isSubtype(from: TypeKey, to: TypeKey): Boolean =
         identities[from]?.let { source -> identities[to]?.let { snapshot.isSubtype(source, it) } } == true
     fun conversionRank(from: TypeKey, to: TypeKey): Int? =
@@ -312,6 +313,7 @@ internal class FrozenTypeGraph private constructor(
         (from == to || FrozenConversionRecord(from, to, kind) in conversions || relations?.permits(from, to, kind) == true)
     fun owns(type: TypeRef<*>): Boolean = type is ImmutableTypeRef<*> && handles[type.key] === type
     internal fun record(key: TypeKey): FrozenTypeRecord = records[key] ?: error("Type is outside this frozen domain: $key")
+    internal fun identity(key: TypeKey): TypeId? = relations?.identity(key)
     internal fun signature(key: TypeKey): InlineSignature<*>? = signatures[key]
 
     companion object {

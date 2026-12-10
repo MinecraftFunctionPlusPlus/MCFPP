@@ -255,7 +255,6 @@ internal fun LibraryCaptureState.knownType(expression: Expression): MCFPPType? =
 
 internal fun LibraryCaptureState.captureMemberCandidates(receiver: Expression, name: String, site: ParserRuleContext): List<DeclarationReference>? {
     val actual = knownType(receiver) ?: return null
-    if (actual is MCFPPVectorType && name == "length") return null
     // Address projections are rebound from their explicit type argument in the importing body.
     // Freezing a native candidate here would give later calls the open return type NBTRef<U>.
     if (top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(actual) && name in setOf("path", "view")) return null
@@ -288,7 +287,7 @@ internal fun LibraryCaptureState.builtinTarget(original: NativeFunction, receive
         declarationFile = source; accessModifier = Member.AccessModifier.PRIVATE
         caller = receiver; returnType = replace(original.returnType); returnsConstWhenArgsConst = original.returnsConstWhenArgsConst
     }
-    fun parameter(source: FunctionParam, readonly: Boolean) = FunctionParam(replace(source.type), source.identifier, wrapper, source.hasDefault, readonly).also {
+    fun parameter(source: FunctionParam, readonly: Boolean) = FunctionParam(replace(source.type), source.identifier, wrapper, source.hasDefault, readonly, source.nullable).also {
         it.defaultValue = source.defaultValue; it.defaultTypes = source.defaultTypes; it.defaultContext = source.defaultContext; it.defaultBodyHandle = source.defaultBodyHandle
     }
     original.readOnlyParams.forEach { wrapper.readOnlyParams.add(parameter(it, true)) }

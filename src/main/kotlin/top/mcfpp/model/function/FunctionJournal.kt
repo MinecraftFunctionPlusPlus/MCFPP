@@ -1,6 +1,7 @@
 package top.mcfpp.model.function
 
 import top.mcfpp.command.*
+import top.mcfpp.compiler.CompilerCollectionShapes
 import top.mcfpp.core.lang.obj.DataTemplateObject
 import top.mcfpp.model.*
 import top.mcfpp.model.compound.CompoundData
@@ -18,7 +19,7 @@ internal fun Function.captureFunctionState(
     check(normalParams.javaClass == java.util.ArrayList::class.java) {
         "Function journal cannot capture parameter list ${normalParams.javaClass.name}"
     }
-    check(excludedArgIndex.javaClass in setOf<Class<*>>(java.util.HashSet::class.java, java.util.LinkedHashSet::class.java)) {
+    check(excludedArgIndex.javaClass in CompilerCollectionShapes.mutableSets) {
         "Function journal cannot capture excluded-argument set ${excludedArgIndex.javaClass.name}"
     }
     fun <T> save(property: kotlin.reflect.KMutableProperty0<T>): () -> Unit {
@@ -33,7 +34,7 @@ internal fun Function.captureFunctionState(
         return { values.clear(); values.addAll(saved) }
     }
     fun <K, V> map(values: MutableMap<K, V>): () -> Unit {
-        check(values.javaClass in setOf<Class<*>>(java.util.HashMap::class.java, java.util.LinkedHashMap::class.java)) {
+        check(values.javaClass in CompilerCollectionShapes.mutableMaps) {
             "Function journal cannot capture map ${values.javaClass.name}"
         }
         val saved = LinkedHashMap(values)
@@ -61,7 +62,7 @@ internal fun Function.captureFunctionState(
     val indices = excludedArgIndex.toSet()
     val originalIndices = excludedArgIndex
     val originalReadonly = boundReadonlyNames
-    check(originalReadonly.javaClass in top.mcfpp.compiler.CompilerCollectionShapes.sets) {
+    check(originalReadonly.javaClass in CompilerCollectionShapes.sets) {
         "Function journal cannot capture readonly-name set ${originalReadonly.javaClass.name}"
     }
     val readonly = originalReadonly.toSet()

@@ -111,7 +111,7 @@ private fun MCFPPExprVisitor.interpolationConversion(receiver: Var<*>): Var<*> {
 
 internal fun MCFPPExprVisitor.evaluateValue(ctx: mcfppParser.ValueContext): Var<*> = withCompilationContext(ctx) {
     top.mcfpp.analysis.StructuredBindings.literal(ctx)?.let { return@withCompilationContext it }
-    if (ctx.LineString() != null || ctx.coordinate() != null || ctx.NULL() != null) {
+    if (ctx.LineString() != null || ctx.coordinate() != null || ctx.NULL() != null || ctx.enumDefault() != null) {
         return closedLiteral(top.mcfpp.analysis.DeclarationBinding(Function.currFunction, emptyMap()).value(ctx))
     }
     ctx.multiLineStringLiteral()?.let { literal ->
@@ -201,7 +201,7 @@ internal fun MCFPPExprVisitor.evaluateNbtValue(ctx: mcfppParser.NbtValueContext)
         }
         return top.mcfpp.analysis.StorageAccess.dictionaryLiteral(contextual ?: top.mcfpp.type.MCFPPDictType(element), typedFields)
     }else if(ctx.nbtList() != null){
-        vectorRepresentation(rawExpected)?.let { vector ->
+        top.mcfpp.analysis.vectorRepresentation(rawExpected)?.let { vector ->
             val value = evaluateVectorElements(vector, ctx.nbtList().expression(), processVarCache)
             return if (value.isError || rawExpected == vector) value
             else top.mcfpp.analysis.StorageAccess.view(value, requireNotNull(rawExpected), diagnose = false)
@@ -242,7 +242,7 @@ internal fun MCFPPExprVisitor.evaluateNbtValue(ctx: mcfppParser.NbtValueContext)
     }
 }
 
-private fun MCFPPExprVisitor.lexicalObjectField(key: String): Var<*> {
+private fun MCFPPExprVisitor.lexicalObjectField(key: String, allowOptional: Boolean = false): Var<*> {
     val lookup = Function.currFunction.scope.getVar(key, Function.currFunction)
     val value = lookup.candidate
     if (value == null || lookup is top.mcfpp.model.MemberLookup.Inaccessible) {
@@ -250,6 +250,9 @@ private fun MCFPPExprVisitor.lexicalObjectField(key: String): Var<*> {
         return UnknownVar(key)
     }
     if (lookup is top.mcfpp.model.MemberLookup.Rejected) return value
+    if (allowOptional && top.mcfpp.analysis.NullableStorage.isOptional(value)) return value
+    if (value !is PropertyVar && value.nullable && !top.mcfpp.analysis.NullableStorage.canRead(value))
+        return UnknownVar(key, value.type)
     return StorageAccess.read(if (value is PropertyVar) value.get() else value)
 }
 
@@ -267,11 +270,25 @@ internal fun MCFPPExprVisitor.evaluateAmbiguousObject(ctx: mcfppParser.InlineLam
     val descriptors = arrayListOf<top.mcfpp.type.ObjectFieldContract>()
     for ((key, expression) in checkNotNull(top.mcfpp.analysis.TemplateLiteralSupport.ambiguousObjectEntries(ctx))) {
         val target = dictionary?.generic?.single() ?: contracts[key]?.type
-        val value = if (top.mcfpp.analysis.TemplateLiteralSupport.hasInactiveObjectParameter(ctx, key)) lexicalObjectField(key)
-            else MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache)
-                .visitExpression(expression, target)
+        val allowOptional = dictionary == null && contracts[key]?.optional == true
+        val value = if (top.mcfpp.analysis.TemplateLiteralSupport.hasInactiveObjectParameter(ctx, key)) lexicalObjectField(key, allowOptional)
+            else MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache).apply {
+                if (allowOptional) preserveOptionalOperand = true
+            }.visitExpression(expression, target)
         if (value.isError || value is UnknownVar) return value
         val contract = structuralContracts[key]
+        if (allowOptional && top.mcfpp.analysis.NullableStorage.isOptional(value)) {
+            when (top.mcfpp.analysis.NullableStorage.knownPresence(value)) {
+                top.mcfpp.analysis.Presence.Absent -> continue
+                top.mcfpp.analysis.Presence.Unknown -> {
+                    val field = StorageAccess.capture(value).also { processVarCache.add(it) }
+                    descriptors.add(contract ?: top.mcfpp.type.ObjectFieldContract(key, target ?: value.type, optional = true))
+                    fields[key] = field
+                    continue
+                }
+                top.mcfpp.analysis.Presence.Present -> {}
+            }
+        }
         val converted = contextualObjectValue(key, value, target)
         if (converted.isError) return converted
         val field = StorageAccess.capture(converted).also { processVarCache.add(it) }
@@ -302,12 +319,25 @@ private fun MCFPPExprVisitor.visitObjectCompound(ctx: mcfppParser.NbtValueContex
     val descriptors = arrayListOf<top.mcfpp.type.ObjectFieldContract>()
     for ((key, entry) in entries) {
         val target = contracts[key]?.type
+        val allowOptional = contracts[key]?.optional == true
         val evaluated = entry.expression()?.let {
-            MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache)
-                .visitExpression(it, target)
-        } ?: lexicalObjectField(key)
+            MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache).apply {
+                if (allowOptional) preserveOptionalOperand = true
+            }.visitExpression(it, target)
+        } ?: lexicalObjectField(key, allowOptional)
         if (evaluated.isError || evaluated is UnknownVar) return evaluated
         val contract = structuralContracts[key]
+        if (allowOptional && top.mcfpp.analysis.NullableStorage.isOptional(evaluated)) {
+            when (top.mcfpp.analysis.NullableStorage.knownPresence(evaluated)) {
+                top.mcfpp.analysis.Presence.Absent -> continue
+                top.mcfpp.analysis.Presence.Unknown -> {
+                    descriptors.add(contract ?: top.mcfpp.type.ObjectFieldContract(key, target ?: evaluated.type, optional = true))
+                    fields[key] = StorageAccess.capture(evaluated).also { processVarCache.add(it) }
+                    continue
+                }
+                top.mcfpp.analysis.Presence.Present -> {}
+            }
+        }
         val value = contextualObjectValue(key, evaluated, target)
         if (value.isError) return value
         descriptors.add(contract ?: top.mcfpp.type.ObjectFieldContract(key, objectFieldType(value)))

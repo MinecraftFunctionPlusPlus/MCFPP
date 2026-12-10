@@ -496,7 +496,7 @@ class NumberProviderConditionalTest {
             val ir = assertNotNull(functions.getValue(name).single().optimizedIR, name)
             val code = ir.blocks.flatMap { it.instructions }
             assertEquals(2, code.filterIsInstance<NumberProvider>().count {
-                (it.expression as? top.mcfpp.analysis.ProviderNode.Operation)?.name == "conditional"
+                it.expression is top.mcfpp.analysis.ProviderNode.Conditional
             }, "$name: $code")
             assertEquals(1, code.filterIsInstance<top.mcfpp.analysis.VectorOperation>().count { it.operator == "length" }, name)
         }

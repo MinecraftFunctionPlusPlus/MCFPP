@@ -519,7 +519,7 @@ internal class SourceCompoundIndex(private val selection: OwnedLibrarySelection)
                     val type = MCFPPType.parseFromContext(parameter.type(), function.scope, function)
                         ?: fail("Operator operand has no closed author type")
                     if (type is UnresolvedType || type is MCFPPGenericParamType) fail("Dependent source operators require EXPORT_FULL")
-                    val formal = FunctionParam(type, parameter.Identifier().canonicalName, function, parameter.value() != null).apply {
+                    val formal = FunctionParam(type, parameter.Identifier().canonicalName, function, parameter.value() != null, false, parameter.QUEST() != null).apply {
                         defaultContext = parameter.value()
                     }
                     function.normalParams.add(formal.bindResourceKind(parameter))

@@ -102,7 +102,9 @@ internal object OptimizationPipeline {
     ) {
         val program by lazy { ProgramAnalysis(graph) }
         val estimator by lazy { TypedMinecraftCost(graph, targets) }
-        val providerBodies by lazy { NumberProviderBodies() }
+        val providerBodies by lazy {
+            NumberProviderBodies(Project.config.resourceOverrides.none { it.endsWith(".mcfunction") })
+        }
         val functionNames by lazy { targets.mapValues { it.value.namespaceID.toString() } }
     }
 
@@ -129,8 +131,17 @@ internal object OptimizationPipeline {
         // A closed record call can be evaluated before inlining gives its parameters runtime storage.
         var result = if (foldClosedCalls) PassManager(passes + ConstantScalarCalls(beforeInlining = true)).simplify(ir, context)
             else manager.simplify(ir, context)
+        if (FloatProviders.enabled && !Project.config.debugInfo &&
+            config.enabled(PassIds.PROVIDERS) && config.enabled(PassIds.COPIES)) {
+            val before = result
+            val preFused = NumberProviderConditionals(result, context, shared.providerBodies).run()
+            if (preFused !== result) {
+                result = if (config.enabled(PassIds.CONTROL)) ControlFlowSimplification().run(preFused, context) else preFused
+                context.invalidateAnalyses()
+                context.trace(PassIds.PROVIDERS, before, result)
+            }
+        }
         if (inline) {
-            result = providers.shareBeforeInlining(result, context)
             val pass = AutomaticInlining(module, observable, shared.estimator, names, shared.program)
             val before = result
             result = pass.run(result, context)
@@ -153,7 +164,7 @@ internal object OptimizationPipeline {
         }
         // Ordinary provider selection uses the final arithmetic and value-use counts.
         result = PassManager(listOf(providers)).run(result, context)
-        IRVerifier.verify(result)
+        IRVerifier.verify(result, function.returnType)
         function.optimizedIR = result
         return result
     }
@@ -228,7 +239,11 @@ internal object OptimizationPipeline {
             }
         }
         val traceInput = if (Project.config.irOutputPath != null) program.bodies.toMap() else emptyMap()
-        if (contexts && config.enabled(PassIds.COPIES)) MirBranchConditions.run(program, functions)
+        if (contexts && config.enabled(PassIds.COPIES)) {
+            val externalInputs = Project.config.dataPath?.let { java.nio.file.Files.isDirectory(it) } == true ||
+                Project.config.includes.isNotEmpty() || Project.config.packs.isNotEmpty()
+            MirBranchConditions.run(program, functions, externalInputs, macroIds)
+        }
         if (contexts) MirContextRegionFusion.run(functions, program, frames)
         fun macroText() = macroIds.map { id ->
             (program.resource(LinkedMirProgram.functionPath(id)) as LinkedMirProgram.Resource.FunctionBody).render()
@@ -354,6 +369,11 @@ internal class TypedMinecraftCost(
             }
             is Instruction.StaticRead, is Instruction.StaticWrite -> ordinary(model.storage)
             is Instruction.TextStyleRead, is Instruction.Elvis -> ordinary(model.storage, 2)
+            is VectorOperation -> when (i.operator) {
+                "==", "!=" -> ordinary()
+                "length" -> ordinary(model.storage)
+                else -> ordinary(model.storage, 1 + i.vector.dimension)
+            }
             is Instruction.Call -> {
                 val callee = functions[i.declaration]
                 // Recursive iteration counts are unknown, just like loop iteration counts below.

@@ -41,14 +41,6 @@ import java.util.*
 internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCallContext): Var<*> = withCompilationContext(ctx) {
     val expectedResult = expectedResultType.takeIf { expectedResultCall === ctx }
     currSelector = currSelector?.let(StorageAccess::primitiveView)
-    val vectorReceiver = currSelector?.takeIf { it.type is top.mcfpp.type.MCFPPVectorType }
-    if (vectorReceiver != null && ctx.namespaceID().text == "length") {
-        if (top.mcfpp.analysis.vectorArguments(ctx)?.isNotEmpty() != false) {
-            LogProcessor.error("Vector length() takes no arguments")
-            return@withCompilationContext UnknownVar("length")
-        }
-        return@withCompilationContext top.mcfpp.backend.VectorCommands.evaluate("length", listOf(vectorReceiver))
-    }
     if (ctx.namespaceID().VecType() != null && currSelector == null && superSelector == null)
         return@withCompilationContext evaluateVectorConstructor(ctx, processVarCache)
     if (ctx.namespaceID().text == "new" && currSelector != null && currSelector !is StaticMemberView) {
@@ -59,12 +51,10 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
         ((currSelector as? StaticMemberView)?.declaration as? top.mcfpp.type.MCFPPDataTemplateType)?.template
             ?.takeUnless { it is top.mcfpp.model.compound.TypeDataTemplate } else null
     val contextReceiver = currSelector
-    if (contextReceiver != null && ctx.namespaceID().lookupName == "dat" &&
-        top.mcfpp.core.lang.ref.NbtHostAddresses.supports(contextReceiver.type)) {
+    if (contextReceiver != null && top.mcfpp.core.lang.ref.NbtAddressCallSyntax.isDatCall(contextReceiver.type, ctx)) {
         return@withCompilationContext evaluateDatCall(contextReceiver, ctx, expectedResult)
     }
-    if (contextReceiver != null && top.mcfpp.core.lang.ref.NbtSchemaResolver.isAddress(contextReceiver.type) &&
-        ctx.namespaceID().lookupName in setOf("path", "view")) {
+    if (contextReceiver != null && top.mcfpp.core.lang.ref.NbtAddressCallSyntax.isAddressCall(contextReceiver.type, ctx)) {
         try { return@withCompilationContext evaluateNbtAddressCall(contextReceiver, ctx) }
         catch (failure: top.mcfpp.core.lang.context.ContextAccessException) {
             LogProcessor.error(failure.message.orEmpty())
@@ -94,9 +84,13 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
             ctx.arguments(), null, processVarCache, ctx.namespaceID())
     if (currSelector == null && superSelector == null && boundCandidates == null) {
         val (namespace, identifier) = ctx.namespaceID().text.splitNamespaceID()
-        val callable = if (namespace == null) Function.currFunction.scope.getVar(identifier)?.type?.callableSignature() else null
-        if (callable != null) return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(
-            ctx.namespaceID().lookupName, ctx.arguments(), null, processVarCache, ctx.namespaceID())
+        val localVar = if (namespace == null) Function.currFunction.scope.getVar(identifier) else null
+        val callable = localVar?.type?.callableSignature()
+        if (callable != null) {
+            if (!top.mcfpp.analysis.NullableStorage.canRead(localVar)) return@withCompilationContext UnknownVar(identifier, callable.result)
+            return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(
+                ctx.namespaceID().lookupName, ctx.arguments(), null, processVarCache, ctx.namespaceID())
+        }
     }
     val memberReceiver = currSelector
     if (memberReceiver != null && superSelector == null && ctx.namespaceID().namespacePath() == null &&
@@ -118,11 +112,8 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
     if (currSelector == null && superSelector == null && boundCandidates == null) {
         val macro = MacroCallPipeline.visitFunctionCall(ctx, Function.currFunction)
         if (macro != null) return@withCompilationContext macro
-        top.mcfpp.analysis.lambda.LambdaCollections.global(ctx)?.let {
-            return@withCompilationContext top.mcfpp.analysis.lambda.LambdaCollections.invoke(null, it, processVarCache)
-        }
-        top.mcfpp.core.lang.context.ContextCallbacks.global(ctx)?.let {
-            return@withCompilationContext top.mcfpp.core.lang.context.ContextCallbackLowering.invoke(Void, it, processVarCache)
+        top.mcfpp.analysis.InlineCallbackDispatch.invokeGlobal(ctx, cache = processVarCache)?.let {
+            return@withCompilationContext it
         }
         if (ctx.arguments().normalArgs().callArgumentList() != null)
             return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(
@@ -212,10 +203,19 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
             top.mcfpp.analysis.StorageAccess.restore(spills)
             return UnknownVar(contextName)
         }
+        val argIndex = normalArgs.size
+        val allowsNullableArg = contextName == null && (earlyFunctions.any { candidate ->
+            candidate.normalParams.getOrNull(argIndex)?.nullable == true
+        } || staticFactory?.scope?.functions?.get("new")?.any { candidate ->
+            candidate.normalParams.getOrNull(argIndex)?.nullable == true
+        } == true || declaration?.scope?.functions?.get("new")?.any { candidate ->
+            candidate.normalParams.getOrNull(argIndex)?.nullable == true
+        } == true)
         val expectedArgType = if (contextName != null) contextTargetByName[contextName] else {
-            val argIndex = normalArgs.size
             val targets = candidateSignatures.filter { sig ->
-                normalArgs.indices.all { i -> ParameterMatcher.accepts(normalArgs[i], sig[i]) }
+                normalArgs.indices.all { i ->
+                    normalArgs[i] === top.mcfpp.core.lang.Null || ParameterMatcher.accepts(normalArgs[i], sig[i])
+                }
             }.mapNotNull { it.getOrNull(argIndex) }.distinctBy { it.typeId }
             top.mcfpp.analysis.TemplateLiteralSupport.selectExpectedLiteralType(expr, targets) { candidate ->
                 try { top.mcfpp.analysis.DeclarationBinding(Function.currFunction, emptyMap()).compoundLiteral(expr, candidate); true }
@@ -229,17 +229,27 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
                     exprVisitor.visitAmbiguousObject(expr, expectedArgType)
                 else top.mcfpp.analysis.lambda.LambdaLowering.literal(expr, expectedArgType as? MCFPPFunctionType)
             }
-            is mcfppParser.ExpressionContext -> exprVisitor.visitExpression(expr, expectedArgType)
+            is mcfppParser.ExpressionContext -> {
+                if (allowsNullableArg && expr.text == "null") top.mcfpp.core.lang.Null
+                else if (allowsNullableArg) {
+                    val prevOptional = exprVisitor.preserveOptionalOperand
+                    exprVisitor.preserveOptionalOperand = true
+                    try { exprVisitor.visitExpression(expr, expectedArgType) }
+                    finally { exprVisitor.preserveOptionalOperand = prevOptional }
+                } else exprVisitor.visitExpression(expr, expectedArgType)
+            }
             else -> error("Unexpected argument syntax")
         }
         if (arg.isError) {
             top.mcfpp.analysis.StorageAccess.restore(spills)
             return arg
         }
-        TypeUsage.ordinaryDiagnostic(arg.type, top.mcfpp.analysis.StorageAccess.snapshot(arg))?.let {
-            LogProcessor.error(it)
-            top.mcfpp.analysis.StorageAccess.restore(spills)
-            return UnknownVar("error_" + ctx.text)
+        if (!allowsNullableArg || arg !== top.mcfpp.core.lang.Null) {
+            TypeUsage.ordinaryDiagnostic(arg.type, top.mcfpp.analysis.StorageAccess.snapshot(arg))?.let {
+                LogProcessor.error(it)
+                top.mcfpp.analysis.StorageAccess.restore(spills)
+                return UnknownVar("error_" + ctx.text)
+            }
         }
         if(arg is UnknownVar){
             LogProcessor.error(TextTranslator.SYMBOL_NOT_DEFINED.translate(arg.identifier))
@@ -313,6 +323,10 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
             StorageAccess.restore(spills)
             return UnknownVar("factory")
         }
+        if (!validateOptionalCallArgs(func, normalArgs)) {
+            StorageAccess.restore(spills)
+            return UnknownVar("error_" + ctx.text)
+        }
         top.mcfpp.analysis.ResourceArguments.check(func, normalArgs, ctx.arguments())
         top.mcfpp.mni.ReferenceData.sourceFactory(func, completedReadonly, normalArgs)?.let {
             StorageAccess.restore(spills)
@@ -330,6 +344,12 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
         }
         return if (returnVar.isError || returnVar.type == top.mcfpp.type.MCFPPPrivateType.Void) returnVar
             else top.mcfpp.analysis.StorageAccess.capture(returnVar)
+    }
+    if (staticFactory != null) {
+        LogProcessor.error(top.mcfpp.model.function.TemplateFactories.mismatch(staticFactory,
+            FunctionParam.getArgTypeNames(normalArgs).joinToString(), Function.currFunction))
+        StorageAccess.restore(spills)
+        return UnknownVar("factory")
     }
     if(declaration != null) {
         fun failedTemplate(message: String? = null): UnknownVar {
@@ -352,12 +372,14 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
             if (selection !is ParameterMatcher.TypeSelection.Selected)
                 return failedTemplate(if (selection is ParameterMatcher.TypeSelection.Ambiguous)
                     "Ambiguous factory '${ctx.namespaceID().lookupName}': ${selection.functions.joinToString()}"
-                else "No factory '${ctx.namespaceID().lookupName}.new(${FunctionParam.getArgTypeNames(normalArgs)})'")
+                else top.mcfpp.model.function.TemplateFactories.mismatch(template,
+                    FunctionParam.getArgTypeNames(normalArgs).joinToString(), Function.currFunction))
             if (Function.currFunction.accessTo(template) < selection.function.accessModifier)
                 return failedTemplate("Cannot access factory '${template.identifier}.new'")
+            if (!validateOptionalCallArgs(selection.function, normalArgs)) return failedTemplate()
             top.mcfpp.analysis.ResourceArguments.check(selection.function, normalArgs, ctx.arguments())
             val result = selection.function.invoke(normalArgs, null)
-            if (!EnumEvaluation.inProgress) Function.currFunction.recordCall(selection.function)
+            EnumEvaluation.recordRuntimeCall(Function.currFunction, selection.function)
             StorageAccess.restore(spills)
             return if (result.isError) result else StorageAccess.capture(result)
         }
@@ -395,27 +417,21 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
     return UnknownVar("return")
 }
 
-private fun evaluateDatCall(receiver: Var<*>, ctx: mcfppParser.FunctionCallContext, expected: MCFPPType?): Var<*> {
-    fun failure(message: String): Var<*> {
-        LogProcessor.error(message)
-        return UnknownVar("dat")
-    }
-    val args = ctx.arguments()
-    if (args.normalArgs().callArgumentList() != null || !args.normalArgs().expressionList()?.expression().isNullOrEmpty())
-        return failure("dat takes no value arguments")
-    val schema = args.readOnlyArgs()?.let { supplied ->
-        val syntax = supplied.expressionList()?.expression()?.singleOrNull()
-            ?: return failure("dat requires one schema type argument")
+private fun evaluateDatCall(receiver: Var<*>, ctx: mcfppParser.FunctionCallContext, expected: MCFPPType?): Var<*> = try {
+    val calls = top.mcfpp.core.lang.ref.NbtAddressCallSyntax
+    val facts = (receiver as? top.mcfpp.core.lang.entity.EntityTargetAccess)?.entityFacts
+    val viewType = calls.parseDat(receiver.type, facts, ctx, expected) { syntax ->
         MCFPPReadonlyExprVisitor(expectedType = top.mcfpp.type.MCFPPConcreteType.Type).visit(syntax)
-            ?.let(StorageAccess::resolveTypeValue) ?: return failure("dat requires a schema type")
+            ?.let(StorageAccess::resolveTypeValue)
+            ?: throw top.mcfpp.core.lang.context.ContextAccessException("dat requires a schema type")
     }
-    return try {
-        top.mcfpp.core.lang.ref.NbtHostAddresses.view(receiver, schema, expected)
-    } catch (error: top.mcfpp.core.lang.context.ContextAccessException) {
-        failure(error.message.orEmpty())
-    } catch (error: IllegalArgumentException) {
-        failure(error.message.orEmpty())
-    }
+    top.mcfpp.core.lang.ref.NbtHostAddresses.view(receiver, viewType.valueType, expected)
+} catch (error: top.mcfpp.core.lang.context.ContextAccessException) {
+    LogProcessor.error(error.message.orEmpty())
+    UnknownVar("dat")
+} catch (error: IllegalArgumentException) {
+    LogProcessor.error(error.message.orEmpty())
+    UnknownVar("dat")
 }
 
 internal fun MCFPPExprVisitor.evaluateImmediateNbtWrite(
@@ -452,31 +468,27 @@ internal fun MCFPPExprVisitor.evaluateImmediateNbtWrite(
 }
 
 private fun MCFPPExprVisitor.evaluateNbtAddressCall(receiver: Var<*>, ctx: mcfppParser.FunctionCallContext): Var<*> {
-    val name = ctx.namespaceID().lookupName
-    fun failed(message: String): Var<*> {
-        LogProcessor.error(message)
-        return UnknownVar(name)
+    val calls = top.mcfpp.core.lang.ref.NbtAddressCallSyntax
+    val parsed = calls.parseAddressCall(receiver.type, ctx) { typeSyntax, name ->
+        MCFPPReadonlyExprVisitor(expectedType = top.mcfpp.type.MCFPPConcreteType.Type).visit(typeSyntax)
+            ?.let(StorageAccess::resolveTypeValue)
+            ?: throw top.mcfpp.core.lang.context.ContextAccessException("$name requires a type argument")
     }
-    val typeSyntax = ctx.arguments().readOnlyArgs()?.expressionList()?.expression()?.singleOrNull()
-        ?: return failed("$name requires one type argument")
-    val type = MCFPPReadonlyExprVisitor(expectedType = top.mcfpp.type.MCFPPConcreteType.Type).visit(typeSyntax)
-        ?.let(StorageAccess::resolveTypeValue)
-        ?: return failed("$name requires a type argument")
-    val args = ctx.arguments().normalArgs()
-    val inputs = args.expressionList()?.expression().orEmpty()
-    if (name == "view") {
-        if (args.callArgumentList() != null || inputs.isNotEmpty()) return failed("view takes no value arguments")
-        return top.mcfpp.core.lang.ref.NbtAddressProjection.view(receiver, type)
+    return when (parsed) {
+        is top.mcfpp.core.lang.ref.NbtAddressCallSyntax.AddressCall.View ->
+            top.mcfpp.core.lang.ref.NbtAddressProjection.view(receiver, parsed.type.valueType)
+        is top.mcfpp.core.lang.ref.NbtAddressCallSyntax.AddressCall.Path -> {
+            val captured = StorageAccess.capture(selectedReference(receiver))
+            if (captured.isError) return captured
+            val pending = processVarCache.size
+            processVarCache.add(captured)
+            try {
+                val path = MCFPPExprVisitor(processVarCache = processVarCache).visitExpression(
+                    parsed.fragment, top.mcfpp.type.MCFPPBaseType.String)
+                top.mcfpp.core.lang.ref.NbtAddressProjection.path(captured, parsed.valueType, path)
+            } finally { processVarCache.removeAt(pending) }
+        }
     }
-    val input = inputs.singleOrNull() ?: return failed("path requires one string argument")
-    val captured = StorageAccess.capture(selectedReference(receiver))
-    if (captured.isError) return captured
-    val pending = processVarCache.size
-    processVarCache.add(captured)
-    try {
-        val path = MCFPPExprVisitor(processVarCache = processVarCache).visitExpression(input, top.mcfpp.type.MCFPPBaseType.String)
-        return top.mcfpp.core.lang.ref.NbtAddressProjection.path(captured, type, path)
-    } finally { processVarCache.removeAt(pending) }
 }
 
 internal fun MCFPPExprVisitor.invokeResolvedFunction(
@@ -487,10 +499,7 @@ internal fun MCFPPExprVisitor.invokeResolvedFunction(
     discardResult: Boolean = false,
     ownedArguments: Boolean = false,
 ): Var<*> {
-    if (EnumEvaluation.inProgress && (function is Generic<*> || function is top.mcfpp.model.function.MCFunction)) {
-        LogProcessor.error("Runtime function '${function.identifier}' cannot be called in a compile-time enum value")
-        return UnknownVar(function.identifier, function.returnType)
-    }
+    EnumEvaluation.checkRuntimeCall(function)?.let { return it }
     val result = when {
         normalArgs.any { it is UnknownVar } -> UnknownVar("re")
         function is Generic<*> -> if (readOnlyArgs.any { it is UnknownVar }) UnknownVar("re")
@@ -499,6 +508,24 @@ internal fun MCFPPExprVisitor.invokeResolvedFunction(
             else function.invoke(readOnlyArgs, normalArgs, receiver, discardResult, ownedArguments)
         else -> function.invoke(normalArgs, if (function is top.mcfpp.model.function.TemplateFactory) null else receiver)
     }
-    if (!EnumEvaluation.inProgress) Function.currFunction.recordCall(function)
+    EnumEvaluation.recordRuntimeCall(Function.currFunction, function)
     return result
+}
+
+internal fun validateOptionalCallArgs(func: Function, normalArgs: MutableList<Var<*>>): Boolean {
+    for (i in normalArgs.indices) {
+        val param = func.normalParams.getOrNull(i) ?: continue
+        val arg = normalArgs[i]
+        if (!param.nullable) {
+            if (arg === top.mcfpp.core.lang.Null || arg.type == top.mcfpp.type.MCFPPPrivateType.Null) {
+                TypeUsage.ordinaryDiagnostic(arg.type)?.let(LogProcessor::error)
+                return false
+            }
+            if (top.mcfpp.analysis.NullableStorage.isOptional(arg)) {
+                if (!top.mcfpp.analysis.NullableStorage.canRead(arg)) return false
+                normalArgs[i] = top.mcfpp.analysis.OptionalExpressions.read(arg)
+            }
+        }
+    }
+    return true
 }

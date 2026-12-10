@@ -113,14 +113,15 @@ object FunctionDeclarations {
                     unsupported("A dependent parameter requires its structured declared type")
                 val type = bindings.type(parameter.type, id, declaredNode)
                 val defaultSite = parameter.defaultContext ?: default
-                val defaultBody = if (parameter.hasDefault && defaultSite != null) {
+                val defaultBody = if (parameter.hasDefault && defaultSite != null && defaultSite.enumDefault() == null) {
                     val root = bindings.withScope(defaultSite, parameterId) { statements.expression(defaultSite) }
                     bindings.storeBody(SyntaxBodySource(parameterId, environment, BodyRole.DEFAULT, root))
                 } else null
                 val frozen = if (parameter.hasDefault) parameter.defaultValue?.let { bindings.constant(it, parameter.defaultTypes) } else null
                 if (parameter.hasDefault && defaultBody == null && frozen == null)
                     unsupported("Default for ${parameter.identifier} has neither a structural body nor an immutable value")
-                val common = DeclCommon(null, null, parameter.identifier, id, environment, DeclarationAccess.PRIVATE, 0)
+                val paramFlags = if (parameter.nullable) DeclarationFlags.NULLABLE else 0L
+                val common = DeclCommon(null, null, parameter.identifier, id, environment, DeclarationAccess.PRIVATE, paramFlags)
                 parameters[parameterId] = ValueDeclaration(common,
                     if (context) ValueRole.CONTEXT_PARAMETER else if (readonly) ValueRole.READONLY_PARAMETER else ValueRole.NORMAL_PARAMETER,
                     ValueStorage.PARAMETER, type, declaredNode, defaultBody, frozen, parameterIndex = index.toLong(),
@@ -243,7 +244,8 @@ object FunctionDeclarations {
             require(record.common.owner == id && record.parameterIndex == index.toLong())
             require(record.role == if (context) ValueRole.CONTEXT_PARAMETER else if (readonly) ValueRole.READONLY_PARAMETER else ValueRole.NORMAL_PARAMETER)
             val parameter = FunctionParam(bindings.type(requireNotNull(record.type)), record.common.name, function,
-                record.defaultBody != null || record.frozen != null, readonly)
+                record.defaultBody != null || record.frozen != null, readonly,
+                record.common.flags and DeclarationFlags.NULLABLE != 0L)
             parameter.resourceKind = record.resourceKind
             record.frozen?.let { constant -> bindings.constant(constant).let { value ->
                 parameter.defaultValue = value.value; parameter.defaultTypes = value.types.toMap()

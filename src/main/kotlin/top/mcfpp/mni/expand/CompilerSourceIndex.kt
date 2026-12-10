@@ -107,28 +107,24 @@ internal class CompilerSourceIndex(
      */
     fun prepareDeclarationEnvironment(syntax: ParserRuleContext): CompilerSourceEnvironment {
         val source = preparationSpan(syntax)
-        try {
-            repeat(maxRounds) {
-                val result = try {
-                    newRound(syntax, source).prepare()
-                } catch (completion: CompletionRequired) {
-                    SourceRoundResult.Completion(completion.batch)
-                }
-                when (result) {
-                    is SourceRoundResult.Complete -> return result.environment
-                    is SourceRoundResult.Completion -> when (val completion = CompilerDeclarationPreparation().complete(result.batch)) {
-                        is DeclarationCompletionResult.Rejected -> throw SourceBindingFailure(
-                            source,
-                            completion.diagnostics.joinToString { it.message }
-                        )
-                        is DeclarationCompletionResult.Completed -> completion.revision.requireCurrent()
-                    }
+        repeat(maxRounds) {
+            val result = try {
+                newRound(syntax, source).prepare()
+            } catch (completion: CompletionRequired) {
+                SourceRoundResult.Completion(completion.batch)
+            }
+            when (result) {
+                is SourceRoundResult.Complete -> return result.environment
+                is SourceRoundResult.Completion -> when (val completion = CompilerDeclarationPreparation().complete(result.batch)) {
+                    is DeclarationCompletionResult.Rejected -> throw SourceBindingFailure(
+                        source,
+                        completion.diagnostics.joinToString { it.message }
+                    )
+                    is DeclarationCompletionResult.Completed -> completion.revision.requireCurrent()
                 }
             }
-            throw SourceBindingFailure(source, "Declaration preparation exceeded its completion round budget")
-        } catch (failure: PreparationFactFailure) {
-            throw failure
         }
+        throw SourceBindingFailure(source, "Declaration preparation exceeded its completion round budget")
     }
 
     fun prepareCallDeclarations(syntax: P.FunctionCallContext, trailing: P.InlineLambdaContext? = null): CompilerCallPreparationResult {
@@ -185,12 +181,23 @@ internal class CompilerSourceIndex(
                     )
                 )
             )
-        } catch (failure: IllegalArgumentException) {
+        } catch (failure: MacroSignatureException) {
             return CompilerCallPreparationResult.Rejected(
                 listOf(
                     PreparationDiagnostic(
                         PreparationFactCode.UNPREPARED_TYPE,
                         source,
+                        failure.message.orEmpty(),
+                        failure
+                    )
+                )
+            )
+        } catch (failure: CodeModelException) {
+            return CompilerCallPreparationResult.Rejected(
+                listOf(
+                    PreparationDiagnostic(
+                        PreparationFactCode.UNPREPARED_TYPE,
+                        failure.source,
                         failure.message.orEmpty(),
                         failure
                     )

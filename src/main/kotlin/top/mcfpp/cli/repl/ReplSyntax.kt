@@ -70,7 +70,7 @@ internal object ReplSyntax {
         val source = try {
             VersionPreprocessor.process(raw, version)
         } catch (failure: VersionPreprocessor.Error) {
-            return if (failure.message == "Missing #endif") Input.Incomplete
+            return if (failure.incomplete) Input.Incomplete
             else Input.Invalid(Problem(failure.line, 0, failure.message.orEmpty()))
         }
         val lexed = lex(source)
@@ -95,8 +95,39 @@ internal object ReplSyntax {
         }.replUnit()
     }
 
-    val keywords: Set<String> = (mcfppLexer.THIS..mcfppLexer.NULL)
-        .mapNotNull { mcfppLexer.VOCABULARY.getLiteralName(it)?.removeSurrounding("'") }.toSet() + "data"
+    val keywordTokens: Set<Int> = setOf(
+        mcfppLexer.THIS, mcfppLexer.SUPER, mcfppLexer.IF, mcfppLexer.ELSE, mcfppLexer.WHILE, mcfppLexer.FOR,
+        mcfppLexer.DO, mcfppLexer.TRY, mcfppLexer.STORE, mcfppLexer.AS, mcfppLexer.IS, mcfppLexer.FROM,
+        mcfppLexer.EXECUTE, mcfppLexer.CONTEXT, mcfppLexer.BREAK, mcfppLexer.CONTINUE, mcfppLexer.RETURN,
+        mcfppLexer.EXTENDS, mcfppLexer.NATIVE, mcfppLexer.CONCRETE, mcfppLexer.FINAL, mcfppLexer.PUBLIC,
+        mcfppLexer.PROTECTED, mcfppLexer.PRIVATE, mcfppLexer.OVERRIDE, mcfppLexer.ABSTRACT, mcfppLexer.IMPL,
+        mcfppLexer.CONST, mcfppLexer.EXTERNAL, mcfppLexer.IMPORT, mcfppLexer.INLINE, mcfppLexer.OBJECT,
+        mcfppLexer.DATA, mcfppLexer.FUNCTION, mcfppLexer.ENUM, mcfppLexer.OPERATOR, mcfppLexer.TYPEALIAS,
+        mcfppLexer.OUT, mcfppLexer.IN, mcfppLexer.CONSTRUCTOR, mcfppLexer.NEW, mcfppLexer.GLOBAL,
+        mcfppLexer.VAR, mcfppLexer.GET, mcfppLexer.SET, mcfppLexer.NAMESPACE,
+    )
+
+    val typeTokens: Set<Int> = setOf(
+        mcfppLexer.VEC, mcfppLexer.INT, mcfppLexer.ENTITY, mcfppLexer.BOOL, mcfppLexer.BYTE,
+        mcfppLexer.SHORT, mcfppLexer.LONG, mcfppLexer.FLOAT, mcfppLexer.DOUBLE, mcfppLexer.SELECTOR,
+        mcfppLexer.STRING, mcfppLexer.JTEXT, mcfppLexer.NBT, mcfppLexer.ANY, mcfppLexer.VOID,
+        mcfppLexer.LIST, mcfppLexer.IMMUTABLE_LIST, mcfppLexer.MAP, mcfppLexer.DICT, mcfppLexer.TYPE,
+        mcfppLexer.BYTEARRAY, mcfppLexer.INTARRAY, mcfppLexer.LONGARRAY, mcfppLexer.VecType,
+    )
+
+    val literalTokens: Set<Int> = setOf(
+        mcfppLexer.TRUE, mcfppLexer.FALSE, mcfppLexer.NULL,
+        mcfppLexer.NBTByte, mcfppLexer.NBTShort, mcfppLexer.NBTInt, mcfppLexer.NBTLong,
+        mcfppLexer.NBTFloat, mcfppLexer.NBTDouble, mcfppLexer.NBTBool, mcfppLexer.FloatConstant,
+        mcfppLexer.LineString, mcfppLexer.RelativeValue, mcfppLexer.TargetSelector,
+        mcfppLexer.TRIPLE_QUOTE_OPEN, mcfppLexer.TRIPLE_QUOTE_CLOSE,
+        mcfppLexer.MultiLineStrText, mcfppLexer.MultiLineStringQuote,
+        mcfppLexer.DOUBLE_QUOTE_OPEN, mcfppLexer.DOUBLE_QUOTE_CLOSE,
+    )
+
+    val keywords: Set<String> = (keywordTokens + (typeTokens - mcfppLexer.VecType) +
+        setOf(mcfppLexer.TRUE, mcfppLexer.FALSE, mcfppLexer.NULL))
+        .mapNotNull { mcfppLexer.VOCABULARY.getLiteralName(it)?.removeSurrounding("'") }.toSet()
 
     private val ignored = setOf(mcfppLexer.NL, mcfppLexer.SEMICOLON, Token.EOF)
 

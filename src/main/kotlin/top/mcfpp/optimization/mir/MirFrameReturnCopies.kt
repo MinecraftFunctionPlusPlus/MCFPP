@@ -14,13 +14,20 @@ internal object MirFrameReturnCopies {
 
     fun forwardProvenReturns(
         functions: Map<String, List<MirStatement>>, macros: Map<String, String>,
+        existingAnalysis: MirAnalysis? = null,
     ): Map<String, List<MirStatement>> {
         val producers = functions.filterValues(MirCopyPropagationStorage::writesFrameReturn).keys
         if (producers.isEmpty()) return functions
-        val analysis = MirAnalysis(functions, macros)
-        return functions.mapValues { (_, body) ->
-            rewrite(body, transfers(body, analysis).filter { it.callee in producers })
+        val analysis = existingAnalysis ?: MirAnalysis(functions, macros)
+        var changed = false
+        val rewritten = functions.mapValues { (_, body) ->
+            val matches = transfers(body, analysis).filter { it.callee in producers }
+            if (matches.isEmpty()) body else {
+                changed = true
+                rewrite(body, matches)
+            }
         }
+        return if (changed) rewritten else functions
     }
 
     fun run(program: LinkedMirProgram, writable: Set<String>, privateHelpers: Set<String>, framed: Set<String>) {
@@ -45,7 +52,7 @@ internal object MirFrameReturnCopies {
                         checkFrameDepth = false, allowContextModifiers = true, allowKnownMacroArguments = true,
                         requireBalancedFrames = true)
             }
-            program.replace(id, rewrite(body, safe))
+                if (safe.isNotEmpty()) program.replace(id, rewrite(body, safe))
         }
     }
 
@@ -84,8 +91,7 @@ internal object MirFrameReturnCopies {
                 val source = op.source as? DataSource.From ?: return null
                 if (source.location.frameSlot() != temporary) return null
                 val address = op.target.nbtAddress() ?: return null
-                if (address.target !is MirLocation.NbtTarget.Storage || address.path.rootFilter != null ||
-                    address.path.segments.any { it !is NbtSegment.Field && it !is NbtSegment.Index }) return null
+                if (!MirStorageDefinitions.fixedStorage(op.target)) return null
                 val slot = op.target.frameSlot()
                 if (address.target == MirLocation.NbtTarget.Storage(SYSTEM_STORAGE) && address.path.overlaps(stack) &&
                     (slot == null || slot.frame < 0 || slot.tail.segments.isEmpty())) return null
@@ -95,7 +101,7 @@ internal object MirFrameReturnCopies {
             is MirInstruction.Execute -> {
                 val store = op.clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return null
                 val get = op.body as? MirInstruction.DataGet ?: return null
-                if (store.kind != StoreKind.RESULT || store.score.isSelectorOrWildcard || "$(" in store.score.render() ||
+                if (store.kind != StoreKind.RESULT || !MirStorageDefinitions.fixedScore(store.score) ||
                     get.target.frameSlot() != temporary) return null
                 op.copy(body = get.copy(target = result))
             }

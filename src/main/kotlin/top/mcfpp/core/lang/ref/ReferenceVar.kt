@@ -3,6 +3,7 @@ package top.mcfpp.core.lang.ref
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.core.lang.Indexable
 import top.mcfpp.core.lang.PropertyVar
+import top.mcfpp.core.lang.ReferenceLvalueAccessor
 import top.mcfpp.core.lang.UnknownVar
 import top.mcfpp.core.lang.Var
 import top.mcfpp.model.Member
@@ -35,7 +36,9 @@ class ReferenceVar : Var<ReferenceVar>, Indexable {
             LogProcessor.error("NBT field '$key' has no writable address")
             return UnknownVar(key) withAccess true
         }
-        return NbtAddressProjection.field(this, field) withAccess true
+        val value = NbtAddressProjection.field(this, field)
+        if (value.isError) return value withAccess true
+        return PropertyVar(Property(key, ReferenceLvalueAccessor(value), null), value, this) withAccess true
     }
 
     override fun getMemberVar(key: String, function: Function): MemberLookup<Var<*>> {
@@ -46,6 +49,6 @@ class ReferenceVar : Var<ReferenceVar>, Indexable {
 
     override fun getByIndex(index: Var<*>): PropertyVar {
         val value = NbtAddressProjection.index(this, index)
-        return PropertyVar(Property.buildSimpleProperty(value), value, this)
+        return PropertyVar(Property("index", ReferenceLvalueAccessor(value), null), value, this)
     }
 }

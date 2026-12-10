@@ -59,6 +59,7 @@ internal fun PrimitiveLowering.selectedExpression(
             entityAddress(borrowed, remaining)?.let { (address, consumed) ->
                 return selectValue(address, remaining.drop(consumed), trailing)
             }
+            nbtBorrowDat(borrowed, remaining)?.let { address -> return selectValue(address, remaining.drop(1), trailing) }
         }
     }
     return selectValue(expression(syntax), selectors, trailing)
@@ -282,8 +283,7 @@ internal fun PrimitiveLowering.entityAddress(
     if (target.type !is MCFPPEntityType) return null
     fun selected(index: Int) = selectors.getOrNull(index)?.`var`()?.varWithSuffix()
     val call = selectors.firstOrNull()?.`var`()?.functionCall()?.takeIf { it.namespaceID().lookupName == "dat" }
-    if (call != null && target !is EntityOperand.Borrow &&
-        (selectors.size < 3 || selected(1)?.identifierSuffix()?.isEmpty() != true ||
+    if (call != null && (selectors.size < 3 || selected(1)?.identifierSuffix()?.isEmpty() != true ||
             EntityReadCallbacks.memberName(selectors[2]) != "tryRead")) return null
     val projection = selected(0)
     val site = call ?: projection ?: return null
@@ -305,22 +305,17 @@ internal fun PrimitiveLowering.entityAddress(
         }
         "dat" -> {
             if (call == null) return null
-            val args = call.arguments()
-            if (args.normalArgs().callArgumentList() != null || !args.normalArgs().expressionList()?.expression().isNullOrEmpty())
-                invalid("dat takes no value arguments")
-            val selectedSchema = args.readOnlyArgs()?.let {
-                val syntax = it.expressionList()?.expression()?.singleOrNull() ?: invalid("dat requires one schema type argument")
-                val bound = readonlyArgument(syntax, MCFPPConcreteType.Type)
-                val payload = (bound.constant as? CompilerValue.Typed)?.payload as? CompilerValue.TypeValue
-                    ?: unsupported(Fallback.GENERIC_CALL, syntax)
-                bound.descriptors[payload.id] ?: MCFPPType.resolveTypeId(payload.id)
-                    ?: unsupported(Fallback.GENERIC_CALL, syntax)
-            }
             val fieldSyntax = selected(1)?.takeIf { it.identifierSuffix().isEmpty() }
                 ?: unsupported(Fallback.MEMBER_ACCESS, site)
             val facts = entityFacts(target)
             val schema = try {
-                top.mcfpp.core.lang.ref.NbtHostAddresses.viewType(target.type, facts, selectedSchema, null).valueType
+                top.mcfpp.core.lang.ref.NbtAddressCallSyntax.parseDat(target.type, facts, call, null) { syntax ->
+                    val bound = readonlyArgument(syntax, MCFPPConcreteType.Type)
+                    val payload = bound.constant?.unwrapTyped() as? CompilerValue.TypeValue
+                        ?: unsupported(Fallback.GENERIC_CALL, syntax)
+                    bound.descriptors[payload.id] ?: MCFPPType.resolveTypeId(payload.id)
+                        ?: unsupported(Fallback.GENERIC_CALL, syntax)
+                }.valueType
             } catch (_: IllegalArgumentException) {
                 unsupported(Fallback.MEMBER_ACCESS, call)
             } catch (_: ContextAccessException) {

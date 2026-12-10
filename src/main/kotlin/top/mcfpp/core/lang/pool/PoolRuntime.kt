@@ -21,26 +21,25 @@ import top.mcfpp.util.TempPool
 import java.util.UUID
 
 internal class PoolRuntime(val layout: PoolLayout) {
-    private val slotTag = "mcfpp.ep.slot"
-    private val carrierTag = "mcfpp.ep.carrier"
     private val spawningTag = "mcfpp.ep.spawning"
+    private val liveTag = "mcfpp.ep.live"
 
     fun initialize(dimension: String, position: String, discardResult: Boolean): Var<*> {
         val init = helper("pool_init") {
-            val roles = listOf("active" to layout.active, "free" to layout.free)
-            for ((role, uuid) in roles) {
-                emit("summon minecraft:item_display ~ ~ ~ " +
-                    "{UUID:${uuidTag(uuid)},Invulnerable:1b,Tags:[${quote(carrierTag)}," +
-                    "${quote(layout.ownerTag)},${quote("mcfpp.ep.$role")}]}")
+            val carriers = listOf(layout.active, layout.free)
+            for (uuid in carriers) {
+                emit("execute unless entity $uuid run summon minecraft:item_display ~ ~ ~ " +
+                    "{UUID:${uuidTag(uuid)},Invulnerable:1b,Tags:[${quote(layout.ownerTag)}]}")
             }
             // The staged carrier also resolves a handle's UUID through its origin.
-            emit("summon minecraft:item ~ ~ ~ {UUID:${uuidTag(layout.staged)},Invulnerable:1b," +
+            emit("execute unless entity ${layout.staged} run summon minecraft:item ~ ~ ~ " +
+                "{UUID:${uuidTag(layout.staged)},Invulnerable:1b," +
                 "Item:{id:\"minecraft:structure_void\",count:1},Age:-32768s,PickupDelay:32767s,NoGravity:1b," +
-                "Tags:[${quote(carrierTag)},${quote(layout.ownerTag)},\"mcfpp.ep.staged\"]}")
+                "Tags:[${quote(layout.ownerTag)}]}")
             for (objective in layout.fields.flatMap { it.leaves() }.mapNotNull { it.objective }) {
                 emit("scoreboard objectives add $objective dummy")
             }
-            emit("return 1")
+            emit("return run execute if entity ${layout.active} if entity ${layout.free} if entity ${layout.staged}")
         }
         return success(Command("execute in $dimension positioned $position run $init"), discardResult)
     }
@@ -54,7 +53,8 @@ internal class PoolRuntime(val layout: PoolLayout) {
         val handle = result?.nbtPath?.memberIndex("handle")?.toCommandPart()
         val activate = helper("pool_activate") {
             emit("data modify entity @s Thrower set from $target")
-            PoolStateStorage.replace("entity @s", layout.fields, input.nbtPath, "")
+            PoolStateStorage.replace(layout.fields, input.nbtPath, "")
+            emit("tag @s add $liveTag")
             moveTo(layout.staged)
             if (handle != null) {
                 // A set on a nested path creates the surrounding compound.
@@ -68,14 +68,16 @@ internal class PoolRuntime(val layout: PoolLayout) {
         }
         val spawn = "summon minecraft:item ~ ~ ~ {Item:{id:\"minecraft:barrier\",count:1},Age:-32768s," +
             "PickupDelay:32767s,NoGravity:1b,Invulnerable:1b," +
-            "Tags:[${quote(slotTag)},${quote(layout.ownerTag)},${quote(spawningTag)}]}"
-        val select = helper("pool_take_free_slot") {
+            "Tags:[${quote(layout.ownerTag)},${quote(spawningTag)}]}"
+        val caller = Function.currFunction
+        val (select, selectFn) = Commands.tempFunction("pool_take_free_slot", caller) {
             emit("execute as ${layout.free} on passengers run return run $activate")
             emit("return fail")
         }
+        caller.recordCall(selectFn)
         val register = helper("pool_register") {
             emit("data modify $target set from entity @s UUID")
-            emit("execute if function ${select.toString().removePrefix("function ")} run return 1")
+            emit("execute if function ${selectFn.namespaceID} run return 1")
             repeat(8) { emit("execute at ${layout.free} run $spawn") }
             emit("execute at ${layout.free} as @e[type=minecraft:item,tag=${layout.ownerTag},tag=$spawningTag,distance=..1] run $create")
             emit("return run $select")
@@ -111,11 +113,12 @@ internal class PoolRuntime(val layout: PoolLayout) {
         }
         Function.addCommands(Command("data modify entity ${layout.staged} Thrower set from")
             .build(address.memberIndex("slot").toCommandPart()).buildMacroFunction())
-        return success(Command("execute as ${layout.staged} on origin run $action"), discardResult)
+        return success(Command("execute as ${layout.staged} on origin if entity @s[tag=${layout.ownerTag},tag=$liveTag] run $action"), discardResult)
     }
 
     fun removeCurrent() {
         EffectAnalysis.recordEffect(Effect.ReadsRuntime)
+        emit("tag @s remove $liveTag")
         emit("data remove entity @s Thrower")
         emit("data remove entity @s ${PoolStateStorage.path}")
         layout.fields.flatMap { it.leaves() }.mapNotNull { it.objective }.forEach {

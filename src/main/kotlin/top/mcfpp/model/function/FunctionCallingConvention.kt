@@ -265,6 +265,16 @@ internal fun Function.passFrameArguments(normalArgs: List<Var<*>>) {
         }
         if (this.normalParams[i].type.hasRuntimeRepresentation) {
             val destination = (staticFrame ?: NBTPath.stack.intIndex(0)).fieldIndex(this.normalParams[i].identifier)
+            if (this.normalParams[i].nullable) {
+                top.mcfpp.analysis.NullableStorage.encodeOptionalTo(
+                    destination,
+                    incoming,
+                    this.normalParams[i].type,
+                    targetAlreadyEmpty = staticFrame == null,
+                    localReference = staticFrame == null && actualCallBody && p.type is MCFPPReferenceType
+                )
+                continue
+            }
             top.mcfpp.analysis.StoragePathEncoding.encodeTo(destination, incoming, localReference =
                 staticFrame == null && actualCallBody && p.type is MCFPPReferenceType)
             continue

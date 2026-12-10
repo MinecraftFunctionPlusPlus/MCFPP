@@ -32,25 +32,52 @@ internal object MirCopyPropagation {
             .toMap()
         var bodies = functions.toMap()
         var analysis = MirAnalysis(bodies, macroBodies)
-        bodies = bodies.mapValues { (_, body) -> MirDeadStoreAndLoad.removeDeadLoads(body, analysis) }
-        bodies = bodies.mapValues { (_, body) -> MirDeadStoreAndLoad.compact(body) }
-        analysis = MirAnalysis(bodies, macroBodies)
-        val shared = sharedSlots(bodies, macros)
+        val deadCleaned = bodies.mapValues { (_, body) ->
+            MirDeadStoreAndLoad.compact(MirDeadStoreAndLoad.removeDeadLoads(body, analysis))
+        }
+        if (deadCleaned != bodies) {
+            bodies = deadCleaned
+            analysis = MirAnalysis(bodies, macroBodies)
+        }
+        val shared = sharedSlots(analysis, bodies.keys, macros.size)
         val independent = analysis.frameIndependentCalls()
-        bodies = bodies.mapValues { (_, body) -> inlineTextConversions(
-            forwardTransport(body, analysis, shared, independent), shared,
-        ) }
-        bodies = MirCopyPropagationStorage.forwardStorageWrites(bodies, macros, scalarReturns, nativeProviders)
-        if (nativeProviders && staticFloatFrames.isNotEmpty()) bodies = MirCopyPropagationFloat.forwardStaticFloatReturns(
-            bodies, macros, staticFloatFrames,
-        )
-        if (nativeProviders) bodies = MirCopyPropagationFloat.sinkEntityComputations(bodies, macros)
-        bodies = MirFrameReturnCopies.forwardProvenReturns(bodies, macroBodies)
-        analysis = MirAnalysis(bodies, macroBodies)
-        bodies = bodies.mapValues { (_, body) ->
+        val transported = bodies.mapValues { (_, body) ->
+            inlineTextConversions(forwardTransport(body, analysis, shared, independent), shared)
+        }
+        if (transported != bodies) {
+            bodies = transported
+            analysis = MirAnalysis(bodies, macroBodies)
+        }
+        val stored = MirCopyPropagationStorage.forwardStorageWrites(bodies, macros, scalarReturns, nativeProviders, analysis)
+        var changedAfterStorage = stored != bodies
+        bodies = stored
+        if (nativeProviders && staticFloatFrames.isNotEmpty()) {
+            val floated = MirCopyPropagationFloat.forwardStaticFloatReturns(bodies, macros, staticFloatFrames)
+            if (floated != bodies) {
+                bodies = floated
+                changedAfterStorage = true
+            }
+        }
+        if (nativeProviders) {
+            val sunk = MirCopyPropagationFloat.sinkEntityComputations(bodies, macros)
+            if (sunk != bodies) {
+                bodies = sunk
+                changedAfterStorage = true
+            }
+        }
+        if (changedAfterStorage) analysis = MirAnalysis(bodies, macroBodies)
+        val returned = MirFrameReturnCopies.forwardProvenReturns(bodies, macroBodies, analysis)
+        if (returned !== bodies) {
+            bodies = returned
+            analysis = MirAnalysis(bodies, macroBodies)
+        }
+        val scored = bodies.mapValues { (_, body) ->
             MirCopyPropagationScores.forwardScoreCopies(body, analysis, scalarReturns)
         }
-        analysis = MirAnalysis(bodies, macroBodies)
+        if (scored != bodies) {
+            bodies = scored
+            analysis = MirAnalysis(bodies, macroBodies)
+        }
         return bodies.mapValues { (_, body) -> MirDeadStoreAndLoad.removeDeadLoads(body, analysis) }
     }
 
@@ -62,11 +89,10 @@ internal object MirCopyPropagation {
         }
     }
 
-    private fun sharedSlots(functions: Map<String, List<MirStatement>>, macros: Collection<String>): Set<String> {
+    private fun sharedSlots(analysis: MirAnalysis, functionIds: Set<String>, macroCount: Int): Set<String> {
         val owners = mutableMapOf<String, MutableSet<String>>()
-        fun record(owner: String, body: List<MirStatement>) {
-            val analysis = MirAnalysis(mapOf(owner to body))
-            for (effect in analysis.instructionEffects.values.flatten()) {
+        fun record(owner: String, effects: List<MirEffects>) {
+            for (effect in effects) {
                 for (location in effect.nbtReads + effect.nbtWrites) {
                     val slot = location.frameSlot() ?: continue
                     val field = slot.tail.firstField()?.takeIf { it.startsWith("temp_") } ?: continue
@@ -74,14 +100,11 @@ internal object MirCopyPropagation {
                 }
             }
         }
-        functions.forEach(::record)
-        macros.forEachIndexed { index, macro ->
-            val parsed = MirCodec.parse(macro).op
-            val body = when (parsed) {
-                is MirInstruction.Opaque -> parsed.macroBody
-                else -> parsed
-            }?.let { listOf(MirStatement(it)) }.orEmpty()
-            record("(macro:$index)", body)
+        for (id in functionIds) {
+            record(id, analysis.instructionEffects[StorageId.normalize(id)].orEmpty())
+        }
+        for (index in 0 until macroCount) {
+            record("(macro:$index)", analysis.instructionEffects["mcfpp:dynamic/$index"].orEmpty())
         }
         return owners.filterValues { it.size > 1 || it.any { owner -> owner.startsWith("(macro:") } }.keys
     }
@@ -379,16 +402,7 @@ internal object MirCopyPropagation {
 
     private fun mergeMetadata(replacement: MirStatement, removed: MirStatement) = replacement.withMetadataFrom(removed)
 
-    private fun fixedPath(path: NbtPath) = path.rootFilter == null && path.segments.all {
-        it is NbtSegment.Field || it is NbtSegment.Index
-    }
-
-    private fun MirInstruction.Execute.loadsStorageScore(): Boolean {
-        val store = clauses.singleOrNull() as? ExecuteClause.StoreScore ?: return false
-        val read = body as? MirInstruction.DataGet ?: return false
-        return store.kind == StoreKind.RESULT && !store.score.isSelectorOrWildcard &&
-            read.target.nbtAddress()?.target is MirLocation.NbtTarget.Storage
-    }
+    private fun fixedPath(path: NbtPath) = MirStorageDefinitions.fixed(path)
 
     private val SYSTEM_STORAGE_TARGET = MirLocation.NbtTarget.Storage(SYSTEM_STORAGE)
 
@@ -502,7 +516,7 @@ internal object MirCopyPropagation {
         val result = seed.target.frameSlot() ?: return null
         val resultName = result.tail.fixedFieldChain()?.singleOrNull() ?: return null
         if (result == leaf || result.frame != leaf.frame || !resultName.startsWith("temp_") || seed.mode != DataModifyMode.SET ||
-            seed.source !is DataSource.Value || !independent(seed, leaf, MirAnalysis(mapOf("mcfpp:entry" to body)), null)) return null
+            seed.source !is DataSource.Value || !independent(seed, leaf, analysis, null)) return null
         val appendStatement = body.getOrNull(start + 3) ?: return null
         val append = appendStatement.op as? MirInstruction.DataModify ?: return null
         val insertion = append.mode.takeIf { it in insertions } ?: return null

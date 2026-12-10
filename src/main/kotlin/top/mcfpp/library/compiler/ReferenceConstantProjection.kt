@@ -1,6 +1,7 @@
 package top.mcfpp.library.compiler
 
 import top.mcfpp.analysis.CompilerValue
+import top.mcfpp.analysis.textValue
 import top.mcfpp.backend.ReferenceHelperRecipe
 import top.mcfpp.core.lang.ref.*
 import top.mcfpp.library.format.LibraryBinaryWriter
@@ -76,10 +77,6 @@ internal class ReferenceConstantProjection(
                     }
                 } }
                 list(keys.values.sortedWith { left, right -> compareBytes(left, right) }) { bytes(it) }
-                list(recipe.pathShape) { when (it) {
-                    is ReferencePathShape.Field -> { u8(1); string(it.name) }
-                    ReferencePathShape.Index -> u8(2)
-                } }
             }.toByteArray()
             return ("reference_" + MessageDigest.getInstance("SHA-256").digest(bytes).take(12)
                 .joinToString("") { "%02x".format(it.toInt() and 255) }).also { names[recipe] = it }
@@ -94,14 +91,14 @@ internal class ReferenceConstantProjection(
                 val referenceType = value.type in setOf(TypeId.Builtin("ScoreRef"), TypeId.Builtin("BlockRef")) ||
                     (value.type as? TypeId.Applied)?.constructor in setOf(TypeId.Builtin("NBTRef"), TypeId.Builtin("NBTView"))
                 val descriptor = if (referenceType) ReferenceValues.metadataFromSnapshot(value)?.staticDescriptor else null
-                val recipe = descriptor?.fields?.fields?.get("write")?.let(::text)?.let(byWrite::get)
+                val recipe = descriptor?.fields?.fields?.get("write")?.textValue()?.let(byWrite::get)
                 if (recipe == null) value.copy(payload = project(value.payload)) else {
                     val actual = requireNotNull(descriptor)
-                    require(actual.kind == recipe.kind && actual.targetShape == recipe.shape && actual.pathShape == recipe.pathShape) {
+                    require(actual.kind == recipe.kind && actual.targetShape == recipe.shape) {
                         "Owned reference descriptor does not match its helper recipe"
                     }
                     require((value.type == TypeId.Builtin("ScoreRef")) == (recipe.kind == ReferenceKind.SCORE_HOLDER || recipe.kind == ReferenceKind.SCORE_ENTITY))
-                    val read = actual.fields.fields["read"]?.let(::text)
+                    val read = actual.fields.fields["read"]?.textValue()
                     require(read == recipe.readId) { "Owned reference descriptor has a mismatched read helper" }
                     val required = when (recipe.kind) {
                         ReferenceKind.SCORE_HOLDER -> setOf("holder", "objective")
@@ -138,10 +135,5 @@ internal class ReferenceConstantProjection(
         is CompilerValue.Typed -> value.copy(payload = replaceText(value.payload, text))
         is CompilerValue.Text -> CompilerValue.Text(text)
         else -> error("A reference helper ID must be a string")
-    }
-    private fun text(value: CompilerValue): String? = when (value) {
-        is CompilerValue.Typed -> text(value.payload)
-        is CompilerValue.Text -> value.value
-        else -> null
     }
 }
