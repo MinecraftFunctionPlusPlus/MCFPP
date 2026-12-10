@@ -42,6 +42,10 @@ class MCFPPExprVisitor(
     internal var currSelector : Var<*>? = null
     internal var superSelector: DataTemplate? = null
     internal var expectedLiteral: Pair<Int, MCFPPType>? = null
+    internal var optionalRecordLiteral: Pair<Int, Set<String>>? = null
+
+    internal fun optionalRecordFields(token: Int): Set<String> =
+        optionalRecordLiteral?.takeIf { it.first == token }?.second.orEmpty()
     internal var expectedFunction: Pair<Int, top.mcfpp.type.MCFPPFunctionType>? = null
     internal var preserveFieldLocations = false
     internal var preserveOptionalOperand = false

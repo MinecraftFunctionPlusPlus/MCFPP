@@ -93,14 +93,13 @@ internal object TemplateLiteralSupport {
     fun isCompoundLiteral(node: ParserRuleContext?): Boolean =
         unwrapNbtLiteral(node)?.nbtCompound() != null || unwrapAmbiguousObject(node) != null
 
-    /** Apply destination field contracts only to a fresh record literal, not a stored view. */
-    fun recordCastContext(operand: ParserRuleContext, target: MCFPPType): MCFPPType? =
-        target.takeIf { isCompoundLiteral(operand) && isRecordLiteralTarget(it) }
-
-    private fun isRecordLiteralTarget(type: MCFPPType): Boolean = when (type) {
-        is MCFPPObjectType -> true
-        is MCFPPUnionType -> type.types.any(::isRecordLiteralTarget)
-        else -> isTemplateLiteralType(type)
+    /** A record cast can permit absent fields; it does not contextually type their values. */
+    fun optionalRecordFields(type: MCFPPType): Set<String>? = when {
+        type is MCFPPUnionType -> type.types.mapNotNull(::optionalRecordFields)
+            .takeIf { it.isNotEmpty() }?.flatten()?.toSet()
+        type is MCFPPObjectType || isTemplateLiteralType(type) -> TypeCompositions.objectShape(type)
+            ?.fields?.filter { it.optional }?.mapTo(linkedSetOf()) { it.name }
+        else -> null
     }
 
     fun isListLiteral(node: ParserRuleContext?): Boolean = unwrapNbtLiteral(node)?.nbtList() != null

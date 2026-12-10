@@ -4,18 +4,24 @@ import top.mcfpp.Project
 import top.mcfpp.core.lang.MCInt
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.test.util.MCFPPStringTest
+import top.mcfpp.test.util.ScoreCommandExecutor
 import top.mcfpp.test.util.compilerDiagnostics
 import top.mcfpp.test.util.executePublishedFunctions
 import kotlin.test.Test
+import top.mcfpp.nbt.tags.primitive.FloatTag
+import top.mcfpp.nbt.tags.primitive.IntTag
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class NullableVarTest {
-    private fun result(source: String, expected: Int) {
+    private fun result(source: String, expected: Int, verify: (ScoreCommandExecutor) -> Unit = {}) {
         val diagnostics = compilerDiagnostics { MCFPPStringTest.readFromString(source.trimIndent(), version = "26.3") }
         assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
         val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
-        assertEquals(expected, executePublishedFunctions(main).read(main.scope.getVar("result") as MCInt))
+        val machine = executePublishedFunctions(main)
+        assertEquals(expected, machine.read(main.scope.getVar("result") as MCInt))
+        verify(machine)
     }
 
     @Test fun factoryWithNullablePrimitivesAndCallbacksCompilesAndForwardsPresence() = result("""
@@ -176,6 +182,59 @@ class NullableVarTest {
                 score(Holder(missingDelay, missingHook))
         }
     """, 222)
+
+
+    @Test fun recordCastKeepsPhysicalFieldTypes() {
+        val diagnostics = compilerDiagnostics {
+            MCFPPStringTest.readFromString("""
+                data FloatRecord { var x: float }
+                @Run
+                func main() {
+                    var viewed = { x: 1 } as FloatRecord
+                    var typed: FloatRecord = { x: 1 }
+                    /data modify storage fixture:cast viewed set from storage mcfpp:system stack_frame[0].viewed
+                    /data modify storage fixture:cast typed set from storage mcfpp:system stack_frame[0].typed
+                }
+            """.trimIndent(), version = "26.3")
+        }
+        assertEquals(0, Project.errorCount, diagnostics.joinToString("\n"))
+        val main = GlobalScope.localNamespaces.getValue("default.test").scope.functions.getValue("main").single()
+        val machine = executePublishedFunctions(main)
+        assertEquals(1, assertIs<IntTag>(machine.readNbt("fixture:cast", "viewed.x")).value)
+        assertEquals(1.0f, assertIs<FloatTag>(machine.readNbt("fixture:cast", "typed.x")).value)
+    }
+
+    @Test fun recordCapturesOptionalFieldBeforeLaterFieldSideEffects() = result("""
+        var shared: int? = null
+        data Sample { var delay: int?; var trigger: int }
+        func write(): int {
+            shared = 9
+            /scoreboard players add calls snapshot_test 1
+            return 0
+        }
+        func clear(): int {
+            shared = null
+            /scoreboard players add calls snapshot_test 1
+            return 0
+        }
+        @Run
+        func main() {
+            /scoreboard objectives add snapshot_test dummy
+            /scoreboard players set calls snapshot_test 0
+            shared = 0
+            var zero = { delay: shared, trigger: write() } as Sample
+            var changed = shared ?: 50
+            shared = null
+            var missing = { delay: shared, trigger: write() } as Sample
+            shared = 7
+            var removed: Sample = { delay: shared, trigger: clear() }
+            external result = (zero.delay ?: 40) + (missing.delay ?: 60) + (removed.delay ?: 70) +
+                (shared ?: 80) + changed
+            /execute store result storage fixture:snapshot writes int 1 run scoreboard players get calls snapshot_test
+        }
+    """, 156) { machine ->
+        assertEquals(3, assertIs<IntTag>(machine.readNbt("fixture:snapshot", "writes")).value)
+    }
 
     @Test fun staticNullableVarWorksAcrossCalls() = result("""
         var shared: int? = null

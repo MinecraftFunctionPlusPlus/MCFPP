@@ -270,7 +270,8 @@ internal fun MCFPPExprVisitor.evaluateAmbiguousObject(ctx: mcfppParser.InlineLam
     val descriptors = arrayListOf<top.mcfpp.type.ObjectFieldContract>()
     for ((key, expression) in checkNotNull(top.mcfpp.analysis.TemplateLiteralSupport.ambiguousObjectEntries(ctx))) {
         val target = dictionary?.generic?.single() ?: contracts[key]?.type
-        val allowOptional = dictionary == null && contracts[key]?.optional == true
+        val allowOptional = dictionary == null && (contracts[key]?.optional == true ||
+            key in optionalRecordFields(ctx.start.tokenIndex))
         val value = if (top.mcfpp.analysis.TemplateLiteralSupport.hasInactiveObjectParameter(ctx, key)) lexicalObjectField(key, allowOptional)
             else MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache).apply {
                 if (allowOptional) preserveOptionalOperand = true
@@ -297,7 +298,7 @@ internal fun MCFPPExprVisitor.evaluateAmbiguousObject(ctx: mcfppParser.InlineLam
     }
     val type = if (dictionary != null || bound.type == MCFPPNBTType.NBT) bound.type
         else top.mcfpp.type.MCFPPObjectType(descriptors)
-    return StorageAccess.dictionaryLiteral(type, fields)
+    return top.mcfpp.analysis.StorageLiterals.encodeCapturedRecord(type, fields)
 }
 
 /** A literal owns a complete payload; target declarations do not supply hidden initializers. */
@@ -319,7 +320,7 @@ private fun MCFPPExprVisitor.visitObjectCompound(ctx: mcfppParser.NbtValueContex
     val descriptors = arrayListOf<top.mcfpp.type.ObjectFieldContract>()
     for ((key, entry) in entries) {
         val target = contracts[key]?.type
-        val allowOptional = contracts[key]?.optional == true
+        val allowOptional = contracts[key]?.optional == true || key in optionalRecordFields(ctx.start.tokenIndex)
         val evaluated = entry.expression()?.let {
             MCFPPExprVisitor(enumType = target as? MCFPPEnumType, processVarCache = processVarCache).apply {
                 if (allowOptional) preserveOptionalOperand = true
@@ -356,7 +357,7 @@ private fun MCFPPExprVisitor.visitObjectCompound(ctx: mcfppParser.NbtValueContex
         })
         return UnknownVar("object_literal")
     }
-    return StorageAccess.dictionaryLiteral(shape, fields)
+    return top.mcfpp.analysis.StorageLiterals.encodeCapturedRecord(shape, fields)
 }
 
 private fun contextualObjectValue(name: String, value: Var<*>, target: MCFPPType?): Var<*> {

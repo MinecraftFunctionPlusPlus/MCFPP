@@ -353,12 +353,24 @@ internal fun MCFPPExprVisitor.evaluateCastExpression(ctx: mcfppParser.CastExpres
         is MCFPPMapType -> TemplateLiteralSupport.mapLiteralShape(target)
         else -> null
     }
-    val literalTarget = TemplateLiteralSupport.recordCastContext(operand, target)
-        ?: aggregate?.takeIf { TemplateLiteralSupport.isCompoundLiteral(operand) }
-    val literal = literalTarget?.let { literalToken(operand) }
+    val literal = if (TemplateLiteralSupport.isCompoundLiteral(operand)) literalToken(operand) else null
     val previous = expectedLiteral
-    if (literal != null && literalTarget != null) expectedLiteral = literal to literalTarget
-    val source = try { visitUnaryExpression(operand) } finally { expectedLiteral = previous }
+    val previousPresence = optionalRecordLiteral
+    if (literal != null) {
+        if (aggregate != null) {
+            expectedLiteral = literal to aggregate
+        } else {
+            val optionalFields = TemplateLiteralSupport.optionalRecordFields(target)
+            if (optionalFields != null) {
+                expectedLiteral = null
+                optionalRecordLiteral = literal to optionalFields
+            }
+        }
+    }
+    val source = try { visitUnaryExpression(operand) } finally {
+        expectedLiteral = previous
+        optionalRecordLiteral = previousPresence
+    }
     if (source.isError || literal != null && source.type == target) return@withCompilationContext source
     if (aggregate != null && EnumEvaluation.shouldMaterializeCast(literal != null)) {
         val snapshot = StorageAccess.snapshot(source) as? CompilerValue.Typed

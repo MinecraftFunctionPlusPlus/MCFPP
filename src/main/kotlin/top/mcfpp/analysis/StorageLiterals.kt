@@ -151,7 +151,15 @@ internal object StorageLiterals {
         return result
     }
 
-    fun dictionaryLiteral(type: MCFPPType, elements: Map<String, Var<*>>, name: String = TempPool.getVarIdentify()): Var<*> {
+    fun dictionaryLiteral(type: MCFPPType, elements: Map<String, Var<*>>, name: String = TempPool.getVarIdentify()): Var<*> =
+        encodeRecord(type, elements, name, ::capture)
+
+    /** Fields already captured in source order, before evaluating any later field. */
+    fun encodeCapturedRecord(type: MCFPPType, fields: Map<String, Var<*>>): Var<*> =
+        encodeRecord(type, fields, TempPool.getVarIdentify()) { it }
+
+    private fun encodeRecord(type: MCFPPType, elements: Map<String, Var<*>>, name: String,
+                             snapshotField: (Var<*>) -> Var<*>): Var<*> {
         elements.values.firstNotNullOfOrNull { ContextBorrowing.escapeDiagnostic(it, "a dictionary") }?.let { return error(type, it) }
         val values = elements.mapValues { top.mcfpp.analysis.StorageAccess.snapshot(it.value) }
         val types = linkedMapOf<TypeId, MCFPPType>()
@@ -174,14 +182,14 @@ internal object StorageLiterals {
         for ((key, element) in elements) {
             if (NullableStorage.isOptional(element) && NullableStorage.knownPresence(element) != Presence.Present) {
                 if (NullableStorage.knownPresence(element) == Presence.Absent) continue
-                val captured = capture(element)
+                val captured = snapshotField(element)
                 if (captured.isError) { result.isError = true; return result }
                 NullableStorage.encodeOptionalTo(binding.path.fieldIndex(key), captured, captured.type, targetAlreadyEmpty = true)
                 val source = ensure(captured)
                 NullableStorage.copyOptionalEvidence(source, binding.field(key), captured.type)
                 continue
             }
-            val captured = capture(element)
+            val captured = snapshotField(element)
             if (captured.isError) { result.isError = true; return result }
             encodeTo(binding.path.fieldIndex(key), captured)
             val source = ensure(captured)

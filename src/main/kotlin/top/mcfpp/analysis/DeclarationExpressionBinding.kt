@@ -44,7 +44,7 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
         ?: bind(node.commonBinaryOperatorExpression(), expected)
     is Parser.CastExpressionContext -> if (node.type() != null) {
         val target = type(node.type())
-        val source = bind(node.unaryExpression(), TemplateLiteralSupport.recordCastContext(node.unaryExpression(), target))
+        val source = bind(node.unaryExpression())
         if (preparation != null && source.type.typeId != target.typeId)
             unsupported(node, "Readonly reinterpretation requires prepared conversion facts")
         val snapshot = source.constant?.let { frozen ->
