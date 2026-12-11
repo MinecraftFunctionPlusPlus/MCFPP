@@ -19,7 +19,7 @@ jars = ["../../../build/libs/mni-example-providers.jar"]
 
 ```bash
 cd examples/mni/nbt-reference
-java -jar ../../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml
+java -jar ../../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml
 ```
 
 执行 `/function example.nbtreference:main` 后，命名存储 `example:health` 中的结果为：

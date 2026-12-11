@@ -1,6 +1,6 @@
 # MCFPP 工程与 CLI
 
-MCFPP 使用 JDK 25。发行目录的 `bin/mcfpp`（Windows 为 `bin/mcfpp.bat`）提供项目、依赖和构建命令。直接运行 JAR 时可使用 `java --sun-misc-unsafe-memory-access=allow -jar MCFPP-0.1.0.jar <命令>`，沿用启动脚本为 fastjson2 设置的 JVM 选项。
+MCFPP 使用 JDK 25。发行目录的 `bin/mcfpp`（Windows 为 `bin/mcfpp.bat`）提供项目、依赖和构建命令。直接运行 JAR 时可使用 `java --sun-misc-unsafe-memory-access=allow -jar MCFPP-0.2.0.jar <命令>`，沿用启动脚本为 fastjson2 设置的 JVM 选项。
 
 编译器、生成的 MNI 工程、语言服务与 DSB 共用 JDK 25。构建采用 Gradle 9.2.1、
 Kotlin 2.4.10 和 JVM 25 字节码；版本选择依据 [Gradle 的 Java 25 支持](https://docs.gradle.org/9.1.0/release-notes.html#java25)
@@ -8,16 +8,16 @@ Kotlin 2.4.10 和 JVM 25 字节码；版本选择依据 [Gradle 的 Java 25 支�
 
 ## 安装并配置 PATH
 
-完整步骤见 [安装说明](../INSTALL.md)。Windows 用户完整解压 `mcfpp-0.1.0.zip`，设置 `JAVA_HOME` 为 JDK 25，将解压目录的 `bin` 和 `%JAVA_HOME%\bin` 加入用户 `Path`，重新打开终端后执行：
+完整步骤见 [安装说明](../INSTALL.md)。Windows 用户完整解压 `mcfpp-0.2.0.zip`，设置 `JAVA_HOME` 为 JDK 25，将解压目录的 `bin` 和 `%JAVA_HOME%\bin` 加入用户 `Path`，重新打开终端后执行：
 
 ```shell
 mcfpp --version
 mcfpp --help
 ```
 
-应显示 `MCFPP 0.1.0 (toolchain java25-v1)`。Windows 使用 `mcfpp.bat`，无需设置 PowerShell 脚本执行策略。Linux/macOS 用户使用 `mcfpp-0.1.0.tar.xz`，将 `bin` 和 JDK 25 的 `bin` 加入 PATH。启动脚本相对自身定位 `lib`，可将完整发行目录移动或重命名。
+应显示 `MCFPP 0.2.0 (toolchain java25-v1)`。Windows 使用 `mcfpp.bat`，无需设置 PowerShell 脚本执行策略。Linux/macOS 用户使用 `mcfpp-0.2.0.tar.xz`，将 `bin` 和 JDK 25 的 `bin` 加入 PATH。启动脚本相对自身定位 `lib`，可将完整发行目录移动或重命名。
 
-发行目录包含完整运行时，JVM API 源码 JAR 单独提供。保持 `bin`、`lib` 在同一发行目录中。版本范围和反馈方式见 [0.1.0 发行说明](../RELEASE-NOTES.md)。
+发行目录包含完整运行时，JVM API 源码 JAR 单独提供。保持 `bin`、`lib` 在同一发行目录中。版本范围和反馈方式见 [0.2.0 发行说明](../RELEASE-NOTES.md)。
 
 ## 创建与构建
 
@@ -166,7 +166,7 @@ dependencies.add("implementation", "org.example:helper:1.0.0")
 ./gradlew release
 ```
 
-完整发行物位于 `build/releases/0.1.0`：`mcfpp-0.1.0.zip`、`mcfpp-0.1.0.tar.xz`、独立运行时 JAR、JVM API 源码 JAR、`mcfpp-0.1.0-source.tar.xz`、`SHA256SUMS` 和 `release-manifest.json`。源码快照包含当前工作区的新源码，不依赖其是否已提交到 Git。清单中的源码快照及制品哈希用于对应本次发布的实际内容。
+完整发行物位于 `build/releases/0.2.0`：`mcfpp-0.2.0.zip`、`mcfpp-0.2.0.tar.xz`、独立运行时 JAR、JVM API 源码 JAR、`mcfpp-0.2.0-source.tar.xz`、`SHA256SUMS` 和 `release-manifest.json`。源码快照包含当前工作区的新源码，不依赖其是否已提交到 Git。清单中的源码快照及制品哈希用于对应本次发布的实际内容。
 
 `release` 不以构建速度为目标：生产依赖裁剪、标准库无损分块去重、Zopfli DEFLATE 和 XZ 压缩用于缩小体积。所有 Minecraft 目标版本保留；打包器逐字节校验全部标准库及压缩流。压缩缓存位于 `build/release-compression-cache`，只影响重复构建速度。构建辅助工具位于 `build-support`，压缩工具依赖不会进入运行时。
 
@@ -174,7 +174,7 @@ dependencies.add("implementation", "org.example:helper:1.0.0")
 
 本地启动脚本位于 `build/install/mcfpp/bin`，可将此目录加入当前会话 PATH。`installShadowDist`、`shadowDistZip` 和 `shadowDistTar` 使用完整运行时；普通 `installDist`/`distZip` 使用名为 `mcfpp-dev` 的开发发行目录。普通 JAR 的 `plain` classifier 防止它覆盖独立运行时 JAR。
 
-发行 JAR 保留 Kotlin 反射运行时，可直接使用 `java -jar` 编译泛型 NBT 引用。`./gradlew verifyDistribution` 使用快速独立 JAR 编译此类示例，检查运行时依赖是否完整。`sourcesJar` 生成配套的 `MCFPP-0.1.0-sources.jar`，快速 Shadow 发行目录将它放入 `lib`；`release` 将其单独压缩提供。Maven publication 同时包含该源码制品。
+发行 JAR 保留 Kotlin 反射运行时，可直接使用 `java -jar` 编译泛型 NBT 引用。`./gradlew verifyDistribution` 使用快速独立 JAR 编译此类示例，检查运行时依赖是否完整。`sourcesJar` 生成配套的 `MCFPP-0.2.0-sources.jar`，快速 Shadow 发行目录将它放入 `lib`；`release` 将其单独压缩提供。Maven publication 同时包含该源码制品。
 
 打包配置依据 [Shadow application 集成](https://gradleup.com/shadow/application-plugin/) 及 [Shadow 9.2.2 的启动脚本和发行目录实现](https://github.com/GradleUp/shadow/blob/9.2.2/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/ShadowApplicationPlugin.kt)。
 

@@ -28,7 +28,7 @@ $env:JAVA_HOME = $env:JDK25_HOME
 
 ```powershell
 ./examples/libraries/run.ps1 `
-    -CompilerJar ./build/libs/MCFPP-0.1.0.jar `
+    -CompilerJar ./build/libs/MCFPP-0.2.0.jar `
     -McfpmCommand ../Mcfpm/cli/build/install/mcfpm/bin/mcfpm.bat `
     -JavaHome25 $env:JDK25_HOME `
     -WorkDirectory ./build/library-example

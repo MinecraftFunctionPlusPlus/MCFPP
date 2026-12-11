@@ -5,7 +5,7 @@ plugins {
 }
 
 val mcfppApiJar = providers.gradleProperty("mcfppApiJar")
-    .orElse(layout.projectDirectory.file("../../build/libs/MCFPP-0.1.0.jar").asFile.absolutePath)
+    .orElse(layout.projectDirectory.file("../../build/libs/MCFPP-0.2.0.jar").asFile.absolutePath)
 
 dependencies {
     // The MCFPP runtime owns the API classes and Kotlin runtime. Keep them out of this provider JAR.

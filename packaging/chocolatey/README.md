@@ -13,8 +13,8 @@ From the repository root, with Chocolatey installed:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\chocolatey\pack.ps1
 ```
 
-The default input is `build/releases/0.1.0`; output is
-`build/chocolatey/mcfpp.0.1.0.nupkg`. For another frozen release, pass
+The default input is `build/releases/0.2.0`. The output is
+`build/chocolatey/mcfpp.0.2.0.nupkg`. For another frozen release, pass
 `-ReleaseDirectory` and optionally `-OutputDirectory`. To create new release
 artifacts first, use `gradlew.bat release` with JDK 25 and the Mcfpm SDK described
 in [the CLI guide](../../docs/cli.md).
@@ -24,7 +24,7 @@ in [the CLI guide](../../docs/cli.md).
 In an administrator PowerShell terminal at the repository root:
 
 ```powershell
-choco install mcfpp --version=0.1.0 --source="build/chocolatey;https://community.chocolatey.org/api/v2/" -y
+choco install mcfpp --version=0.2.0 --source="build/chocolatey;https://community.chocolatey.org/api/v2/" -y
 # Open a new terminal so the JDK dependency's PATH changes are available.
 mcfpp --version
 mcfpp --help
@@ -44,7 +44,7 @@ Configure the account's API key locally using the
 then submit the tested package:
 
 ```powershell
-choco push .\build\chocolatey\mcfpp.0.1.0.nupkg --source=https://push.chocolatey.org/
+choco push .\build\chocolatey\mcfpp.0.2.0.nupkg --source=https://push.chocolatey.org/
 ```
 
 Submission enters Chocolatey's moderation process. After approval, users install

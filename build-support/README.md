@@ -1,6 +1,6 @@
 # Release packing
 
-Run `./gradlew release` with JDK 25. The result is staged in `build/releases/0.1.0` with SHA-256 checksums and a source snapshot. This task prioritizes artifact size; its compression tools are build dependencies and are absent from the shipped runtime.
+Run `./gradlew release` with JDK 25. The result is staged in `build/releases/0.2.0` with SHA-256 checksums and a source snapshot. This task prioritizes artifact size; its compression tools are build dependencies and are absent from the shipped runtime.
 
 Quick tasks remain available: `shadowJar`, `shadowDistZip`, `shadowDistTar`, `installShadowDist`, `releaseSources` and `verifyDistribution`. They do not run `ReleasePackager`.
 

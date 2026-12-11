@@ -46,7 +46,7 @@ examples/mni/score-mapping/
 
 ```bash
 cd examples/mni/score-mapping
-java -jar ../../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml
+java -jar ../../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml
 ```
 
 `main.mcfpp` 先 `save`（`health=7`、`alive=true` 即 1），再清零字段并 `load`，因此最终内存字段为

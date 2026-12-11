@@ -6,10 +6,10 @@ Install JDK 25 before running the CLI. The first MNI build downloads Gradle, the
 
 ## Windows
 
-1. 在release中下载最新的`mcfpp`包（`mcfpp-0.1.0.zip`）并完整解压。保留 `bin` 和 `lib` 的相对位置。
+1. 在release中下载最新的`mcfpp`包（`mcfpp-0.2.0.zip`）并完整解压。保留 `bin` 和 `lib` 的相对位置。
 2. 打开“编辑账户的环境变量”，设置用户变量 `JAVA_HOME` 为 JDK 25 的安装目录，例如 `C:\Java\jdk-25`。
-3. 在用户 `Path` 中添加 `C:\Tools\mcfpp-0.1.0\bin` 和 `%JAVA_HOME%\bin`，然后重新打开终端。
-4. 执行 `mcfpp --version`，应显示 `MCFPP 0.1.0 (toolchain java25-v1)`。
+3. 在用户 `Path` 中添加 `C:\Tools\mcfpp-0.2.0\bin` 和 `%JAVA_HOME%\bin`，然后重新打开终端。
+4. 执行 `mcfpp --version`，应显示 `MCFPP 0.2.0 (toolchain java25-v1)`。
 
 Extract the entire ZIP, set `JAVA_HOME` to JDK 25, add the extracted `bin` directory and `%JAVA_HOME%\bin` to your user `Path`, and open a new terminal. The Windows launcher is `bin\mcfpp.bat`; invoke it as `mcfpp` from PowerShell or Command Prompt.
 
@@ -17,7 +17,7 @@ Extract the entire ZIP, set `JAVA_HOME` to JDK 25, add the extracted `bin` direc
 
 ```powershell
 $env:JAVA_HOME = 'C:\Java\jdk-25'
-$env:Path = "C:\Tools\mcfpp-0.1.0\bin;$env:JAVA_HOME\bin;$env:Path"
+$env:Path = "C:\Tools\mcfpp-0.2.0\bin;$env:JAVA_HOME\bin;$env:Path"
 mcfpp --version
 mcfpp --help
 ```
@@ -28,13 +28,13 @@ If an older installation runs, inspect PATH order with `Get-Command mcfpp -All`.
 
 ## Linux / macOS
 
-解压 `mcfpp-0.1.0.tar.xz`，在 shell 配置文件（如 `~/.bashrc` 或 `~/.zshrc`）中设置以下变量，再打开新终端。替换为自己的解压目录和 JDK 25 路径。
+解压 `mcfpp-0.2.0.tar.xz`，在 shell 配置文件（如 `~/.bashrc` 或 `~/.zshrc`）中设置以下变量，再打开新终端。替换为自己的解压目录和 JDK 25 路径。
 
-Extract `mcfpp-0.1.0.tar.xz`, add these variables to your shell profile, and open a new terminal. Replace the paths with your installation and JDK 25 directories.
+Extract `mcfpp-0.2.0.tar.xz`, add these variables to your shell profile, and open a new terminal. Replace the paths with your installation and JDK 25 directories.
 
 ```sh
 export JAVA_HOME="/path/to/jdk-25"
-export PATH="$HOME/tools/mcfpp-0.1.0/bin:$JAVA_HOME/bin:$PATH"
+export PATH="$HOME/tools/mcfpp-0.2.0/bin:$JAVA_HOME/bin:$PATH"
 mcfpp --version
 mcfpp --help
 ```
@@ -68,10 +68,10 @@ MCFPP 源码测试需要另行配置 Datapack Sandbox CLI：设置 `DSB_JAR`，�
 
 MCFPP source tests require a separate Datapack Sandbox CLI JAR: set `DSB_JAR` or pass `--dsb-jar`. The generated Kotlin/JUnit test alone does not require DSB. DSB uses the current JDK by default.
 
-也可直接运行发行包中的 `lib/MCFPP-0.1.0.jar`。启动脚本已为 fastjson2 设置 JDK 25 的内存访问选项，直接运行 JAR 时可传入同一选项。
+也可直接运行发行包中的 `lib/MCFPP-0.2.0.jar`。启动脚本已为 fastjson2 设置 JDK 25 的内存访问选项，直接运行 JAR 时可传入同一选项。
 
 You can run the JAR in `lib` directly. Pass the same JDK 25 memory access option that the launchers use for fastjson2.
 
 ```shell
-java --sun-misc-unsafe-memory-access=allow -jar /path/to/MCFPP-0.1.0.jar --help
+java --sun-misc-unsafe-memory-access=allow -jar /path/to/MCFPP-0.2.0.jar --help
 ```

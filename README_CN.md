@@ -14,7 +14,7 @@
 
 MCFPP 让你用熟悉的类 C 语法来写数据包——直接写变量、函数、泛型、`data` 模板，也可以随时混写原版命令；底层的记分板分配、控制流拆解和命令优化交给编译器统一处理，最终输出标准的原版 Minecraft 数据包。
 
-> 项目目前处于 **0.1.0 早期开发阶段**，语法细节与标准库仍在持续完善中。
+> 项目目前处于 **0.2.0 早期开发阶段**，语法细节与标准库仍在持续完善中。
 
 ## 语法一览
 
@@ -89,7 +89,7 @@ func versionTag() {
 
 ## 快速开始
 
-1. **安装 JDK 25+**，完整解压 `mcfpp-0.1.0.zip`（Windows）或 `mcfpp-0.1.0.tar.xz`（Linux/macOS），配置 `JAVA_HOME` 并将解压目录下的 `bin` 加入 `PATH`。新开终端运行 `mcfpp --version` 确认生效，详细步骤见 [INSTALL.md](./INSTALL.md)。
+1. **安装 JDK 25+**，完整解压 `mcfpp-0.2.0.zip`（Windows）或 `mcfpp-0.2.0.tar.xz`（Linux/macOS），配置 `JAVA_HOME` 并将解压目录下的 `bin` 加入 `PATH`。新开终端运行 `mcfpp --version` 确认生效，详细步骤见 [INSTALL.md](./INSTALL.md)。
 2. **初始化并构建工程：**
 
 ```sh
@@ -124,7 +124,7 @@ mcfpp build
 ./gradlew shadowJar
 ./gradlew installShadowDist
 
-# 构建压缩后的发行包 -> build/releases/0.1.0
+# 构建压缩后的发行包 -> build/releases/0.2.0
 ./gradlew release
 ```
 

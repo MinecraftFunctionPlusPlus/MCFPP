@@ -16,7 +16,7 @@ plugins {
 }
 
 val GROUP = "top.mcfpp"
-val VERSION = "0.1.0"
+val VERSION = "0.2.0"
 
 group = GROUP
 version = VERSION
@@ -543,7 +543,7 @@ val releaseApiSources = registerReleaseCompression("releaseApiSources", "zip", s
 
 tasks.register<Sync>("release") {
     group = "distribution"
-    description = "Stage the 0.1.0 CLI, archives, frozen sources and SHA-256 checksums."
+    description = "Stage the $VERSION CLI, archives, frozen sources and SHA-256 checksums."
     dependsOn(releaseJar, releaseZip, releaseTar, releaseSourceArchive, releaseApiSources)
     from(releaseRuntime, compactReleaseZip, compactReleaseTar, compactSourceArchive, compactSourcesJar)
     into(layout.buildDirectory.dir("releases/$VERSION"))

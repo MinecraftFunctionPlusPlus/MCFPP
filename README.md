@@ -14,7 +14,7 @@ Writing a handful of `.mcfunction` commands is straightforward, until your gamep
 
 MCFPP lets you write data packs with familiar C-like syntax—variables, functions, generics, `data` templates, and inline Minecraft commands—and handles scoreboard allocation, control flow lowering, and command optimization when building a standard data pack.
 
-> MCFPP is currently at **0.1.0** (early development). Language details and standard library APIs are still evolving.
+> MCFPP is currently at **0.2.0** (early development). Language details and standard library APIs are still evolving.
 
 ## A Quick Look
 
@@ -89,7 +89,7 @@ func versionTag() {
 
 ## Quick Start
 
-1. **Install JDK 25+** and extract the `mcfpp-0.1.0` archive (`zip` on Windows, `tar.xz` on Linux/macOS). Set `JAVA_HOME` and add the extracted `bin` directory to your `PATH`, then verify with `mcfpp --version`. Detailed steps are in [INSTALL.md](./INSTALL.md).
+1. **Install JDK 25+** and extract the `mcfpp-0.2.0` archive (`zip` on Windows, `tar.xz` on Linux/macOS). Set `JAVA_HOME` and add the extracted `bin` directory to your `PATH`, then verify with `mcfpp --version`. Detailed steps are in [INSTALL.md](./INSTALL.md).
 2. **Create and build a project:**
 
 ```sh
@@ -124,7 +124,7 @@ Requires **JDK 25+** and the Mcfpm SDK setup described in [docs/cli.md](./docs/c
 ./gradlew shadowJar
 ./gradlew installShadowDist
 
-# Full size-optimized release archive -> build/releases/0.1.0
+# Full size-optimized release archive -> build/releases/0.2.0
 ./gradlew release
 ```
 

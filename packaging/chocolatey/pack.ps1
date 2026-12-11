@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (!$ReleaseDirectory) { $ReleaseDirectory = Join-Path $scriptDir '..\..\build\releases\0.1.0' }
+if (!$ReleaseDirectory) { $ReleaseDirectory = Join-Path $scriptDir '..\..\build\releases\0.2.0' }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $scriptDir '..\..\build\chocolatey' }
 $releaseDir = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
 $outputDir = [IO.Path]::GetFullPath($OutputDirectory)

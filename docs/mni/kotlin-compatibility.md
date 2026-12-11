@@ -21,7 +21,7 @@ Run the sample from its own directory so the relative paths in `mcfpp.toml` and 
 Set-Location examples/kotlin-mni
 $env:JAVA_HOME = 'C:\path\to\jdk-25'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-java -jar ../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml
+java -jar ../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml
 ```
 
 The project source calls `topLevelDouble(21)`, `objectSum<5>(8)`, `objectPing()`, and `objectContextProbe(13)`. MCFPP readonly arguments go in angle brackets before the ordinary argument list, so `objectSum<5>(8)` binds `5` as the readonly `constant` and `8` as the normal `value`. `companionCallerProbe` is registered to show caller ABI metadata; a caller-bearing native is only callable where MCFPP supplies a matching receiver. Output is written under `project/build`.
@@ -46,4 +46,4 @@ This runnable example uses the native API. Macro descriptors have a separate reg
 
 ## Validation
 
-From the repository root, build the runtime and example provider JAR using the commands above. Then run the compiler from the example directory with `java -jar ../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml`. The compiler reads the configured provider JAR and the `.mcfpp` directives, then compiles the sample project. The configured-JAR integration check is `MniConfiguredJarInjectionTest.sourceDirectiveLoadsOnlyConfiguredJarProvidersDiscoversMacrosAndInvokesLegacyMni`.
+From the repository root, build the runtime and example provider JAR using the commands above. Then run the compiler from the example directory with `java -jar ../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml`. The compiler reads the configured provider JAR and the `.mcfpp` directives, then compiles the sample project. The configured-JAR integration check is `MniConfiguredJarInjectionTest.sourceDirectiveLoadsOnlyConfiguredJarProvidersDiscoversMacrosAndInvokesLegacyMni`.

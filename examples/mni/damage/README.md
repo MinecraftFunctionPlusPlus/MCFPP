@@ -22,7 +22,7 @@ Kotlin provider 同时提供 `damage` 和 `damageNbt`。NBT 示例见 [nbt-refer
 
 ```bash
 cd examples/mni/damage
-java -jar ../../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml
+java -jar ../../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml
 ```
 
 执行生成的 main 后：

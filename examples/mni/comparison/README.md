@@ -31,7 +31,7 @@ examples/mni/comparison/
 `verify-comparison.ps1` 接受显式 `-RuntimeJar` 和 `-ProviderJar`，并在仓库根目录解析以下实际输入：
 
 ```text
-build/libs/MCFPP-0.1.0.jar
+build/libs/MCFPP-0.2.0.jar
 build/libs/mni-example-providers.jar
 build/classes/kotlin/test                              # 本次 ContextCommandExecutor 编译结果
 examples/mni/comparison/baselines.json                 # handwritten/runtime 字面函数映射
@@ -58,7 +58,7 @@ build/inheritance-mni/comparison-check/<Attempt>/baseline-packs/<scenario.id>/<v
 ```powershell
 ./gradlew shadowJar mniExamplesJar
 pwsh -NoProfile -File examples/mni/comparison/verify-comparison.ps1 `
-  -RuntimeJar build/libs/MCFPP-0.1.0.jar `
+  -RuntimeJar build/libs/MCFPP-0.2.0.jar `
   -ProviderJar build/libs/mni-example-providers.jar
 ```
 

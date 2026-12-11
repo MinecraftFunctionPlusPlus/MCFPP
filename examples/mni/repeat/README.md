@@ -43,7 +43,7 @@ examples/mni/repeat/
 ./gradlew shadowJar mniExamplesJar
 ```
 
-下面的命令使用 `build/libs/MCFPP-0.1.0.jar`。
+下面的命令使用 `build/libs/MCFPP-0.2.0.jar`。
 
 `mniExamplesJar` 生成 `build/libs/mni-example-providers.jar`，示例配置直接加载它。
 `project/src/main.mcfpp` 显式声明两个 repeat 重载，分别绑定 `KotlinRepeatMacro.repeatFold` 和 `KotlinRepeatMacro.repeat`。
@@ -54,7 +54,7 @@ examples/mni/repeat/
 
 ```bash
 cd examples/mni/repeat
-java -jar ../../../build/libs/MCFPP-0.1.0.jar build --project mcfpp.toml
+java -jar ../../../build/libs/MCFPP-0.2.0.jar build --project mcfpp.toml
 ```
 
 产物写入 `examples/mni/repeat/project/build`。
