@@ -32,6 +32,9 @@ val legacyEditorModules by configurations.creating {
 val apiDocumentation by sourceSets.creating
 
 repositories {
+    if (gradle.startParameter.isOffline) {
+        mavenLocal { content { includeModule("org.tomlj", "tomlj") } }
+    }
     mavenCentral()
     maven("https://jitpack.io")
     maven("https://maven.aliyun.com/nexus/content/groups/public/")
@@ -55,7 +58,8 @@ dependencies {
     runtimeOnly("moe.afox.mcfpm:core:$mcfpmVersion")
     runtimeOnly("moe.afox.mcfpm:mcfpp-adapter:$mcfpmVersion")
     runtimeOnly("moe.afox.mcfpm:repository-maven:$mcfpmVersion")
-    implementation("org.tomlj:tomlj:1.1.1")
+    // The all JAR isolates TomlJ's ANTLR 4.11.1 from the MCFPP parser's runtime.
+    implementation("org.tomlj:tomlj:1.1.1:all") { isTransitive = false }
     // Kotlin
     implementation(kotlin("reflect"))
     implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
@@ -264,7 +268,11 @@ tasks.withType<JavaCompile>{
 application {
     applicationName = "mcfpp"
     mainClass.set("top.mcfpp.MCFPPKt")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs = listOf(
+        "--enable-native-access=ALL-UNNAMED",
+        // Fastjson2 still uses Unsafe memory access on JDK 25.
+        "--sun-misc-unsafe-memory-access=allow"
+    )
     applicationDistribution.from("LICENSE", "INSTALL.md", "RELEASE-NOTES.md")
 }
 
@@ -576,8 +584,8 @@ tasks.register<Exec>("verifyDistribution") {
         file("src/test/resources/distribution/nbt-reference.mcfpp")
             .copyTo(root.resolve("src/main/mcfpp/main.mcfpp"), overwrite = true)
         workingDir(root)
-        commandLine(launcher.get().executablePath.asFile, "-jar", tasks.shadowJar.get().archiveFile.get().asFile,
-            "build", "--offline")
+        commandLine(listOf(launcher.get().executablePath.asFile) + application.applicationDefaultJvmArgs +
+            listOf("-jar", tasks.shadowJar.get().archiveFile.get().asFile, "build", "--offline"))
     }
 }
 

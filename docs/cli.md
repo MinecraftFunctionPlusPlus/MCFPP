@@ -1,6 +1,6 @@
 # MCFPP 工程与 CLI
 
-MCFPP 使用 JDK 25。发行目录的 `bin/mcfpp`（Windows 为 `bin/mcfpp.bat`）提供项目、依赖和构建命令；也可执行 `java -jar MCFPP-0.1.0.jar <命令>`。
+MCFPP 使用 JDK 25。发行目录的 `bin/mcfpp`（Windows 为 `bin/mcfpp.bat`）提供项目、依赖和构建命令。直接运行 JAR 时可使用 `java --sun-misc-unsafe-memory-access=allow -jar MCFPP-0.1.0.jar <命令>`，沿用启动脚本为 fastjson2 设置的 JVM 选项。
 
 编译器、生成的 MNI 工程、语言服务与 DSB 共用 JDK 25。构建采用 Gradle 9.2.1、
 Kotlin 2.4.10 和 JVM 25 字节码；版本选择依据 [Gradle 的 Java 25 支持](https://docs.gradle.org/9.1.0/release-notes.html#java25)

@@ -68,6 +68,10 @@ MCFPP 源码测试需要另行配置 Datapack Sandbox CLI：设置 `DSB_JAR`，�
 
 MCFPP source tests require a separate Datapack Sandbox CLI JAR: set `DSB_JAR` or pass `--dsb-jar`. The generated Kotlin/JUnit test alone does not require DSB. DSB uses the current JDK by default.
 
-也可使用发行包的 `lib/MCFPP-0.1.0.jar`：`java -jar /path/to/MCFPP-0.1.0.jar --help`。
+也可直接运行发行包中的 `lib/MCFPP-0.1.0.jar`。启动脚本已为 fastjson2 设置 JDK 25 的内存访问选项，直接运行 JAR 时可传入同一选项。
 
-Alternatively, run `java -jar /path/to/MCFPP-0.1.0.jar --help` using the JAR in `lib`.
+You can run the JAR in `lib` directly. Pass the same JDK 25 memory access option that the launchers use for fastjson2.
+
+```shell
+java --sun-misc-unsafe-memory-access=allow -jar /path/to/MCFPP-0.1.0.jar --help
+```
