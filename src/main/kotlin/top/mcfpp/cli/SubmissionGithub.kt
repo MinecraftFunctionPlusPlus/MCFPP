@@ -68,15 +68,23 @@ internal class SubmissionGithub(
         require(resolveCommit(source.repository, finalRef.getJSONObject("object")) == source.commit) { "Published tag does not match the built commit" }
         val remoteAssets = pages("$endpoint/${release.getLongValue("id")}/assets").associateBy { it.getString("name") }
         assets.forEach { (name, digest) -> check(remoteAssets[name]?.getString("digest") == "sha256:$digest") { "GitHub did not confirm the bytes for $name" } }
-        val descriptor = files.first().fileName.toString()
-        val payload = files.last().fileName.toString()
+        val descriptor = "${settings.baseName}.mcfpkg"
+        val payload = "${settings.baseName}-${settings.library.classifier}.zip"
+        val jar = "${settings.baseName}-mni.jar"
+        val hasMni = jar in assets
         val metadata = linkedMapOf(
-            "protocol" to "mcfpp-library/v1", "coordinate" to settings.library.coordinate, "version" to settings.library.version,
+            "protocol" to if (hasMni) "mcfpp-library/v2" else "mcfpp-library/v1",
+            "coordinate" to settings.library.coordinate, "version" to settings.library.version,
             "minecraft" to minecraft, "classifier" to settings.library.classifier, "license" to settings.license,
             "repository" to source.repository, "commit" to source.commit, "release_tag" to tag,
             "descriptor" to descriptor, "descriptor_sha256" to assets.getValue(descriptor),
             "payload" to payload, "payload_sha256" to assets.getValue(payload),
-        )
+        ).apply {
+            if (hasMni) {
+                put("mni", jar)
+                put("mni_sha256", assets.getValue(jar))
+            }
+        }
         // Both form and REST submit the same machine-readable field.
         val title = "[MCFPP library] ${settings.library.coordinate}@${settings.library.version}"
         val data = JSON.toJSONString(metadata)

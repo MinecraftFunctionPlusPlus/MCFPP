@@ -45,7 +45,8 @@ class PreparedProject internal constructor(
 
 /** Adapts MCFPP declarations to the generic SDK; owns no dependency resolver. */
 class ProjectPackages(private val log: PrintWriter) {
-    fun prepare(project: ProjectDefinition, offline: Boolean, locked: Boolean, update: Boolean = false, mode: String = "install"): PreparedProject {
+    fun prepare(project: ProjectDefinition, offline: Boolean, locked: Boolean, update: Boolean = false,
+                mode: String = "install", publicationJar: Path? = null): PreparedProject {
         require(project.mniEnabled || project.packages.mni.isEmpty()) { "MNI dependencies require [mni] enabled = true" }
         Files.createDirectories(project.generated)
         val stage = Files.createTempDirectory(project.generated, "prepare-")
@@ -79,7 +80,8 @@ class ProjectPackages(private val log: PrintWriter) {
                     }
             } else false
             if (!installed) resolve(manifest, lock, offline, locked, update)
-            val paths = if (project.mniEnabled) MniBuild(log).execute(project, mniLock, mode, offline, locked, update) else emptyList()
+            val paths = if (project.mniEnabled)
+                MniBuild(log).execute(project, mniLock, mode, offline, locked, update, publicationJar) else emptyList()
             return PreparedProject(project, manifest, lock, mniLock, paths, stage, locked)
         } catch (failure: Exception) {
             deleteTree(stage, project.root)

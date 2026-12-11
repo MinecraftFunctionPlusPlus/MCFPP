@@ -15,7 +15,8 @@ private val javaReleaseVersion = Regex("JAVA_VERSION=\"(\\d+)")
 
 /** Gradle owns JVM resolution and compilation; the CLI owns the MCFPP compilation. */
 class MniBuild(private val log: PrintWriter) {
-    fun execute(project: ProjectDefinition, lock: Path, mode: String, offline: Boolean, locked: Boolean, update: Boolean = false): List<Path> {
+    fun execute(project: ProjectDefinition, lock: Path, mode: String, offline: Boolean, locked: Boolean,
+                update: Boolean = false, publicationJar: Path? = null): List<Path> {
         val jdk = jdkHome()
         val home = gradleHome(offline, log)
         val generated = project.generated.resolve("gradle")
@@ -36,7 +37,8 @@ class MniBuild(private val log: PrintWriter) {
             "dependencies" to project.packages.mni.map { mapOf("id" to it.id, "configuration" to it.configuration) },
             "repositories" to project.mni.repositories,
             "extensions" to scripts.map { it.toString() }, "result" to result.toString(),
-            "ideModel" to generated.resolve("ide-model.json").toString())
+            "ideModel" to generated.resolve("ide-model.json").toString(),
+            "publicationJar" to publicationJar?.toString().orEmpty())
         val plugins = mapOf("org.jetbrains.kotlin.jvm" to KOTLIN) + project.mni.plugins
         val pluginText = plugins.entries.joinToString("\n") { "    id(${quote(it.key)}) version ${quote(it.value)}" }
         atomicWrite(generated.resolve("settings.gradle.kts"), "rootProject.name = \"mcfpp-mni\"\n".toByteArray())
@@ -49,7 +51,12 @@ class MniBuild(private val log: PrintWriter) {
         if (offline) command += "--offline"
         if (update && !offline) command += "--refresh-dependencies"
         if (writeLock) command += "--write-locks"
-        command += when (mode) { "build" -> "mcfppCompileMni"; "test" -> "mcfppTestMni"; else -> "mcfppResolveMni" }
+        command += when {
+            publicationJar != null -> "mcfppPackageMni"
+            mode == "build" -> "mcfppCompileMni"
+            mode == "test" -> "mcfppTestMni"
+            else -> "mcfppResolveMni"
+        }
         log.println("Preparing Kotlin MNI ($mode)...")
         log.flush()
         val process = ProcessBuilder(command).directory(project.root.toFile()).redirectErrorStream(true).apply {
@@ -196,6 +203,25 @@ class MniBuild(private val log: PrintWriter) {
             }
             tasks.register("mcfppCompileMni") { dependsOn(tasks.named("classes"), resolveMni) }
             tasks.register("mcfppTestMni") { dependsOn(tasks.named("test"), resolveMni) }
+            tasks.jar {
+                isPreserveFileTimestamps = false
+                isReproducibleFileOrder = true
+            }
+            tasks.register("mcfppPackageMni") {
+                dependsOn(tasks.jar, resolveMni)
+                doLast {
+                    val extra = configurations.runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts.filterNot {
+                        val module = it.moduleVersion.id
+                        (module.group == "org.jetbrains.kotlin" && module.name.startsWith("kotlin-stdlib")) ||
+                            (module.group == "org.jetbrains" && module.name == "annotations")
+                    }
+                    require(extra.isEmpty()) {
+                        "Submit requires a self-contained MNI JAR. Bundle these JVM runtime dependencies into it: " +
+                            extra.joinToString { it.moduleVersion.id.toString() }
+                    }
+                    tasks.jar.get().archiveFile.get().asFile.copyTo(file(request["publicationJar"] as String))
+                }
+            }
         """.trimIndent() + "\n"
     }
 }

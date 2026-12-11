@@ -16,9 +16,9 @@ Minecraft target. No separate Mcfpm project is needed. The Git working tree
 must be clean and HEAD must exist in the public source repository. The CLI
 uses the GitHub `origin` or the optional `publish.source-repo = "owner/repo"`.
 
-- `mcfpp submit --dry-run` writes two review artifacts under
-  `.mcfpp/submission/`. It does not upload or create an issue. Add `--offline`
-  when all build dependencies are cached.
+- `mcfpp submit --dry-run` writes the package descriptor and library ZIP under
+  `.mcfpp/submission/`. A library that exports its own MNI bindings also produces
+  an `-mni.jar`. Add `--offline` when all build dependencies are cached.
 - `mcfpp submit` uses authenticated `gh` to create or reuse the source
   Release, checks its exact commit and asset digests and opens (or prints)
   a prefilled Mcfpm Issue Form. Verify the form and click Submit.
@@ -31,11 +31,15 @@ The default tag is `v<library.version>`; `[publish.github]` can override
 overwriting assets. For changed bytes increment the library version.
 Compilation only pins dependencies whose exact identities are embedded in
 the library; authored requirements and lockfiles are not rewritten.
-Submission does not publish to Maven Central or approve the Issue.
+After a maintainer applies the `approved-library` label, the Nexus workflow
+checks the released bytes and publishes the audited artifacts. The reviewer
+checks the JAR structure without loading its classes.
 
-Gradle compilation runs only for MNI-enabled projects. This non-executable
-review path cannot distribute exported native bindings or JVM plugin
-artifacts. These need separate signing and explicit consumer trust.
+For MNI, set `[mni] enabled = true` and put the JVM provider in
+`src/main/kotlin`. The CLI builds the project JAR through its Gradle toolchain
+and exports the bindings under the library coordinate. Keep the submission
+self-contained. A separate JVM runtime classpath declared in Gradle is only
+available in the author project.
 
 For an isolated Unix fixture using a built candidate CLI, run
 `python3 examples/submission/run.py /path/to/approve-mcfpp-library.py /path/to/mcfpp`.

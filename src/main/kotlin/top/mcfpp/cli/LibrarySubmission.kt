@@ -10,7 +10,6 @@ import top.mcfpp.library.mcfpm.McfpmCliCompiler
 import top.mcfpp.library.model.*
 import top.mcfpp.project.*
 import java.io.PrintWriter
-import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -26,34 +25,39 @@ internal class LibrarySubmission(private val out: PrintWriter, private val err: 
         val work = Files.createTempDirectory(project.generated, "submit-")
         try {
             val export = work.resolve("export")
-            val (minecraft, pins) = ProjectPackages(err).prepare(project, offline, locked, mode = "build").use { prepared ->
+            val candidateJar = if (project.mniEnabled) work.resolve("provider.jar") else null
+            val (minecraft, pins, jar) = ProjectPackages(err).prepare(
+                project, offline, locked, mode = "build", publicationJar = candidateJar,
+            ).use { prepared ->
                 val options = CompilerOptions().also {
                     it.file = project.file.toFile()
                     it.submissionOutput = export
                 }
-                URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), LibraryCompilerApi::class.java.classLoader).use { loader ->
-                    val exit = McfpmCliCompiler.compile(options, prepared.compilerRequest(loader), err)
-                    if (exit != 0) return exit
-                }
+                val request = prepared.compilerRequest(LibraryCompilerApi::class.java.classLoader)
+                val exit = McfpmCliCompiler.compile(options, request.withSubmissionProvider(settings, candidateJar), err)
+                if (exit != 0) return exit
                 val model = LibraryModelCodec(listOf(CompoundCodec, NativeCodec)).decode(Files.readAllBytes(export.resolve("bin.mclib")))
                 val manifest = model.manifest
                 check(manifest.library.coordinate == settings.library.coordinate && manifest.library.version == settings.library.version &&
                     manifest.classifier == settings.library.classifier) { "Exported binary identity does not match [library]" }
-                // Local bindings cannot refer to a signed, separately trusted plugin by package identity.
-                val native = model.declarations.declarations.any { declaration -> when (declaration) {
-                    is FunctionDeclaration -> declaration.native != null
-                    is MacroDeclaration, is AnnotationProviderDeclaration -> true
-                    else -> false
-                } }
-                require(!native) { "This review workflow supports non-executable libraries only. Export without native bindings or distribute signed plugins separately." }
+                val providers = model.declarations.declarations.mapNotNull { declaration ->
+                    when (declaration) {
+                        is FunctionDeclaration -> declaration.native?.let { requireSubmissionProvider(it.providerPackage) }
+                        is MacroDeclaration -> requireSubmissionProvider(declaration.binding.native.providerPackage)
+                        is AnnotationProviderDeclaration -> requireSubmissionProvider(declaration.binding.providerPackage)
+                        else -> null
+                    }
+                }
+                val provider = candidateJar?.takeIf { manifest.library in providers }
                 val builtin = if (manifest.dependencies.isEmpty()) null else ManifestCodec.decode(requireNotNull(
                     LibraryWire.decode(LibBinReader.builtinForImport(LibraryCompilerApi::class.java.classLoader,
                         manifest.target.minecraftVersion).binary).section(LibrarySectionId.MANIFEST)).payload)
-                manifest.target.minecraftVersion to submissionDependencies(project.packages.mcfpp,
+                val dependencies = submissionDependencies(project.packages.mcfpp,
                     manifest.dependencies.filterNot { builtin != null && it.library == builtin.library && it.classifier == builtin.classifier },
                     prepared.lock)
+                Triple(manifest.target.minecraftVersion, dependencies, provider)
             }
-            val packed = SubmissionPack.create(settings, minecraft, pins, export)
+            val packed = SubmissionPack.create(settings, minecraft, pins, export, jar)
             val destination = project.generated.resolve("submission").resolve(settings.baseName)
             val files = packed.map { (name, bytes) -> destination.resolve(name).also { atomicWrite(it, bytes) } }
             out.println("Prepared ${settings.library.coordinate}@${settings.library.version}")
@@ -64,6 +68,26 @@ internal class LibrarySubmission(private val out: PrintWriter, private val err: 
             deleteTree(work, project.root)
         }
     }
+}
+
+private fun requireSubmissionProvider(provider: top.mcfpp.library.syntax.PackageKey?) =
+    requireNotNull(provider) { "A native binding is missing its package identity. Enable MNI and use a packaged provider." }
+
+private fun Map<String, Any>.withSubmissionProvider(settings: SubmissionSettings, jar: Path?): Map<String, Any> {
+    if (jar == null) return this
+    val coordinate = settings.library.coordinate
+    val version = settings.library.version
+    val provider = Files.readAllBytes(jar)
+    require(provider.size <= 64 * 1024 * 1024) { "MNI JAR exceeds the 64 MiB review limit" }
+    val packages = getValue("lockedPackages") as List<*>
+    require(packages.none { (it as Map<*, *>)["coordinate"] == coordinate }) { "A library cannot depend on its own published coordinate" }
+    return this + mapOf(
+        "lockedPackages" to packages.plusElement(mapOf("coordinate" to coordinate, "version" to version, "dependencies" to emptyList<Any>())),
+        "plugins" to (getValue("plugins") as List<*>).plusElement(mapOf(
+            "coordinate" to coordinate, "version" to version, "classifier" to "mni",
+            "path" to jar, "sha256" to MessageDigest.getInstance("SHA-256").digest(provider),
+        )),
+    )
 }
 
 internal data class SubmissionSettings(
@@ -157,19 +181,27 @@ private object SubmissionPack {
         throw failure.targetException ?: failure
     }
 
-    fun create(settings: SubmissionSettings, minecraft: String, dependencies: Map<String, Any?>, export: Path): Map<String, ByteArray> {
+    fun create(settings: SubmissionSettings, minecraft: String, dependencies: Map<String, Any?>, export: Path,
+               provider: Path?): Map<String, ByteArray> {
         val zipType = Class.forName("moe.afox.mcfpm.core.ReproducibleZip")
         val zip = invokeMcfpm {
             zipType.getMethod("fromDirectory", Path::class.java)
                 .invoke(zipType.getField("INSTANCE").get(null), export) as ByteArray
         }
         require(zip.size <= 64 * 1024 * 1024) { "Library ZIP exceeds the 64 MiB review limit" }
+        val jar = provider?.let(Files::readAllBytes)
+        val library = mapOf("type" to "compiler.mcfpp.library", "classifier" to settings.library.classifier,
+            "extension" to "zip", "sha256" to submissionSha256(zip), "size" to zip.size)
+        val artifacts = if (jar == null) listOf(library) else listOf(
+            library + ("requires" to listOf("jvm.plugin:mni")),
+            mapOf("type" to "jvm.plugin", "classifier" to "mni", "extension" to "jar",
+                "sha256" to submissionSha256(jar), "size" to jar.size, "executable" to true),
+        )
         val manifest = toml(mapOf("schema" to 1,
             "package" to mapOf("id" to settings.library.coordinate, "version" to settings.library.version,
                 "license" to settings.license, "minecraft" to minecraft),
             "dependencies" to dependencies,
-            "artifacts" to listOf(mapOf("type" to "compiler.mcfpp.library", "classifier" to settings.library.classifier,
-                "extension" to "zip", "sha256" to submissionSha256(zip), "size" to zip.size))))
+            "artifacts" to artifacts))
         val manifestCodec = Class.forName("moe.afox.mcfpm.core.PackageManifestCodec")
         val model = invokeMcfpm {
             manifestCodec.getMethod("decode", String::class.java).invoke(manifestCodec.getField("INSTANCE").get(null), manifest)
@@ -179,7 +211,11 @@ private object SubmissionPack {
             canonical.getMethod("encodeManifest", model.javaClass).invoke(canonical.getField("INSTANCE").get(null), model) as ByteArray
         }
         require(descriptor.size <= 1024 * 1024) { "Descriptor exceeds the 1 MiB review limit" }
-        return linkedMapOf("${settings.baseName}.mcfpkg" to descriptor, "${settings.baseName}-${settings.library.classifier}.zip" to zip)
+        return buildMap {
+            put("${settings.baseName}.mcfpkg", descriptor)
+            put("${settings.baseName}-${settings.library.classifier}.zip", zip)
+            jar?.let { put("${settings.baseName}-mni.jar", it) }
+        }
     }
 }
 

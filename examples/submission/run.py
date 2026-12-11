@@ -166,7 +166,8 @@ license = "MIT"
             body = (gh_data / unquote(parsed.path.rsplit("/", 1)[1])).read_bytes()
             assert len(body) <= limit
             return body
-        descriptor, payload = reviewer.fetch(data, download)
+        descriptor, payload, mni = reviewer.fetch(data, download)
+        assert mni is None
         dependencies = json.loads(descriptor)["dependencies"]
         assert [(p["packageId"], p["requirement"]) for p in dependencies] == [("fixture:helper", "1.0.0")], dependencies
         assert json.loads((producer/"mcfpp-packages.json").read_text())["mcfpp"]["fixture:helper"] == "^1.0.0"
