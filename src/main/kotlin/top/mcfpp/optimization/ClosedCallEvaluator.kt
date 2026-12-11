@@ -1,5 +1,9 @@
 package top.mcfpp.optimization
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -422,8 +426,8 @@ internal object ClosedCallEvaluator {
 
             val call = member.functionCall() ?: unsupported()
             val arguments = call.arguments()
-            if (arguments.readOnlyArgs() != null || arguments.normalArgs().callArgumentList() != null) unsupported()
-            val values = arguments.normalArgs().expressionList()?.expression().orEmpty().map { expression(it, locals) }
+            if (arguments.readOnlyArgs() != null || arguments.normalArgs().mixedArguments() != null) unsupported()
+            val values = arguments.normalArgs().positionalArguments().orEmpty().map { expression(it, locals) }
             val types = values.map(::memberArgumentType)
             val name = call.namespaceID().lookupName
             val candidates = scope.getFunctionCandidates(name, lexical).filterNot { it.isEntityMember }

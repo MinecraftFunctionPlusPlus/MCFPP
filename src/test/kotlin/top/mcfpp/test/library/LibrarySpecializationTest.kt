@@ -119,9 +119,9 @@ class LibrarySpecializationTest {
             val params = declaration.functionDeclarationPart().functionParams()
             arena.bodies += SyntaxBodySource(DeclarationId(1), EnvironmentId(1), BodyRole.FUNCTION, bridge.block(declaration.curlBlock()))
             arena.bodies += SyntaxBodySource(DeclarationId(3), EnvironmentId(1), BodyRole.DEFAULT,
-                bridge.expression(params.readOnlyParams().readOnlyParameterList().readOnlyParameter()[1].value()))
+                bridge.expression(params.readOnlyParams().readOnlyParameterList().readOnlyParameter()[1].expression()))
             arena.bodies += SyntaxBodySource(DeclarationId(4), EnvironmentId(1), BodyRole.DEFAULT,
-                bridge.expression(params.normalParams().parameterList().parameter().single().value()))
+                bridge.expression(params.normalParams().parameterList().parameter().single().expression()))
             arena.freeze()
             fun common(name: String, owner: DeclarationId? = DeclarationId(1)) =
                 DeclCommon(null, null, name, owner, EnvironmentId(1), DeclarationAccess.PUBLIC, 0)

@@ -13,6 +13,8 @@ import top.mcfpp.project.ProjectDefinition
 import java.nio.file.Files
 import java.nio.file.Path
 import top.mcfpp.api.resources.VanillaPacks
+import top.mcfpp.testing.TEST_PLAYER
+import top.mcfpp.testing.defaultTestWorld
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -95,11 +97,13 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             require(metadata.getIntValue("schema") == 2) { "Unsupported MCFPP debug metadata schema" }
             functions = metadata.getJSONObject("functions")
             validateMetadata()
+            var worldFixtures = emptyList<JSONObject>()
             val sequence = if (test) {
                 val discovery = JSON.parseObject(Files.readString(project.output.resolve("tests/mcfpp/discovery.json")))
                 val selected = discovery.getJSONArray("tests").map { it as JSONObject }.singleOrNull { it.getString("id") == testId }
                     ?: error("Select one existing MCFPP test: $testId")
                 require(selected["disabled"] == null) { "Test is disabled: ${selected["disabled"]}" }
+                worldFixtures = selected.getJSONArray("worldFixtures")?.filterIsInstance<JSONObject>() ?: listOf(defaultTestWorld())
                 selected.getJSONArray("before").map { it.toString() } + selected.getString("function") + selected.getJSONArray("after").map { it.toString() }
             } else {
                 val selected = metadata.getJSONObject("entrypoints").getString(function!!)
@@ -128,10 +132,9 @@ class McfppDebugAdapter(private val directory: Path) : IDebugProtocolServer, Aut
             val pack = VanillaPacks.flatCopy(Path.of(metadata.getString("pack")), VanillaPacks.Kind.DATAPACK, version)
             packCopy = pack
             box().request("createSandbox", mapOf("version" to version, "packs" to listOf(pack.path().toString()),
-                "defaultPlayerName" to if (test) "MCFPPTest" else "MCFPPDebug", "unsupported" to "error",
+                "defaultPlayerName" to if (test) TEST_PLAYER else "MCFPPDebug", "unsupported" to "error",
                 "functionSources" to listOf(mapOf("id" to "mcfpp_debug:entry", "text" to wrapper))))
-            if (test) box().request("applyWorldFixture", mapOf("world" to mapOf("players" to listOf(
-                mapOf("name" to "MCFPPTest", "position" to listOf(0, 64, 0))))))
+            worldFixtures.forEach { box().request("applyWorldFixture", mapOf("world" to it)) }
             entryFunctions = listOf("mcfpp_debug:entry")
             installBreakpoints()
             prepared = true

@@ -47,6 +47,7 @@ interface FunctionCaptureBindings : StatementCaptureBindings {
     }
     fun origin(function: Function): AnonymousOrigin? = null
     fun declarationName(function: Function): String = function.identifier
+    fun annotations(function: Function): List<Annotation> = function.annotations
     fun annotation(owner: DeclarationId, annotation: Annotation): AnnotationId =
         error("LIB_ANNOTATION_UNSUPPORTED: Register the provider's portable annotation codec")
     fun nativeProvider(method: Method): PackageKey? = null
@@ -68,7 +69,7 @@ interface FunctionRestoreBindings {
     fun annotation(reference: AnnotationId): Annotation = error("Register the portable annotation restore provider")
     fun nativeMethod(binding: NativeBinding): Method
     fun body(reference: BodyId): Parser.CurlBlockContext? = null
-    fun defaultValue(reference: BodyId): Parser.ValueContext? = null
+    fun defaultValue(reference: BodyId): org.antlr.v4.runtime.ParserRuleContext? = null
     /** Keep B/N handles even while only heads are being installed and no projection provider exists yet. */
     fun parameterRestored(id: DeclarationId, parameter: FunctionParam, record: ValueDeclaration) {}
     fun restored(id: DeclarationId, function: Function, record: FunctionDeclaration) {}
@@ -106,14 +107,14 @@ object FunctionDeclarations {
         return bindings.inFunction(function, id, environment) {
             val parameters = linkedMapOf<DeclarationId, ValueDeclaration>()
             fun captureParameter(parameter: FunctionParam, parameterId: DeclarationId, readonly: Boolean, index: Int,
-                          declared: Parser.TypeContext?, default: Parser.ValueContext?, context: Boolean = false) {
+                          declared: Parser.TypeContext?, default: org.antlr.v4.runtime.ParserRuleContext?, context: Boolean = false) {
                 if (!readonly && parameter.isReadOnly) unsupported("Legacy readonly/ref normal parameters cannot be exported")
                 val declaredNode = declared?.let { bindings.storeNode(parameterId, statements.type(it)) }
                 if (parameter.type is UnresolvedType && declaredNode == null)
                     unsupported("A dependent parameter requires its structured declared type")
                 val type = bindings.type(parameter.type, id, declaredNode)
                 val defaultSite = parameter.defaultContext ?: default
-                val defaultBody = if (parameter.hasDefault && defaultSite != null && defaultSite.enumDefault() == null) {
+                val defaultBody = if (parameter.hasDefault && defaultSite != null && !parameter.hasFrozenEnumDefault()) {
                     val root = bindings.withScope(defaultSite, parameterId) { statements.expression(defaultSite) }
                     bindings.storeBody(SyntaxBodySource(parameterId, environment, BodyRole.DEFAULT, root))
                 } else null
@@ -130,11 +131,11 @@ object FunctionDeclarations {
             }
             readonly.forEachIndexed { index, parameter ->
                 val syntax = readonlySyntax.getOrNull(index)
-                captureParameter(parameter, readonlyIds[index], true, index, syntax?.type(), syntax?.value())
+                captureParameter(parameter, readonlyIds[index], true, index, syntax?.type(), syntax?.expression())
             }
             function.normalParams.forEachIndexed { index, parameter ->
                 val syntax = normalSyntax.getOrNull(index)
-                captureParameter(parameter, normalIds[index], false, index, syntax?.type(), syntax?.value())
+                captureParameter(parameter, normalIds[index], false, index, syntax?.type(), syntax?.expression())
             }
             function.contextParams.forEachIndexed { index, parameter ->
                 captureParameter(parameter, contextIds[index], false, index, null, null, context = true)
@@ -173,7 +174,7 @@ object FunctionDeclarations {
                 (if (execution == FunctionExecutionKind.COMPILE_TIME || function is NativeFunction && function.returnsConstWhenArgsConst) DeclarationFlags.CONST else 0)
             val common = DeclCommon(bindings.key(function), bindings.origin(function), bindings.declarationName(function),
                 bindings.declarationOwner(function), environment, access(function.accessModifier), flags,
-                function.annotations.map { bindings.annotation(id, it) })
+                bindings.annotations(function).map { bindings.annotation(id, it) })
             CapturedFunction(id, FunctionDeclaration(common, execution, receiver, readonlyIds, normalIds, result, body, native,
                 function.tags.map { TagKey(it.namespace, it.identifier) }, bindings.runtime(function), contextIds, predicate), parameters.toMap())
         }

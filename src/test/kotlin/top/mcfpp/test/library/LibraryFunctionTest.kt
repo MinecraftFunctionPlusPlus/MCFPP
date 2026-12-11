@@ -158,7 +158,7 @@ class LibraryFunctionTest {
             when (function) { is NativeFunction -> function.readOnlyParams += parameter; is Generic<*> -> function.readOnlyParams += parameter }
         }
         function.normalParams += FunctionParam(MCFPPBaseType.Int, "value", function, true).apply {
-            defaultContext = signature.parameters.normalParams().parameterList().parameter().single().value()
+            defaultContext = signature.parameters.normalParams().parameterList().parameter().single().expression()
             defaultValue = CompilerValue.Typed(MCFPPBaseType.Int.typeId, CompilerValue.Integral(3))
             defaultTypes = mapOf(MCFPPBaseType.Int.typeId to MCFPPBaseType.Int)
         }

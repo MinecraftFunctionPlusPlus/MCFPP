@@ -80,7 +80,7 @@ interface CompoundRestoreBindings {
     fun template(owner: DeclarationId): Parser.TemplateBodyContext
     fun expression(body: BodyId): Parser.ExpressionContext? = null
     fun block(body: BodyId): Parser.CurlBlockContext? = null
-    fun defaultValue(body: BodyId): Parser.ValueContext? = null
+    fun defaultValue(body: BodyId): org.antlr.v4.runtime.ParserRuleContext? = null
     fun allocated(shell: CompoundShell) {}
     fun initializer(owner: DeclarationId, field: DeclarationId, body: BodyId) {}
     fun deferredParents(owner: DeclarationId, parents: List<ParentRecord>) {}
@@ -105,7 +105,7 @@ object CompoundDeclarations {
                 val type = parameter.type?.let { bindings.type(it, id, declared) }
                     ?: declared?.let { bindings.dependentType(id, it) }
                     ?: bindings.type(MCFPPConcreteType.Type, id, null)
-                val default = source?.value()?.let { value ->
+                val default = source?.expression()?.let { value ->
                     val root = bindings.withScope(value, parameterId) { statements.expression(value) }
                     bindings.storeBody(SyntaxBodySource(parameterId, environment, BodyRole.DEFAULT, root))
                 }
@@ -298,8 +298,8 @@ object CompoundDeclarations {
                 val parameterId = bindings.reserveParameter(id, parameter, false, index)
                 val declared = syntax.getOrNull(index)?.type()?.let { bindings.storeNode(parameterId, statements.type(it)) }
                 if (parameter.type is UnresolvedType && declared == null) unsupported("Constructor parameter requires its structured type")
-                val default = parameter.defaultContext ?: syntax.getOrNull(index)?.value()
-                val body = default?.takeIf { parameter.hasDefault && it.enumDefault() == null }?.let { context -> bindings.withScope(context, parameterId) {
+                val default = parameter.defaultContext ?: syntax.getOrNull(index)?.expression()
+                val body = default?.takeIf { parameter.hasDefault && !parameter.hasFrozenEnumDefault() }?.let { context -> bindings.withScope(context, parameterId) {
                     bindings.storeBody(SyntaxBodySource(parameterId, environment, BodyRole.DEFAULT, statements.expression(context)))
                 } }
                 val frozen = parameter.defaultValue?.takeIf { parameter.hasDefault }?.let { bindings.constant(it, parameter.defaultTypes) }

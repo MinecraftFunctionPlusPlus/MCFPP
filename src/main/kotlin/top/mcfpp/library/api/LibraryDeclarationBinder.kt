@@ -215,7 +215,7 @@ internal fun ImportedUnit.restoredConstant(reference: ConstantRef): RestoredDefa
     return RestoredDefault(value, retained)
 }
 
-internal fun ImportedUnit.projectDefault(body: BodyId): top.mcfpp.antlr.mcfppParser.ValueContext {
+internal fun ImportedUnit.projectDefault(body: BodyId): top.mcfpp.antlr.mcfppParser.ExpressionContext {
     val projection = CurrentSyntaxProjection(this, this)
     val context = projection.defaultValue(body)
     session.repository.registerProjection(session.repository.handle(library, body), projection, context)

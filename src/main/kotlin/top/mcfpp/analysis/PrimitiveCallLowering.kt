@@ -1,6 +1,9 @@
 package top.mcfpp.analysis
 
 import top.mcfpp.library.syntax.lookupName
+
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
@@ -111,7 +114,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     }?.scope?.functions?.get("new")?.filterIsInstance<TemplateFactory>()?.takeIf { it.isNotEmpty() }
     if (explicitFactory != null && factoryCandidates == null) unsupported(Fallback.UNSUPPORTED_CALL, context)
     if ((factoryCandidates != null || receiverType != null || staticOwner != null) &&
-        context.arguments().normalArgs().callArgumentList() != null)
+        context.arguments().normalArgs().mixedArguments() != null)
         unsupported(Fallback.CONTEXT_PARAMETER, context)
     val candidateFunctions = factoryCandidates ?: functions
     if (readonlyArgs.orEmpty().any { argument -> argument.descriptors.values.any(TypeCompositions::hasLiteralConstraint) } &&
@@ -120,10 +123,10 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     if (receiver == null && readonlyArgs == null && explicitFactory == null && staticOwner == null) {
         scopedCall(context, candidateFunctions)?.let { return it }
     }
-    val rawArgs = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
+    val rawArgs = context.arguments().normalArgs().positionalArguments().orEmpty()
     val normalCount = rawArgs.size + if (callback?.hasEnvironment == true) 1 else 0
     if (callback != null && (normalCount != callback.target.normalParams.size ||
-            context.arguments().normalArgs().callArgumentList() != null)) unsupported(Fallback.LAMBDA_CALL, context)
+            context.arguments().normalArgs().mixedArguments() != null)) unsupported(Fallback.LAMBDA_CALL, context)
     val environment = if (callback?.hasEnvironment == true) {
         val slot = callbackSlots.getValue(requireNotNull(callbackName))
         read(location(slot).child(PathSegment.Field("environment")), MCFPPNBTType.NBT.typeId, null)
@@ -287,10 +290,7 @@ internal fun PrimitiveLowering.call(context: Parser.FunctionCallContext, explici
     } else target.normalParams.forEach { register(it.type) }
     if (returnType !== MCFPPPrivateType.Void) register(returnType)
     for (parameter in target.normalParams.drop(args.size)) {
-        val constant = (parameter.defaultSyntax()?.let {
-            try { DeclarationBinding(target, emptyMap()).value(it).constant }
-            catch (_: DeclarationBinding.Failure) { null }
-        } ?: parameter.defaultVar?.let(StorageAccess::snapshot)) as? CompilerValue.Typed
+        val constant = parameter.defaultValue as? CompilerValue.Typed
             ?: unsupported(Fallback.DEFAULT_ARGUMENT, context)
         if (!PrimitiveTypes.commandArgument(constant.type)) unsupported(Fallback.DEFAULT_ARGUMENT, context)
         args += ValueRef.Constant(constant.type, constant.payload)
@@ -381,11 +381,30 @@ internal fun PrimitiveLowering.readonlyArgument(argument: Parser.ExpressionConte
         val value = CompilerValue.Typed(type.typeId, CompilerValue.TypeValue(descriptor.typeId))
         return DeclarationBinding.Bound(type, value, descriptors = mapOf(descriptor.typeId to descriptor))
     }
-    val value = expression(argument) as? ValueRef.Constant ?: unsupported(Fallback.GENERIC_CALL, argument)
-    val type = types[value.type]?.takeIf { PrimitiveTypes.commandArgument(it.typeId) }
-        ?: unsupported(Fallback.GENERIC_CALL, argument)
-    return DeclarationBinding.Bound(type, CompilerValue.Typed(type.typeId, value.value),
-        descriptors = mapOf(type.typeId to type))
+    val locals = linkedMapOf<String, DeclarationBinding.Bound>()
+    fun collect(node: org.antlr.v4.runtime.tree.ParseTree) {
+        if (node is Parser.VarWithSuffixContext) {
+            val name = node.Identifier().canonicalName
+            val frame = StructuredBindings.name(node, function) as? StructuredNameBinding.Frame
+            val symbol = if (frame == null) visible[name] else semanticLocals[frame.declaration]
+            if (symbol != null) {
+                val type = types[symbol.declaredType] ?: unsupported(Fallback.GENERIC_CALL, argument)
+                val value = macroConstants[symbol.id]?.takeUnless { symbol.mutable || symbol.forceRuntime }
+                val bound = DeclarationBinding.Bound(type, value?.let { CompilerValue.Typed(type.typeId, it) },
+                    descriptors = mapOf(type.typeId to type))
+                locals[name] = bound
+            }
+        }
+        for (index in 0 until node.childCount) collect(node.getChild(index))
+    }
+    collect(argument)
+    return try {
+        DeclarationBinding(function, emptyMap(), locals, declarationConstantsOnly = true).readonly(argument, expected)
+    } catch (_: DeclarationBinding.Failure) {
+        unsupported(Fallback.GENERIC_CALL, argument)
+    } catch (_: PreparationFactFailure) {
+        unsupported(Fallback.GENERIC_CALL, argument)
+    }
 }
 
 private fun PrimitiveLowering.readonlyTypeName(site: Parser.VarWithSuffixContext): MCFPPType? {

@@ -44,8 +44,8 @@ open class CompilerFlags {
     @CommandLine.Option(names = ["-ignoreStdLib"], description = ["Skip the standard library."])
     var ignoreStdLib: Boolean? = null
 
-    /** Compile a library without an entry point. */
-    @CommandLine.Option(names = ["-isLib"], description = ["Compile a library without an entry point."])
+    /** Legacy option retained for existing project arguments and compiler hosts. */
+    @CommandLine.Option(names = ["-isLib"], hidden = true)
     var isLib: Boolean? = null
 
     /** Maximum loop inline count (default: 32). */

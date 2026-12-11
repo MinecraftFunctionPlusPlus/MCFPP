@@ -3,7 +3,9 @@ package top.mcfpp.model.function
 import top.mcfpp.Project.withCompilationContext
 import top.mcfpp.antlr.mcfppParser
 import top.mcfpp.api.resources.PackResources
-import top.mcfpp.library.syntax.ScalarTypeLiteral
+import top.mcfpp.analysis.DeclarationBinding
+import top.mcfpp.analysis.PreparationFactFailure
+import top.mcfpp.analysis.textValue
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.TypeCompositions
 import top.mcfpp.util.LogProcessor
@@ -16,16 +18,24 @@ internal fun FunctionParam.bindResourceKind(syntax: mcfppParser.ParameterContext
     for (annotation in syntax.annotation()) {
         withCompilationContext(annotation) {
             val name = annotation.id.text
-            val literal = annotation.annotationArgs()?.value()?.singleOrNull()?.LineString()
-            val kind = literal?.let { ScalarTypeLiteral.decodeString(it.symbol) }
             when {
                 name != RESOURCE_PARAMETER_ANNOTATION -> LogProcessor.error("Unknown parameter annotation '@$name'")
                 seen -> LogProcessor.error("Duplicate @Resource annotation on parameter '$identifier'")
                 TypeCompositions.normalizeResolved(type) != MCFPPBaseType.String ->
                     LogProcessor.error("@Resource requires a string parameter")
-                kind == null || !resourceKindPattern.matches(kind) ->
-                    LogProcessor.error("@Resource requires one string literal naming a resource kind")
-                else -> resourceKind = PackResources.resourceKind(kind)
+                else -> {
+                    val argument = annotation.annotationArgs()?.expressionList()?.expression()?.singleOrNull()
+                    val kind = try {
+                        argument?.let { DeclarationBinding(function, emptyMap(), declarationConstantsOnly = true)
+                            .readonly(it, MCFPPBaseType.String).constant?.textValue() }
+                    } catch (_: DeclarationBinding.Failure) {
+                        null
+                    } catch (_: PreparationFactFailure) {
+                        null
+                    }
+                    if (kind != null && resourceKindPattern.matches(kind)) resourceKind = PackResources.resourceKind(kind)
+                    else LogProcessor.error("@Resource requires one constant string naming a resource kind")
+                }
             }
             if (name == RESOURCE_PARAMETER_ANNOTATION) seen = true
         }

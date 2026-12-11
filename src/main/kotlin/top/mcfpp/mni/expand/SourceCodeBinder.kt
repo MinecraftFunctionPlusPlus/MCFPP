@@ -1,5 +1,9 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -56,9 +60,9 @@ internal class SnapshotSourceCodeBinder(private val referencePositions: (P.Funct
         val args = syntax.arguments()
         val readonly = args.readOnlyArgs()?.expressionList()?.expression()?.map { expression(it, env) }.orEmpty()
         val normal = args.normalArgs()
-        val syntaxItems = normal.callArgumentList()?.callArgument()
+        val syntaxItems = normal.mixedArguments()?.callArgument()
         val pending: List<ParserRuleContext> = (syntaxItems?.map { it as ParserRuleContext }
-            ?: normal.expressionList()?.expression()?.map { it as ParserRuleContext }.orEmpty()) + listOfNotNull(trailing)
+            ?: normal.positionalArguments()?.map { it as ParserRuleContext }.orEmpty()) + listOfNotNull(trailing)
         val references = referencePositions(syntax)
         val parsed: List<BoundCallArgument?> = pending.mapIndexed { index, item ->
             when (item) {

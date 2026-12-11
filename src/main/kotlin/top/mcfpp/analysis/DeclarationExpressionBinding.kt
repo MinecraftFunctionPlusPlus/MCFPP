@@ -18,6 +18,7 @@ internal fun DeclarationBinding.integralLiteral(node: ParserRuleContext): Bound?
 }
 
 internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bound = when (node) {
+    is Parser.ValueContext -> literal(node, expected)
     is Parser.ElvisExpressionContext -> {
         var result = bind(node.additiveExpression(), expected)
         if (node.elvisOperand().isNotEmpty() && result.type == MCFPPPrivateType.Null)
@@ -143,7 +144,13 @@ internal fun DeclarationBinding.bind(node: ParseTree, expected: MCFPPType?): Bou
         node.SUPER() != null -> throw Failure("'super' is unavailable: template functions are receiver functions")
         node.type() != null -> {
             val type = type(node.type())
-            Bound(MCFPPConcreteType.Type, CompilerValue.Typed(MCFPPConcreteType.Type.typeId, CompilerValue.TypeValue(type.typeId)), dependencies(node.type()), descriptors = mapOf(type.typeId to type))
+            val enum = (type as? MCFPPLiteralType)?.primitive as? MCFPPEnumType
+            if (enum != null && expected != null && expected != MCFPPConcreteType.Type) {
+                enumMember(enum, ((type as MCFPPLiteralType).value as CompilerValue.Text).value)
+            } else {
+                Bound(MCFPPConcreteType.Type, CompilerValue.Typed(MCFPPConcreteType.Type.typeId,
+                    CompilerValue.TypeValue(type.typeId)), dependencies(node.type()), descriptors = mapOf(type.typeId to type))
+            }
         }
         node.range() != null -> range(node.range())
         node.value() != null -> literal(node.value(), expected)

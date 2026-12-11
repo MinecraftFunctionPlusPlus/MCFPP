@@ -422,7 +422,8 @@ internal class DeclarationPreparationContext private constructor(
                 preparationSpan(site),
                 "Template application requires a signature preparation session"
             )
-            if (arguments.size != frozen.readonly.size) throw PreparationFactFailure(
+            if (arguments.size > frozen.readonly.size || frozen.readonly.drop(arguments.size).any { it.defaultSyntax == null })
+                throw PreparationFactFailure(
                 PreparationFactCode.FORMAL_DEPENDENCY,
                 preparationSpan(site),
                 "Template readonly argument count does not match '${frozen.name}'"
@@ -437,19 +438,22 @@ internal class DeclarationPreparationContext private constructor(
             )
             val previous = linkedMapOf<String, DeclarationBinding.Bound>()
             val bindings = linkedMapOf<String, MCFPPType>()
-            val facts = arguments.mapIndexed { index, argument ->
+            val facts = frozen.readonly.mapIndexed { index, formal ->
                 val binder = DeclarationBinding(formalContext(declaration, index, previous, bindings))
-                val target = binder.preparedDeclaredType(frozen.readonly[index].type, origin(argument))
-                val raw = actual.readonly(argument, target)
+                val supplied = arguments.getOrNull(index)
+                val argument = supplied ?: checkNotNull(formal.defaultSyntax)
+                val argumentBinder = if (supplied == null) binder else actual
+                val target = binder.preparedDeclaredType(formal.type, origin(argument))
+                val raw = argumentBinder.readonly(argument, target)
                 if (TypeRelations.resolveImplicitConversion(raw.type, target) == null)
                     throw PreparationFactFailure(PreparationFactCode.NON_CLOSED_VALUE, preparationSpan(argument), "Readonly template argument does not adapt to its formal type")
                 val converted = if (target == MCFPPBaseType.Any || target == MCFPPBaseType.Object)
                     raw.copy(type = target, constant = CompilerValue.Typed(target.typeId, checkNotNull(raw.constant)))
-                else actual.constrain(raw, target)
-                val fact = PreparedExpressionFact.fromBound(converted, origin(argument), actual)
-                previous[frozen.readonly[index].name] = fact.bound
+                else argumentBinder.constrain(raw, target)
+                val fact = PreparedExpressionFact.fromBound(converted, origin(argument), argumentBinder)
+                previous[formal.name] = fact.bound
                 val value = (fact.value as CompilerValue.Typed).payload
-                if (value is CompilerValue.TypeValue) bindings[frozen.readonly[index].name] = fact.bound.descriptors[value.id]
+                if (value is CompilerValue.TypeValue) bindings[formal.name] = fact.bound.descriptors[value.id]
                     ?: throw PreparationFactFailure(PreparationFactCode.UNPREPARED_TYPE, preparationSpan(argument), "Readonly type has no prepared descriptor")
                 fact
             }

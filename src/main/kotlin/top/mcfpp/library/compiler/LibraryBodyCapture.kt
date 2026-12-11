@@ -100,12 +100,14 @@ internal fun LibraryCaptureState.captureReserveLocal(site: Parser.FieldDeclarati
 }
 
 internal fun LibraryCaptureState.captureCompleteLocal(declaration: DeclarationId, facts: LocalDeclarationFacts) {
-    val actual = facts.declaredType?.let(::actualType) ?: facts.initializer?.let(::inferredExpressionType)
-        ?: unsupported("Cannot infer local ${facts.name}; supply an explicit supported type")
+    val global = sourceLocals[declaration]?.let(globalSites::get) == declaration
+    // Import allocates globals before replaying their initializer bodies.
+    val actual = if (global) valueTypes.getValue(declaration) else
+        facts.declaredType?.let(::actualType) ?: facts.initializer?.let(::inferredExpressionType)
+            ?: unsupported("Cannot infer local ${facts.name}; supply an explicit supported type")
     valueTypes[declaration] = actual
     val node = facts.declaredType?.let { storeNode(declaration, it) }
     val owner = frames.last().owner
-    val global = globalSites.values.any { it == declaration }
     val flags = (if (facts.storage == LocalStorage.CONST) DeclarationFlags.CONST else 0) or
         (if (facts.nullable) DeclarationFlags.NULLABLE else 0)
     put(declaration, ValueDeclaration(DeclCommon(null, null, facts.name, owner, currentEnvironment,
@@ -267,6 +269,10 @@ internal fun LibraryCaptureState.captureMemberCandidates(receiver: Expression, n
     // Intrinsic members are recreated from the nominal entity template on import.
     // Leave their calls as member lookups instead of references to source declarations.
     if (candidates.any { it is top.mcfpp.core.lang.entity.EntityTemplates.SummonFunction }) return null
+    // Imported generic templates recreate native methods when their concrete receiver is bound.
+    val specialization = (actual as? MCFPPDataTemplateType)?.template as? CompiledGenericDataTemplate
+    if (specialization != null && selection.ownership.isDependencyDeclaration(specialization.originTemplate) &&
+        candidates.any { it is NativeFunction && coreNative(it) && selection.ownership.functionReference(it) == null }) return null
     return identityDistinct(candidates).map { function ->
         if (functions.containsKey(function) || function.ast != null && functions.keys.any { it.ast === function.ast && it.identifier == function.identifier }) reference(function)
         else selection.ownership.functionReference(function) ?: selection.ownership.declarationReference(function) ?: when {
@@ -431,7 +437,7 @@ internal fun LibraryCaptureState.captureAnnotationConstruction(site: Parser.Anno
     val member = site.parent as? Parser.TemplateMemberContext
     val declaration = member?.parent as? Parser.TemplateMemberDeclarationContext ?: unsupported("Deferred annotation has no source member")
     return TemplateMember.AnnotationConstruction(scope(site), providerReference(annotationCodecs.captureBinding(provider)),
-        site.annotationArgs()?.value().orEmpty().map(capture::expression), compounds.annotationTargets(declaration).map { objects.getValue(it.value) })
+        site.annotationArgs()?.expressionList()?.expression().orEmpty().map(capture::expression), compounds.annotationTargets(declaration).map { objects.getValue(it.value) })
 }
 
 internal fun <T> LibraryCaptureState.captureInCompound(value: DataTemplate, owner: DeclarationId, action: () -> T): T {

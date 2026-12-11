@@ -393,8 +393,8 @@ open class MCFPPImVisitor: mcfppParserBaseVisitor<Any?>() {
 
     override fun visitContextScopeStatement(ctx: mcfppParser.ContextScopeStatementContext): Any? = withCompilationContext(ctx) {
         val syntax = ctx.normalArgs()
-        val expressions = syntax.expressionList()?.expression()
-            ?: syntax.callArgumentList()?.callArgument()?.map { it.expression() }.orEmpty()
+        val expressions = syntax.positionalArguments()
+            ?: syntax.mixedArguments()?.callArgument()?.map { it.expression() }.orEmpty()
         try {
             val values = expressions.map { expression ->
                 val value = MCFPPExprVisitor().visitExpression(expression)

@@ -16,6 +16,7 @@ import top.mcfpp.model.Namespace
 import top.mcfpp.model.function.Function
 import top.mcfpp.type.MCFPPBaseType
 import top.mcfpp.type.MCFPPNBTType
+import top.mcfpp.type.TypeCompositions
 import top.mcfpp.exception.UndefinedException
 import top.mcfpp.model.annotation.Annotation
 import top.mcfpp.model.compound.DataTemplate
@@ -126,7 +127,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
     override fun visitParameter(ctx: mcfppParser.ParameterContext) {
         // Signature binding handles parameter annotations.
         visit(ctx.type())
-        ctx.value()?.let(::visit)
+        ctx.expression()?.let(::visit)
     }
 
     /** Generic bodies defer legacy annotation evaluation until materialization. Validate only
@@ -161,9 +162,8 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
      * closed [CompilerValue] facts are the only values later projected into `AnnotationView`.
      */
     private fun bindArguments(ctx: mcfppParser.AnnotationContext, binding: DeclarationBinding): List<CompilerValue> =
-        ctx.annotationArgs()?.value().orEmpty().map { value ->
-            val proof = binding.value(value).constant
-                ?: throw DeclarationBinding.Failure("Annotation arguments require complete closed values")
+        ctx.annotationArgs()?.expressionList()?.expression().orEmpty().map { expression ->
+            val proof = binding.readonly(expression).constant
             if (proof !is CompilerValue.Typed) throw DeclarationBinding.Failure(
                 "Annotation arguments require complete typed compiler values")
             proof
@@ -212,7 +212,8 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
             return
         }
         val arguments = if (ctx.annotationArgs() == null) emptyList<CompilerValue>() else try {
-            bindArguments(ctx, DeclarationBinding(Function.currFunction, emptyMap()))
+            bindArguments(ctx, DeclarationBinding(MCFPPFile.currFile?.topFunction ?: Function.currFunction, emptyMap(),
+                declarationConstantsOnly = true))
         } catch (failure: PreparationFactFailure) {
             LogProcessor.error("${failure.code}: ${failure.message} at ${failure.source}")
             return
@@ -238,7 +239,7 @@ class MCFPPAnnotationVisitor: mcfppParserBaseVisitor<Unit>(){
 
     private fun annotationValue(value: CompilerValue): Any? = when (value) {
         is CompilerValue.Typed -> when (val payload = value.payload) {
-            is CompilerValue.Integral -> when (value.type) {
+            is CompilerValue.Integral -> when (TypeCompositions.runtimeBase(value.type) ?: value.type) {
                 MCFPPNBTType.Byte.typeId -> payload.value.toByte()
                 MCFPPNBTType.Short.typeId -> payload.value.toShort()
                 MCFPPBaseType.Int.typeId -> payload.value.toInt()

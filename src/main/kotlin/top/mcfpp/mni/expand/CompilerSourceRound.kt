@@ -328,12 +328,11 @@ internal class CompilerSourceRound(
             signature.source,
             "Declared default has neither source syntax nor a closed compiler value"
         )
-        val fact = DeclarationBinding(DeclarationPreparationContext(signature.lexical)).value(syntax)
-        if (fact.constant == null) throw SourceBindingFailure(
-            preparationSpan(syntax),
-            "Dynamic composite declaration defaults require source value projection"
-        )
-        return fact
+        val readonly = signature.readonly.zip(signature.readonlyArguments).associate { (parameter, argument) ->
+            parameter.name to argument.bound
+        }
+        return DeclarationBinding(DeclarationPreparationContext(signature.lexical, predecessors = readonly))
+            .readonly(syntax, formal.type)
     }
 
     fun declaredReceiver(signature: PreparedCompilerSignature): MCFPPDataTemplateType? =

@@ -1,5 +1,7 @@
 package top.mcfpp.model.function
 
+import top.mcfpp.antlr.positionalArguments
+
 import top.mcfpp.Project
 import top.mcfpp.analysis.PositionPayload
 import top.mcfpp.analysis.StorageAccess

@@ -227,9 +227,22 @@ abstract class Annotation protected constructor(
             //比对参数
             try {
                 val varType = Array(args.size) { i -> args[i]::class.java }
-                val constructor = clazz.getDeclaredConstructor(*varType)
+                val constructor = try {
+                    clazz.getDeclaredConstructor(*varType)
+                } catch (missing: NoSuchMethodException) {
+                    val candidates = clazz.declaredConstructors.filter { candidate ->
+                        candidate.parameterCount == args.size && candidate.parameterTypes.zip(args).all { (type, value) ->
+                            type.kotlin.javaObjectType.isInstance(value)
+                        }
+                    }
+                    if (candidates.size > 1) {
+                        LogProcessor.error("Ambiguous constructor for annotation ${clazz.name}")
+                        return null
+                    }
+                    candidates.singleOrNull() ?: throw missing
+                }
                 constructor.isAccessible = true
-                return constructor.newInstance(*args.toArray())
+                return clazz.cast(constructor.newInstance(*args.toArray()))
             }catch (e: NoSuchMethodException){
                 LogProcessor.error("Cannot find constructor for annotation ${clazz.name} with param ${args.joinToString(",")}")
                 return null

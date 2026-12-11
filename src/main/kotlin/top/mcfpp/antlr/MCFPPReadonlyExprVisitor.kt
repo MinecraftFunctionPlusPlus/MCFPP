@@ -24,7 +24,8 @@ class MCFPPReadonlyExprVisitor(
             }
         }.orEmpty()
         try {
-            val binding = DeclarationBinding(caller, emptyMap(), members, lookupScope = scope, captureValues = true)
+            val binding = DeclarationBinding(caller, emptyMap(), members, lookupScope = scope, captureValues = true,
+                declarationConstantsOnly = true)
             binding.closedValue(binding.readonly(ctx, expectedType))
         } catch (_: DeclarationBinding.Failure) {
             null

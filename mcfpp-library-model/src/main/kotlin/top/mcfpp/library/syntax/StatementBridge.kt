@@ -180,8 +180,7 @@ class StatementBridge(
             site.contextScopeStatement() != null -> {
                 val context = site.contextScopeStatement()
                 val arguments = context.normalArgs()
-                val values = arguments.expressionList()?.expression()
-                    ?: arguments.callArgumentList()?.callArgument()?.map { it.expression() }.orEmpty()
+                val values = arguments.callArgumentList()?.callArgument().orEmpty().map { it.expression() }
                 Statement.ContextScope(scope, values.map { expression(it).also(::readExpression) }, block(context.block()))
             }
             site.orgCommand() != null -> Statement.Command(scope, expressions.commandParts(site.orgCommand()).also { parts ->

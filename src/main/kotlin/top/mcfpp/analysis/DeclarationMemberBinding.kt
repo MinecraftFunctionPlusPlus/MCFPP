@@ -1,5 +1,9 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import org.antlr.v4.runtime.tree.ParseTree
 import top.mcfpp.analysis.DeclarationBinding.Bound
 import top.mcfpp.analysis.DeclarationBinding.Failure
@@ -31,9 +35,9 @@ internal fun DeclarationBinding.bindSelector(
         val arguments = selector.arguments() ?: throw Failure("set expects one value argument")
         if (arguments.readOnlyArgs() != null) throw Failure("set does not accept readonly arguments")
         val normal = arguments.normalArgs()
-        val values: List<ParseTree> = normal.callArgumentList()?.callArgument()?.map {
+        val values: List<ParseTree> = normal.mixedArguments()?.callArgument()?.map {
             it.inlineLambda() ?: it.expression()
-        }?.filterNotNull() ?: normal.expressionList()?.expression().orEmpty()
+        }?.filterNotNull() ?: normal.positionalArguments().orEmpty()
         if (values.size != 1) throw Failure("set expects one value argument")
         val input = bind(values.single(), reference.valueType)
         val scoreCopy = reference == MCFPPScoreRefType && input.type == MCFPPScoreRefType
@@ -91,10 +95,10 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext,
         receiver.type !is MCFPPReferenceType &&
         receiver.type.instanceData.scope.getFunctionCandidates("copyFrom").isEmpty() }?.let { invocation ->
         val arguments = invocation.arguments()
-        val named = arguments.normalArgs().callArgumentList()?.callArgument()?.singleOrNull()
+        val named = arguments.normalArgs().mixedArguments()?.callArgument()?.singleOrNull()
         if (named != null && named.ASSIGNMENT() != null && named.Identifier()?.canonicalName != "source")
             throw Failure("Unknown parameter name '${named.Identifier()?.canonicalName}' for copyFrom")
-        val argument = arguments.normalArgs().expressionList()?.expression()?.singleOrNull() ?: named?.expression()
+        val argument = arguments.normalArgs().positionalArguments()?.singleOrNull() ?: named?.expression()
         if (arguments.readOnlyArgs() != null || argument == null)
             throw Failure("copyFrom expects one NBTRef<T> argument")
         val source = bind(argument)
@@ -106,7 +110,7 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext,
     node.functionCall()?.takeIf { invocation ->
         invocation.namespaceID().lookupName == "toString" && invocation.arguments().readOnlyArgs() == null &&
             invocation.arguments().normalArgs().let { args ->
-                args.expressionList()?.expression().isNullOrEmpty() && args.callArgumentList()?.callArgument().isNullOrEmpty()
+                args.positionalArguments().isNullOrEmpty() && args.mixedArguments()?.callArgument().isNullOrEmpty()
             }
     }?.let { return Bound(MCFPPBaseType.String, dependencies = receiver.dependencies) }
     if (node.functionCall() != null) return call(node.functionCall(), receiver, expectedResult = expectedResult)
@@ -160,12 +164,7 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext,
         values[name]?.let { return suffix(it, node.varWithSuffix()) }
         fields[name]?.let { return suffix(Bound(it, declaredTypeText = fieldDeclarationText(name)), node.varWithSuffix()) }
     }
-    if (meta is MCFPPEnumType) {
-        if (top.mcfpp.antlr.EnumEvaluation.current.isDeferredMember(meta.enum, name))
-            throw DeclarationBinding.DeferredEnumMember(name)
-        val member = meta.enum.getMember(name) ?: throw Failure("Unknown enum member '$name'")
-        return Bound(meta, meta.snapshot(member))
-    }
+    if (meta is MCFPPEnumType) return enumMember(meta, name)
     val field = (owner?.scope ?: meta?.objectData?.scope ?: base.instanceData.scope).getVar(name)
     if (field != null) {
         if (field.isEntityMember && receiver.type is MCFPPDataTemplateType)
@@ -184,11 +183,21 @@ internal fun DeclarationBinding.member(receiver: Bound, node: Parser.VarContext,
         }
         val payload = (receiver.constant as? CompilerValue.Typed)?.payload as? CompilerValue.Record
         val constant = if (property?.accessor is top.mcfpp.model.property.FunctionAccessor || property?.accessor is top.mcfpp.model.property.NativeAccessor) null
-            else payload?.fields?.get(name) ?: if (field.isStatic) ConstantBinding.semanticSnapshot(field) else null
+            else payload?.fields?.get(name) ?: if (field.isStatic && (!declarationConstantsOnly || field.isConst))
+                ConstantBinding.semanticSnapshot(field) else null
         return suffix(Bound(field.type, constant, receiver.dependencies, declared, receiver.descriptors,
             literalIdentity = field.isConst || receiver.literalIdentity, optionalField = field.nullable), node.varWithSuffix())
     }
     throw Failure("Member '$name' is not defined on '${receiver.type}'")
+}
+
+internal fun DeclarationBinding.enumMember(owner: MCFPPEnumType, name: String): Bound {
+    val enums = top.mcfpp.antlr.EnumEvaluation.current
+    if (enums.isDeferredMember(owner.enum, name, declarationConstantsOnly))
+        throw DeclarationBinding.DeferredEnumMember(name)
+    val member = owner.enum.members[name] ?: enums.member(owner.enum, name, declarationConstantsOnly)
+        ?: throw Failure("Unknown enum member '$name'")
+    return Bound(owner, owner.snapshot(member))
 }
 
 /** Union reads require a field in every branch and preserve every possible read type. */

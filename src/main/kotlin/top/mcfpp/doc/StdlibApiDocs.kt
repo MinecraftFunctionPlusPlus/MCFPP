@@ -34,7 +34,6 @@ object StdlibApiDocs {
         val target = args[3]
         Files.createDirectories(output.parent)
         CompileSettings.ignoreStdLib = true
-        CompileSettings.isLib = true
         compile(ProjectConfig(version = target, rootNamespace = "mcfpp", root = root, name = "stdlib",
             sourcePath = root.resolve("src/main/mcfpp"), dataPath = root.resolve("src/main/resources/datapack/stdlib/data"),
             targetPath = output.parent.resolve("stdlib-work"), copyImport = false, noDatapack = true, noMcLib = true))

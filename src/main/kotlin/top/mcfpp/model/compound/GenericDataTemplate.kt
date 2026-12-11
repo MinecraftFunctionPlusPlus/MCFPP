@@ -413,7 +413,8 @@ open class GenericDataTemplate : DataTemplate {
     }
 
     protected fun bindReadonlyArguments(readOnlyArgs: List<Var<*>>): List<Var<*>>? {
-        val supplied = structuredSession?.completeReadonlyArguments(this, readOnlyArgs) ?: readOnlyArgs
+        val supplied = structuredSession?.completeReadonlyArguments(this, readOnlyArgs)
+            ?: completeSourceReadonlyArguments(this, readOnlyArgs) ?: return null
         if (supplied.size != readOnlyParams.size) {
             LogProcessor.error("Readonly argument count does not match template '$identifier'")
             return null
@@ -443,6 +444,14 @@ open class GenericDataTemplate : DataTemplate {
         }
         return args
     }
+
+    internal fun sourceReadonlyParameters(): List<mcfppParser.ReadOnlyParameterContext> =
+        when (val owner = ctx.parent) {
+            is mcfppParser.TemplateDeclarationContext -> top.mcfpp.analysis.NestedTemplates.readonly(owner)
+            is mcfppParser.ObjectTemplateDeclarationContext -> owner.compoundDeclaration().declarationName()
+                .readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty()
+            else -> emptyList()
+        }
 
     protected open fun createCompiledTemplate(
         identifier: String,

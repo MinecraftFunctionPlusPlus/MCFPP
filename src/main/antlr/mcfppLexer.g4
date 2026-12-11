@@ -4,6 +4,47 @@ lexer grammar mcfppLexer;
 boolean afterNewline = true;
 boolean afterMemberDot = false;
 
+public record Unterminated(Token opener, int end, String expected) {}
+private record OpenConstruct(Token opener, int depth, String expected) {}
+private final java.util.ArrayDeque<OpenConstruct> openConstructs = new java.util.ArrayDeque<>();
+private final java.util.ArrayList<Unterminated> unterminated = new java.util.ArrayList<>();
+
+public java.util.List<Unterminated> unterminatedConstructs() {
+    return java.util.List.copyOf(unterminated);
+}
+
+@Override
+public void reset() {
+    super.reset();
+    afterNewline = true;
+    afterMemberDot = false;
+    openConstructs.clear();
+    unterminated.clear();
+}
+
+private void trackConstruct(Token token) {
+    int depth = _modeStack.size();
+    while (!openConstructs.isEmpty() && openConstructs.peek().depth() > depth) {
+        OpenConstruct closed = openConstructs.pop();
+        if (token.getType() == NL && closed.opener().getType() == DOUBLE_QUOTE_OPEN) {
+            unterminated.add(new Unterminated(closed.opener(), token.getStartIndex(), closed.expected()));
+        }
+    }
+    String expected = switch (token.getType()) {
+        case TRIPLE_QUOTE_OPEN -> "closing triple quotes";
+        case DOUBLE_QUOTE_OPEN -> "a closing quote";
+        case MultiLineStrExprStart, OrgCommandExprStart -> "'}' to close the interpolation";
+        case COMMAND_BLOCK_OPEN -> "'}' to close the command block";
+        default -> null;
+    };
+    if (expected != null) openConstructs.push(new OpenConstruct(token, depth, expected));
+    if (token.getType() == Token.EOF && !openConstructs.isEmpty()) {
+        OpenConstruct open = openConstructs.pop();
+        unterminated.add(new Unterminated(open.opener(), token.getStartIndex(), open.expected()));
+        openConstructs.clear();
+    }
+}
+
 @Override
 public Token nextToken() {
     // Command blocks use the existing command tokens. Supply the implicit slash
@@ -21,6 +62,9 @@ public Token nextToken() {
         }
     }
     Token token = super.nextToken();
+    if (!openConstructs.isEmpty() || token.getType() == TRIPLE_QUOTE_OPEN ||
+        token.getType() == DOUBLE_QUOTE_OPEN || token.getType() == COMMAND_BLOCK_OPEN ||
+        token.getType() == MultiLineStrExprStart || token.getType() == OrgCommandExprStart) trackConstruct(token);
     if (token.getType() != NL && token.getType() != WS) {
         afterNewline = false;
         if (token.getChannel() == DEFAULT_TOKEN_CHANNEL)

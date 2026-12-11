@@ -39,6 +39,24 @@ import kotlin.test.assertTrue
 
 class EnumGeneralizedValueTest {
     @Test
+    fun factoryDefaultCanReferenceAnEnumMemberWithALaterFunctionDeclaration() = CompilationSession.runIsolated {
+        compile("""
+            enum Curve { Linear = linear }
+            data Animation {
+                var curve: Curve
+                new(curve: Curve = Curve.Linear) { return { curve } }
+            }
+            func linear(p: float): float { return p }
+            func main() { var animation = Animation() }
+        """)
+        val member = enumeration("Curve").members.getValue("Linear")
+        assertEquals(functions.getValue("linear").single(), member.dataCallable)
+        val animation = assertNotNull(GlobalScope.getTemplate("default.test", "Animation"))
+        val default = animation.factories.single().normalParams.single().defaultValue
+        assertEquals(enumeration("Curve").getType().snapshot(member), default)
+    }
+
+    @Test
     fun namedCallableEnumMembersCanBeInvokedThroughRuntimeState() = CompilationSession.runIsolated {
         compile("""
             enum Curve {

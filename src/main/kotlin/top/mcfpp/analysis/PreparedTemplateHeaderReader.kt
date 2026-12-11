@@ -598,11 +598,11 @@ internal class PreparedTemplateHeaderReader(
             else PreparedHeaderType(syntax, null, pending)
         }
         fun formal(parameter: ParserRuleContext, name: String, declaredType: P.TypeContext?,
-                   default: P.ValueContext?, isReadonly: Boolean): PreparedHeaderParameter {
+                   default: org.antlr.v4.runtime.ParserRuleContext?, isReadonly: Boolean): PreparedHeaderParameter {
             val target = declaredType?.let(::type) ?: PreparedHeaderType(null, MCFPPConcreteType.Type)
             val pending = default?.let(::dependencies).orEmpty()
             val fact = if (default != null && pending.isEmpty()) {
-                val bound = binder.readonlyValue(default)
+                val bound = binder.readonly(default, target.type)
                 if (target.type != null && TypeRelations.resolveImplicitConversion(bound.type, target.type) == null)
                     fail(preparationSpan(default), "Member default does not adapt to its declared type", PreparationFactCode.NON_CLOSED_VALUE)
                 val converted = when (target.type) {
@@ -637,8 +637,8 @@ internal class PreparedTemplateHeaderReader(
         return PreparedCallableHeader(
             declaration, name, kind, access(declaration), function?.ABSTRACT() != null,
             function?.OVERRIDE() != null, factory != null || entry.owner.prototype is GenericObjectDataTemplate,
-            readonly.map { formal(it, it.Identifier().canonicalName, it.type(), it.value(), true) },
-            normal.map { formal(it, it.Identifier().canonicalName, it.type(), it.value(), false) }, result,
+            readonly.map { formal(it, it.Identifier().canonicalName, it.type(), it.expression(), true) },
+            normal.map { formal(it, it.Identifier().canonicalName, it.type(), it.expression(), false) }, result,
             annotations, preparationSpan(declaration)
         )
     }

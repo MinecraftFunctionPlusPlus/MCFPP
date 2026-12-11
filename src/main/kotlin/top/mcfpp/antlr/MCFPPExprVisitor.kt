@@ -541,8 +541,8 @@ class MCFPPExprVisitor(
         val arguments = selector.arguments() ?: return failed("set expects one value argument")
         if (arguments.readOnlyArgs() != null) return failed("set does not accept readonly arguments")
         val normal = arguments.normalArgs()
-        val mixed = normal.callArgumentList()?.callArgument()
-        val expressions = normal.expressionList()?.expression().orEmpty()
+        val mixed = normal.mixedArguments()?.callArgument()
+        val expressions = normal.positionalArguments().orEmpty()
         if (mixed != null && mixed.size != 1 || mixed == null && expressions.size != 1)
             return failed("set expects one value argument")
         val owned = StorageAccess.capture(source)
@@ -552,8 +552,9 @@ class MCFPPExprVisitor(
         try {
             val visitor = MCFPPExprVisitor(processVarCache = processVarCache)
             val argument = mixed?.single()
-            val value = if (argument?.inlineLambda() != null)
-                top.mcfpp.analysis.lambda.LambdaLowering.literal(argument.inlineLambda(), type.valueType as? MCFPPFunctionType)
+            val lambda = argument?.inlineLambda()
+            val value = if (lambda != null)
+                top.mcfpp.analysis.lambda.LambdaLowering.literal(lambda, type.valueType as? MCFPPFunctionType)
             else visitor.visitExpression(argument?.expression() ?: expressions.single(), type.valueType)
             return top.mcfpp.core.lang.ref.ReferenceAccess.set(owned, value)
         } finally { processVarCache.removeAt(pending) }

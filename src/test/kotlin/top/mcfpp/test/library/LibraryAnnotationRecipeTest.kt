@@ -46,7 +46,7 @@ class LibraryAnnotationRecipeTest {
             return if (index >= 0) ConstantRef(index + 1L) else ConstantRef(constants.size + 1L).also { constants += value }
         }
         override fun annotationConstruction(site: Parser.AnnotationContext, capture: StatementBridge) =
-            TemplateMember.AnnotationConstruction(scope, provider, site.annotationArgs()?.value().orEmpty().map(capture::expression), listOf(DeclarationId(5)))
+            TemplateMember.AnnotationConstruction(scope, provider, site.annotationArgs()?.expressionList()?.expression().orEmpty().map(capture::expression), listOf(DeclarationId(5)))
         override fun templateMember(site: Parser.TemplateMemberDeclarationContext, capture: StatementBridge): TemplateMember {
             check(site.templateMember().templateFieldDeclaration() != null) { "The recipe hook must capture the source annotation" }
             return TemplateMember.Declaration(scope, DeclarationId(5))

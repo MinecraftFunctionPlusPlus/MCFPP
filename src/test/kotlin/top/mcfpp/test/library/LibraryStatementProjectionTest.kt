@@ -233,7 +233,8 @@ class LibraryStatementProjectionTest {
         assertNull(functions[1].curlBlock())
         val parameters = functions[0].functionDeclarationPart().functionParams()
         assertNotNull(parameters.readOnlyParams().readOnlyParameterList().readOnlyParameter(0).OUT())
-        assertNotNull(parameters.normalParams().parameterList().parameter(0).value().nbtValue().nbtList())
+        val default = parameters.normalParams().parameterList().parameter(0).expression()
+        assertNotNull(all(default).filterIsInstance<P.NbtListContext>().singleOrNull())
         assertEquals(DeclarationId(113), current.declaration(parameters.normalParams().parameterList().parameter(0)))
         val fields = all(projected).filterIsInstance<P.TemplateFieldDeclarationContext>()
         assertNotNull(fields[0].templateType().singleTemplateFieldType().QUEST())
@@ -255,14 +256,15 @@ class LibraryStatementProjectionTest {
     }
 
     @Test
-    fun defaultBodiesCheckValueGrammarAndLocalStorageUsesCurrentModifierRules() {
+    fun defaultBodiesRoundTripExpressionsAndLocalStorageUsesCurrentModifierRules() {
         val f = Fixture().apply { prepareTemplate() }
         val current = f.start()
         val value = current.defaultValue(BodyId(5))
         assertEquals(f.bodyRoots[BodyId(5)], f.capture.expression(value))
         assertFailsWith<SyntaxProjectionException> { current.defaultValue(BodyId(4)) }
-        f.bodyRoots[BodyId(9)] = Expression.Binary(f.scope, "+", f.literal, f.literal)
-        assertFailsWith<SyntaxProjectionException> { current.defaultValue(BodyId(9)) }
+        val sum = Expression.Binary(f.scope, "+", f.literal, f.literal)
+        f.bodyRoots[BodyId(9)] = sum
+        assertEquals(sum, f.capture.expression(current.defaultValue(BodyId(9))))
         LocalStorage.entries.forEachIndexed { index, storage ->
             val declaration = DeclarationId(300L + index)
             f.localFacts[declaration] = LocalDeclarationFacts("variable$index", storage, f.integer, null)

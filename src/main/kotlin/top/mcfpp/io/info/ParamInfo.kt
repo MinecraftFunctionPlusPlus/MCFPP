@@ -10,7 +10,7 @@ data class FunctionParamInfo(
     var hasDefault: Boolean = false,
     var isReadOnly: Boolean = false,
     var defaultValue: top.mcfpp.analysis.CompilerValue? = null,
-    var defaultContext: top.mcfpp.antlr.mcfppParser.ValueContext? = null,
+    var defaultContext: org.antlr.v4.runtime.ParserRuleContext? = null,
     var defaultTypes: Map<top.mcfpp.type.TypeId, MCFPPType> = emptyMap(),
     var nullable: Boolean = false
 ): ModelInfo<FunctionParam>{

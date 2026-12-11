@@ -29,10 +29,10 @@ internal fun MCFPPExprVisitor.copyFrom(receiver: Var<*>, call: mcfppParser.Funct
 
     val arguments = call.arguments()
     val normal = arguments.normalArgs()
-    val named = normal.callArgumentList()?.callArgument()?.singleOrNull()
+    val named = normal.mixedArguments()?.callArgument()?.singleOrNull()
     if (named != null && named.ASSIGNMENT() != null && named.Identifier()?.canonicalName != "source")
         return fail("Unknown parameter name '${named.Identifier()?.canonicalName}' for copyFrom")
-    val expression = normal.expressionList()?.expression()?.singleOrNull() ?: named?.expression()
+    val expression = normal.positionalArguments()?.singleOrNull() ?: named?.expression()
     if (arguments.readOnlyArgs() != null || expression == null)
         return fail("copyFrom expects one NBTRef<T> argument")
     val target = if (receiver is PropertyVar) {

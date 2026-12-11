@@ -36,12 +36,6 @@ options {
 @members {
 private boolean editorRecovery;
 
-private boolean isParameterDefault() {
-    org.antlr.v4.runtime.ParserRuleContext context = getContext();
-    if (context instanceof ValueContext) context = context.getParent();
-    return context instanceof ParameterContext || context instanceof ReadOnlyParameterContext;
-}
-
 // Scalar spellings are values in ordinary expressions. A readonly argument
 // with a `type` formal can resolve the same spelling as a type in the binder.
 private boolean startsNonLiteralType() {
@@ -77,6 +71,14 @@ public void enableEditorRecovery() {
     editorRecovery = true;
 }
 
+public void setEditorRecovery(boolean enabled) {
+    editorRecovery = enabled;
+}
+
+public boolean isEditorRecovery() {
+    return editorRecovery;
+}
+
 private boolean editorBoundary(int token) {
     return token == NL || token == SEMICOLON || token == RCURL || token == RPAREN ||
         token == RSQUARE || token == COMMA || token == Token.EOF;
@@ -86,7 +88,64 @@ private boolean editorCallBoundary() {
     int offset = 1;
     while (_input.LA(offset) == NL) offset++;
     int token = _input.LA(offset);
-    return editorRecovery && (token == RCURL || token == RSQUARE || token == SEMICOLON || token == Token.EOF);
+    return editorRecovery && (token == RCURL || token == RSQUARE || token == SEMICOLON ||
+        token == Token.EOF || declarationBoundary());
+}
+
+private boolean declarationBoundary() {
+    if (!editorRecovery) return false;
+    int offset = 1;
+    boolean separated = _input.LT(-1) != null && _input.LT(-1).getType() == NL;
+    while (_input.LA(offset) == NL) {
+        offset++;
+        separated = true;
+    }
+    int token = _input.LA(offset);
+    if (token == Token.EOF) return true;
+    if (!separated) return false;
+    while (token == DOC_COMMENT || token == NL || token == ENTITY || token == INLINE ||
+           token == FINAL || token == ABSTRACT || token == PUBLIC || token == PRIVATE ||
+           token == PROTECTED || token == OVERRIDE) token = _input.LA(++offset);
+    if (token == CONST) {
+        do { token = _input.LA(++offset); } while (token == NL);
+        return token == FUNCTION;
+    }
+    return token == FUNCTION || token == DATA || token == ENUM || token == OBJECT ||
+        token == TYPEALIAS || token == NAMESPACE || token == CONSTRUCTOR || token == OPERATOR;
+}
+
+private boolean parameterBoundary() {
+    if (!editorRecovery) return false;
+    int token = _input.LA(1);
+    return token == LCURL || token == RCURL || token == ASSIGNMENT || token == SEMICOLON || declarationBoundary();
+}
+
+private boolean expressionBoundary() {
+    if (!editorRecovery) return false;
+    int token = _input.LA(1);
+    return token == NL || token == RCURL || token == SEMICOLON || token == Token.EOF || declarationBoundary();
+}
+
+private void missing(String description) {
+    int offset = -1;
+    Token previous = _input.LT(offset);
+    while (previous != null && previous.getType() == NL) previous = _input.LT(--offset);
+    if (previous == null) previous = _input.LT(1);
+    CommonToken anchor = new CommonToken(previous);
+    int end = previous.getStopIndex() + 1;
+    anchor.setStartIndex(end);
+    anchor.setStopIndex(end - 1);
+    anchor.setCharPositionInLine(previous.getCharPositionInLine() +
+        Math.max(0, previous.getStopIndex() - previous.getStartIndex() + 1));
+    notifyErrorListeners(anchor, "Expected " + description, null);
+}
+
+private boolean templateBoundary() {
+    if (!declarationBoundary()) return false;
+    int offset = 1;
+    while (_input.LA(offset) == NL) offset++;
+    int token = _input.LA(offset);
+    return token == Token.EOF || token == NAMESPACE || token == TYPEALIAS || token == ENUM || token == OBJECT;
 }
 
 private boolean startsExplicitObjectLiteral() {
@@ -143,8 +202,10 @@ private boolean endsReadonlyCallArguments() {
     // A grouped comparison or a nested call owns a nearer expression context.
     ParserRuleContext context = _ctx;
     while (context != null && !(context instanceof ExpressionContext)) context = context.getParent();
-    if (context == null || !(context.getParent() instanceof ExpressionListContext) ||
-        !(context.getParent().getParent() instanceof ReadOnlyArgsContext)) return false;
+    if (context == null) return false;
+    ParserRuleContext owner = context.getParent();
+    if (!(owner instanceof ReadOnlyParameterContext) &&
+        (!(owner instanceof ExpressionListContext) || !(owner.getParent() instanceof ReadOnlyArgsContext))) return false;
     // In f<a > (b)>(), the first group is the comparison's right operand.
     // Closing there instead would leave an empty () as a comparison operand.
     int depth = 0;
@@ -182,8 +243,7 @@ topStatement
     ;
 
 misplacedTopStatement
-    : body=topStatement
-      {notifyErrorListeners($body.start, "Move these top-level statements above the first function or type declaration, after the file header.", null);}
+    : topStatement
     ;
 
 //命名空间声明
@@ -291,7 +351,8 @@ objectTemplateDeclaration
     ;
 
 templateBody
-    :   LCURL NL* (doc_comment? NL* templateMemberDeclaration separator*)* RCURL
+    :   LCURL NL* (doc_comment? NL* templateMemberDeclaration separator*)*
+        (RCURL | {templateBoundary()}? {missing("'}'");})
     ;
 
 templateMemberDeclaration
@@ -363,7 +424,7 @@ inlineFunctionDeclaration
 
 //函数声明
 functionDeclaration
-    :   functionDeclarationPart NL* curlBlock
+    :   functionDeclarationPart NL* (curlBlock | {declarationBoundary()}? {missing("a function body");})
     ;
 
 extensionFunctionDeclaration
@@ -432,7 +493,8 @@ templateFactoryDeclaration
 
 //变量声明
 fieldDeclaration
-    :   doc_comment? NL* (VAR | fieldModifier) NL* Identifier NL* (COLON NL* type QUEST?)? NL* (ASSIGNMENT NL* expression)?
+    :   doc_comment? NL* (VAR | fieldModifier) NL* Identifier NL* (COLON NL* type QUEST?)? NL*
+        (ASSIGNMENT (NL* expression | {expressionBoundary()}? {missing("an expression");}))?
     ;
 
 fieldModifier : CONST | EXTERNAL | IMPORT NL* VAR;
@@ -442,11 +504,13 @@ functionParams
     ;
 
 readOnlyParams
-    :   LANGLE NL* readOnlyParameterList? NL* RANGLE
+    :   LANGLE NL* readOnlyParameterList? NL*
+        (RANGLE | {parameterBoundary() || editorRecovery && _input.LA(1) == LPAREN}? {missing("'>'");})
     ;
 
 normalParams
-    :   LPAREN NL* parameterList? NL* RPAREN
+    :   LPAREN NL* parameterList? NL*
+        (RPAREN | {parameterBoundary()}? {missing("')'");})
     ;
 
 // 只读参数允许省略类型标注，<T> 等价于 <T: type>。
@@ -455,7 +519,7 @@ readOnlyParameterList
     ;
 
 readOnlyParameter
-    :   (OUT | IN)? NL* Identifier (NL* COLON NL* type)? (NL* ASSIGNMENT NL* value)?
+    :   (OUT | IN)? NL* Identifier (NL* COLON NL* type)? (NL* ASSIGNMENT NL* expression)?
     ;
 
 // 普通参数必须声明名称和类型。
@@ -464,7 +528,7 @@ parameterList
     ;
 
 parameter
-    :   (annotation NL*)* Identifier NL* COLON NL* type QUEST? (NL* ASSIGNMENT NL* value)?
+    :   (annotation NL*)* Identifier NL* COLON NL* type QUEST? (NL* ASSIGNMENT NL* expression)?
     ;
 
 //能作为语句的表达式
@@ -643,19 +707,16 @@ readOnlyArgs
     ;
 
 normalArgs
-    :   LPAREN NL* ((expressionList | callArgumentList) NL*)?
-        (RPAREN | {editorCallBoundary()}? {notifyErrorListeners("Expected ')'");})
+    :   LPAREN NL* (callArgumentList NL*)?
+        (RPAREN | {editorCallBoundary()}? {missing("')'");})
     ;
 
-// Keep expressionList first so existing visitors retain their ordinary-call tree.
-// The mixed form preserves the syntax category and order for the pure call binder.
 callArgumentList
     :   callArgument (NL* COMMA NL* callArgument)*
     ;
 
 callArgument
-    :   inlineLambda
-    |   Identifier NL* ASSIGNMENT NL* expression
+    :   Identifier NL* ASSIGNMENT NL* expression
     |   expression
     ;
 
@@ -854,11 +915,6 @@ value
     |   nbtValue
     |   TargetSelector
     |   NULL
-    |   {isParameterDefault()}? enumDefault
-    ;
-
-enumDefault
-    :   (namespacePath COLON NL*)? Identifier DOT Identifier
     ;
 
 coordinate
@@ -886,7 +942,9 @@ annotation
     ;
 
 annotationArgs
-    :   LPAREN (NL* value (NL* COMMA NL* value)*)? NL* RPAREN
+    :   LPAREN NL* expressionList? NL*
+        (RPAREN | {parameterBoundary() || (editorRecovery && _input.LA(1) == Identifier && _input.LA(2) == COLON)}?
+                  {missing("')' after annotation arguments");})
     ;
 
 range
@@ -933,8 +991,11 @@ nbtKeyValuePair
 nbtCompound: LCURL (NL* nbtKeyValuePair (NL* COMMA NL* nbtKeyValuePair)* )* NL* RCURL;
 
 multiLineStringLiteral
-    : TRIPLE_QUOTE_OPEN multiLineStringContent* TRIPLE_QUOTE_CLOSE
-    | DOUBLE_QUOTE_OPEN multiLineStringContent* DOUBLE_QUOTE_CLOSE
+    : TRIPLE_QUOTE_OPEN multiLineStringContent*
+        (TRIPLE_QUOTE_CLOSE | {editorRecovery && _input.LA(1) == Token.EOF}? {missing("closing triple quotes");})
+    | DOUBLE_QUOTE_OPEN multiLineStringContent*
+        (DOUBLE_QUOTE_CLOSE | {editorRecovery && (_input.LA(1) == NL || _input.LA(1) == Token.EOF)}?
+            {missing("a closing quote");})
     ;
 
 multiLineStringContent

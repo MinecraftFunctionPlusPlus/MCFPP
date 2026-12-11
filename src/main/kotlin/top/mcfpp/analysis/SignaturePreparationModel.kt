@@ -184,7 +184,7 @@ internal class PreparedCompilerFormal(
     val type: MCFPPType,
     val readonly: Boolean,
     val hasDefault: Boolean,
-    val defaultSyntax: P.ValueContext?,
+    val defaultSyntax: org.antlr.v4.runtime.ParserRuleContext?,
     val defaultValue: CompilerValue?,
     defaultTypes: Map<TypeId, MCFPPType>
 ) {

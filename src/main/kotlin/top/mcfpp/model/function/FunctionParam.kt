@@ -73,10 +73,10 @@ class FunctionParam(
                 top.mcfpp.analysis.StorageAccess.boundTypes(it) + (it.type.typeId to it.type)
             }.orEmpty()
         }
-    var defaultContext: mcfppParser.ValueContext? = null
+    var defaultContext: org.antlr.v4.runtime.ParserRuleContext? = null
     @Transient var defaultBodyHandle: BodyHandle? = null
 
-    fun defaultSyntax(): mcfppParser.ValueContext? {
+    fun defaultSyntax(): org.antlr.v4.runtime.ParserRuleContext? {
         val handle = defaultBodyHandle ?: return defaultContext
         val bound = handle.repository.body(handle)
         val root = bound.root as? top.mcfpp.library.syntax.Expression

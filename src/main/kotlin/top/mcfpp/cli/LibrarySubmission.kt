@@ -29,7 +29,6 @@ internal class LibrarySubmission(private val out: PrintWriter, private val err: 
             val (minecraft, pins) = ProjectPackages(err).prepare(project, offline, locked, mode = "build").use { prepared ->
                 val options = CompilerOptions().also {
                     it.file = project.file.toFile()
-                    it.isLib = true
                     it.submissionOutput = export
                 }
                 URLClassLoader(prepared.classpath.map { it.toUri().toURL() }.toTypedArray(), LibraryCompilerApi::class.java.classLoader).use { loader ->

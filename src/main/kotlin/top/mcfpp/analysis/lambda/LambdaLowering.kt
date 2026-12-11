@@ -1,5 +1,9 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CommonToken
 import org.antlr.v4.runtime.ParserRuleContext
@@ -131,11 +135,11 @@ internal object LambdaLowering {
 
     private fun arguments(syntax: P.ArgumentsContext?): List<ParserRuleContext> {
         val normal = syntax?.normalArgs() ?: return emptyList()
-        normal.callArgumentList()?.let { list -> return list.callArgument().filter { it.ASSIGNMENT() == null }.map { argument ->
+        normal.mixedArguments()?.let { list -> return list.callArgument().filter { it.ASSIGNMENT() == null }.map { argument ->
             argument.inlineLambda() ?: argument.expression()
                 ?: throw DeclarationBinding.Failure("REF arguments require a reference-capable call target")
         } }
-        return normal.expressionList()?.expression().orEmpty()
+        return normal.positionalArguments().orEmpty()
     }
 
     /** Resolve contextual arguments before lowering each once, in their source order. */
@@ -174,7 +178,7 @@ internal object LambdaLowering {
             val args = arrayListOf<Var<*>>()
             val visitor = MCFPPExprVisitor(processVarCache = cache)
             val explicit = linkedMapOf<String, Var<*>>()
-            val mixed = syntax?.normalArgs()?.callArgumentList()?.callArgument()
+            val mixed = syntax?.normalArgs()?.mixedArguments()?.callArgument()
             val ordered = mixed?.map { argument ->
                 (if (argument.ASSIGNMENT() != null) argument.Identifier().canonicalName else null) to
                     (argument.inlineLambda() ?: argument.expression())

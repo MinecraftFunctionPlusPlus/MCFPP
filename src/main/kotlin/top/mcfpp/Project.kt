@@ -674,7 +674,7 @@ object Project {
             projectLoad.commands.addAll(initializers)
         }
 
-        if (!hasEntrance && !CompileSettings.isLib) {
+        if (!hasEntrance && !config.noDatapack) {
             LogProcessor.rawWarn(logger, "No valid entrance function in Project ${config.rootNamespace}")
             LogProcessor.recordProjectWarning()
         }

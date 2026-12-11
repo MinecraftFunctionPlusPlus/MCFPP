@@ -116,7 +116,8 @@ class MniCompilerDiagnosticRoutingTest {
         Project.config.rootNamespace = "route_test"
         Project.config.name = "route_test"
         Project.config.root = java.nio.file.Paths.get("route_test")
-        CompileSettings.isLib = false
+        Project.config.noDatapack = false
+        CompileSettings.isLib = true
         val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val function = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(load))
         try {
@@ -255,7 +256,7 @@ class MniCompilerDiagnosticRoutingTest {
         Project.projectLoad = Function("load", "route_test", null)
         Project.config.rootNamespace = "route_test"
         Project.config.name = "route_test"
-        CompileSettings.isLib = true
+        Project.config.noDatapack = true
         logger.level = Level.ERROR
         var formattingCalls = 0
         val argument = object {
@@ -290,7 +291,7 @@ class MniCompilerDiagnosticRoutingTest {
         Project.config.rootNamespace = "route_test"
         Project.config.name = "route_test"
         Project.config.root = java.nio.file.Paths.get("route_test")
-        CompileSettings.isLib = true
+        Project.config.noDatapack = true
         assertTrue(entry.parent.isEmpty())
         val project = top.mcfpp.compiler.ProjectSavepoint.checkpoint()
         val function = top.mcfpp.compiler.FunctionStateSavepoint.checkpoint(listOf(load, entry))

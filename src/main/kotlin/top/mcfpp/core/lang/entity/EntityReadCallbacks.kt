@@ -1,5 +1,9 @@
 package top.mcfpp.core.lang.entity
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -37,9 +41,9 @@ internal object EntityReadCallbacks {
         val provider = provider(type, selector) ?: return null
         val syntax = selector.`var`()?.functionCall()?.arguments() ?: selector.arguments()
         val normal = syntax?.normalArgs()
-        val arguments = normal?.callArgumentList()?.callArgument()?.map {
+        val arguments = normal?.mixedArguments()?.callArgument()?.map {
             it.inlineLambda() ?: it.expression()
-        } ?: normal?.expressionList()?.expression().orEmpty()
+        } ?: normal?.positionalArguments().orEmpty()
         return Call(arguments.filterNotNull() + listOfNotNull(trailing ?: selector.inlineLambda()), syntax?.readOnlyArgs() != null, provider)
     }
 }

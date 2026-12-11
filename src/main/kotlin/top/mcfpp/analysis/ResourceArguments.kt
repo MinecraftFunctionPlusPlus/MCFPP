@@ -1,5 +1,8 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.compiler.CompilerResourceIndex
@@ -21,8 +24,8 @@ internal object ResourceArguments {
     fun check(target: Function, arguments: List<Var<*>>, syntax: Parser.ArgumentsContext) {
         if (target.normalParams.none { it.resourceKind != null }) return
         val normal = syntax.normalArgs()
-        val sites = normal.callArgumentList()?.callArgument()?.filter { it.ASSIGNMENT() == null }?.map { it.expression() }
-            ?: normal.expressionList()?.expression().orEmpty()
+        val sites = normal.mixedArguments()?.callArgument()?.filter { it.ASSIGNMENT() == null }?.map { it.expression() }
+            ?: normal.positionalArguments().orEmpty()
         check(target, arguments, sites)
     }
 

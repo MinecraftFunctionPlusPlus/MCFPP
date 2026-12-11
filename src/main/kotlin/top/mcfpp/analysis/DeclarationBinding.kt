@@ -18,7 +18,7 @@ import top.mcfpp.type.*
 
 private sealed interface DeclarationBindingMode {
     class Live(val function: Function, val scope: IScopeWithType, val captureValues: Boolean,
-               val literalDefaultsOnly: Boolean) : DeclarationBindingMode
+               val declarationConstantsOnly: Boolean) : DeclarationBindingMode
     class Prepared(val context: DeclarationPreparationContext,
                    val calls: Map<Parser.FunctionCallContext, ParameterMatcher.PreparedCallFacts>) : DeclarationBindingMode
 }
@@ -39,9 +39,9 @@ internal class DeclarationBinding private constructor(
     constructor(function: Function, fields: Map<String, MCFPPType>, values: Map<String, Bound> = emptyMap(),
                 typeBindings: Map<String, MCFPPType> = emptyMap(),
                 lookupScope: top.mcfpp.model.scope.IScopeWithType = function.scope,
-                captureValues: Boolean = false, literalDefaultsOnly: Boolean = false,
+                captureValues: Boolean = false, declarationConstantsOnly: Boolean = false,
                 contextDeclarations: Map<DeclarationId, Bound> = emptyMap()) :
-        this(DeclarationBindingMode.Live(function, lookupScope, captureValues, literalDefaultsOnly), fields, values, typeBindings,
+        this(DeclarationBindingMode.Live(function, lookupScope, captureValues, declarationConstantsOnly), fields, values, typeBindings,
             contextDeclarations = contextDeclarations)
 
     constructor(preparation: DeclarationPreparationContext) :
@@ -56,7 +56,7 @@ internal class DeclarationBinding private constructor(
     internal val declarationFunction: Function? = (mode as? DeclarationBindingMode.Live)?.function
     internal val declarationScope: IScopeWithType? = (mode as? DeclarationBindingMode.Live)?.scope
     private val captureValues = (mode as? DeclarationBindingMode.Live)?.captureValues == true
-    private val literalDefaultsOnly = (mode as? DeclarationBindingMode.Live)?.literalDefaultsOnly == true
+    internal val declarationConstantsOnly = (mode as? DeclarationBindingMode.Live)?.declarationConstantsOnly == true
     internal val preparation: DeclarationPreparationContext? = (mode as? DeclarationBindingMode.Prepared)?.context
     internal val preparedCalls = (mode as? DeclarationBindingMode.Prepared)?.calls.orEmpty()
 
@@ -97,7 +97,8 @@ internal class DeclarationBinding private constructor(
 
     internal val readonly = ((template as? top.mcfpp.model.compound.CompiledGenericDataTemplate)?.originTemplate?.readOnlyParams
         ?.map { it.identifier }.orEmpty() + ((declarationFunction as? Generic<*>)?.readOnlyParams
-        ?: (declarationFunction as? NativeFunction)?.readOnlyParams.orEmpty()).map { it.identifier }).toSet()
+        ?: (declarationFunction as? NativeFunction)?.readOnlyParams.orEmpty()).map { it.identifier }).toSet() +
+        declarationFunction?.boundReadonlyNames.orEmpty()
 
     fun expression(context: Parser.ExpressionContext): Bound = preparationGuard(context) { bind(context) }
 
@@ -146,16 +147,23 @@ internal class DeclarationBinding private constructor(
             throw PreparationFactFailure(PreparationFactCode.NON_CLOSED_VALUE, bindingSpan(site), "Invalid closed numeric value")
         }
 
-    internal fun readonly(context: Parser.ExpressionContext, expected: MCFPPType? = null): Bound =
-        preparationGuard(context) {
-            requireClosed(readonlyLiteralType(context, expected) ?: readonlyObjectType(context, expected) ?: bind(context), context)
+    internal fun readonly(context: ParserRuleContext, expected: MCFPPType? = null): Bound {
+        val live = mode as? DeclarationBindingMode.Live
+        if (live != null && !live.declarationConstantsOnly) {
+            val strict = DeclarationBindingMode.Live(live.function, live.scope, live.captureValues, true)
+            return DeclarationBinding(strict, fields, values, typeBindings, contextPlans, ambientExecutorFacts,
+                contextDeclarations, ambientContextType).readonly(context, expected)
         }
-
-    internal fun readonlyValue(context: Parser.ValueContext): Bound = requireClosed(value(context), context)
+        return preparationGuard(context) {
+            val special = if (context is Parser.ExpressionContext)
+                readonlyLiteralType(context, expected) ?: readonlyObjectType(context, expected) else null
+            requireClosed(special ?: bind(context, expected), context)
+        }
+    }
 
     private fun requireClosed(bound: Bound, site: ParserRuleContext): Bound {
         if (bound.constant == null) throw PreparationFactFailure(PreparationFactCode.NON_CLOSED_VALUE,
-            bindingSpan(site), "Readonly value is not closed; dynamic composite values require runtime binding")
+            bindingSpan(site), "Expected a compile-time constant")
         return bound
     }
 
@@ -230,19 +238,17 @@ internal class DeclarationBinding private constructor(
                 CompilerValue.Typed(MCFPPConcreteType.Type.typeId, CompilerValue.TypeValue(binding.type.typeId)),
                 descriptors = mapOf(binding.type.typeId to binding.type))
             if (preparation != null) throw Failure("LIB_BODY_UNSUPPORTED: Pure bound value requires immutable declaration facts")
-            if (literalDefaultsOnly) throw Failure("Default depends on a runtime declaration")
             val value = StructuredBindings.variable(site, function) ?: throw Failure("Bound name '$name' is not a value")
             val ordinaryParameter = binding is StructuredNameBinding.Frame &&
                 StructuredBindings.frame(function).normalParams.any { it.identifier == binding.identifier }
-            return Bound(value.type, if (captureValues || !ordinaryParameter) ConstantBinding.semanticSnapshot(value) else null,
+            return Bound(value.type, if (captureValues || !ordinaryParameter) declarationSnapshot(value, name) else null,
                 dependencies = if (name in readonly) setOf(name) else emptySet(),
                 descriptors = StorageAccess.boundTypes(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value)).withReadType(value)
         }
         preparation?.let { return it.variable(name, checkNotNull(site)) }
-        if (literalDefaultsOnly && (name == "this" || name == "field" || name == "value" ||
-                name in fields || values.containsKey(name) || lookupVariable(name) != null ||
+        if (declarationConstantsOnly && (name == "this" ||
                 function.normalParams.any { it.identifier == name }))
-            throw Failure("Default depends on a runtime declaration")
+            throw Failure("'$name' is not a compile-time constant")
         values[name]?.let { return it }
         function.normalParams.firstOrNull { it.identifier == name }?.takeUnless { captureValues }?.let {
             val declaration = generateSequence(function.ast?.parent) { it.parent }.firstOrNull {
@@ -265,7 +271,7 @@ internal class DeclarationBinding private constructor(
         }
         fields[name]?.let { return Bound(it, declaredTypeText = fieldDeclarationText(name)) }
         val value = lookupVariable(name)
-        if (value != null) return Bound(value.type, ConstantBinding.semanticSnapshot(value),
+        if (value != null) return Bound(value.type, declarationSnapshot(value, name),
             if (name in readonly) setOf(name) else emptySet(), descriptors = StorageAccess.boundTypes(value),
             entityFacts = entityFacts(value), literalIdentity = ConstantBinding.hasLiteralIdentity(value),
             optionalField = value.nullable).withReadType(value)
@@ -275,6 +281,12 @@ internal class DeclarationBinding private constructor(
                 CompilerValue.TypeValue(type.typeId)), descriptors = mapOf(type.typeId to type))
         }
         throw Failure("Cannot bind declaration name '$name'")
+    }
+
+    private fun declarationSnapshot(value: Var<*>, name: String): CompilerValue? {
+        if (!declarationConstantsOnly || value.isConst || name in readonly)
+            return ConstantBinding.semanticSnapshot(value)
+        throw Failure("'$name' is not a compile-time constant")
     }
 
     private fun Bound.withReadType(variable: Var<*>): Bound {
@@ -305,7 +317,9 @@ internal class DeclarationBinding private constructor(
             else -> top.mcfpp.model.MemberLookup.of((scope as? top.mcfpp.model.scope.IScopeWithVar)?.getVar(name), true)
         }
         if (selected is top.mcfpp.model.MemberLookup.Inaccessible) throw Failure("Cannot access declaration name '$name'")
-        return selected.candidate ?: top.mcfpp.antlr.EnumEvaluation.current.variable(name, function)
+        return selected.candidate ?: if (declarationConstantsOnly)
+            top.mcfpp.antlr.EnumEvaluation.current.closedFileConstant(name, function)
+        else top.mcfpp.antlr.EnumEvaluation.current.variable(name, function)
     }
 
     internal fun bind(node: ParseTree): Bound = bind(node, null)

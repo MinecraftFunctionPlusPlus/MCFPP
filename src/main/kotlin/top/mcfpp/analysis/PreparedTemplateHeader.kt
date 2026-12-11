@@ -247,7 +247,7 @@ internal class PreparedHeaderParameter(
     val name: String,
     val readonly: Boolean,
     val type: PreparedHeaderType,
-    val defaultSyntax: P.ValueContext?,
+    val defaultSyntax: org.antlr.v4.runtime.ParserRuleContext?,
     val defaultValue: CompilerValue?,
     defaultTypes: Map<TypeId, MCFPPType>,
     defaultDependencies: Set<String>,

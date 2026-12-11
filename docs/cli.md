@@ -83,7 +83,7 @@ version = "java25-v1"
 enabled = false
 ```
 
-`version` 是 Minecraft 目标版本。原有编译字段含义继续适用，包括 `stdLib`、`stdNamespace`、`commentLevel`、`noDatapack`、`noMcLib`、`copyImport`、`args` 和 `[macroExpansion]`、`[library]`。相对路径基于项目根目录；输出目录必须位于工程内部。新入口只接受 schema 1 TOML。
+`version` 是 Minecraft 目标版本。默认同时生成数据包和库，分别用 `noDatapack` 和 `noMcLib` 关闭对应产物。入口检查随数据包输出启用，旧配置中的 `-isLib` 仍可读取且不改变构建行为。其他编译字段包括 `stdLib`、`stdNamespace`、`commentLevel`、`copyImport`、`args`、`[macroExpansion]` 和 `[library]`。相对路径基于项目根目录，输出目录必须位于工程内部。新入口只接受 schema 1 TOML。
 
 ### 可选运行时检查
 

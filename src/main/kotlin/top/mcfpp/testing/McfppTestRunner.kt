@@ -2,6 +2,7 @@ package top.mcfpp.testing
 
 import com.alibaba.fastjson2.JSON
 import com.alibaba.fastjson2.JSONWriter
+import com.alibaba.fastjson2.JSONObject
 import top.mcfpp.CompilerFlags
 import top.mcfpp.CompilerOptions
 import top.mcfpp.Project
@@ -18,7 +19,8 @@ import java.nio.file.Path
 import javax.xml.stream.XMLOutputFactory
 
 data class McfppTestCase(val id: String, val function: String, val file: String, val line: Int,
-    val disabled: String?, val before: List<String>, val after: List<String>)
+    val disabled: String?, val before: List<String>, val after: List<String>,
+    val worldFixtures: List<JSONObject> = listOf(defaultTestWorld()))
 
 /** Compiles main + test sources, then executes each case in a fresh DSB world. */
 class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter, private val teamcity: Boolean = false) {
@@ -56,9 +58,10 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         var cases: List<McfppTestCase>
         if (cache?.matches(input, artifacts()) == true) {
             cases = JSON.parseArray(Files.readString(allCases)).map { raw ->
-                val item = raw as com.alibaba.fastjson2.JSONObject
+                val item = raw as JSONObject
                 McfppTestCase(item.getString("id"), item.getString("function"), item.getString("file"), item.getIntValue("line"),
-                    item.getString("disabled"), item.getList("before", String::class.java), item.getList("after", String::class.java))
+                    item.getString("disabled"), item.getList("before", String::class.java), item.getList("after", String::class.java),
+                    item.getJSONArray("worldFixtures")?.filterIsInstance<JSONObject>() ?: listOf(defaultTestWorld()))
             }
             out.println("MCFPP test compilation is up-to-date.")
         } else {
@@ -98,7 +101,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
             registerTestAnnotations(namespace)
             GlobalScope.stdNamespaces["mcfpp.test"] = namespace
         }
-        val collect: () -> Unit = { cases = discover(origins) }
+        val collect: () -> Unit = { cases = discover(origins, project.root) }
         val init = Project.stageProcessor[Project.CompileStage.INIT.ordinal]
         val emitted = Project.stageProcessor[Project.CompileStage.GEN_DATAPACK.ordinal]
         init.add(register); emitted.add(collect)
@@ -171,7 +174,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
         atomicWrite(path, JSON.toJSONBytes(metadata, JSONWriter.Feature.PrettyFormat))
     }
 
-    private fun discover(origins: Map<Path, Path>): List<McfppTestCase> {
+    private fun discover(origins: Map<Path, Path>, root: Path): List<McfppTestCase> {
         val functions = mutableListOf<Function>()
         GlobalScope.localNamespaces.values.forEach { it.scope.forEachFunction { f -> functions.add(f) } }
         return functions.filter { f -> f.annotations.any { it is Test } }.map { f ->
@@ -183,9 +186,11 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
                 hook.declarationFile?.toPath()?.toAbsolutePath()?.normalize() == file &&
                     hook.annotations.any { if (before) it is BeforeEach else it is AfterEach }
             }.sortedBy { it.sourceDeclarationContext?.start?.line ?: 0 }.map { it.namespaceID.toString() }
+            val world = f.annotations.filterIsInstance<Test>().single().world()?.resolveFixturePaths(root)
             McfppTestCase("${f.namespace}:${f.identifier}", f.namespaceID.toString(), original.toString(),
                 f.sourceDeclarationContext?.start?.line ?: f.ast?.start?.line ?: 1,
-                f.annotations.filterIsInstance<Disabled>().firstOrNull()?.reason, hooks(true), hooks(false))
+                f.annotations.filterIsInstance<Disabled>().firstOrNull()?.reason, hooks(true), hooks(false),
+                listOfNotNull(defaultTestWorld(), world))
         }.sortedBy { it.id }
     }
 
@@ -210,7 +215,7 @@ class McfppTestRunner(private val out: PrintWriter, private val err: PrintWriter
                 atomicWrite(manifest, JSON.toJSONBytes(mapOf(
                     "version" to (project.values["version"] ?: ProjectConfig.DEFAULT_VERSION), "packs" to listOf(pack.toString()),
                     "unsupported" to "error", "failOnMissingResources" to true,
-                    "world" to mapOf("players" to listOf(mapOf("name" to "MCFPPTest", "position" to listOf(0, 64, 0)))),
+                    "defaultPlayerName" to TEST_PLAYER, "world" to testManifestWorld(test.worldFixtures, directory),
                     "steps" to listOf(mapOf("load" to true), mapOf("commands" to listOf(
                         "scoreboard objectives add mcfpp_test dummy", "scoreboard players set #failures mcfpp_test 0")),
                         mapOf("function" to "mcfpp_test:case_$index")),

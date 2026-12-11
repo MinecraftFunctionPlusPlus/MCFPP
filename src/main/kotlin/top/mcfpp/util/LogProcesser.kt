@@ -376,7 +376,9 @@ object LogProcessor {
         msg: String,
         line: Int,
         charPositionInLine: Int
-    ){
+    ) = syntaxError(recognizer.inputStream as CommonTokenStream, msg, line, charPositionInLine)
+
+    fun syntaxError(tokens: CommonTokenStream, msg: String, line: Int, charPositionInLine: Int) {
         MCFPPFile.currFile?.let { file ->
             captures.lastOrNull()?.recordSyntax(file)
             file.syntaxError = true
@@ -384,7 +386,7 @@ object LogProcessor {
         DiagnosticCapture.emit(LogLevel.ERROR,
             "Syntax Error in " +
                     MCFPPFile.currFile!!.absolutePath + ">>\n" + msg + "\n"
-                    + getLineInfo(recognizer, line, charPositionInLine),
+                    + getLineInfo(tokens, line, charPositionInLine),
             null, true, DiagnosticSource(MCFPPFile.currFile?.absolutePath, line, charPositionInLine),
             detail = msg
         )
@@ -392,7 +394,10 @@ object LogProcessor {
     }
 
     fun getLineInfo(recognizer: Recognizer<*, *>, line: Int, charPositionInLine: Int): String{
-        val tokens = recognizer.inputStream as CommonTokenStream
+        return getLineInfo(recognizer.inputStream as CommonTokenStream, line, charPositionInLine)
+    }
+
+    private fun getLineInfo(tokens: CommonTokenStream, line: Int, charPositionInLine: Int): String {
         val input = tokens.tokenSource.inputStream.toString()
         val errorLine = input.split("\n")[line - 1]
 

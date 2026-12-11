@@ -147,7 +147,7 @@ class MniReadonlyPreparationFactsTest {
         val syntax = parser("a:int=7").readOnlyParameter()
         val readonly = FunctionParam(MCFPPBaseType.Int, "a", declaration, hasDefault = true, isReadOnly = true)
             .apply {
-                defaultContext = syntax.value()
+                defaultContext = syntax.expression()
                 defaultValue = int(7).constant
             }
         val normal = FunctionParam(MCFPPBaseType.Int, "x", declaration)
@@ -160,12 +160,12 @@ class MniReadonlyPreparationFactsTest {
         assertEquals(listOf("a", "x"), snapshot.formals.map { it.name })
         assertSame(readonly, snapshot.formals[0].identity)
         assertSame(normal, snapshot.formals[1].identity)
-        assertSame(syntax.value(), snapshot.formals[0].defaultSyntax)
+        assertSame(syntax.expression(), snapshot.formals[0].defaultSyntax)
         assertEquals(
             CompilerValue.Integral(7),
             payload(
                 DeclarationBinding(DeclarationPreparationContext(snapshot))
-                    .readonlyValue(snapshot.formals[0].defaultSyntax!!)
+                    .readonly(snapshot.formals[0].defaultSyntax!!)
             )
         )
     }
@@ -175,7 +175,6 @@ class MniReadonlyPreparationFactsTest {
         file.field.vars["a"] = MCInt(99, "a")
         val a = DeclarationLexicalSnapshot.Formal("a", Any(), MCFPPBaseType.Int, true)
         val b = DeclarationLexicalSnapshot.Formal("b", Any(), MCFPPBaseType.Int, true)
-        // Expression templates are a model/preparation input; parameter source defaults still use ValueContext.
         val pure = binding(file, listOf(a, b), 1, mapOf("a" to int(3)))
         val result = pure.readonly(expression("a + 1"))
         assertEquals(CompilerValue.Integral(4), payload(result))
@@ -304,7 +303,7 @@ class MniReadonlyPreparationFactsTest {
 
     @Test fun closedNestedSourceListsBecomeSchemaCheckedTypedLiterals() {
         val (file, _) = fixture()
-        val fact = binding(file).readonlyValue(value("[[1, 2], [3, 4]]"))
+        val fact = binding(file).readonly(value("[[1, 2], [3, 4]]"))
         val inner = MCFPPListType(MCFPPBaseType.Int)
         val outer = MCFPPListType(inner)
         val catalog = SourceTypeCatalog.snapshot(listOf(MCFPPBaseType.Int, inner, outer))
@@ -324,7 +323,7 @@ class MniReadonlyPreparationFactsTest {
     @Test fun closedSourceRecordsUseCanonicalFieldSchemasAndRejectMismatchedSchemas() {
         val (file, _) = fixture()
         val syntax = value("{left: 1, right: 2}")
-        val fact = binding(file).readonlyValue(syntax)
+        val fact = binding(file).readonly(syntax)
         val shape = assertIs<MCFPPObjectType>(fact.type)
         val left = shape.fieldsByName.getValue("left").type
         val right = shape.fieldsByName.getValue("right").type
@@ -399,7 +398,7 @@ class MniReadonlyPreparationFactsTest {
             val flow = StorageAccess.flowSnapshot(current.scope.vars.values.toList())
             val pure = DeclarationBinding(DeclarationPreparationContext(DeclarationLexicalSnapshot.capture(declaration)))
             for (source in listOf("[runtime]", "{entry: runtime}"))
-                failure(PreparationFactCode.NON_CLOSED_VALUE) { pure.readonlyValue(value(source)) }
+                failure(PreparationFactCode.NON_CLOSED_VALUE) { pure.readonly(value(source)) }
             for (source in listOf("effect()", "[effect()]", "1[changed=effect()]", "(1).value"))
                 failure(PreparationFactCode.UNSUPPORTED_EXPRESSION) { pure.readonly(expression(source)) }
             assertSame(current, Function.currFunction)
@@ -431,7 +430,7 @@ class MniReadonlyPreparationFactsTest {
         val guarded = binding(file, types = mapOf("T" to wrapper))
         failure(PreparationFactCode.UNPREPARED_TYPE) { guarded.type(type("T")) }
         failure(PreparationFactCode.UNPREPARED_TYPE) { guarded.readonly(expression("T")) }
-        failure(PreparationFactCode.UNPREPARED_TYPE) { guarded.readonlyValue(value("[T]")) }
+        failure(PreparationFactCode.UNPREPARED_TYPE) { guarded.readonly(value("[T]")) }
         file.field.putResolvedAlias("Wrapped", wrapper, forced = true)
         failure(PreparationFactCode.UNPREPARED_TYPE) { binding(file).readonly(expression("Wrapped")) }
         for ((name, nested) in mapOf(
@@ -443,7 +442,7 @@ class MniReadonlyPreparationFactsTest {
             val cached = binding(file, types = mapOf("BoundNested" to nested))
             failure(PreparationFactCode.UNPREPARED_TYPE) { cached.type(type(name)) }
             failure(PreparationFactCode.UNPREPARED_TYPE) { cached.readonly(expression(name)) }
-            failure(PreparationFactCode.UNPREPARED_TYPE) { cached.readonlyValue(value("[$name]")) }
+            failure(PreparationFactCode.UNPREPARED_TYPE) { cached.readonly(value("[$name]")) }
             failure(PreparationFactCode.UNPREPARED_TYPE) { cached.readonly(expression("BoundNested")) }
         }
         assertSame(owner, wrapper.checkpointPrivateState().elements.single())
@@ -466,7 +465,7 @@ class MniReadonlyPreparationFactsTest {
         val listOfTypes = MCFPPListType(MCFPPConcreteType.Type)
         val catalog = SourceTypeCatalog.snapshot(listOf(MCFPPBaseType.Int, MCFPPConcreteType.Type, listOfTypes))
         val syntax = value("[T]")
-        val literal = SourceDefaultBinder().typedLiteral(pure.readonlyValue(syntax), catalog, preparationSpan(syntax))
+        val literal = SourceDefaultBinder().typedLiteral(pure.readonly(syntax), catalog, preparationSpan(syntax))
         val item = assertIs<ConstantValue.TypeValue>(assertIs<ConstantValue.Sequence>(literal.constant).elements.single())
         assertSame(catalog.ref(MCFPPBaseType.Int), item.type)
         val formals = listOf("TypeArg", "NextArg").map {
@@ -501,7 +500,7 @@ class MniReadonlyPreparationFactsTest {
         for (name in listOf("Opaque", "Nested")) {
             failure(PreparationFactCode.UNPREPARED_TYPE) { pure.type(type(name)) }
             failure(PreparationFactCode.UNPREPARED_TYPE) { pure.readonly(expression(name)) }
-            failure(PreparationFactCode.UNPREPARED_TYPE) { pure.readonlyValue(value("[$name]")) }
+            failure(PreparationFactCode.UNPREPARED_TYPE) { pure.readonly(value("[$name]")) }
         }
         file.field.putResolvedAlias("OpaqueAlias", opaque, forced = true)
         val union = MCFPPUnionType(MCFPPBaseType.Int, MCFPPBaseType.Bool).apply { types = arrayOf(MCFPPBaseType.Int, opaque) }

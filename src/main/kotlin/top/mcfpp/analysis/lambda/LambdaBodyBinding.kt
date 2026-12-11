@@ -1,5 +1,9 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -331,8 +335,8 @@ internal object LambdaBodyBinding {
             if (!name.contains(':') && visible.containsKey(name))
                 return (visible[name] as? MCFPPFunctionType)?.result
             val normal = call.arguments().normalArgs()
-            val arguments = normal.callArgumentList()?.callArgument()?.map { it.expression() }
-                ?: normal.expressionList()?.expression().orEmpty()
+            val arguments = normal.mixedArguments()?.callArgument()?.map { it.expression() }
+                ?: normal.positionalArguments().orEmpty()
             return environment.callReturnTypeWithArguments(call, arguments.map { argument ->
                 argument?.let { expressionType(it, environment, visible) }
             })

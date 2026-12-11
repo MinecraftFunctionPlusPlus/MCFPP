@@ -1,5 +1,9 @@
 package top.mcfpp.core.lang.pool
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.EffectAnalysis
@@ -78,9 +82,9 @@ internal object PoolCallbacks {
         } ?: return null
         val arguments = call?.arguments() ?: selector.arguments()
         val args = arguments?.normalArgs()
-        val named = args?.callArgumentList()?.callArgument()
+        val named = args?.mixedArguments()?.callArgument()
         val operands = named?.mapNotNull { it.inlineLambda() ?: it.expression() }
-            ?: args?.expressionList()?.expression().orEmpty()
+            ?: args?.positionalArguments().orEmpty()
         val all: List<ParserRuleContext> = operands + listOfNotNull(tail ?: selector.inlineLambda())
         val syntax = all.lastOrNull()?.let(TemplateLiteralSupport::unwrapInlineLambda)
         val handle = (all.firstOrNull() as? P.ExpressionContext)?.takeIf { op == Operation.ENTRY && all.size == 2 }

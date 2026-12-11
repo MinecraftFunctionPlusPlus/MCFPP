@@ -1,5 +1,8 @@
 package top.mcfpp.test
 
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.positionalArguments
+
 import org.antlr.v4.runtime.BaseErrorListener
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -318,10 +321,10 @@ class LambdaSyntaxTest {
         val targets = collect(tree, mcfppParser.FunctionCallContext::class.java)
             .filter { it.namespaceID().text == "target" }
         assertEquals(3, targets.size)
-        assertEquals(2, targets[0].arguments().normalArgs().expressionList().expression().size)
-        assertEquals(1, targets[1].arguments().normalArgs().expressionList().expression().size)
-        assertEquals(1, targets[2].arguments().normalArgs().expressionList().expression().size)
-        targets.forEach { assertNull(it.arguments().normalArgs().callArgumentList()) }
+        assertEquals(2, targets[0].arguments().normalArgs().positionalArguments()?.size)
+        assertEquals(1, targets[1].arguments().normalArgs().positionalArguments()?.size)
+        assertEquals(1, targets[2].arguments().normalArgs().positionalArguments()?.size)
+        targets.forEach { assertNull(it.arguments().normalArgs().mixedArguments()) }
     }
 
     @Test

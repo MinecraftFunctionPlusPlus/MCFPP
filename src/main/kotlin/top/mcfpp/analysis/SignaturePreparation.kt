@@ -521,7 +521,7 @@ internal object PureSignaturePreparation {
             val defaultSyntax = parameters[index].defaultSyntax() ?: readonly[index].defaultSyntax
             val site = defaultSyntax?.let { top.mcfpp.mni.expand.StructuredSourceFacts.span(it) } ?: source
             val target = declared(readonly[index].type, bind, site)
-            val raw = supplied.getOrNull(index)?.bound ?: defaultSyntax?.let(bind::readonlyValue)
+            val raw = supplied.getOrNull(index)?.bound ?: defaultSyntax?.let { bind.readonly(it, target) }
                 ?: readonly[index].defaultValue?.let { proof ->
                     val proofType = (proof as? CompilerValue.Typed)?.type ?: target.typeId
                     val actual = if (proofType == target.typeId) target else readonly[index].defaultTypes[proofType]

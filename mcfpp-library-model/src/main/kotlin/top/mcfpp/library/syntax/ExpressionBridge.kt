@@ -169,11 +169,9 @@ class ExpressionBridge(private val bindings: ExpressionCaptureBindings) {
     private fun arguments(callee: Expression, site: Parser.ArgumentsContext): Expression.Call {
         val readonly = site.readOnlyArgs()?.expressionList()?.expression().orEmpty().map(::capture)
         val normal = site.normalArgs()
-        val values = normal.expressionList()?.expression()?.map { Argument(capture(it)) }
-            ?: normal.callArgumentList()?.callArgument()?.map { argument ->
-                Argument(argument.inlineLambda()?.let(::lambda) ?: capture(argument.expression()),
-                    argument.Identifier()?.canonicalName.takeIf { argument.ASSIGNMENT() != null })
-            }.orEmpty()
+        val values = normal.callArgumentList()?.callArgument().orEmpty().map { argument ->
+            Argument(capture(argument.expression()), argument.Identifier()?.canonicalName)
+        }
         return Expression.Call(scope(site), callee, readonly, values)
     }
 

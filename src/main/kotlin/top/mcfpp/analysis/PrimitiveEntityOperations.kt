@@ -1,5 +1,9 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.api.resources.MinecraftNames
@@ -162,7 +166,7 @@ private fun PrimitiveLowering.borrowedOperand(
     val position = component as? ContextBorrowPayload.Position ?: return null
     val offset = transform.`var`()?.functionCall() ?: return null
     if (offset.namespaceID().lookupName != "offset" || offset.arguments().readOnlyArgs() != null) return null
-    val arguments = offset.arguments().normalArgs().expressionList()?.expression() ?: return null
+    val arguments = offset.arguments().normalArgs().positionalArguments() ?: return null
     if (arguments.size != 3) return null
     val coordinates = arguments.map { input ->
         val syntax = singleExpression<Parser.ValueContext>(input) ?: return null
@@ -190,8 +194,8 @@ internal fun PrimitiveLowering.scopedCall(
 ): ValueRef? {
     if (initializerFields != null || ContextBorrowing.currentContext == null) return null
     val syntax = site.arguments().normalArgs()
-    val ordinary = syntax.expressionList()?.expression().orEmpty()
-    val named = syntax.callArgumentList()?.callArgument().orEmpty()
+    val ordinary = syntax.positionalArguments().orEmpty()
+    val named = syntax.mixedArguments()?.callArgument().orEmpty()
     if (ordinary.isEmpty() && candidates.any { it.contextParams.isNotEmpty() }) {
         val target = candidates.singleOrNull { it.contextParams.isNotEmpty() && it.normalParams.isEmpty() &&
             it.returnType == MCFPPPrivateType.Void && it.ownerType == Function.Companion.OwnerType.NONE &&

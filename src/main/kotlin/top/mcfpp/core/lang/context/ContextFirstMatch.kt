@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.Project
 import top.mcfpp.analysis.DeclarationBinding
@@ -66,8 +69,8 @@ internal object ContextFirstMatch {
             else -> null
         } ?: return null
         if (call.namespaceID().lookupName != "hasTag" || call.arguments().readOnlyArgs() != null ||
-            call.arguments().normalArgs().callArgumentList() != null) return null
-        val tagExpr = call.arguments().normalArgs().expressionList()?.expression()?.singleOrNull() ?: return null
+            call.arguments().normalArgs().mixedArguments() != null) return null
+        val tagExpr = call.arguments().normalArgs().positionalArguments()?.singleOrNull() ?: return null
         val tag = runCatching { DeclarationBinding(creator, emptyMap()).bind(tagExpr).constant?.textValue() }
             .getOrNull()?.takeIf(MinecraftNames::isSimpleName) ?: return null
         val executor = BoundExecutorVar(parameter, child.executor, ContextRuntime)

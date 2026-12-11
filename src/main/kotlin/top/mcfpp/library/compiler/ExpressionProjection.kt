@@ -331,19 +331,17 @@ class ExpressionProjection(
         if (call.readonly.isNotEmpty()) child(this, readonly(call.readonly, call))
         child(this, node(P.NormalArgsContext(null, -1), call) {
             token(this, L.LPAREN, "(")
-            if (call.normal.any { it.expression is Expression.Lambda || it.name != null }) {
+            if (call.normal.isNotEmpty()) {
                 child(this, node(P.CallArgumentListContext(null, -1), call) {
                     call.normal.forEachIndexed { index, argument ->
                         if (index != 0) token(this, L.COMMA, ",")
                         child(this, node(P.CallArgumentContext(null, -1), argument.expression) {
                             argument.name?.let { token(this, L.Identifier, it); token(this, L.ASSIGNMENT, "=") }
-                            val argumentValue = argument.expression
-                            if (argumentValue is Expression.Lambda) child(this, inlineLambda(argumentValue))
-                            else child(this, expression(argumentValue))
+                            child(this, expression(argument.expression))
                         })
                     }
                 })
-            } else if (call.normal.isNotEmpty()) child(this, expressionList(call.normal.map { it.expression }, call))
+            }
             token(this, L.RPAREN, ")")
         })
     }
@@ -355,7 +353,7 @@ class ExpressionProjection(
             token(this, L.RANGLE, ">")
         }
 
-    private fun expressionList(values: List<Expression>, semantic: SemanticNode): P.ExpressionListContext =
+    internal fun expressionList(values: List<Expression>, semantic: SemanticNode): P.ExpressionListContext =
         node(P.ExpressionListContext(null, -1), semantic) {
             values.forEachIndexed { index, value ->
                 if (index != 0) token(this, L.COMMA, ",")

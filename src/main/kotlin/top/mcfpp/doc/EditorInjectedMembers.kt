@@ -59,7 +59,7 @@ internal object EditorInjectedMembers {
                     val annotation = declaration.annotation()
                     if (annotation != null) {
                         if (annotation.id.text == "From") {
-                            annotation.annotationArgs()?.value()?.singleOrNull()?.text
+                            annotation.annotationArgs()?.expressionList()?.expression()?.singleOrNull()?.text
                                 ?.removeSurrounding("\"")?.let(pending::add)
                         }
                         continue

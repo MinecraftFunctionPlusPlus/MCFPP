@@ -1,5 +1,9 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -107,9 +111,9 @@ internal fun DeclarationBinding.bindLambdaCall(syntax: Parser.LambdaCallExpressi
         ?: functionCandidates(name)
     if (candidates.isEmpty()) throw Failure("Cannot resolve function '$name'")
     val normalSyntax = call?.arguments()?.normalArgs()
-    if (normalSyntax?.callArgumentList() != null)
+    if (normalSyntax?.mixedArguments() != null)
         throw Failure("Mixed call arguments with a trailing lambda require the function-value call boundary")
-    val normal = normalSyntax?.expressionList()?.expression().orEmpty().map(::bind)
+    val normal = normalSyntax?.positionalArguments().orEmpty().map(::bind)
     val readonly = call?.arguments()?.readOnlyArgs()?.expressionList()?.expression().orEmpty().mapIndexed { index, syntax ->
         readonly(syntax, readonlyArgumentType(candidates, index))
     }
@@ -198,7 +202,6 @@ internal fun DeclarationBinding.bindFunctionReference(variable: Parser.VarContex
  */
 internal fun DeclarationBinding.lambdaTargetCandidates(lambda: Parser.InlineLambdaContext): List<MCFPPFunctionType> {
     return try {
-        var node: ParseTree = lambda
         var parent: ParseTree? = lambda.parent
         while (parent != null) {
             when (val context = parent) {
@@ -219,8 +222,8 @@ internal fun DeclarationBinding.lambdaTargetCandidates(lambda: Parser.InlineLamb
                         return callLambdaTargets(name, emptyList(), 0, emptyList(), 0)
                     }
                     val normalSyntax = call.arguments().normalArgs()
-                    if (normalSyntax.callArgumentList() != null) return emptyList()
-                    val normal = normalSyntax.expressionList()?.expression().orEmpty().map(::bind)
+                    if (normalSyntax.mixedArguments() != null) return emptyList()
+                    val normal = normalSyntax.positionalArguments().orEmpty().map(::bind)
                     return callLambdaTargets(call, normal.size, normal, 0)
                 }
                 is Parser.CallArgumentContext -> {
@@ -232,15 +235,7 @@ internal fun DeclarationBinding.lambdaTargetCandidates(lambda: Parser.InlineLamb
                     val normal = arguments.take(index).mapNotNull { it.expression()?.let(::bind) }
                     return callLambdaTargets(call, index, normal, arguments.size - index - 1)
                 }
-                is Parser.ExpressionListContext -> {
-                    val args = context.parent as? Parser.NormalArgsContext ?: return emptyList()
-                    val call = generateSequence(args.parent) { it.parent }
-                        .filterIsInstance<Parser.FunctionCallContext>().firstOrNull() ?: return emptyList()
-                    val index = context.expression().indexOfFirst { it === node }
-                    if (index < 0) return emptyList()
-                    val normal = context.expression().take(index).map(::bind)
-                    return callLambdaTargets(call, index, normal, context.expression().size - index - 1)
-                }
+                is Parser.ExpressionListContext -> return emptyList()
                 is Parser.FieldDeclarationContext -> {
                     val declared = context.type()?.let { type(it) } as? MCFPPFunctionType
                         ?: return emptyList()
@@ -251,7 +246,6 @@ internal fun DeclarationBinding.lambdaTargetCandidates(lambda: Parser.InlineLamb
                 is Parser.RightVarExpressionContext, is Parser.VarWithSelectorContext,
                 is Parser.VarContext, is Parser.BucketExpressionContext,
                 is Parser.JvmAccessExpressionContext, is Parser.PropertyOperatorContext -> {
-                    node = context
                     parent = context.parent
                 }
                 else -> return emptyList()
@@ -329,7 +323,7 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
     if (macroType != null) return Bound(macroType)
     val (namespace, name) = context.namespaceID().text.splitNamespaceID()
     if (receiver != null && top.mcfpp.core.lang.context.ContextPositions.recognizes(receiver.type, name)) {
-        val arguments = context.arguments().normalArgs().expressionList()?.expression().orEmpty()
+        val arguments = context.arguments().normalArgs().positionalArguments().orEmpty()
         if (arguments.size != 3 || context.arguments().readOnlyArgs() != null)
             throw Failure("Context position offsets require three numeric arguments")
         arguments.forEach { bind(it) }
@@ -366,9 +360,9 @@ internal fun DeclarationBinding.call(context: Parser.FunctionCallContext, source
         else if (receiver == null && namespace == null && boundCandidates == null) lookupVariable(name)?.type?.callableSignature()
         else memberCallable
     val normal = context.arguments().normalArgs()
-    val nodes: List<ParseTree> = normal.callArgumentList()?.callArgument()?.filter { it.ASSIGNMENT() == null }?.map { argument ->
+    val nodes: List<ParseTree> = normal.mixedArguments()?.callArgument()?.filter { it.ASSIGNMENT() == null }?.map { argument ->
         argument.inlineLambda() ?: argument.expression() ?: throw Failure("REF arguments require a reference-capable call target")
-    } ?: normal.expressionList()?.expression().orEmpty()
+    } ?: normal.positionalArguments().orEmpty()
     val owner = (receiverMeta as? MCFPPDataTemplateType)?.template?.let {
         if (it is top.mcfpp.model.compound.ObjectCompoundData) it else it.companionObject
     } ?: (receiver?.type as? MCFPPDataTemplateType)?.template
@@ -600,11 +594,11 @@ private fun DeclarationBinding.preparedCall(context: Parser.FunctionCallContext,
         PreparedExpressionFact.fromBound(this.readonly(syntax, readonlyArgumentType(candidates, index)), bindingSpan(syntax), this)
     }
     val normalSyntax = context.arguments().normalArgs()
-    val arguments = normalSyntax.callArgumentList()?.callArgument()?.map { argument ->
+    val arguments = normalSyntax.mixedArguments()?.callArgument()?.map { argument ->
         if (argument.inlineLambda() != null)
             unsupported(argument, "Reference and inline arguments require prepared source call binding")
         bind(argument.expression())
-    } ?: normalSyntax.expressionList()?.expression().orEmpty().map(::bind)
+    } ?: normalSyntax.positionalArguments().orEmpty().map(::bind)
     arguments.firstNotNullOfOrNull { TypeUsage.ordinaryDiagnostic(it.type, it.constant) }?.let { unsupported(context, it) }
     val selected = ParameterMatcher.selectPreparedTypes(prepared, name, readonly, arguments.map { it.type }, declarations,
         arguments.map { it.literalConstant })

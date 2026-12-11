@@ -77,7 +77,7 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
     } else null
     val boundCandidates = if (currSelector == null && superSelector == null)
         top.mcfpp.analysis.StructuredBindings.functions(ctx.namespaceID(), Function.currFunction) else memberCandidates
-    if (currSelector == null && superSelector == null && boundCandidates != null && (ctx.arguments().normalArgs().callArgumentList() != null ||
+    if (currSelector == null && superSelector == null && boundCandidates != null && (ctx.arguments().normalArgs().mixedArguments() != null ||
             boundCandidates.any { candidate -> candidate.normalParams.any { it.type is MCFPPFunctionType } } ||
             boundName is top.mcfpp.analysis.StructuredNameBinding.Frame || boundName is top.mcfpp.analysis.StructuredNameBinding.Value))
         return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(ctx.namespaceID().lookupName,
@@ -115,7 +115,7 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
         top.mcfpp.analysis.InlineCallbackDispatch.invokeGlobal(ctx, cache = processVarCache)?.let {
             return@withCompilationContext it
         }
-        if (ctx.arguments().normalArgs().callArgumentList() != null)
+        if (ctx.arguments().normalArgs().mixedArguments() != null)
             return@withCompilationContext top.mcfpp.analysis.lambda.LambdaLowering.call(
                 ctx.namespaceID().lookupName, ctx.arguments(), null, processVarCache, ctx.namespaceID())
         if (top.mcfpp.analysis.lambda.LambdaLowering.hasCallbackTarget(ctx.namespaceID().lookupName))
@@ -160,11 +160,11 @@ internal fun MCFPPExprVisitor.evaluateFunctionCall(ctx: mcfppParser.FunctionCall
         }
         readOnlyArgs.add(arg)
     }
-    val mixedArguments = ctx.arguments().normalArgs().callArgumentList()?.callArgument()
+    val mixedArguments = ctx.arguments().normalArgs().mixedArguments()?.callArgument()
     val orderedExpressions: List<Pair<String?, ParserRuleContext>> = mixedArguments?.map {
         (if (it.ASSIGNMENT() != null) it.Identifier().canonicalName else null) to (it.inlineLambda() ?: it.expression())
     }
-        ?: ctx.arguments().normalArgs().expressionList()?.expression().orEmpty().map { null to it }
+        ?: ctx.arguments().normalArgs().positionalArguments().orEmpty().map { null to it }
     val earlyFunctions: List<Function> = when {
         staticFactory != null -> staticFactory.factories
         declaration != null && currSelector != null -> if (declaration is top.mcfpp.model.compound.TypeDataTemplate)
@@ -442,8 +442,8 @@ internal fun MCFPPExprVisitor.evaluateImmediateNbtWrite(
         ?: return null
     if (path.namespaceID().text != "path") return null
     val typeSyntax = path.arguments().readOnlyArgs()?.expressionList()?.expression()?.singleOrNull() ?: return null
-    val pathSyntax = path.arguments().normalArgs().expressionList()?.expression()?.singleOrNull() ?: return null
-    val valueSyntax = set.normalArgs().expressionList()?.expression()?.singleOrNull() ?: return null
+    val pathSyntax = path.arguments().normalArgs().positionalArguments()?.singleOrNull() ?: return null
+    val valueSyntax = set.normalArgs().positionalArguments()?.singleOrNull() ?: return null
     val access = top.mcfpp.core.lang.ref.NbtAddressProjection
     val descriptor = access.immediateEntityRoot(receiver) ?: return null
     return withCompilationContext(projection) {

@@ -35,9 +35,8 @@ internal object InternalReferenceCalls {
         val readonly = syntax.arguments().readOnlyArgs()?.expressionList()?.expression().orEmpty()
             .map { binder.expression(it, environment) }
         val normal = syntax.arguments().normalArgs()
-        val nodes: List<ParserRuleContext> = normal.callArgumentList()?.callArgument()?.map { it }
-            ?: normal.expressionList()?.expression().orEmpty()
-        require(nodes.none { it is P.CallArgumentContext && it.expression() == null && it.inlineLambda() == null }) { "Internal fixtures require one syntax node per normal argument" }
+        val nodes = normal.callArgumentList()?.callArgument().orEmpty()
+        require(nodes.all { it.expression() != null }) { "Internal fixtures require one syntax node per normal argument" }
         val candidates = environment.functions(syntax.namespaceID().text, source).filter {
             it.function.parameters().size == nodes.size && it.readonlyParameters.size == readonly.size
         }
@@ -45,7 +44,7 @@ internal object InternalReferenceCalls {
         val calls = candidates.mapNotNull { target ->
             try {
                 val arguments = nodes.mapIndexed { index, node ->
-                    val expression = when (node) { is P.CallArgumentContext -> node.expression(); is P.ExpressionContext -> node; else -> null }
+                    val expression = node.expression()
                     val parameter = target.function.parameters()[index]
                     when {
                         index in positions -> {

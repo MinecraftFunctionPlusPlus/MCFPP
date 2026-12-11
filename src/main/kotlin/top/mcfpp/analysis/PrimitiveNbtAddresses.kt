@@ -1,5 +1,8 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.analysis.PrimitiveFallbackReason as Fallback
 import top.mcfpp.antlr.mcfppParser as Parser
@@ -91,8 +94,8 @@ internal fun PrimitiveLowering.nbtMember(receiver: ValueRef, call: Parser.Functi
     }
     if (!NbtSchemaResolver.isAddress(host) || (name != "copyFrom" && !NbtAddressCallSyntax.isAddressCall(host, call))) return null
     val arguments = call.arguments().normalArgs()
-    val args = arguments.expressionList()?.expression().orEmpty()
-    if (arguments.callArgumentList() != null) unsupported(Fallback.MEMBER_ACCESS, call)
+    val args = arguments.positionalArguments().orEmpty()
+    if (arguments.mixedArguments() != null) unsupported(Fallback.MEMBER_ACCESS, call)
     if (name == "copyFrom") {
         if (host !is MCFPPNBTRefType || call.arguments().readOnlyArgs() != null || args.size != 1)
             invalid("copyFrom requires one NBTRef of the same type")

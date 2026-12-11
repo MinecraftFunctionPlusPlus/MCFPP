@@ -1,5 +1,9 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -83,9 +87,9 @@ internal object ContextCallbacks {
         if (!recognizesGlobal(name)) return null
         val syntax = call?.arguments()
         val normal = syntax?.normalArgs()
-        val named = normal?.callArgumentList()?.callArgument()?.any { it.ASSIGNMENT() != null } == true
-        val arguments = normal?.callArgumentList()?.callArgument()?.map { it.inlineLambda() ?: it.expression() }
-            ?: normal?.expressionList()?.expression().orEmpty()
+        val named = normal?.mixedArguments()?.callArgument()?.any { it.ASSIGNMENT() != null } == true
+        val arguments = normal?.mixedArguments()?.callArgument()?.map { it.inlineLambda() ?: it.expression() }
+            ?: normal?.positionalArguments().orEmpty()
         return Call(name, arguments.filterNotNull() + listOfNotNull(trailing), syntax?.readOnlyArgs() != null, call ?: requireNotNull(bare), named)
     }
 
@@ -97,11 +101,11 @@ internal object ContextCallbacks {
         if (name in setOf("forEach", "forEachAt") && receiver !is MCFPPEntityType && receiver !is MCFPPEntityRefType) return null
         val syntax = function?.arguments() ?: selector.arguments()
         val normal = syntax?.normalArgs()
-        val arguments = normal?.callArgumentList()?.callArgument()?.map {
+        val arguments = normal?.mixedArguments()?.callArgument()?.map {
             it.inlineLambda() ?: it.expression()
-        } ?: normal?.expressionList()?.expression().orEmpty()
+        } ?: normal?.positionalArguments().orEmpty()
         return Call(name, arguments.filterNotNull() + listOfNotNull(trailing ?: selector.inlineLambda()), syntax?.readOnlyArgs() != null, selector,
-            normal?.callArgumentList()?.callArgument()?.any { it.ASSIGNMENT() != null } == true)
+            normal?.mixedArguments()?.callArgument()?.any { it.ASSIGNMENT() != null } == true)
     }
 
     /** The receiver and operation determine the signature; lambda nesting never does. */

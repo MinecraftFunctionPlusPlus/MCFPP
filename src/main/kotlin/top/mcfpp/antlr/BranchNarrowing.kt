@@ -161,8 +161,8 @@ internal object BranchNarrowing {
 
     fun predicateSubject(site: Parser.FunctionCallContext, index: Int): Parser.VarWithSuffixContext? {
         val arguments = site.arguments()?.normalArgs() ?: return null
-        val expressions = arguments.expressionList()?.expression()
-            ?: arguments.callArgumentList()?.callArgument().orEmpty().filter { it.ASSIGNMENT() == null }.map { it.expression() }
+        val expressions = arguments.positionalArguments()
+            ?: arguments.mixedArguments()?.callArgument().orEmpty().filter { it.ASSIGNMENT() == null }.map { it.expression() }
         return expressions.getOrNull(index)?.let(::bareVariable)
     }
 
@@ -178,7 +178,7 @@ internal object BranchNarrowing {
         val positions = MacroCallPipeline.internalReferences(call)
         if (positions.isEmpty()) return emptyList()
         val normal = call.arguments()?.normalArgs() ?: return emptyList()
-        val arguments = normal.expressionList()?.expression() ?: normal.callArgumentList()?.callArgument()
+        val arguments = normal.positionalArguments() ?: normal.mixedArguments()?.callArgument()
             .orEmpty().map { it.expression() }
         return positions.mapNotNull { arguments.getOrNull(it) }
     }

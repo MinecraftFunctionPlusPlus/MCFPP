@@ -1,5 +1,8 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.command.FloatProviders
@@ -35,8 +38,8 @@ internal fun vectorRepresentation(type: MCFPPType?): MCFPPVectorType? = when (ty
 internal fun vectorArguments(call: Parser.FunctionCallContext): List<Parser.ExpressionContext>? {
     val arguments = call.arguments()
     val values = arguments.normalArgs()
-    if (arguments.readOnlyArgs() != null || values.callArgumentList() != null) return null
-    return values.expressionList()?.expression().orEmpty()
+    if (arguments.readOnlyArgs() != null || values.mixedArguments() != null) return null
+    return values.positionalArguments().orEmpty()
 }
 
 internal fun validateVectorConstructor(call: Parser.FunctionCallContext): Pair<VectorConstructorSpec?, String?> {

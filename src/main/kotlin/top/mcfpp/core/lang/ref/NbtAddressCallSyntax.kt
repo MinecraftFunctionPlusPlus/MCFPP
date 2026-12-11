@@ -1,5 +1,8 @@
 package top.mcfpp.core.lang.ref
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+
 import top.mcfpp.antlr.mcfppParser as Parser
 import top.mcfpp.core.lang.context.ContextAccessException
 import top.mcfpp.lib.EntityFacts
@@ -30,7 +33,7 @@ internal object NbtAddressCallSyntax {
         resolveSchema: (Parser.ExpressionContext) -> MCFPPType,
     ): MCFPPNBTViewType {
         val args = call.arguments()
-        if (args.normalArgs().callArgumentList() != null || !args.normalArgs().expressionList()?.expression().isNullOrEmpty())
+        if (args.normalArgs().mixedArguments() != null || !args.normalArgs().positionalArguments().isNullOrEmpty())
             throw ContextAccessException("dat takes no value arguments")
         val schema = args.readOnlyArgs()?.let { supplied ->
             val syntax = supplied.expressionList()?.expression()?.singleOrNull()
@@ -50,14 +53,14 @@ internal object NbtAddressCallSyntax {
             ?: throw ContextAccessException("$name requires one type argument")
         val type = resolveType(typeSyntax, name)
         val args = call.arguments().normalArgs()
-        val inputs = args.expressionList()?.expression().orEmpty()
+        val inputs = args.positionalArguments().orEmpty()
         if (name == "view") {
-            if (args.callArgumentList() != null || inputs.isNotEmpty())
+            if (args.mixedArguments() != null || inputs.isNotEmpty())
                 throw ContextAccessException("view takes no value arguments")
             NbtSchemaResolver.viewConflict(receiverType, type)?.let { throw ContextAccessException(it) }
             return AddressCall.View(MCFPPNBTViewType(type))
         }
-        val input = inputs.singleOrNull()?.takeIf { args.callArgumentList() == null }
+        val input = inputs.singleOrNull()?.takeIf { args.mixedArguments() == null }
             ?: throw ContextAccessException("path requires one string argument")
         if (type !is MCFPPGenericParamType && !type.hasRuntimeRepresentation)
             throw ContextAccessException("NBT path requires a type with a runtime storage layout")

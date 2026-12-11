@@ -100,6 +100,7 @@ internal class LibraryCapture(selection: OwnedLibrarySelection) : CompoundCaptur
         captureState.captureAnnotationConstruction(site, capture)
     override fun annotation(owner: DeclarationId, annotation: Annotation): AnnotationId =
         captureState.captureAnnotation(owner, annotation)
+    override fun annotations(function: Function): List<Annotation> = portableFunctionAnnotations(function)
     override fun nativeProvider(method: Method): PackageKey? = captureState.captureNativeProvider(method)
     override fun id(value: Any, owner: DeclarationId?): DeclarationId = captureState.captureId(value, owner)
     override fun reference(value: Any): DeclarationReference = captureState.captureReference(value)

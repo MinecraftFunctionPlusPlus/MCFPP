@@ -1,5 +1,7 @@
 package top.mcfpp.core.lang.context
 
+import top.mcfpp.antlr.positionalArguments
+
 import top.mcfpp.analysis.CompilerValue
 import top.mcfpp.analysis.StorageAccess
 import top.mcfpp.antlr.MCFPPExprVisitor
@@ -13,7 +15,7 @@ internal object ContextPositions {
             type is MCFPPExecutionContextType && name == "local" && ContextTypes.supports(type, ContextTypes.ExecutionContext)
 
     fun invoke(receiver: Var<*>, syntax: P.FunctionCallContext, cache: ArrayList<Var<*>>): Var<*> {
-        val expressions = syntax.arguments().normalArgs().expressionList()?.expression().orEmpty()
+        val expressions = syntax.arguments().normalArgs().positionalArguments().orEmpty()
         if (syntax.arguments().readOnlyArgs() != null || expressions.size != 3)
             throw ContextAccessException("Context position offsets require three numeric arguments")
         val arguments = expressions.map { expression ->

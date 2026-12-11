@@ -30,7 +30,6 @@ object BuiltinLibraryGenerator {
         for (target in targets) {
             val nativeVectors = TargetCapabilities.forVersion(target)?.floatBackend == FloatBackend.NUMBER_PROVIDER
             CompileSettings.ignoreStdLib = true
-            CompileSettings.isLib = true
             val output = bundle.resolve("targets/$target")
             val work = Files.createDirectories(root.resolve("build/stdlib-rebuild"))
             val staging = work.resolve(target)

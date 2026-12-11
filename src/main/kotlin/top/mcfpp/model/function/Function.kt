@@ -388,16 +388,16 @@ open class Function : Member, FieldContainer, WithDocument {
         resolveFunctionReturnType(context)
 
     protected open fun parseParam(param: mcfppParser.ParameterContext): Pair<FunctionParam, Var<*>> =
-        buildParam(param.Identifier().canonicalName, parseDeclaredType(param.type()), param.value(), false, param.QUEST() != null).also { it.first.bindResourceKind(param) }
+        buildParam(param.Identifier().canonicalName, parseDeclaredType(param.type()), param.expression(), false, param.QUEST() != null).also { it.first.bindResourceKind(param) }
 
     protected open fun parseParam(param: mcfppParser.ReadOnlyParameterContext): Pair<FunctionParam, Var<*>> {
         if (param.OUT() != null || param.IN() != null)
             LogProcessor.error("Declaration variance is only allowed on template type parameters")
         val declaredType = param.type()?.let(::parseDeclaredType) ?: top.mcfpp.type.MCFPPConcreteType.Type
-        return buildParam(param.Identifier().canonicalName, declaredType, param.value(), isReadOnly = true)
+        return buildParam(param.Identifier().canonicalName, declaredType, param.expression(), isReadOnly = true)
     }
 
-    private fun buildParam(name: String, declaredType: MCFPPType, defaultSyntax: mcfppParser.ValueContext?,
+    private fun buildParam(name: String, declaredType: MCFPPType, defaultSyntax: org.antlr.v4.runtime.ParserRuleContext?,
                            isReadOnly: Boolean, nullable: Boolean = false): Pair<FunctionParam, Var<*>> =
         buildDeclaredParameter(name, declaredType, defaultSyntax, isReadOnly, this::hasDefaultValue, nullable)
 
@@ -516,7 +516,7 @@ open class Function : Member, FieldContainer, WithDocument {
     /** 补全缺省参数 */
     open fun completeDefaultValue(args: LinkedHashMap<String, Var<*>>, receiver: CanSelectMember? = null,
                                   readonlyBindings: Map<String, Var<*>> = emptyMap()): LinkedHashMap<String, Var<*>> =
-        completeFunctionDefaults(args, receiver, readonlyBindings, Function::declarationAccessOwner, Function::declarationAccessActive)
+        completeFunctionDefaults(args, readonlyBindings)
 
     internal fun readonlyDefault(parameter: FunctionParam, bindings: Map<String, Var<*>>): Var<*>? =
         resolveReadonlyDefault(parameter, bindings)

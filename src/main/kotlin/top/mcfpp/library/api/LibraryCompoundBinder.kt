@@ -68,7 +68,7 @@ internal fun ImportedUnit.createCompounds(): CompoundImporter = CompoundImporter
         session.repository.registerProjection(session.repository.handle(library, body), projection, context)
         return context
     }
-    override fun defaultValue(body: BodyId): top.mcfpp.antlr.mcfppParser.ValueContext = projectDefault(body)
+    override fun defaultValue(body: BodyId): org.antlr.v4.runtime.ParserRuleContext = projectDefault(body)
     override fun allocated(shell: CompoundShell) {
         restoreDocument(shell)
         shell.value?.let { bindIdentity(shell.id, it) }
@@ -346,11 +346,20 @@ internal fun ImportedUnit.finishCompounds() {
         val value = record.frozen?.let { constant -> restoredConstant(constant).let { restored ->
             requireNotNull(StorageAccess.restore(type, restored.value, record.common.name, restored.types))
         } } ?: type.buildUnConcrete(record.common.name)
+        if (type is MCFPPGenericDataTemplateType && value is top.mcfpp.core.lang.obj.DataTemplateObject) {
+            // Generic templates resolve after import. Preserve the specialization while allocating the slot.
+            value.type = type
+        }
         applyMetadata(record, value)
         value.isStatic = true
         value.nbtPath = top.mcfpp.lib.NBTPath(top.mcfpp.lib.StorageSource("mcfpp:system"))
             .memberIndex("library_$privatePrefix").memberIndex("global_${id.value}")
-        if (record.frozen != null) StorageAccess.bindStaticField(value) else StorageAccess.publishNbt(value)
+        if (record.frozen != null) {
+            StorageAccess.bindStaticField(value)
+        } else {
+            value.bindDeclaration()
+            StorageAccess.publishNbt(value)
+        }
         globals[id] = value
         compounds.install(id, value)
         files.getValue(record.common.environment).field.vars[record.common.name] = value

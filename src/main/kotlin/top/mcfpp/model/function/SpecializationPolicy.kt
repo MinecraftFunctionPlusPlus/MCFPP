@@ -113,15 +113,15 @@ object SpecializationPolicy {
             fun declared(type: MCFPPType, binder: DeclarationBinding): MCFPPType =
                 structuredType(function, type, facts()) ?: binder.declaredType(type)
             for ((index, parameter) in readonly.withIndex()) {
-                val binder = DeclarationBinding(function, emptyMap(), values, types)
+                val binder = DeclarationBinding(function, emptyMap(), values, types, declarationConstantsOnly = true)
                 val target = declared(parameter.type, binder)
                 val argument = supplied.getOrNull(index) ?: inferred[parameter.identifier]?.let { descriptor ->
                     DeclarationBinding.Bound(MCFPPConcreteType.Type,
                         CompilerValue.Typed(MCFPPConcreteType.Type.typeId, CompilerValue.TypeValue(descriptor.typeId)),
                         descriptors = mapOf(descriptor.typeId to descriptor))
-                } ?: parameter.defaultSyntax()?.let(binder::value) ?: parameter.defaultVar?.let {
+                } ?: parameter.defaultVar?.let {
                     StorageAccess.snapshot(it)?.let { snapshot -> DeclarationBinding.Bound(it.type, snapshot, descriptors = StorageAccess.boundTypes(it)) }
-                } ?: return@resolve null
+                } ?: parameter.defaultSyntax()?.let { binder.readonly(it, target) } ?: return@resolve null
                 if (TypeRelations.resolveImplicitConversion(argument.type, target) == null || argument.constant == null) return@resolve null
                 val payload = (argument.constant as? CompilerValue.Typed)?.payload ?: argument.constant
                 val converted = if (argument.type == top.mcfpp.type.MCFPPBaseType.Int && target == top.mcfpp.type.MCFPPBaseType.Float && payload is CompilerValue.Integral)

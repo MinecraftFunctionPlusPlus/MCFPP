@@ -68,9 +68,12 @@ internal class DeclarationLexicalSnapshot internal constructor(
         val namespace = if (supported) model.namespace else ""
         val name = if (supported) model.identifier else ""
         val flags = if (supported) model.isAbstract to model.isFinal else false to false
+        private val prototype = if (supported) model as? GenericDataTemplate else null
+        private val sourceParameters = prototype?.sourceReadonlyParameters().orEmpty()
         val readonly = frozenList(
-            (if (supported) model as? GenericDataTemplate else null)?.readOnlyParams.orEmpty().map {
-                Formal(it.identifier, it, it.type ?: UnresolvedType(it.typeIdentifier), true)
+            prototype?.readOnlyParams.orEmpty().mapIndexed { index, parameter ->
+                Formal(parameter.identifier, parameter, parameter.type ?: UnresolvedType(parameter.typeIdentifier), true,
+                    sourceParameters.getOrNull(index)?.expression())
             }
         )
         private val readonlySpellings = (if (supported) model as? GenericDataTemplate else null)?.readOnlyParams.orEmpty()
@@ -166,7 +169,7 @@ internal class DeclarationLexicalSnapshot internal constructor(
         val identity: Any,
         val type: MCFPPType,
         val readonly: Boolean,
-        val defaultSyntax: Parser.ValueContext? = null,
+        val defaultSyntax: org.antlr.v4.runtime.ParserRuleContext? = null,
         val defaultValue: CompilerValue? = null,
         defaultTypes: Map<TypeId, MCFPPType> = emptyMap()
     ) {
@@ -262,7 +265,7 @@ internal class DeclarationLexicalSnapshot internal constructor(
             val symbol = value.symbol ?: return null
             val type = binding.data.types[symbol.declaredType] ?: return null
             val fact = binding.data.facts.read(binding.place)
-            val proof = if (binding.trustConstants &&
+            val proof = if ((value.isConst || !symbol.mutable && !symbol.foldedRuntimeValue) && binding.trustConstants &&
                 fact?.state == ValueState.INITIALIZED &&
                 fact.type == TypeKnowledge.Exact(symbol.declaredType)
             ) (fact.value as? ValueKnowledge.Constant)?.value else null

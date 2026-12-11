@@ -26,6 +26,7 @@ import top.mcfpp.model.scope.FileScope
 import top.mcfpp.model.scope.GlobalScope
 import top.mcfpp.model.scope.NamespaceScope
 import top.mcfpp.util.LogProcessor
+import top.mcfpp.syntax.SourceParser
 import top.mcfpp.util.StringHelper.pathToNamespace
 import top.mcfpp.util.StringHelper.toSnakeCase
 import java.io.File
@@ -125,10 +126,13 @@ class MCFPPFile : File {
     }
 
     fun tree(): ParseTree = Project.trees.getOrPut(this) {
-        val parser = mcfppParser(token())
-        parser.removeErrorListeners()
-        parser.addErrorListener(MCFPPErrorListener())
-        parser.parseCompilationUnit()
+        val tokens = token()
+        val parsed = SourceParser.parse(tokens, SourceParser.Mode.STRICT)
+        parsed.problems().forEach { problem ->
+            val position = parsed.positions().point(problem.span().start())
+            LogProcessor.syntaxError(tokens, problem.message(), position.line() + 1, position.column())
+        }
+        parsed.root()
     }
 
     /**

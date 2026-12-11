@@ -10,6 +10,8 @@ import top.mcfpp.library.format.*
 import top.mcfpp.library.model.*
 import top.mcfpp.library.syntax.*
 import top.mcfpp.model.Generic
+import top.mcfpp.mni.annotation.Load
+import top.mcfpp.mni.annotation.Tick
 import top.mcfpp.model.Member
 import top.mcfpp.model.function.*
 import top.mcfpp.model.function.Function
@@ -111,7 +113,7 @@ internal fun LibraryCaptureState.captureLibrary(): LibraryModel {
     metadata.captureAnnotations(identityDistinct(objects.entries.sortedBy { it.value.value }.flatMap { entry -> when (val value = entry.key) {
         is DataTemplate -> value.annotations + value.pendingDeclarationAnnotations + value.pendingFieldAnnotations.entries
             .sortedWith { left, right -> compareUtf8(left.key, right.key) }.flatMap { it.value }
-        is Function -> value.annotations
+        is Function -> portableFunctionAnnotations(value)
         is Var<*> -> value.annotations
         is CompilerEnum -> value.annotations
         else -> emptyList()
@@ -325,8 +327,21 @@ internal fun LibraryCaptureState.discover(): List<Function> {
     return seen.keys.toList().sortedWith { a, b -> compareBytes(TypeTableCodec.declarationKeyBytes(functionKey(a)), TypeTableCodec.declarationKeyBytes(functionKey(b))) }
 }
 
+internal fun portableFunctionAnnotations(function: Function): List<Annotation> {
+    if (function.owner != null || function is Generic<*>) return function.annotations
+    // An applied lifecycle annotation is fully represented by the portable function tag.
+    return function.annotations.filterNot { annotation ->
+        val tag = when (annotation.javaClass) {
+            Load::class.java -> FunctionTag.LOAD
+            Tick::class.java -> FunctionTag.TICK
+            else -> return@filterNot false
+        }
+        tag in function.tags && annotation.params.isEmpty() && annotation.parents.isEmpty()
+    }
+}
+
 internal fun LibraryCaptureState.discoverAnnotationReferences(functions: List<Function>) {
-    val roots = identityDistinct(functions.flatMap { it.annotations } + compounds.annotations())
+    val roots = identityDistinct(functions.flatMap(::portableFunctionAnnotations) + compounds.annotations())
     annotationCodecs.capture(roots, object : AnnotationCaptureBindings {
         override fun provider(binding: AnnotationProviderBinding) = DeclarationReference.Local(DeclarationId(1))
         override fun constant(value: CompilerValue): ConstantRef {

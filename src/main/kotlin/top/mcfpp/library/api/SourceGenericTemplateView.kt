@@ -43,7 +43,7 @@ internal fun SourceCompoundIndex.genericView(original: GenericDataTemplate, sour
             MCFPPType.parseFromContext(site, function?.scope ?: view.scope, function) ?: fail("Generic member type has no author binding")
         }
     }
-    fun parameter(function: Function, name: String, type: MCFPPType, default: P.ValueContext?, readonly: Boolean): FunctionParam =
+    fun parameter(function: Function, name: String, type: MCFPPType, default: org.antlr.v4.runtime.ParserRuleContext?, readonly: Boolean): FunctionParam =
         FunctionParam(type, name, function, default != null, readonly).apply { defaultContext = default }
     val header = when (val context = original.ctx.parent) {
         is P.TemplateDeclarationContext -> (context.compoundDeclaration()?.declarationName() ?: context.declarationName())?.readOnlyParams()
@@ -128,12 +128,12 @@ internal fun SourceCompoundIndex.genericView(original: GenericDataTemplate, sour
             function.isAbstract = site.ABSTRACT() != null; function.isOverride = site.OVERRIDE() != null
             part.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().forEach { syntax ->
                 val type = syntax.type()?.let { declared(it, function) } ?: MCFPPConcreteType.Type
-                val formal = parameter(function, syntax.Identifier().canonicalName, type, syntax.value(), true)
+                val formal = parameter(function, syntax.Identifier().canonicalName, type, syntax.expression(), true)
                 (function as Generic<*>).readOnlyParams.add(formal)
                 if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
             }
             part.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
+                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.expression(), false).bindResourceKind(syntax))
             }
             val predicate = part.typePredicate()
             if (predicate == null)
@@ -150,7 +150,7 @@ internal fun SourceCompoundIndex.genericView(original: GenericDataTemplate, sour
         member.templateConstructorDeclaration()?.let { site ->
             val function = DataTemplateConstructor(view, site.curlBlock()).apply { declarationFile = source; accessModifier = access; scope.parent.add(source.field); sourceDeclarationContext = site }
             site.normalParams()?.parameterList()?.parameter().orEmpty().forEach { syntax ->
-                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
+                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.expression(), false).bindResourceKind(syntax))
             }
             view.constructors.add(function)
         }
@@ -165,7 +165,7 @@ internal fun SourceCompoundIndex.genericView(original: GenericDataTemplate, sour
                 override fun normalParams() = site.normalParams()
             }, null)
             site.normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
+                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.expression(), false).bindResourceKind(syntax))
             }
             view.scope.addFunction(function, true)
         }
@@ -177,12 +177,12 @@ internal fun SourceCompoundIndex.genericView(original: GenericDataTemplate, sour
             signatures[function] = FunctionSourceSignature(site.functionParams(), site.functionReturnType())
             site.functionParams().readOnlyParams()?.readOnlyParameterList()?.readOnlyParameter().orEmpty().forEach { syntax ->
                 val type = syntax.type()?.let { declared(it, function) } ?: MCFPPConcreteType.Type
-                val formal = parameter(function, syntax.Identifier().canonicalName, type, syntax.value(), true)
+                val formal = parameter(function, syntax.Identifier().canonicalName, type, syntax.expression(), true)
                 (function as Generic<*>).readOnlyParams.add(formal)
                 if (type == MCFPPConcreteType.Type) function.scope.putType(formal.identifier, MCFPPGenericParamType(formal.identifier, arrayListOf()))
             }
             site.functionParams().normalParams().parameterList()?.parameter().orEmpty().forEach { syntax ->
-                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.value(), false).bindResourceKind(syntax))
+                function.normalParams.add(parameter(function, syntax.Identifier().canonicalName, declared(syntax.type(), function), syntax.expression(), false).bindResourceKind(syntax))
             }
             if (function.normalParams.size > 1) fail("An operator has more than one explicit operand")
             function.returnType = site.functionReturnType()?.type()?.let { declared(it, function) } ?: MCFPPPrivateType.Void

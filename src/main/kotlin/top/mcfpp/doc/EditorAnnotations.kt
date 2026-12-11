@@ -110,6 +110,7 @@ internal object EditorAnnotations {
         "From" -> "className"
         "Name" -> if (index == 0) "name" else "version"
         "Disabled" -> "reason"
+        "Test" -> "world"
         else -> "arg${index + 1}"
     }
 
@@ -122,6 +123,7 @@ internal object EditorAnnotations {
         java.lang.Long::class.java, Long::class.javaPrimitiveType -> "long"
         java.lang.Float::class.java, Float::class.javaPrimitiveType -> "float"
         java.lang.Double::class.java, Double::class.javaPrimitiveType -> "double"
+        Map::class.java -> "object"
         else -> "any"
     }
 }

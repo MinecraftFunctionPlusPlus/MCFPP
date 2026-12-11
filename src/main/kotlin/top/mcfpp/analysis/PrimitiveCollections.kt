@@ -1,5 +1,8 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CharStreams
@@ -171,7 +174,7 @@ internal fun PrimitiveLowering.collectionSelection(receiver: ValueRef, site: Par
 
 internal fun PrimitiveLowering.collectionCallback(site: Parser.FunctionCallContext): ValueRef? {
     val bound = preparedBodies.collections.callback(function, site.namespaceID().lookupName) ?: return null
-    val arguments = site.arguments().normalArgs().expressionList()?.expression().orEmpty()
+    val arguments = site.arguments().normalArgs().positionalArguments().orEmpty()
         .map { boundValue(expression(it)) } +
         bound.captures.values.map { read(lookup(it), site) }
     recordTypePredicate(site, bound.target.typePredicate, arguments)

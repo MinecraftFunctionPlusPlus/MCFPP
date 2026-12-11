@@ -1,5 +1,9 @@
 package top.mcfpp.test
 
+import top.mcfpp.antlr.inlineLambda
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.positionalArguments
+
 import org.antlr.v4.runtime.BaseErrorListener
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -31,7 +35,7 @@ class MniArgumentSyntaxTest {
         val parsed = parse(source)
         assertEquals(emptyList(), parsed.errors)
         val arguments = parsed.call("macro").arguments().normalArgs()
-        assertNull(arguments.expressionList())
+        assertNull(arguments.positionalArguments())
         val values = assertNotNull(arguments.callArgumentList()).callArgument()
         assertEquals(4, values.size)
         assertEquals("7", values[0].expression().text)
@@ -91,13 +95,13 @@ class MniArgumentSyntaxTest {
         assertEquals(listOf("2", "int"), select.readOnlyArgs().expressionList().expression().map { it.text })
         assertEquals(
             listOf("1+2", "(state)", "nested(3)", "receiver.field", "slots[0]"),
-            select.normalArgs().expressionList().expression().map { it.text }
+            assertNotNull(select.normalArgs().positionalArguments()).map { it.text }
         )
-        assertNull(select.normalArgs().callArgumentList())
+        assertNull(select.normalArgs().mixedArguments())
         val mixed = parsed.call("mixed").arguments()
         assertEquals(listOf("2", "int"), mixed.readOnlyArgs().expressionList().expression().map { it.text })
-        assertNotNull(mixed.normalArgs().expressionList())
-        assertNull(parsed.call("empty").arguments().normalArgs().expressionList())
+        assertNotNull(mixed.normalArgs().positionalArguments())
+        assertNull(parsed.call("empty").arguments().normalArgs().positionalArguments())
         assertNull(parsed.call("empty").arguments().normalArgs().callArgumentList())
     }
 
@@ -109,7 +113,7 @@ class MniArgumentSyntaxTest {
             it.arguments().readOnlyArgs()?.expressionList()?.text
         })
         assertEquals(listOf("1", "2.0f", "3"), copies.map {
-            it.arguments().normalArgs().expressionList().text
+            assertNotNull(it.arguments().normalArgs().positionalArguments()).joinToString(",") { argument -> argument.text }
         })
 
         val comparisons = parse("""
@@ -124,7 +128,7 @@ class MniArgumentSyntaxTest {
         """.trimIndent())
         assertEquals(emptyList(), comparisons.errors)
         assertEquals("3>(2)", comparisons.call("select").arguments().readOnlyArgs().expressionList().text)
-        assertNull(comparisons.call("select").arguments().normalArgs().expressionList())
+        assertNull(comparisons.call("select").arguments().normalArgs().positionalArguments())
         assertEquals("int", comparisons.call("copy").arguments().readOnlyArgs().expressionList().text)
         assertEquals("float", comparisons.call("copyFloat").arguments().readOnlyArgs().expressionList().text)
         assertEquals("Box<list<int>>", comparisons.call("outer").arguments().readOnlyArgs().expressionList().text)
@@ -168,7 +172,7 @@ class MniArgumentSyntaxTest {
         assertEquals(emptyList(), parse("func main(){ var ref = 1; macro(ref); }").errors)
         val infix = parse("func main(){ macro(ref ref state); }")
         assertEquals(emptyList(), infix.errors)
-        val expression = infix.call("macro").arguments().normalArgs().expressionList().expression().single()
+        val expression = assertNotNull(infix.call("macro").arguments().normalArgs().positionalArguments()).single()
         assertEquals("ref", expression.commonBinaryOperatorExpression().op.single().text)
     }
 

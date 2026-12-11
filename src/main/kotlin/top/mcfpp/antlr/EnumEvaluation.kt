@@ -90,16 +90,22 @@ internal class EnumEvaluation {
     fun declaresMember(enum: Enum, name: String): Boolean =
         name in enum.members || enums[enum]?.members?.containsKey(name) == true
 
-    fun isDeferredMember(enum: Enum, name: String): Boolean =
-        Project.compileStage < Project.CompileStage.COMPILE && active.isEmpty() &&
+    fun isDeferredMember(enum: Enum, name: String, declarationBinding: Boolean): Boolean =
+        !canEvaluate(declarationBinding) &&
             name !in enum.members && enums[enum]?.members?.containsKey(name) == true
+
+    private fun canEvaluate(declarationBinding: Boolean): Boolean {
+        // Parameter defaults are probed during indexing, before all function signatures and imports are available.
+        val firstStage = if (declarationBinding) Project.CompileStage.RUN_ANNOTATION else Project.CompileStage.COMPILE
+        return Project.compileStage >= firstStage || active.isNotEmpty()
+    }
 
     fun deferDefault(parameter: FunctionParam, file: MCFPPFile) {
         deferredDefaults[parameter] = file
     }
 
-    fun member(enum: Enum, name: String): EnumMember? {
-        if (Project.compileStage < Project.CompileStage.COMPILE && active.isEmpty()) return null
+    fun member(enum: Enum, name: String, declarationBinding: Boolean = false): EnumMember? {
+        if (!canEvaluate(declarationBinding)) return null
         val source = enums[enum] ?: return null
         val declaration = source.members[name] ?: return null
         val qualifiedName = "${enum.identifier}.$name"
@@ -134,6 +140,30 @@ internal class EnumEvaluation {
                     null
                 }
             }
+        }
+    }
+
+    /** Resolve a file const on demand without lowering top-level statements. */
+    fun closedFileConstant(name: String, function: Function): Var<*>? {
+        val file = function.declarationFile ?: MCFPPFile.currFile ?: return null
+        val declaration = fields.getOrPut(file) { scanFileFields(file) }.declarations[name] ?: return null
+        if (declaration.fieldModifier()?.CONST() == null) throw DeclarationBinding.Failure("'$name' is not a compile-time constant")
+        return values[declaration]?.takeIf { it.isConst } ?: try {
+            file.withDeclarationContext {
+                resolve(declaration, name) {
+                    val initializer = declaration.expression() ?: fail("Constant '$name' has no initializer")
+                    val binder = DeclarationBinding(file.topFunction, emptyMap(), declarationConstantsOnly = true)
+                    val expected = declaration.type()?.let(binder::type)
+                    val bound = binder.readonly(initializer, expected)
+                    val typed = if (expected == null) bound else binder.constrain(bound, expected)
+                    val value = binder.closedValue(typed)
+                    value.isConst = true
+                    values[declaration] = value
+                    value
+                }
+            }
+        } catch (error: Failure) {
+            throw DeclarationBinding.Failure(error.message.orEmpty())
         }
     }
 

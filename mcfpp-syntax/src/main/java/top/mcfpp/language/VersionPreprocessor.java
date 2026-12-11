@@ -32,6 +32,7 @@ public final class VersionPreprocessor {
     public record Directive(int start, int end) {}
     public record InactiveRange(int start, int end) {}
     public record Result(String text, List<Directive> directives, List<InactiveRange> inactiveRanges) {}
+    public record EditorResult(Result source, List<Error> errors) {}
 
     private static final class Branch {
         final int startLine;
@@ -39,6 +40,7 @@ public final class VersionPreprocessor {
         boolean taken;
         boolean hasElse;
         boolean active;
+        boolean unknown;
 
         Branch(int startLine, boolean parentActive, boolean selected) {
             this.startLine = startLine;
@@ -73,17 +75,27 @@ public final class VersionPreprocessor {
     }
 
     public static String process(String source, String targetVersion) {
-        return filter(source, targetVersion, null, null);
+        return filter(source, targetVersion, null, null, null);
     }
 
     public static Result preprocess(String source, String targetVersion) {
         List<Directive> directives = new ArrayList<>();
         List<InactiveRange> inactiveRanges = new ArrayList<>();
-        String text = filter(source, targetVersion, directives, inactiveRanges);
+        String text = filter(source, targetVersion, directives, inactiveRanges, null);
         return new Result(text, List.copyOf(directives), List.copyOf(inactiveRanges));
     }
 
-    private static String filter(String source, String targetVersion, List<Directive> directives, List<InactiveRange> inactiveRanges) {
+    public static EditorResult preprocessEditor(String source, String targetVersion) {
+        List<Directive> directives = new ArrayList<>();
+        List<InactiveRange> inactiveRanges = new ArrayList<>();
+        List<Error> errors = new ArrayList<>();
+        String text = filter(source, targetVersion, directives, inactiveRanges, errors);
+        return new EditorResult(new Result(text, List.copyOf(directives), List.copyOf(inactiveRanges)),
+                List.copyOf(errors));
+    }
+
+    private static String filter(String source, String targetVersion, List<Directive> directives,
+                                 List<InactiveRange> inactiveRanges, List<Error> errors) {
         int[] target = parseVersion(targetVersion, 1);
         ArrayDeque<Branch> branches = new ArrayDeque<>();
         StringBuilder result = new StringBuilder(source.length());
@@ -101,30 +113,12 @@ public final class VersionPreprocessor {
                 String argument = match.group(2).trim();
                 boolean nestedInactive = name.equals("if") ? !active
                         : !branches.isEmpty() && !branches.peekLast().parentActive;
-                switch (name) {
-                    case "if" -> branches.addLast(new Branch(lineNumber, active, evaluate(argument, target, lineNumber)));
-                    case "elif" -> {
-                        Branch branch = branches.peekLast();
-                        if (branch == null) throw new Error(lineNumber, "#elif without #if");
-                        if (branch.hasElse) throw new Error(lineNumber, "#elif after #else");
-                        boolean selected = evaluate(argument, target, lineNumber);
-                        branch.active = branch.parentActive && !branch.taken && selected;
-                        branch.taken |= selected;
-                    }
-                    case "else" -> {
-                        if (!argument.isEmpty()) throw new Error(lineNumber, "#else takes no condition");
-                        Branch branch = branches.peekLast();
-                        if (branch == null) throw new Error(lineNumber, "#else without #if");
-                        if (branch.hasElse) throw new Error(lineNumber, "Duplicate #else");
-                        branch.hasElse = true;
-                        branch.active = branch.parentActive && !branch.taken;
-                        branch.taken = true;
-                    }
-                    case "endif" -> {
-                        if (!argument.isEmpty()) throw new Error(lineNumber, "#endif takes no condition");
-                        if (branches.isEmpty()) throw new Error(lineNumber, "#endif without #if");
-                        branches.removeLast();
-                    }
+                try {
+                    applyDirective(name, argument, target, lineNumber, active, branches);
+                } catch (Error error) {
+                    if (errors == null) throw error;
+                    errors.add(error);
+                    recoverDirective(name, lineNumber, active, branches);
                 }
                 if (directives != null) directives.add(new Directive(offset + line.indexOf('#'), end));
                 appendBlank(result, line);
@@ -144,8 +138,57 @@ public final class VersionPreprocessor {
             offset = end + 1;
             lineNumber++;
         }
-        if (!branches.isEmpty()) throw new Error(branches.peekLast().startLine, "Missing #endif", true);
+        if (!branches.isEmpty()) {
+            Error error = new Error(branches.peekLast().startLine, "Missing #endif", true);
+            if (errors == null) throw error;
+            errors.add(error);
+        }
         return result.toString();
+    }
+
+    private static void applyDirective(String name, String argument, int[] target, int line, boolean active,
+                                       ArrayDeque<Branch> branches) {
+        Branch branch = branches.peekLast();
+        switch (name) {
+            case "if" -> branches.addLast(new Branch(line, active, evaluate(argument, target, line)));
+            case "elif" -> {
+                if (branch == null) throw new Error(line, "#elif without #if");
+                if (branch.hasElse) throw new Error(line, "#elif after #else");
+                boolean selected = evaluate(argument, target, line);
+                branch.active = branch.parentActive && !branch.unknown && !branch.taken && selected;
+                branch.taken |= selected;
+            }
+            case "else" -> {
+                if (!argument.isEmpty()) throw new Error(line, "#else takes no condition");
+                if (branch == null) throw new Error(line, "#else without #if");
+                if (branch.hasElse) throw new Error(line, "Duplicate #else");
+                branch.hasElse = true;
+                branch.active = branch.parentActive && !branch.unknown && !branch.taken;
+                branch.taken = true;
+            }
+            case "endif" -> {
+                if (!argument.isEmpty()) throw new Error(line, "#endif takes no condition");
+                if (branch == null) throw new Error(line, "#endif without #if");
+                branches.removeLast();
+            }
+        }
+    }
+
+    private static void recoverDirective(String name, int line, boolean active, ArrayDeque<Branch> branches) {
+        if (name.equals("if")) {
+            Branch unknown = new Branch(line, active, false);
+            unknown.unknown = true;
+            branches.addLast(unknown);
+        } else if (!branches.isEmpty()) {
+            Branch branch = branches.peekLast();
+            switch (name) {
+                case "elif", "else" -> {
+                    branch.unknown |= !branch.taken;
+                    branch.active = false;
+                }
+                case "endif" -> branches.removeLast();
+            }
+        }
     }
 
     private static void addInactiveRange(List<InactiveRange> ranges, int start, int end) {

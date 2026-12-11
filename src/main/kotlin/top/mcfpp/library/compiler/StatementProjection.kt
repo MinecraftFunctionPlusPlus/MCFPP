@@ -109,10 +109,12 @@ class StatementProjection(
                 token(this, L.CONTEXT, "context")
                 child(this, context(P.NormalArgsContext(null, -1), value) {
                     token(this, L.LPAREN, "(")
-                    child(this, context(P.ExpressionListContext(null, -1), value) {
+                    if (value.contexts.isNotEmpty()) child(this, context(P.CallArgumentListContext(null, -1), value) {
                         value.contexts.forEachIndexed { index, expression ->
                             if (index != 0) token(this, L.COMMA, ",")
-                            child(this, expressions.expression(expression))
+                            child(this, context(P.CallArgumentContext(null, -1), expression) {
+                                child(this, expressions.expression(expression))
+                            })
                         }
                     })
                     token(this, L.RPAREN, ")")
@@ -276,14 +278,14 @@ class StatementProjection(
         context(P.AnnotationContext(null, -1), value) {
             token(this, L.AT, "@")
             id = token(this, L.Identifier, facts.name)
-            if (facts.arguments.isNotEmpty()) child(this, context(P.AnnotationArgsContext(null, -1), value) {
-                token(this, L.LANGLE, "<")
-                facts.arguments.forEachIndexed { index, argument ->
-                    if (index != 0) token(this, L.COMMA, ",")
-                    child(this, expressions.value(argument))
-                }
-                token(this, L.RANGLE, ">")
-            })
+            if (facts.arguments.isNotEmpty()) child(this, annotationArguments(value, facts.arguments))
+        }
+
+    private fun annotationArguments(owner: SemanticNode, arguments: List<Expression>): P.AnnotationArgsContext =
+        context(P.AnnotationArgsContext(null, -1), owner) {
+            token(this, L.LPAREN, "(")
+            child(this, expressions.expressionList(arguments, owner))
+            token(this, L.RPAREN, ")")
         }
 
     private fun templateField(value: TemplateMember.Declaration, facts: ProjectionTemplateDeclaration.Field): P.TemplateFieldDeclarationContext =
@@ -402,7 +404,7 @@ class StatementProjection(
                             }
                             token(this, L.Identifier, parameter.name)
                             parameter.type?.let { token(this, L.COLON, ":"); child(this, expressions.type(it)) }
-                            parameter.defaultBody?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.value(bodyExpression(it))) }
+                            parameter.defaultBody?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.expression(bodyExpression(it))) }
                         }, parameter.declaration))
                     }
                 })
@@ -422,16 +424,13 @@ class StatementProjection(
                         parameter.resourceKind?.let { kind ->
                             child(this, context(P.AnnotationContext(null, -1), value) {
                                 token(this, L.AT, "@"); id = token(this, L.Identifier, "Resource")
-                                child(this, context(P.AnnotationArgsContext(null, -1), value) {
-                                    token(this, L.LPAREN, "(")
-                                    child(this, context(P.ValueContext(null, -1), value) { token(this, L.LineString, expressions.quote(kind)) })
-                                    token(this, L.RPAREN, ")")
-                                })
+                                val argument = Expression.InterpolatedString(value.scope, listOf(TextPart.Text(kind)))
+                                child(this, annotationArguments(value, listOf(argument)))
                             }); space()
                         }
                         token(this, L.Identifier, parameter.name); token(this, L.COLON, ":")
                         child(this, expressions.type(parameter.type ?: unsupported("A normal parameter requires its declared type")))
-                        parameter.defaultBody?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.value(bodyExpression(it))) }
+                        parameter.defaultBody?.let { token(this, L.ASSIGNMENT, "="); child(this, expressions.expression(bodyExpression(it))) }
                     }, parameter.declaration))
                 }
             })

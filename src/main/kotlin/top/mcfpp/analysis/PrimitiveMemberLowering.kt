@@ -1,5 +1,7 @@
 package top.mcfpp.analysis
 
+import top.mcfpp.antlr.positionalArguments
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
@@ -368,7 +370,7 @@ internal fun PrimitiveLowering.member(source: ValueRef, context: Parser.Function
         nativeCandidates.filter { it.javaMethod.declaringClass == top.mcfpp.mni.NBTDictionaryData::class.java }
         else nativeCandidates)
         .map { it.replaceGenericParams(mapOf("E" to (container as MCFPPTypeWithGeneric).generic.single())) }
-    val arguments = context.arguments().normalArgs().expressionList()?.expression().orEmpty().mapIndexed { index, argument ->
+    val arguments = context.arguments().normalArgs().positionalArguments().orEmpty().mapIndexed { index, argument ->
         val expected = candidates.singleOrNull()?.normalParams?.getOrNull(index)?.type
         boundValue(contextualExpression(argument, expected))
     }.toMutableList()

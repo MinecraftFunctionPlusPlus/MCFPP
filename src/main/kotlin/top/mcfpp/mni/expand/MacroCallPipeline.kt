@@ -1,5 +1,8 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import top.mcfpp.compiler.CompilationSession
@@ -203,7 +206,7 @@ internal object MacroCallPipeline {
     private fun visit(site: org.antlr.v4.runtime.ParserRuleContext, call: P.FunctionCallContext,
                       caller: Function, runtime: ((CompilerCallPreparationResult.Ready) -> Var<*>)? = null,
                       prepare: () -> CompilerCallPreparationResult): Var<*>? {
-        if (call.arguments().normalArgs().callArgumentList()?.callArgument()?.any { it.ASSIGNMENT() != null } == true)
+        if (call.arguments().normalArgs().mixedArguments()?.callArgument()?.any { it.ASSIGNMENT() != null } == true)
             return failed("Macros cannot receive runtime context arguments")
         return try {
             val budget = Project.macroExpansionBudget()

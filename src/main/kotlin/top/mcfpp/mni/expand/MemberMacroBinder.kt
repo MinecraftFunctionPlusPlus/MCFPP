@@ -1,5 +1,9 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.analysis.DeclarationBinding
 import top.mcfpp.analysis.lambda.LambdaBinding
@@ -280,8 +284,8 @@ internal object MemberMacroBinder {
 
     private fun arguments(call: P.FunctionCallContext): List<org.antlr.v4.runtime.ParserRuleContext> {
         val normal = call.arguments().normalArgs()
-        return normal.callArgumentList()?.callArgument()?.map { it as org.antlr.v4.runtime.ParserRuleContext }
-            ?: normal.expressionList()?.expression()?.map { it as org.antlr.v4.runtime.ParserRuleContext }.orEmpty()
+        return normal.mixedArguments()?.callArgument()?.map { it as org.antlr.v4.runtime.ParserRuleContext }
+            ?: normal.positionalArguments()?.map { it as org.antlr.v4.runtime.ParserRuleContext }.orEmpty()
     }
 
     private fun lambda(argument: org.antlr.v4.runtime.ParserRuleContext): P.InlineLambdaContext? =

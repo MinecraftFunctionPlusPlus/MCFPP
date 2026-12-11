@@ -111,7 +111,7 @@ private fun MCFPPExprVisitor.interpolationConversion(receiver: Var<*>): Var<*> {
 
 internal fun MCFPPExprVisitor.evaluateValue(ctx: mcfppParser.ValueContext): Var<*> = withCompilationContext(ctx) {
     top.mcfpp.analysis.StructuredBindings.literal(ctx)?.let { return@withCompilationContext it }
-    if (ctx.LineString() != null || ctx.coordinate() != null || ctx.NULL() != null || ctx.enumDefault() != null) {
+    if (ctx.LineString() != null || ctx.coordinate() != null || ctx.NULL() != null) {
         return closedLiteral(top.mcfpp.analysis.DeclarationBinding(Function.currFunction, emptyMap()).value(ctx))
     }
     ctx.multiLineStringLiteral()?.let { literal ->

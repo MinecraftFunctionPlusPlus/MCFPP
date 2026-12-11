@@ -59,11 +59,11 @@ internal class SourceDocumentation(unit: P.CompilationUnitContext, namespace: St
     }
 
     private fun params(normal: P.NormalParamsContext?) = normal?.parameterList()?.parameter().orEmpty().map {
-        DocumentationParameter(it.Identifier().canonicalName, it.type().text, it.value()?.let(::text))
+        DocumentationParameter(it.Identifier().canonicalName, it.type().text, it.expression()?.let(::text))
     }
     private fun readonly(head: P.FunctionParamsContext?) = readonly(head?.readOnlyParams())
     private fun readonly(head: P.ReadOnlyParamsContext?) = head?.readOnlyParameterList()?.readOnlyParameter().orEmpty().map {
-        DocumentationParameter(it.Identifier().canonicalName, it.type()?.text ?: "type", it.value()?.let(::text))
+        DocumentationParameter(it.Identifier().canonicalName, it.type()?.text ?: "type", it.expression()?.let(::text))
     }
 
     private fun declaration(node: ParserRuleContext, owner: String?, access: String, doc: P.Doc_commentContext?) {

@@ -1,5 +1,9 @@
 package top.mcfpp.mni.expand
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.ParserRuleContext
 import top.mcfpp.antlr.mcfppParser as P
@@ -210,8 +214,8 @@ private class SourceCaptureScanner(private val request: SourceCallbackBodyReques
         val arguments = tree.arguments()
         arguments.readOnlyArgs()?.expressionList()?.expression()?.forEach(::visit)
         val normal = arguments.normalArgs()
-        normal.expressionList()?.expression()?.forEach(::visit)
-        normal.callArgumentList()?.callArgument()?.forEach(::visit)
+        normal.positionalArguments()?.forEach(::visit)
+        normal.mixedArguments()?.callArgument()?.forEach(::visit)
     }
 
     private fun lambda(tree: P.InlineLambdaContext) {

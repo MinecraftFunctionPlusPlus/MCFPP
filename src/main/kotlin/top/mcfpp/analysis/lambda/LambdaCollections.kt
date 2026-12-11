@@ -1,5 +1,9 @@
 package top.mcfpp.analysis.lambda
 
+import top.mcfpp.antlr.positionalArguments
+import top.mcfpp.antlr.mixedArguments
+import top.mcfpp.antlr.inlineLambda
+
 import top.mcfpp.library.syntax.lookupName
 import top.mcfpp.library.syntax.canonicalName
 import org.antlr.v4.runtime.CharStreams
@@ -82,10 +86,10 @@ internal object LambdaCollections {
     }
     internal fun arguments(name: String, syntax: P.ArgumentsContext?, trailing: P.InlineLambdaContext?): Call {
         val normal = syntax?.normalArgs()
-        val args = normal?.callArgumentList()?.callArgument()?.map {
+        val args = normal?.mixedArguments()?.callArgument()?.map {
             if (it.ASSIGNMENT() != null) throw DeclarationBinding.Failure("Standard '$name' expects positional value arguments")
             it.inlineLambda() ?: it.expression()
-        } ?: normal?.expressionList()?.expression().orEmpty()
+        } ?: normal?.positionalArguments().orEmpty()
         return Call(name, args.filterNotNull() + listOfNotNull(trailing), syntax?.readOnlyArgs() != null)
     }
     fun global(call: P.FunctionCallContext?, trailing: P.InlineLambdaContext? = null, bare: P.VarWithSuffixContext? = null): Call? {
